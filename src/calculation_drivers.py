@@ -3,6 +3,7 @@ from src.utilities.log import log
 from src.utilities.input_parser import parser
 from src.set_param_object import p
 from src.ground_state_solvers import solve_Hubbard_model, PSI4_elec_gs_driver
+from src.spin_dyn_solvers import compute_spinsys_dephas
 
 #
 #  spin qubit driver
