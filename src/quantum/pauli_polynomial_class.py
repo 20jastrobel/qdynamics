@@ -86,7 +86,7 @@ class PauliPolynomial:
                     pt_2 = pp.return_polynomial()[i2]
                     pt_new = pt_1 * pt_2
                     pp_new.add_term(pt_new)
-        elif isinstance(pp, (float, complex)):
+        elif isinstance(pp, (int, float, complex)):
             for i1 in range(n1):
                 pt = PauliTerm(self._pol[i1].nqubit(), pc=self._pol[i1].p_coeff*pp, pl_seq=self._pol[i1].pw)
                 pp_new.add_term(pt)
@@ -95,7 +95,7 @@ class PauliPolynomial:
         pp_new._reduce()
         return pp_new
     def __rmul__(self, other):
-        if not isinstance(other, (float, complex)):
+        if not isinstance(other, (int, float, complex)):
             return NotImplemented
         pp_new = PauliPolynomial(self._repr_mode)
         n1 = self.count_number_terms()

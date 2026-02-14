@@ -1,0 +1,158 @@
+{
+  "generated_utc": "2026-02-14T02:41:08.059310+00:00",
+  "description": "Hardcoded-first vs Qiskit Hubbard pipeline comparison.",
+  "l_values": [
+    2,
+    3
+  ],
+  "thresholds": {
+    "ground_state_energy_abs_delta": 1e-08,
+    "fidelity_max_abs_delta": 0.0001,
+    "energy_trotter_max_abs_delta": 0.001,
+    "n_up_site0_trotter_max_abs_delta": 0.005,
+    "n_dn_site0_trotter_max_abs_delta": 0.005,
+    "doublon_trotter_max_abs_delta": 0.001
+  },
+  "requested_run_settings": {
+    "t": 1.0,
+    "u": 4.0,
+    "dv": 0.0,
+    "boundary": "periodic",
+    "ordering": "blocked",
+    "t_final": 20.0,
+    "num_times": 401,
+    "suzuki_order": 2,
+    "trotter_steps": 256,
+    "initial_state_source": "exact",
+    "skip_qpe": true
+  },
+  "hardcoded_qiskit_import_isolation": {
+    "pass": true,
+    "qpe_adapter_range": {
+      "start_line": 292,
+      "end_line": 409
+    },
+    "qiskit_imports": [
+      {
+        "line": 307,
+        "module": "qiskit"
+      },
+      {
+        "line": 308,
+        "module": "qiskit.circuit.library"
+      },
+      {
+        "line": 309,
+        "module": "qiskit.primitives"
+      },
+      {
+        "line": 310,
+        "module": "qiskit.quantum_info"
+      },
+      {
+        "line": 311,
+        "module": "qiskit.synthesis"
+      },
+      {
+        "line": 312,
+        "module": "qiskit_algorithms"
+      },
+      {
+        "line": 313,
+        "module": "qiskit_algorithms.minimum_eigensolvers"
+      }
+    ],
+    "offending_imports": []
+  },
+  "results": [
+    {
+      "L": 2,
+      "pass": true,
+      "metrics_json": "/Users/jakestrobel/Downloads/qdynamics-main/Fermi-Hamil-JW-VQE-TROTTER-PIPELINE/artifacts/hardcoded_vs_qiskit_pipeline_L2_metrics.json",
+      "comparison_pdf": "/Users/jakestrobel/Downloads/qdynamics-main/Fermi-Hamil-JW-VQE-TROTTER-PIPELINE/artifacts/hardcoded_vs_qiskit_pipeline_L2_comparison.pdf",
+      "hardcoded_settings": {
+        "L": 2,
+        "t": 1.0,
+        "u": 4.0,
+        "dv": 0.0,
+        "boundary": "periodic",
+        "ordering": "blocked",
+        "t_final": 20.0,
+        "num_times": 401,
+        "suzuki_order": 2,
+        "trotter_steps": 256,
+        "term_order": "sorted",
+        "initial_state_source": "exact",
+        "skip_qpe": true
+      },
+      "qiskit_settings": {
+        "L": 2,
+        "t": 1.0,
+        "u": 4.0,
+        "dv": 0.0,
+        "boundary": "periodic",
+        "ordering": "blocked",
+        "t_final": 20.0,
+        "num_times": 401,
+        "suzuki_order": 2,
+        "trotter_steps": 256,
+        "term_order": "sorted",
+        "initial_state_source": "exact",
+        "skip_qpe": true
+      },
+      "ground_state_energy_abs_delta": 0.0,
+      "trajectory_max_abs_deltas": {
+        "fidelity": 8.881784197001252e-16,
+        "energy_trotter": 5.551115123125783e-16,
+        "n_up_site0_trotter": 1.7208456881689926e-14,
+        "n_dn_site0_trotter": 3.487785778437766e-33,
+        "doublon_trotter": 3.487785778437766e-33
+      }
+    },
+    {
+      "L": 3,
+      "pass": true,
+      "metrics_json": "/Users/jakestrobel/Downloads/qdynamics-main/Fermi-Hamil-JW-VQE-TROTTER-PIPELINE/artifacts/hardcoded_vs_qiskit_pipeline_L3_metrics.json",
+      "comparison_pdf": "/Users/jakestrobel/Downloads/qdynamics-main/Fermi-Hamil-JW-VQE-TROTTER-PIPELINE/artifacts/hardcoded_vs_qiskit_pipeline_L3_comparison.pdf",
+      "hardcoded_settings": {
+        "L": 3,
+        "t": 1.0,
+        "u": 4.0,
+        "dv": 0.0,
+        "boundary": "periodic",
+        "ordering": "blocked",
+        "t_final": 20.0,
+        "num_times": 401,
+        "suzuki_order": 2,
+        "trotter_steps": 256,
+        "term_order": "sorted",
+        "initial_state_source": "exact",
+        "skip_qpe": true
+      },
+      "qiskit_settings": {
+        "L": 3,
+        "t": 1.0,
+        "u": 4.0,
+        "dv": 0.0,
+        "boundary": "periodic",
+        "ordering": "blocked",
+        "t_final": 20.0,
+        "num_times": 401,
+        "suzuki_order": 2,
+        "trotter_steps": 256,
+        "term_order": "sorted",
+        "initial_state_source": "exact",
+        "skip_qpe": true
+      },
+      "ground_state_energy_abs_delta": 0.0,
+      "trajectory_max_abs_deltas": {
+        "fidelity": 1.1102230246251565e-15,
+        "energy_trotter": 2.220446049250313e-15,
+        "n_up_site0_trotter": 8.659739592076221e-15,
+        "n_dn_site0_trotter": 8.659739592076221e-15,
+        "doublon_trotter": 4.135580766728708e-15
+      }
+    }
+  ],
+  "all_pass": true
+}
