@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any, Mapping, Sequence
 
-from pipelines.hardcoded.hh_continuation_types import SymmetrySpec
+from pipelines.scaffold.hh_continuation_types import SymmetrySpec
 
 
 _LOW_RISK_FAMILIES = {

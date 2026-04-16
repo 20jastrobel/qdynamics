@@ -9,7 +9,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
-from pipelines.hardcoded.hh_continuation_types import (
+from pipelines.scaffold.hh_continuation_types import (
     CandidateFeatures,
     CompileCostEstimate,
     CurvatureOracle,
@@ -17,7 +17,7 @@ from pipelines.hardcoded.hh_continuation_types import (
     MeasurementPlan,
     NoveltyOracle,
 )
-from pipelines.hardcoded.hh_continuation_motifs import motif_bonus_for_generator
+from pipelines.scaffold.hh_continuation_motifs import motif_bonus_for_generator
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
 from src.quantum.compiled_polynomial import (
     CompiledPolynomialAction,
@@ -777,6 +777,82 @@ def full_v2_score(
     )
     score += float(cfg.motif_bonus_weight) * float(max(0.0, feat.motif_bonus))
     return float(score), str(fallback_mode)
+
+
+def rescore_candidate_feature(
+    feat: CandidateFeatures,
+    cfg: FullScoreConfig,
+    *,
+    selector_geometry_mode: str | None = None,
+) -> dict[str, Any]:
+    """Recompute selector-facing scores from a saved candidate snapshot.
+
+    Built-in math expression:
+    selector = full_v2(feat, cfg) or raw_exact(feat, cfg)
+
+    This helper is intentionally snapshot-only: it never rebuilds tangent
+    geometry from statevectors. It only reuses the persisted scalar fields on
+    ``CandidateFeatures`` plus the supplied ``FullScoreConfig``.
+    """
+    full_score, fallback_mode = full_v2_score(feat, cfg)
+    phase3_burden_total = float(_cheap_burden_total(feat, cfg))
+
+    selector_mode = (
+        str(selector_geometry_mode).strip().lower()
+        if selector_geometry_mode is not None
+        else str(getattr(cfg, "phase3_selector_geometry_mode", "reduced")).strip().lower()
+    )
+    if selector_mode not in {"reduced", "raw_exact"}:
+        selector_mode = "reduced"
+
+    confidence = (
+        float(feat.confidence_factor)
+        if feat.confidence_factor is not None
+        else _phase_confidence_factor(
+            float(feat.g_abs),
+            float(feat.sigma_hat),
+            z_alpha=float(cfg.z_alpha),
+        )
+    )
+    raw_burden_total = float(_cheap_burden_total(feat, cfg))
+    raw_score_available = bool(feat.phase2_raw_score is not None)
+    raw_score_recomputed = False
+    raw_score_value = (
+        float(feat.phase2_raw_score)
+        if feat.phase2_raw_score is not None
+        else None
+    )
+    if feat.phase2_raw_trust_gain is not None and feat.phase2_raw_novelty is not None:
+        raw_score_value = float(
+            float(feat.phase2_raw_trust_gain)
+            * float(confidence)
+            * float(max(0.0, feat.phase2_raw_novelty))
+            / max(raw_burden_total, float(cfg.cheap_score_eps))
+        )
+        raw_score_available = True
+        raw_score_recomputed = True
+    elif feat.phase2_burden_total is not None:
+        raw_burden_total = float(feat.phase2_burden_total)
+
+    selector_score = float(full_score)
+    selector_burden = float(phase3_burden_total)
+    if selector_mode == "raw_exact":
+        selector_score = float(raw_score_value) if raw_score_value is not None else 0.0
+        selector_burden = float(raw_burden_total if raw_score_available else phase3_burden_total)
+
+    return {
+        "full_v2_score": float(full_score),
+        "full_v2_fallback_mode": str(fallback_mode),
+        "phase3_burden_total": float(phase3_burden_total),
+        "phase2_raw_score": (None if raw_score_value is None else float(raw_score_value)),
+        "phase2_raw_available": bool(raw_score_available),
+        "phase2_raw_recomputed": bool(raw_score_recomputed),
+        "phase2_burden_total": float(raw_burden_total),
+        "selector_score": float(selector_score),
+        "selector_burden": float(selector_burden),
+        "selector_geometry_mode": str(selector_mode),
+        "confidence_factor": float(confidence),
+    }
 
 
 def shortlist_records(

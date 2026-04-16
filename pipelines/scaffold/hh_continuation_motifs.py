@@ -11,7 +11,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from pipelines.hardcoded.hh_continuation_types import MotifLibrary, MotifMetadata, MotifRecord
+from pipelines.scaffold.hh_continuation_types import MotifLibrary, MotifMetadata, MotifRecord
 from src.quantum.ansatz_parameterization import deserialize_layout, project_runtime_theta_block_mean
 
 

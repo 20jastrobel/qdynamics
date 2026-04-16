@@ -29,9 +29,9 @@ from src.quantum.vqe_latex_python_pairs import (
     apply_pauli_string,
     expval_pauli_polynomial,
 )
-from pipelines.hardcoded.hh_continuation_scoring import MeasurementCacheAudit
-from pipelines.hardcoded.hh_continuation_stage_control import StageController
-from pipelines.hardcoded.hh_continuation_types import ScaffoldCoordinateMetadata
+from pipelines.scaffold.hh_continuation_scoring import MeasurementCacheAudit
+from pipelines.scaffold.hh_continuation_stage_control import StageController
+from pipelines.scaffold.hh_continuation_types import ScaffoldCoordinateMetadata
 
 
 @dataclass

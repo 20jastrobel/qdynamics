@@ -6,19 +6,20 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
+import re
 import time
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import numpy as np
 
-from pipelines.hardcoded.hh_continuation_scoring import (
+from pipelines.scaffold.hh_continuation_scoring import (
     FullScoreConfig,
     MeasurementCacheAudit,
     Phase1CompileCostOracle,
     Phase2NoveltyOracle,
     shortlist_records,
 )
-from pipelines.hardcoded.hh_continuation_stage_control import allowed_positions
+from pipelines.scaffold.hh_continuation_stage_control import allowed_positions
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     BaselineGeometrySummary,
     CandidateProbeSummary,
@@ -46,7 +47,7 @@ from pipelines.time_dynamics.hh_realtime_measurement import (
     validate_controller_oracle_base_config,
     validate_controller_tiers_mean_only,
 )
-from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
+from pipelines.scaffold.hh_vqe_from_adapt_family import ReplayScaffoldContext
 from src.quantum.ansatz_parameterization import (
     AnsatzParameterLayout,
     GeneratorParameterBlock,
@@ -593,6 +594,7 @@ class RealtimeCheckpointController:
         )
         self._append_counter = 0
         self._exact_v1_append_lane_stall_streak = 0
+        self._last_exact_v1_postcross_compare_diag: dict[str, Any] | None = None
         self._trajectory: list[dict[str, Any]] = []
         self._ledger: list[dict[str, Any]] = []
         self._previous_theta_dot: np.ndarray | None = None
@@ -704,7 +706,12 @@ class RealtimeCheckpointController:
             if not np.isfinite(raw_value):
                 raise ValueError(f"{field_name} must be finite.")
         forecast_guardrail_mode = str(getattr(cfg, "exact_forecast_guardrail_mode", "off"))
-        if forecast_guardrail_mode not in {"off", "dual_metric_v1"}:
+        if forecast_guardrail_mode not in {
+            "off",
+            "dual_metric_v1",
+            "d_shape_barrier_v1",
+            "fidelity_first_barrier_v1",
+        }:
             raise ValueError(
                 f"Unsupported exact forecast guardrail mode {forecast_guardrail_mode!r}."
             )
@@ -724,6 +731,7 @@ class RealtimeCheckpointController:
         for field_name in (
             "exact_forecast_fidelity_loss_tol",
             "exact_forecast_abs_energy_error_increase_tol",
+            "exact_forecast_total_occupation_error_increase_tol",
             "exact_forecast_energy_slope_weight",
             "exact_forecast_energy_curvature_weight",
             "exact_forecast_tangent_secant_trust_radius",
@@ -785,6 +793,52 @@ class RealtimeCheckpointController:
             raise ValueError(
                 "exact_forecast_primary_density_target_mode must be one of auto, pair_difference, staggered."
             )
+        repeat_reopen_mode = str(
+            getattr(cfg, "exact_v1_repeat_reopen_mode", "off")
+        ).strip().lower()
+        if repeat_reopen_mode not in {"off", "sign_reversal_window"}:
+            raise ValueError(
+                "exact_v1_repeat_reopen_mode must be one of off, sign_reversal_window."
+            )
+        for field_name in (
+            "exact_v1_density_first_target_gain_floor",
+            "exact_v1_below_floor_probe_target_gain_floor",
+            "exact_v1_sign_lag_window_activation",
+            "exact_v1_postcross_wrong_sign_activation",
+            "exact_v1_d_shape_turn_window_abs_activation",
+        ):
+            raw_value = float(getattr(cfg, field_name, 0.0))
+            if (not np.isfinite(raw_value)) or raw_value < 0.0:
+                raise ValueError(f"{field_name} must be finite and nonnegative.")
+        d_shape_preturn_probe_threshold = int(
+            getattr(cfg, "exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold", 0)
+        )
+        if d_shape_preturn_probe_threshold < 0:
+            raise ValueError(
+                "exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold must be nonnegative."
+            )
+        sign_lag_window_floor = getattr(
+            cfg,
+            "exact_v1_sign_lag_window_target_gain_floor",
+            None,
+        )
+        if sign_lag_window_floor is not None:
+            raw_value = float(sign_lag_window_floor)
+            if (not np.isfinite(raw_value)) or raw_value < 0.0:
+                raise ValueError(
+                    "exact_v1_sign_lag_window_target_gain_floor must be finite and nonnegative when set."
+                )
+        postcross_wrong_sign_floor = getattr(
+            cfg,
+            "exact_v1_postcross_wrong_sign_target_gain_floor",
+            None,
+        )
+        if postcross_wrong_sign_floor is not None:
+            raw_value = float(postcross_wrong_sign_floor)
+            if (not np.isfinite(raw_value)) or raw_value < 0.0:
+                raise ValueError(
+                    "exact_v1_postcross_wrong_sign_target_gain_floor must be finite and nonnegative when set."
+                )
         primary_density_tracking_weight = getattr(
             cfg,
             "exact_forecast_tracking_primary_density_error_weight",
@@ -804,6 +858,12 @@ class RealtimeCheckpointController:
             float(getattr(cfg, "exact_forecast_tracking_site_occupations_error_weight", 1.0)),
             float(getattr(cfg, "exact_forecast_tracking_energy_total_error_weight", 1.0)),
             float(getattr(cfg, "exact_forecast_density_slope_weight", 1.0)),
+            float(getattr(cfg, "exact_forecast_density_curvature_weight", 0.0)),
+            float(getattr(cfg, "exact_forecast_density_excursion_under_weight", 0.0)),
+            float(getattr(cfg, "exact_forecast_density_excursion_over_weight", 0.0)),
+            float(getattr(cfg, "exact_forecast_density_sign_lag_weight", 0.0)),
+            float(getattr(cfg, "exact_forecast_density_postcross_wrong_sign_weight", 0.0)),
+            float(getattr(cfg, "exact_forecast_drive_harmonic_weight", 0.0)),
         )
         for weight in tracking_term_weights:
             if (not np.isfinite(weight)) or weight < 0.0:
@@ -845,6 +905,23 @@ class RealtimeCheckpointController:
             raise ValueError(
                 "exact_forecast_tracking_horizon_weights must be empty or match exact_forecast_tracking_horizon_steps."
             )
+        progress_window = int(getattr(cfg, "progress_observable_window", 16))
+        if int(progress_window) <= 0:
+            raise ValueError("progress_observable_window must be >= 1.")
+        progress_min_checkpoint = int(getattr(cfg, "progress_early_stop_min_checkpoint", 0))
+        if int(progress_min_checkpoint) < 0:
+            raise ValueError("progress_early_stop_min_checkpoint must be >= 0.")
+        for field_name in (
+            "progress_early_stop_site_error_mean_max",
+            "progress_early_stop_primary_density_error_mean_max",
+            "progress_early_stop_energy_error_mean_max",
+        ):
+            raw_value = getattr(cfg, field_name, None)
+            if raw_value is None:
+                continue
+            raw_float = float(raw_value)
+            if (not np.isfinite(raw_float)) or raw_float < 0.0:
+                raise ValueError(f"{field_name} must be finite and nonnegative when set.")
         if float(cfg.confirm_compress_fraction) > 1.0:
             raise ValueError("confirm_compress_fraction must be <= 1.0.")
         if not (0.0 <= float(cfg.prune_stagnation_alpha) <= 1.0):
@@ -978,6 +1055,122 @@ class RealtimeCheckpointController:
             self._exact_evecs = np.asarray(evecs, dtype=complex)
             self._exact_coeffs0 = np.asarray(self._exact_evecs.conj().T @ self.psi_initial, dtype=complex)
 
+    def _progress_observable_window(self) -> int:
+        return max(1, int(getattr(self.cfg, "progress_observable_window", 16)))
+
+    def _progress_primary_density_error_value(self, row: Mapping[str, Any]) -> float | None:
+        raw_value = row.get("abs_primary_density_error", row.get("abs_staggered_error", None))
+        if raw_value is None:
+            return None
+        value = float(raw_value)
+        return None if not np.isfinite(value) else float(value)
+
+    def _progress_observable_metrics(self) -> dict[str, Any]:
+        if not self._trajectory:
+            return {
+                "latest_fidelity_exact": None,
+                "latest_abs_energy_total_error": None,
+                "latest_site_occupations_abs_error_max": None,
+                "latest_abs_primary_density_error": None,
+                "progress_observable_window": int(self._progress_observable_window()),
+                "rolling_fidelity_exact_mean": None,
+                "rolling_abs_energy_total_error_mean": None,
+                "rolling_site_occupations_abs_error_max_mean": None,
+                "rolling_abs_primary_density_error_mean": None,
+            }
+        latest = self._trajectory[-1]
+        window = int(min(self._progress_observable_window(), len(self._trajectory)))
+        rows = self._trajectory[-window:]
+
+        def _rolling_mean(values: list[float]) -> float | None:
+            if not values:
+                return None
+            return float(sum(values) / len(values))
+
+        fidelity_vals = [
+            float(row["fidelity_exact"])
+            for row in rows
+            if row.get("fidelity_exact") is not None and np.isfinite(float(row.get("fidelity_exact")))
+        ]
+        energy_vals = [
+            float(row["abs_energy_total_error"])
+            for row in rows
+            if row.get("abs_energy_total_error") is not None
+            and np.isfinite(float(row.get("abs_energy_total_error")))
+        ]
+        site_vals = [
+            float(row["site_occupations_abs_error_max"])
+            for row in rows
+            if row.get("site_occupations_abs_error_max") is not None
+            and np.isfinite(float(row.get("site_occupations_abs_error_max")))
+        ]
+        density_vals = []
+        for row in rows:
+            density_value = self._progress_primary_density_error_value(row)
+            if density_value is not None:
+                density_vals.append(float(density_value))
+        latest_density = self._progress_primary_density_error_value(latest)
+        latest_fidelity = latest.get("fidelity_exact", None)
+        latest_energy = latest.get("abs_energy_total_error", None)
+        latest_site = latest.get("site_occupations_abs_error_max", None)
+        return {
+            "latest_fidelity_exact": (
+                None
+                if latest_fidelity is None or not np.isfinite(float(latest_fidelity))
+                else float(latest_fidelity)
+            ),
+            "latest_abs_energy_total_error": (
+                None
+                if latest_energy is None or not np.isfinite(float(latest_energy))
+                else float(latest_energy)
+            ),
+            "latest_site_occupations_abs_error_max": (
+                None
+                if latest_site is None or not np.isfinite(float(latest_site))
+                else float(latest_site)
+            ),
+            "latest_abs_primary_density_error": (
+                None if latest_density is None else float(latest_density)
+            ),
+            "progress_observable_window": int(window),
+            "rolling_fidelity_exact_mean": _rolling_mean(fidelity_vals),
+            "rolling_abs_energy_total_error_mean": _rolling_mean(energy_vals),
+            "rolling_site_occupations_abs_error_max_mean": _rolling_mean(site_vals),
+            "rolling_abs_primary_density_error_mean": _rolling_mean(density_vals),
+        }
+
+    def _progress_early_stop_reason(self, *, checkpoint_index: int) -> str | None:
+        if int(checkpoint_index) < int(getattr(self.cfg, "progress_early_stop_min_checkpoint", 0)):
+            return None
+        metrics = self._progress_observable_metrics()
+        threshold_specs = (
+            (
+                "progress_early_stop_site_error_mean_max",
+                "rolling_site_occupations_abs_error_max_mean",
+                "progress_site_error_mean_exceeds_threshold",
+            ),
+            (
+                "progress_early_stop_primary_density_error_mean_max",
+                "rolling_abs_primary_density_error_mean",
+                "progress_primary_density_error_mean_exceeds_threshold",
+            ),
+            (
+                "progress_early_stop_energy_error_mean_max",
+                "rolling_abs_energy_total_error_mean",
+                "progress_energy_error_mean_exceeds_threshold",
+            ),
+        )
+        for cfg_key, metric_key, reason in threshold_specs:
+            threshold = getattr(self.cfg, cfg_key, None)
+            if threshold is None:
+                continue
+            metric_value = metrics.get(metric_key, None)
+            if metric_value is None:
+                continue
+            if float(metric_value) > float(threshold):
+                return f"{reason}:{float(metric_value):.6g}>{float(threshold):.6g}"
+        return None
+
     def _progress_payload(self, *, stage: str, **extra: Any) -> dict[str, Any]:
         elapsed = (
             None
@@ -997,6 +1190,7 @@ class RealtimeCheckpointController:
             "total_checkpoints": int(len(self.times)),
             "wallclock_elapsed_s": elapsed,
         }
+        payload.update(self._progress_observable_metrics())
         payload.update(extra)
         return payload
 
@@ -1293,6 +1487,7 @@ class RealtimeCheckpointController:
         primary_density_controller_next = float(self._primary_density_value_from_snapshot(pred_obs))
         primary_density_exact_next = float(self._primary_density_value_from_snapshot(exact_obs))
         return {
+            "time_stop_next": float(time_stop),
             "fidelity_exact_next": float(abs(np.vdot(psi_exact, psi_pred)) ** 2),
             "primary_density_mode": str(self._exact_forecast_primary_density_target_mode()),
             "primary_density_controller_next": float(primary_density_controller_next),
@@ -1346,6 +1541,417 @@ class RealtimeCheckpointController:
     def _exact_forecast_density_slope_weight(self) -> float:
         return max(0.0, float(getattr(self.cfg, "exact_forecast_density_slope_weight", 1.0)))
 
+    def _exact_forecast_density_curvature_weight(self) -> float:
+        return max(
+            0.0,
+            float(getattr(self.cfg, "exact_forecast_density_curvature_weight", 0.0)),
+        )
+
+    def _exact_forecast_density_excursion_under_weight(self) -> float:
+        return max(
+            0.0,
+            float(getattr(self.cfg, "exact_forecast_density_excursion_under_weight", 0.0)),
+        )
+
+    def _exact_forecast_density_excursion_over_weight(self) -> float:
+        return max(
+            0.0,
+            float(getattr(self.cfg, "exact_forecast_density_excursion_over_weight", 0.0)),
+        )
+
+    def _exact_forecast_density_sign_lag_weight(self) -> float:
+        return max(0.0, float(getattr(self.cfg, "exact_forecast_density_sign_lag_weight", 0.0)))
+
+    def _exact_forecast_density_postcross_wrong_sign_weight(self) -> float:
+        return max(
+            0.0,
+            float(getattr(self.cfg, "exact_forecast_density_postcross_wrong_sign_weight", 0.0)),
+        )
+
+    def _exact_v1_postcross_compare_diag_enabled(self) -> bool:
+        return bool(getattr(self.cfg, "exact_v1_postcross_compare_diag", False))
+
+    def _exact_v1_below_floor_energy_safe_d_shape_escape_enabled(self) -> bool:
+        return bool(getattr(self.cfg, "exact_v1_below_floor_energy_safe_d_shape_escape", False))
+
+    def _exact_v1_d_shape_barrier_ranking_active(self) -> bool:
+        return bool(
+            str(self.cfg.mode) == "exact_v1"
+            and str(getattr(self.cfg, "exact_forecast_guardrail_mode", "off")).strip().lower()
+            == "d_shape_barrier_v1"
+        )
+
+    def _exact_v1_fidelity_first_barrier_ranking_active(self) -> bool:
+        return bool(
+            str(self.cfg.mode) == "exact_v1"
+            and str(getattr(self.cfg, "exact_forecast_guardrail_mode", "off")).strip().lower()
+            == "fidelity_first_barrier_v1"
+        )
+
+    def _exact_v1_guarded_turn_window_ranking_active(self) -> bool:
+        return bool(
+            self._exact_v1_d_shape_barrier_ranking_active()
+            or self._exact_v1_fidelity_first_barrier_ranking_active()
+        )
+
+    def _exact_v1_guarded_protected_horizon_admission_reason(self) -> str:
+        if self._exact_v1_fidelity_first_barrier_ranking_active():
+            return "fidelity_first_barrier_protected_horizon"
+        return "d_shape_barrier_protected_horizon"
+
+    def _exact_v1_guarded_pre_turn_shadow_bridge_reason(self) -> str:
+        if self._exact_v1_fidelity_first_barrier_ranking_active():
+            return "fidelity_first_barrier_pre_turn_shadow_bridge"
+        return "d_shape_barrier_pre_turn_shadow_bridge"
+
+    def _exact_v1_d_shape_shadow_metrics_enabled(self) -> bool:
+        return bool(
+            self._exact_v1_d_shape_barrier_ranking_active()
+            or self._exact_v1_fidelity_first_barrier_ranking_active()
+            or self._exact_v1_postcross_compare_diag_enabled()
+            or self._exact_v1_below_floor_energy_safe_d_shape_escape_enabled()
+            or float(self._exact_forecast_density_curvature_weight()) > 0.0
+            or float(self._exact_forecast_density_excursion_under_weight()) > 0.0
+            or float(self._exact_forecast_density_excursion_over_weight()) > 0.0
+        )
+
+    def _exact_v1_d_shape_turn_window_abs_activation(self) -> float:
+        return max(
+            0.0,
+            float(getattr(self.cfg, "exact_v1_d_shape_turn_window_abs_activation", 0.0)),
+        )
+
+    def _exact_v1_site_turn_error_total(self, forecast: Mapping[str, Any]) -> float | None:
+        total = 0.0
+        seen = False
+        for key in (
+            "tracking_site_slope_abs_error_mean_by_site",
+            "tracking_site_curvature_abs_error_mean_by_site",
+            "tracking_site_excursion_under_response_mean_by_site",
+            "tracking_site_excursion_over_response_mean_by_site",
+        ):
+            vals = np.asarray(forecast.get(key, ()), dtype=float).reshape(-1)
+            if vals.size:
+                total += float(np.sum(vals))
+                seen = True
+        return None if not seen else float(total)
+
+    def _tracking_vector_values(self, forecast: Mapping[str, Any], key: str) -> list[float]:
+        raw = forecast.get(key, ())
+        if raw is None:
+            return []
+        if isinstance(raw, np.ndarray):
+            return [float(x) for x in np.asarray(raw, dtype=float).reshape(-1).tolist()]
+        if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)):
+            return [float(x) for x in raw]
+        try:
+            return [float(raw)]
+        except (TypeError, ValueError):
+            return []
+
+    def _site_turn_compare_summary(self, forecast: Mapping[str, Any]) -> dict[str, Any]:
+        slope = self._tracking_vector_values(
+            forecast, "tracking_site_slope_abs_error_mean_by_site"
+        )
+        curvature = self._tracking_vector_values(
+            forecast, "tracking_site_curvature_abs_error_mean_by_site"
+        )
+        excursion_under = self._tracking_vector_values(
+            forecast, "tracking_site_excursion_under_response_mean_by_site"
+        )
+        excursion_over = self._tracking_vector_values(
+            forecast, "tracking_site_excursion_over_response_mean_by_site"
+        )
+        return {
+            "slope_abs_error_mean_by_site": [float(x) for x in slope],
+            "curvature_abs_error_mean_by_site": [float(x) for x in curvature],
+            "excursion_under_response_mean_by_site": [float(x) for x in excursion_under],
+            "excursion_over_response_mean_by_site": [float(x) for x in excursion_over],
+            "slope_abs_error_max": float(max(slope)) if slope else 0.0,
+            "curvature_abs_error_max": float(max(curvature)) if curvature else 0.0,
+            "excursion_under_response_max": (
+                float(max(excursion_under)) if excursion_under else 0.0
+            ),
+            "excursion_over_response_max": (
+                float(max(excursion_over)) if excursion_over else 0.0
+            ),
+        }
+
+    def _site_turn_compare_delta(
+        self,
+        *,
+        summary: Mapping[str, Any],
+        stay_summary: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if stay_summary is None:
+            return None
+
+        def _delta_vector(key: str) -> list[float]:
+            values = [float(x) for x in summary.get(key, [])]
+            stay_values = [float(x) for x in stay_summary.get(key, [])]
+            length = min(len(values), len(stay_values))
+            return [float(values[idx] - stay_values[idx]) for idx in range(length)]
+
+        slope_delta = _delta_vector("slope_abs_error_mean_by_site")
+        curvature_delta = _delta_vector("curvature_abs_error_mean_by_site")
+        excursion_under_delta = _delta_vector("excursion_under_response_mean_by_site")
+        excursion_over_delta = _delta_vector("excursion_over_response_mean_by_site")
+        return {
+            "slope_abs_error_mean_by_site": slope_delta,
+            "curvature_abs_error_mean_by_site": curvature_delta,
+            "excursion_under_response_mean_by_site": excursion_under_delta,
+            "excursion_over_response_mean_by_site": excursion_over_delta,
+            "slope_abs_error_max": (
+                None
+                if "slope_abs_error_max" not in stay_summary
+                else float(summary.get("slope_abs_error_max", 0.0))
+                - float(stay_summary.get("slope_abs_error_max", 0.0))
+            ),
+            "curvature_abs_error_max": (
+                None
+                if "curvature_abs_error_max" not in stay_summary
+                else float(summary.get("curvature_abs_error_max", 0.0))
+                - float(stay_summary.get("curvature_abs_error_max", 0.0))
+            ),
+            "excursion_under_response_max": (
+                None
+                if "excursion_under_response_max" not in stay_summary
+                else float(summary.get("excursion_under_response_max", 0.0))
+                - float(stay_summary.get("excursion_under_response_max", 0.0))
+            ),
+            "excursion_over_response_max": (
+                None
+                if "excursion_over_response_max" not in stay_summary
+                else float(summary.get("excursion_over_response_max", 0.0))
+                - float(stay_summary.get("excursion_over_response_max", 0.0))
+            ),
+        }
+
+    def _d_shape_compare_summary(self, forecast: Mapping[str, Any]) -> dict[str, Any]:
+        slope = float(forecast.get("tracking_primary_density_slope_abs_error_mean", 0.0))
+        curvature = float(forecast.get("tracking_d_curvature_abs_error_mean", 0.0))
+        excursion_under = float(
+            forecast.get("tracking_d_excursion_under_response_mean", 0.0)
+        )
+        excursion_over = float(
+            forecast.get("tracking_d_excursion_over_response_mean", 0.0)
+        )
+        return {
+            "slope_abs_error_mean": float(slope),
+            "curvature_abs_error_mean": float(curvature),
+            "excursion_under_response_mean": float(excursion_under),
+            "excursion_over_response_mean": float(excursion_over),
+            "shadow_only_total": float(curvature + excursion_under + excursion_over),
+            "total_with_slope": float(slope + curvature + excursion_under + excursion_over),
+        }
+
+    def _d_shape_compare_delta(
+        self,
+        *,
+        summary: Mapping[str, Any],
+        stay_summary: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if stay_summary is None:
+            return None
+        return {
+            "slope_abs_error_mean": (
+                None
+                if "slope_abs_error_mean" not in stay_summary
+                else float(summary.get("slope_abs_error_mean", 0.0))
+                - float(stay_summary.get("slope_abs_error_mean", 0.0))
+            ),
+            "curvature_abs_error_mean": (
+                None
+                if "curvature_abs_error_mean" not in stay_summary
+                else float(summary.get("curvature_abs_error_mean", 0.0))
+                - float(stay_summary.get("curvature_abs_error_mean", 0.0))
+            ),
+            "excursion_under_response_mean": (
+                None
+                if "excursion_under_response_mean" not in stay_summary
+                else float(summary.get("excursion_under_response_mean", 0.0))
+                - float(stay_summary.get("excursion_under_response_mean", 0.0))
+            ),
+            "excursion_over_response_mean": (
+                None
+                if "excursion_over_response_mean" not in stay_summary
+                else float(summary.get("excursion_over_response_mean", 0.0))
+                - float(stay_summary.get("excursion_over_response_mean", 0.0))
+            ),
+            "shadow_only_total": (
+                None
+                if "shadow_only_total" not in stay_summary
+                else float(summary.get("shadow_only_total", 0.0))
+                - float(stay_summary.get("shadow_only_total", 0.0))
+            ),
+            "total_with_slope": (
+                None
+                if "total_with_slope" not in stay_summary
+                else float(summary.get("total_with_slope", 0.0))
+                - float(stay_summary.get("total_with_slope", 0.0))
+            ),
+        }
+
+    def _total_occupation_compare_summary(self, forecast: Mapping[str, Any]) -> dict[str, Any]:
+        abs_error_next = float(forecast.get("tracking_total_occupation_abs_error_next", 0.0))
+        abs_error_mean = float(forecast.get("tracking_total_occupation_abs_error_mean", 0.0))
+        return {
+            "abs_error_next": float(abs_error_next),
+            "abs_error_mean": float(abs_error_mean),
+        }
+
+    def _total_occupation_compare_delta(
+        self,
+        *,
+        summary: Mapping[str, Any],
+        stay_summary: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if stay_summary is None:
+            return None
+        return {
+            "abs_error_next": (
+                None
+                if "abs_error_next" not in stay_summary
+                else float(summary.get("abs_error_next", 0.0))
+                - float(stay_summary.get("abs_error_next", 0.0))
+            ),
+            "abs_error_mean": (
+                None
+                if "abs_error_mean" not in stay_summary
+                else float(summary.get("abs_error_mean", 0.0))
+                - float(stay_summary.get("abs_error_mean", 0.0))
+            ),
+        }
+
+    def _forecast_postcross_compare_summary(
+        self,
+        *,
+        forecast: Mapping[str, Any],
+        score_total: float | None = None,
+    ) -> dict[str, Any]:
+        postcross_weight = float(self._exact_forecast_density_postcross_wrong_sign_weight())
+        postcross_error_mean = float(
+            forecast.get("tracking_primary_density_postcross_wrong_sign_error_mean", 0.0)
+        )
+        postcross_abs_error_mean = float(
+            forecast.get("tracking_primary_density_postcross_wrong_sign_abs_error_mean", 0.0)
+        )
+        postcross_active = bool(
+            float(forecast.get("tracking_primary_density_postcross_wrong_sign_active", 0.0)) > 0.0
+        )
+        total = float(
+            self._forecast_tracking_score(forecast=forecast)
+            if score_total is None
+            else float(score_total)
+        )
+        postcross_contribution = float(postcross_weight) * float(postcross_error_mean)
+        live_d_breakdown = (
+            None
+            if not self._exact_v1_d_shape_barrier_ranking_active()
+            else self._exact_v1_live_d_score_breakdown(forecast=forecast)
+        )
+        return {
+            "tracking_score_total": float(total),
+            "tracking_score_ex_postcross": float(total - postcross_contribution),
+            "postcross_active": bool(postcross_active),
+            "postcross_error_mean": float(postcross_error_mean),
+            "postcross_abs_error_mean": float(postcross_abs_error_mean),
+            "postcross_contribution": float(postcross_contribution),
+            "live_d_core": (None if live_d_breakdown is None else dict(live_d_breakdown["core"])),
+            "live_d_barrier": (None if live_d_breakdown is None else dict(live_d_breakdown["barrier"])),
+            "live_d_total": (None if live_d_breakdown is None else float(live_d_breakdown["total"])),
+            "d_shape": self._d_shape_compare_summary(forecast),
+            "site_turn": self._site_turn_compare_summary(forecast),
+            "total_occupation": self._total_occupation_compare_summary(forecast),
+        }
+
+    def _exact_v1_postcross_candidate_compare_entry(
+        self,
+        *,
+        record: Mapping[str, Any],
+        forecast: Mapping[str, Any],
+        score_total: float,
+        stay_summary: Mapping[str, Any] | None,
+        admitted: bool,
+        admission_reason: str | None,
+        rejection_reason: str | None,
+    ) -> dict[str, Any]:
+        summary = self._forecast_postcross_compare_summary(
+            forecast=forecast,
+            score_total=float(score_total),
+        )
+        stay_total = None if stay_summary is None else stay_summary.get("tracking_score_total")
+        stay_postcross = None if stay_summary is None else stay_summary.get("postcross_contribution")
+        stay_live_d_total = None if stay_summary is None else stay_summary.get("live_d_total")
+        stay_d_shape = None if stay_summary is None else stay_summary.get("d_shape")
+        stay_site_turn = None if stay_summary is None else stay_summary.get("site_turn")
+        stay_total_occupation = None if stay_summary is None else stay_summary.get("total_occupation")
+        return {
+            "candidate_label": str(record.get("candidate_label")),
+            "candidate_identity": str(record.get("candidate_identity", record.get("candidate_label"))),
+            "candidate_pool_index": int(record.get("candidate_pool_index", -1)),
+            "position_id": int(record.get("position_id", -1)),
+            "admitted": bool(admitted),
+            "admission_reason": (None if admission_reason is None else str(admission_reason)),
+            "rejection_reason": (None if rejection_reason is None else str(rejection_reason)),
+            **summary,
+            "tracking_score_delta_vs_stay": (
+                None if stay_total is None else float(summary["tracking_score_total"]) - float(stay_total)
+            ),
+            "postcross_delta_vs_stay": (
+                None
+                if stay_postcross is None
+                else float(summary["postcross_contribution"]) - float(stay_postcross)
+            ),
+            "live_d_total_delta_vs_stay": (
+                None
+                if stay_live_d_total is None or summary.get("live_d_total") is None
+                else float(summary["live_d_total"]) - float(stay_live_d_total)
+            ),
+            "d_shape_delta_vs_stay": self._d_shape_compare_delta(
+                summary=summary["d_shape"],
+                stay_summary=stay_d_shape,
+            ),
+            "site_turn_delta_vs_stay": self._site_turn_compare_delta(
+                summary=summary["site_turn"],
+                stay_summary=stay_site_turn,
+            ),
+            "total_occupation_delta_vs_stay": self._total_occupation_compare_delta(
+                summary=summary["total_occupation"],
+                stay_summary=stay_total_occupation,
+            ),
+        }
+
+    def _exact_forecast_drive_harmonic_weight(self) -> float:
+        return max(0.0, float(getattr(self.cfg, "exact_forecast_drive_harmonic_weight", 0.0)))
+
+    def _exact_v1_density_first_target_gain_floor(self) -> float:
+        return max(0.0, float(getattr(self.cfg, "exact_v1_density_first_target_gain_floor", 2.0e-2)))
+
+    def _exact_v1_below_floor_probe_target_gain_floor(self) -> float:
+        return max(
+            0.0,
+            float(getattr(self.cfg, "exact_v1_below_floor_probe_target_gain_floor", 3.0e-2)),
+        )
+
+    def _exact_v1_sign_lag_window_activation(self) -> float:
+        return max(0.0, float(getattr(self.cfg, "exact_v1_sign_lag_window_activation", 0.0)))
+
+    def _exact_v1_sign_lag_window_target_gain_floor(self) -> float | None:
+        raw_value = getattr(self.cfg, "exact_v1_sign_lag_window_target_gain_floor", None)
+        if raw_value is None:
+            return None
+        return max(0.0, float(raw_value))
+
+    def _exact_v1_postcross_wrong_sign_activation(self) -> float:
+        return max(0.0, float(getattr(self.cfg, "exact_v1_postcross_wrong_sign_activation", 0.0)))
+
+    def _exact_v1_postcross_wrong_sign_target_gain_floor(self) -> float | None:
+        raw_value = getattr(self.cfg, "exact_v1_postcross_wrong_sign_target_gain_floor", None)
+        if raw_value is None:
+            return None
+        return max(0.0, float(raw_value))
+
     def _exact_forecast_scale_floor(self, field_name: str, default: float = 1.0e-6) -> float:
         return max(float(default), float(getattr(self.cfg, field_name, default)))
 
@@ -1366,6 +1972,208 @@ class RealtimeCheckpointController:
         if weight_arr.size < 2:
             return np.asarray([], dtype=float)
         return 0.5 * (weight_arr[:-1] + weight_arr[1:])
+
+    def _primary_density_sign_bucket(self, value: float, *, eps: float) -> int:
+        if float(value) > float(eps):
+            return 1
+        if float(value) < -float(eps):
+            return -1
+        return 0
+
+    def _primary_density_sign_lag_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+        anchor: Mapping[str, Any] | None,
+        primary_density_scale: float,
+    ) -> dict[str, float]:
+        if anchor is None or len(forecasts) == 0:
+            return {
+                "primary_density_sign_lag_abs_error_mean": 0.0,
+                "primary_density_sign_lag_error_mean": 0.0,
+                "abs_primary_density_sign_lag_next": 0.0,
+                "primary_density_sign_lag_next": 0.0,
+            }
+        if any(
+            ("primary_density_controller_next" not in item)
+            or ("primary_density_exact_next" not in item)
+            for item in forecasts
+        ):
+            return {
+                "primary_density_sign_lag_abs_error_mean": 0.0,
+                "primary_density_sign_lag_error_mean": 0.0,
+                "abs_primary_density_sign_lag_next": 0.0,
+                "primary_density_sign_lag_next": 0.0,
+            }
+        if ("primary_density_controller_next" not in anchor) or ("primary_density_exact_next" not in anchor):
+            return {
+                "primary_density_sign_lag_abs_error_mean": 0.0,
+                "primary_density_sign_lag_error_mean": 0.0,
+                "abs_primary_density_sign_lag_next": 0.0,
+                "primary_density_sign_lag_next": 0.0,
+            }
+        scale = max(float(primary_density_scale), 1.0e-6)
+        sign_eps = max(2.0e-2, 0.1 * float(scale))
+        anchor_exact = float(anchor["primary_density_exact_next"])
+        anchor_exact_sign = self._primary_density_sign_bucket(anchor_exact, eps=float(sign_eps))
+        penalties_abs: list[float] = []
+        for item in forecasts:
+            ctrl_value = float(item["primary_density_controller_next"])
+            exact_value = float(item["primary_density_exact_next"])
+            ctrl_sign = self._primary_density_sign_bucket(ctrl_value, eps=float(sign_eps))
+            exact_sign = self._primary_density_sign_bucket(exact_value, eps=float(sign_eps))
+            penalty_abs = 0.0
+            sign_mismatch = (
+                int(ctrl_sign) != 0
+                and int(exact_sign) != 0
+                and int(ctrl_sign) != int(exact_sign)
+            )
+            if sign_mismatch:
+                penalty_abs = max(float(penalty_abs), abs(float(ctrl_value) - float(exact_value)))
+            delayed_flip = (
+                int(anchor_exact_sign) != 0
+                and int(exact_sign) != 0
+                and int(exact_sign) != int(anchor_exact_sign)
+                and int(ctrl_sign) == int(anchor_exact_sign)
+            )
+            if delayed_flip:
+                penalty_abs = max(float(penalty_abs), abs(float(ctrl_value)) + abs(float(exact_value)))
+            penalties_abs.append(float(penalty_abs))
+        weight_arr = np.asarray([float(x) for x in weights], dtype=float)
+        weight_sum = float(np.sum(weight_arr))
+        if weight_sum <= 0.0:
+            return {
+                "primary_density_sign_lag_abs_error_mean": 0.0,
+                "primary_density_sign_lag_error_mean": 0.0,
+                "abs_primary_density_sign_lag_next": float(penalties_abs[0]) if penalties_abs else 0.0,
+                "primary_density_sign_lag_next": float((penalties_abs[0] / float(scale)) if penalties_abs else 0.0),
+            }
+        mean_abs = float(np.sum(weight_arr * np.asarray(penalties_abs, dtype=float)) / weight_sum)
+        step_abs = float(penalties_abs[0]) if penalties_abs else 0.0
+        return {
+            "primary_density_sign_lag_abs_error_mean": float(mean_abs),
+            "primary_density_sign_lag_error_mean": float(mean_abs / float(scale)),
+            "abs_primary_density_sign_lag_next": float(step_abs),
+            "primary_density_sign_lag_next": float(step_abs / float(scale)),
+        }
+
+    def _drive_harmonic_tracking_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+    ) -> dict[str, float]:
+        zero_terms = {
+            "drive_harmonic_mismatch": 0.0,
+            "drive_harmonic_ctrl_real": 0.0,
+            "drive_harmonic_ctrl_imag": 0.0,
+            "drive_harmonic_exact_real": 0.0,
+            "drive_harmonic_exact_imag": 0.0,
+        }
+        if len(forecasts) == 0:
+            return dict(zero_terms)
+        if not bool(getattr(self._drive_config, "enabled", False)):
+            return dict(zero_terms)
+        omega_drive = float(getattr(self._drive_config, "drive_omega", 0.0))
+        if (not np.isfinite(omega_drive)) or abs(float(omega_drive)) <= 1.0e-12:
+            return dict(zero_terms)
+        if any(
+            ("primary_density_controller_next" not in item)
+            or ("primary_density_exact_next" not in item)
+            for item in forecasts
+        ):
+            return dict(zero_terms)
+        time_stops: list[float] = []
+        for item in forecasts:
+            time_value = item.get("time_stop_next", item.get("time_stop"))
+            if time_value is None or (not np.isfinite(float(time_value))):
+                return dict(zero_terms)
+            time_stops.append(float(time_value))
+        weight_arr = np.asarray([float(x) for x in weights], dtype=float)
+        weight_sum = float(np.sum(weight_arr))
+        if weight_sum <= 0.0:
+            return dict(zero_terms)
+        normalized_weights = np.asarray(weight_arr / weight_sum, dtype=float)
+        phase = np.exp(-1j * float(omega_drive) * np.asarray(time_stops, dtype=float))
+        ctrl_values = np.asarray(
+            [float(item["primary_density_controller_next"]) for item in forecasts],
+            dtype=float,
+        )
+        exact_values = np.asarray(
+            [float(item["primary_density_exact_next"]) for item in forecasts],
+            dtype=float,
+        )
+        z_ctrl = np.sum(normalized_weights * ctrl_values * phase)
+        z_exact = np.sum(normalized_weights * exact_values * phase)
+        mismatch = float((abs(z_ctrl - z_exact) ** 2) / (1.0e-8 + abs(z_exact) ** 2))
+        return {
+            "drive_harmonic_mismatch": float(mismatch),
+            "drive_harmonic_ctrl_real": float(np.real(z_ctrl)),
+            "drive_harmonic_ctrl_imag": float(np.imag(z_ctrl)),
+            "drive_harmonic_exact_real": float(np.real(z_exact)),
+            "drive_harmonic_exact_imag": float(np.imag(z_exact)),
+        }
+
+    def _primary_density_postcross_wrong_sign_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+        anchor: Mapping[str, Any] | None,
+        primary_density_scale: float,
+    ) -> dict[str, float]:
+        zero_terms = {
+            "primary_density_postcross_wrong_sign_abs_error_mean": 0.0,
+            "primary_density_postcross_wrong_sign_error_mean": 0.0,
+            "primary_density_postcross_wrong_sign_active": 0.0,
+        }
+        if anchor is None or len(forecasts) == 0:
+            return dict(zero_terms)
+        if any(
+            ("primary_density_controller_next" not in item)
+            or ("primary_density_exact_next" not in item)
+            for item in forecasts
+        ):
+            return dict(zero_terms)
+        if ("primary_density_exact_next" not in anchor) or ("primary_density_controller_next" not in anchor):
+            return dict(zero_terms)
+        scale = max(float(primary_density_scale), 1.0e-6)
+        sign_eps = max(2.0e-2, 0.1 * float(scale))
+        anchor_exact_sign = self._primary_density_sign_bucket(
+            float(anchor["primary_density_exact_next"]),
+            eps=float(sign_eps),
+        )
+        crossed = False
+        debts: list[float] = []
+        active_weights: list[float] = []
+        for idx, item in enumerate(forecasts):
+            exact_value = float(item["primary_density_exact_next"])
+            ctrl_value = float(item["primary_density_controller_next"])
+            exact_sign = self._primary_density_sign_bucket(exact_value, eps=float(sign_eps))
+            if not crossed:
+                crossed = bool(
+                    int(anchor_exact_sign) != 0
+                    and int(exact_sign) != 0
+                    and int(exact_sign) != int(anchor_exact_sign)
+                )
+            if not crossed or int(exact_sign) == 0:
+                continue
+            debt = max(0.0, -float(exact_sign) * float(ctrl_value))
+            debts.append(float(debt))
+            active_weights.append(float(weights[idx]))
+        if not debts:
+            return dict(zero_terms)
+        weight_arr = np.asarray(active_weights, dtype=float)
+        weight_sum = float(np.sum(weight_arr))
+        if weight_sum <= 0.0:
+            return dict(zero_terms)
+        mean_abs = float(np.sum(weight_arr * np.asarray(debts, dtype=float)) / weight_sum)
+        return {
+            "primary_density_postcross_wrong_sign_abs_error_mean": float(mean_abs),
+            "primary_density_postcross_wrong_sign_error_mean": float(mean_abs / float(scale)),
+            "primary_density_postcross_wrong_sign_active": 1.0,
+        }
 
     def _exact_forecast_normalize_terms(
         self,
@@ -1497,6 +2305,24 @@ class RealtimeCheckpointController:
             step_slope_error = float(step_slope_abs_error / float(step_scale))
             normalized[0]["abs_primary_density_slope_error_next"] = float(step_slope_abs_error)
             normalized[0]["primary_density_slope_error_next"] = float(step_slope_error)
+        sign_lag_terms = self._primary_density_sign_lag_terms(
+            forecasts=normalized,
+            weights=weights,
+            anchor=anchor,
+            primary_density_scale=float(primary_density_scale),
+        )
+        normalized[0]["abs_primary_density_sign_lag_next"] = float(
+            sign_lag_terms["abs_primary_density_sign_lag_next"]
+        )
+        normalized[0]["primary_density_sign_lag_next"] = float(
+            sign_lag_terms["primary_density_sign_lag_next"]
+        )
+        postcross_wrong_sign_terms = self._primary_density_postcross_wrong_sign_terms(
+            forecasts=normalized,
+            weights=weights,
+            anchor=anchor,
+            primary_density_scale=float(primary_density_scale),
+        )
         return normalized, {
             "primary_density_scale": float(primary_density_scale),
             "doublon_scale": float(doublon_scale),
@@ -1507,6 +2333,27 @@ class RealtimeCheckpointController:
             "primary_density_slope_error_mean": float(slope_error_mean),
             "abs_primary_density_slope_error_next": float(step_slope_abs_error),
             "primary_density_slope_error_next": float(step_slope_error),
+            "primary_density_sign_lag_abs_error_mean": float(
+                sign_lag_terms["primary_density_sign_lag_abs_error_mean"]
+            ),
+            "primary_density_sign_lag_error_mean": float(
+                sign_lag_terms["primary_density_sign_lag_error_mean"]
+            ),
+            "abs_primary_density_sign_lag_next": float(
+                sign_lag_terms["abs_primary_density_sign_lag_next"]
+            ),
+            "primary_density_sign_lag_next": float(
+                sign_lag_terms["primary_density_sign_lag_next"]
+            ),
+            "primary_density_postcross_wrong_sign_abs_error_mean": float(
+                postcross_wrong_sign_terms["primary_density_postcross_wrong_sign_abs_error_mean"]
+            ),
+            "primary_density_postcross_wrong_sign_error_mean": float(
+                postcross_wrong_sign_terms["primary_density_postcross_wrong_sign_error_mean"]
+            ),
+            "primary_density_postcross_wrong_sign_active": float(
+                postcross_wrong_sign_terms["primary_density_postcross_wrong_sign_active"]
+            ),
         }
 
     def _exact_forecast_horizon_length(
@@ -1719,6 +2566,337 @@ class RealtimeCheckpointController:
             ),
         }
 
+    def _d_shape_tracking_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> dict[str, float]:
+        if any(
+            ("primary_density_controller_next" not in item)
+            or ("primary_density_exact_next" not in item)
+            for item in forecasts
+        ):
+            return {
+                "d_curvature_abs_error_mean": 0.0,
+            }
+        d_ctrl = np.asarray(
+            [float(item["primary_density_controller_next"]) for item in forecasts],
+            dtype=float,
+        )
+        d_exact = np.asarray(
+            [float(item["primary_density_exact_next"]) for item in forecasts],
+            dtype=float,
+        )
+        weight_arr = np.asarray([float(x) for x in weights], dtype=float)
+        curvature_error = 0.0
+        curvature_ctrl = d_ctrl
+        curvature_exact = d_exact
+        curvature_weight_arr = weight_arr
+        if curvature_anchor is not None and (
+            "primary_density_controller_next" in curvature_anchor
+            and "primary_density_exact_next" in curvature_anchor
+            and weight_arr.size >= 1
+        ):
+            curvature_ctrl = np.concatenate(
+                (
+                    np.asarray(
+                        [float(curvature_anchor["primary_density_controller_next"])],
+                        dtype=float,
+                    ),
+                    d_ctrl,
+                )
+            )
+            curvature_exact = np.concatenate(
+                (
+                    np.asarray(
+                        [float(curvature_anchor["primary_density_exact_next"])],
+                        dtype=float,
+                    ),
+                    d_exact,
+                )
+            )
+            curvature_weight_arr = np.concatenate(
+                (
+                    np.asarray([float(weight_arr[0])], dtype=float),
+                    weight_arr,
+                )
+            )
+        if curvature_ctrl.size >= 3:
+            curvature_mismatch = np.abs(
+                np.diff(curvature_ctrl, n=2) - np.diff(curvature_exact, n=2)
+            )
+            curvature_weights = (
+                curvature_weight_arr[:-2]
+                + curvature_weight_arr[1:-1]
+                + curvature_weight_arr[2:]
+            ) / 3.0
+            curvature_weight_sum = float(np.sum(curvature_weights))
+            if curvature_weight_sum > 0.0:
+                curvature_error = float(
+                    np.sum(curvature_weights * curvature_mismatch) / curvature_weight_sum
+                )
+        return {
+            "d_curvature_abs_error_mean": float(curvature_error),
+        }
+
+    def _d_excursion_tracking_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+        anchor: Mapping[str, Any] | None,
+    ) -> dict[str, float]:
+        if anchor is None:
+            return {
+                "d_excursion_under_response_mean": 0.0,
+                "d_excursion_over_response_mean": 0.0,
+            }
+        if (
+            "primary_density_controller_next" not in anchor
+            or "primary_density_exact_next" not in anchor
+            or any(
+                ("primary_density_controller_next" not in item)
+                or ("primary_density_exact_next" not in item)
+                for item in forecasts
+            )
+        ):
+            return {
+                "d_excursion_under_response_mean": 0.0,
+                "d_excursion_over_response_mean": 0.0,
+            }
+        anchor_ctrl = float(anchor["primary_density_controller_next"])
+        anchor_exact = float(anchor["primary_density_exact_next"])
+        under_penalties: list[float] = []
+        over_penalties: list[float] = []
+        for item in forecasts:
+            ctrl_exc = float(item["primary_density_controller_next"]) - float(anchor_ctrl)
+            exact_exc = float(item["primary_density_exact_next"]) - float(anchor_exact)
+            if abs(float(exact_exc)) <= 1.0e-15:
+                under_penalties.append(0.0)
+                over_penalties.append(0.0)
+                continue
+            projected_ctrl = float(np.sign(exact_exc)) * float(ctrl_exc)
+            target = abs(float(exact_exc))
+            under_penalties.append(max(0.0, float(target) - float(projected_ctrl)))
+            over_penalties.append(max(0.0, float(projected_ctrl) - float(target)))
+        weight_arr = np.asarray([float(x) for x in weights], dtype=float)
+        weight_sum = float(np.sum(weight_arr))
+        if weight_sum <= 0.0:
+            return {
+                "d_excursion_under_response_mean": 0.0,
+                "d_excursion_over_response_mean": 0.0,
+            }
+        return {
+            "d_excursion_under_response_mean": float(
+                np.sum(weight_arr * np.asarray(under_penalties, dtype=float)) / weight_sum
+            ),
+            "d_excursion_over_response_mean": float(
+                np.sum(weight_arr * np.asarray(over_penalties, dtype=float)) / weight_sum
+            ),
+        }
+
+    def _total_occupation_tracking_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+    ) -> dict[str, float]:
+        if any(
+            ("site_occupations_controller_next" not in item)
+            or ("site_occupations_exact_next" not in item)
+            for item in forecasts
+        ):
+            return {
+                "total_occupation_abs_error_next": 0.0,
+                "total_occupation_abs_error_mean": 0.0,
+            }
+        weight_arr = np.asarray([float(x) for x in weights], dtype=float)
+        weight_sum = float(np.sum(weight_arr))
+        if weight_sum <= 0.0:
+            return {
+                "total_occupation_abs_error_next": 0.0,
+                "total_occupation_abs_error_mean": 0.0,
+            }
+        errors: list[float] = []
+        for item in forecasts:
+            ctrl = np.asarray(item["site_occupations_controller_next"], dtype=float).reshape(-1)
+            exact = np.asarray(item["site_occupations_exact_next"], dtype=float).reshape(-1)
+            if ctrl.shape != exact.shape:
+                return {
+                    "total_occupation_abs_error_next": 0.0,
+                    "total_occupation_abs_error_mean": 0.0,
+                }
+            errors.append(float(abs(float(np.sum(ctrl)) - float(np.sum(exact)))))
+        error_arr = np.asarray(errors, dtype=float)
+        return {
+            "total_occupation_abs_error_next": float(error_arr[0]) if error_arr.size else 0.0,
+            "total_occupation_abs_error_mean": float(
+                np.sum(weight_arr * error_arr) / weight_sum
+            ),
+        }
+
+    def _site_shape_tracking_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> dict[str, list[float]]:
+        zero_terms = {
+            "site_slope_abs_error_mean_by_site": [],
+            "site_curvature_abs_error_mean_by_site": [],
+        }
+        if any(
+            ("site_occupations_controller_next" not in item)
+            or ("site_occupations_exact_next" not in item)
+            for item in forecasts
+        ):
+            return dict(zero_terms)
+        site_ctrl = np.asarray(
+            [np.asarray(item["site_occupations_controller_next"], dtype=float).reshape(-1) for item in forecasts],
+            dtype=float,
+        )
+        site_exact = np.asarray(
+            [np.asarray(item["site_occupations_exact_next"], dtype=float).reshape(-1) for item in forecasts],
+            dtype=float,
+        )
+        if site_ctrl.ndim != 2 or site_exact.ndim != 2 or site_ctrl.shape != site_exact.shape:
+            return dict(zero_terms)
+        weight_arr = np.asarray([float(x) for x in weights], dtype=float)
+        site_count = int(site_ctrl.shape[1])
+        slope_error = np.zeros(site_count, dtype=float)
+        curvature_error = np.zeros(site_count, dtype=float)
+        slope_ctrl = site_ctrl
+        slope_exact = site_exact
+        slope_weight_arr = weight_arr
+        if curvature_anchor is not None and (
+            "site_occupations_controller_next" in curvature_anchor
+            and "site_occupations_exact_next" in curvature_anchor
+            and weight_arr.size >= 1
+        ):
+            anchor_ctrl = np.asarray(
+                curvature_anchor["site_occupations_controller_next"],
+                dtype=float,
+            ).reshape(1, -1)
+            anchor_exact = np.asarray(
+                curvature_anchor["site_occupations_exact_next"],
+                dtype=float,
+            ).reshape(1, -1)
+            if anchor_ctrl.shape[1] == site_count and anchor_exact.shape[1] == site_count:
+                slope_ctrl = np.concatenate((anchor_ctrl, site_ctrl), axis=0)
+                slope_exact = np.concatenate((anchor_exact, site_exact), axis=0)
+                slope_weight_arr = np.concatenate(
+                    (np.asarray([float(weight_arr[0])], dtype=float), weight_arr)
+                )
+        if slope_ctrl.shape[0] >= 2:
+            slope_mismatch = np.abs(np.diff(slope_ctrl, axis=0) - np.diff(slope_exact, axis=0))
+            slope_weights = 0.5 * (slope_weight_arr[:-1] + slope_weight_arr[1:])
+            slope_weight_sum = float(np.sum(slope_weights))
+            if slope_weight_sum > 0.0:
+                slope_error = np.sum(slope_mismatch * slope_weights[:, None], axis=0) / slope_weight_sum
+        curvature_ctrl = site_ctrl
+        curvature_exact = site_exact
+        curvature_weight_arr = weight_arr
+        if curvature_anchor is not None and (
+            "site_occupations_controller_next" in curvature_anchor
+            and "site_occupations_exact_next" in curvature_anchor
+            and weight_arr.size >= 1
+        ):
+            anchor_ctrl = np.asarray(
+                curvature_anchor["site_occupations_controller_next"],
+                dtype=float,
+            ).reshape(1, -1)
+            anchor_exact = np.asarray(
+                curvature_anchor["site_occupations_exact_next"],
+                dtype=float,
+            ).reshape(1, -1)
+            if anchor_ctrl.shape[1] == site_count and anchor_exact.shape[1] == site_count:
+                curvature_ctrl = np.concatenate((anchor_ctrl, site_ctrl), axis=0)
+                curvature_exact = np.concatenate((anchor_exact, site_exact), axis=0)
+                curvature_weight_arr = np.concatenate(
+                    (np.asarray([float(weight_arr[0])], dtype=float), weight_arr)
+                )
+        if curvature_ctrl.shape[0] >= 3:
+            curvature_mismatch = np.abs(
+                np.diff(curvature_ctrl, n=2, axis=0) - np.diff(curvature_exact, n=2, axis=0)
+            )
+            curvature_weights = (
+                curvature_weight_arr[:-2]
+                + curvature_weight_arr[1:-1]
+                + curvature_weight_arr[2:]
+            ) / 3.0
+            curvature_weight_sum = float(np.sum(curvature_weights))
+            if curvature_weight_sum > 0.0:
+                curvature_error = (
+                    np.sum(curvature_mismatch * curvature_weights[:, None], axis=0)
+                    / curvature_weight_sum
+                )
+        return {
+            "site_slope_abs_error_mean_by_site": [float(x) for x in slope_error.tolist()],
+            "site_curvature_abs_error_mean_by_site": [float(x) for x in curvature_error.tolist()],
+        }
+
+    def _site_excursion_tracking_terms(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        weights: Sequence[float],
+        anchor: Mapping[str, Any] | None,
+    ) -> dict[str, list[float]]:
+        zero_terms = {
+            "site_excursion_under_response_mean_by_site": [],
+            "site_excursion_over_response_mean_by_site": [],
+        }
+        if anchor is None:
+            return dict(zero_terms)
+        if (
+            "site_occupations_controller_next" not in anchor
+            or "site_occupations_exact_next" not in anchor
+            or any(
+                ("site_occupations_controller_next" not in item)
+                or ("site_occupations_exact_next" not in item)
+                for item in forecasts
+            )
+        ):
+            return dict(zero_terms)
+        anchor_ctrl = np.asarray(anchor["site_occupations_controller_next"], dtype=float).reshape(-1)
+        anchor_exact = np.asarray(anchor["site_occupations_exact_next"], dtype=float).reshape(-1)
+        if anchor_ctrl.shape != anchor_exact.shape:
+            return dict(zero_terms)
+        site_count = int(anchor_ctrl.size)
+        under_penalties: list[np.ndarray] = []
+        over_penalties: list[np.ndarray] = []
+        for item in forecasts:
+            ctrl = np.asarray(item["site_occupations_controller_next"], dtype=float).reshape(-1)
+            exact = np.asarray(item["site_occupations_exact_next"], dtype=float).reshape(-1)
+            if ctrl.size != site_count or exact.size != site_count:
+                return dict(zero_terms)
+            ctrl_exc = ctrl - anchor_ctrl
+            exact_exc = exact - anchor_exact
+            target = np.abs(exact_exc)
+            projected_ctrl = np.sign(exact_exc) * ctrl_exc
+            mask = target > 1.0e-15
+            under_penalties.append(
+                np.where(mask, np.maximum(0.0, target - projected_ctrl), 0.0)
+            )
+            over_penalties.append(
+                np.where(mask, np.maximum(0.0, projected_ctrl - target), 0.0)
+            )
+        weight_arr = np.asarray([float(x) for x in weights], dtype=float)
+        weight_sum = float(np.sum(weight_arr))
+        if weight_sum <= 0.0:
+            return dict(zero_terms)
+        under = np.asarray(under_penalties, dtype=float)
+        over = np.asarray(over_penalties, dtype=float)
+        under_mean = np.sum(under * weight_arr[:, None], axis=0) / weight_sum
+        over_mean = np.sum(over * weight_arr[:, None], axis=0) / weight_sum
+        return {
+            "site_excursion_under_response_mean_by_site": [float(x) for x in under_mean.tolist()],
+            "site_excursion_over_response_mean_by_site": [float(x) for x in over_mean.tolist()],
+        }
+
     def _exact_forecast_rollout(
         self,
         *,
@@ -1746,14 +2924,26 @@ class RealtimeCheckpointController:
         horizon_weights = self._exact_forecast_tracking_horizon_weights(steps=len(forecasts))
         _slope_weight, curvature_weight = self._exact_forecast_energy_shape_weights()
         density_slope_weight = self._exact_forecast_density_slope_weight()
+        density_curvature_weight = self._exact_forecast_density_curvature_weight()
+        density_excursion_under_weight = self._exact_forecast_density_excursion_under_weight()
+        density_excursion_over_weight = self._exact_forecast_density_excursion_over_weight()
+        density_postcross_wrong_sign_weight = (
+            self._exact_forecast_density_postcross_wrong_sign_weight()
+        )
         excursion_under_weight = self._exact_forecast_energy_excursion_under_weight()
         excursion_over_weight = self._exact_forecast_energy_excursion_over_weight()
+        d_shape_metrics_enabled = bool(self._exact_v1_d_shape_shadow_metrics_enabled())
         curvature_anchor: dict[str, Any] | None = None
         if (
             float(density_slope_weight) > 0.0
+            or float(density_curvature_weight) > 0.0
+            or float(density_excursion_under_weight) > 0.0
+            or float(density_excursion_over_weight) > 0.0
+            or float(density_postcross_wrong_sign_weight) > 0.0
             or (float(curvature_weight) > 0.0 and len(forecasts) >= 2)
             or float(excursion_under_weight) > 0.0
             or float(excursion_over_weight) > 0.0
+            or bool(d_shape_metrics_enabled)
         ):
             theta_runtime_anchor = np.asarray(
                 theta_runtime_base - np.asarray(theta_step, dtype=float),
@@ -1818,6 +3008,43 @@ class RealtimeCheckpointController:
             weights=horizon_weights,
             anchor=curvature_anchor,
         )
+        if bool(d_shape_metrics_enabled):
+            d_shape_terms = self._d_shape_tracking_terms(
+                forecasts=forecasts,
+                weights=horizon_weights,
+                curvature_anchor=curvature_anchor,
+            )
+            d_excursion_terms = self._d_excursion_tracking_terms(
+                forecasts=forecasts,
+                weights=horizon_weights,
+                anchor=curvature_anchor,
+            )
+            total_occupation_terms = self._total_occupation_tracking_terms(
+                forecasts=forecasts,
+                weights=horizon_weights,
+            )
+        else:
+            d_shape_terms = {
+                "d_curvature_abs_error_mean": 0.0,
+            }
+            d_excursion_terms = {
+                "d_excursion_under_response_mean": 0.0,
+                "d_excursion_over_response_mean": 0.0,
+            }
+            total_occupation_terms = {
+                "total_occupation_abs_error_next": 0.0,
+                "total_occupation_abs_error_mean": 0.0,
+            }
+        site_shape_terms = self._site_shape_tracking_terms(
+            forecasts=forecasts,
+            weights=horizon_weights,
+            curvature_anchor=curvature_anchor,
+        )
+        site_excursion_terms = self._site_excursion_tracking_terms(
+            forecasts=forecasts,
+            weights=horizon_weights,
+            anchor=curvature_anchor,
+        )
         slope_weight, curvature_weight = self._exact_forecast_energy_shape_weights()
         excursion_under_weight = self._exact_forecast_energy_excursion_under_weight()
         excursion_over_weight = self._exact_forecast_energy_excursion_over_weight()
@@ -1839,6 +3066,62 @@ class RealtimeCheckpointController:
             normalized_terms["primary_density_slope_error_mean"]
         )
         first["tracking_primary_density_slope_weight"] = float(density_slope_weight)
+        first["tracking_d_curvature_weight"] = float(density_curvature_weight)
+        first["tracking_d_excursion_under_weight"] = float(density_excursion_under_weight)
+        first["tracking_d_excursion_over_weight"] = float(density_excursion_over_weight)
+        first["tracking_primary_density_sign_lag_abs_error_mean"] = float(
+            normalized_terms.get("primary_density_sign_lag_abs_error_mean", 0.0)
+        )
+        first["tracking_primary_density_sign_lag_error_mean"] = float(
+            normalized_terms.get("primary_density_sign_lag_error_mean", 0.0)
+        )
+        first["tracking_primary_density_sign_lag_weight"] = float(
+            self._exact_forecast_density_sign_lag_weight()
+        )
+        first["tracking_primary_density_postcross_wrong_sign_abs_error_mean"] = float(
+            normalized_terms.get("primary_density_postcross_wrong_sign_abs_error_mean", 0.0)
+        )
+        first["tracking_primary_density_postcross_wrong_sign_error_mean"] = float(
+            normalized_terms.get("primary_density_postcross_wrong_sign_error_mean", 0.0)
+        )
+        first["tracking_primary_density_postcross_wrong_sign_active"] = float(
+            normalized_terms.get("primary_density_postcross_wrong_sign_active", 0.0)
+        )
+        first["tracking_primary_density_postcross_wrong_sign_weight"] = float(
+            self._exact_forecast_density_postcross_wrong_sign_weight()
+        )
+        exact_turn_summary = self._exact_v1_primary_density_exact_turn_summary(
+            forecasts=forecasts,
+            primary_density_scale=float(normalized_terms.get("primary_density_scale", 1.0)),
+        )
+        first["tracking_primary_density_exact_abs_min_horizon"] = float(
+            exact_turn_summary["tracking_primary_density_exact_abs_min_horizon"]
+        )
+        first["tracking_primary_density_exact_zero_crossed_horizon"] = float(
+            exact_turn_summary["tracking_primary_density_exact_zero_crossed_horizon"]
+        )
+        harmonic_terms = self._drive_harmonic_tracking_terms(
+            forecasts=forecasts,
+            weights=horizon_weights,
+        )
+        first["tracking_drive_harmonic_mismatch"] = float(
+            harmonic_terms["drive_harmonic_mismatch"]
+        )
+        first["tracking_drive_harmonic_ctrl_real"] = float(
+            harmonic_terms["drive_harmonic_ctrl_real"]
+        )
+        first["tracking_drive_harmonic_ctrl_imag"] = float(
+            harmonic_terms["drive_harmonic_ctrl_imag"]
+        )
+        first["tracking_drive_harmonic_exact_real"] = float(
+            harmonic_terms["drive_harmonic_exact_real"]
+        )
+        first["tracking_drive_harmonic_exact_imag"] = float(
+            harmonic_terms["drive_harmonic_exact_imag"]
+        )
+        first["tracking_drive_harmonic_weight"] = float(
+            self._exact_forecast_drive_harmonic_weight()
+        )
         first["tracking_energy_slope_abs_error_mean"] = float(
             shape_terms["energy_slope_abs_error_mean"]
         )
@@ -1856,6 +3139,34 @@ class RealtimeCheckpointController:
         )
         first["tracking_energy_excursion_over_weight"] = float(excursion_over_weight)
         first["tracking_energy_excursion_rel_tolerance"] = float(excursion_rel_tolerance)
+        if bool(d_shape_metrics_enabled):
+            first["tracking_d_curvature_abs_error_mean"] = float(
+                d_shape_terms["d_curvature_abs_error_mean"]
+            )
+            first["tracking_d_excursion_under_response_mean"] = float(
+                d_excursion_terms["d_excursion_under_response_mean"]
+            )
+            first["tracking_d_excursion_over_response_mean"] = float(
+                d_excursion_terms["d_excursion_over_response_mean"]
+            )
+            first["tracking_total_occupation_abs_error_next"] = float(
+                total_occupation_terms["total_occupation_abs_error_next"]
+            )
+            first["tracking_total_occupation_abs_error_mean"] = float(
+                total_occupation_terms["total_occupation_abs_error_mean"]
+            )
+        first["tracking_site_slope_abs_error_mean_by_site"] = [
+            float(x) for x in site_shape_terms["site_slope_abs_error_mean_by_site"]
+        ]
+        first["tracking_site_curvature_abs_error_mean_by_site"] = [
+            float(x) for x in site_shape_terms["site_curvature_abs_error_mean_by_site"]
+        ]
+        first["tracking_site_excursion_under_response_mean_by_site"] = [
+            float(x) for x in site_excursion_terms["site_excursion_under_response_mean_by_site"]
+        ]
+        first["tracking_site_excursion_over_response_mean_by_site"] = [
+            float(x) for x in site_excursion_terms["site_excursion_over_response_mean_by_site"]
+        ]
         return first, forecasts, float(score)
 
     def _exact_forecast_override_reason(
@@ -1867,8 +3178,6 @@ class RealtimeCheckpointController:
         mode = str(getattr(self.cfg, "exact_forecast_guardrail_mode", "off"))
         if mode == "off":
             return None
-        if mode != "dual_metric_v1":
-            return None
         fidelity_loss_tol = float(getattr(self.cfg, "exact_forecast_fidelity_loss_tol", 0.0))
         energy_increase_tol = float(
             getattr(self.cfg, "exact_forecast_abs_energy_error_increase_tol", 0.0)
@@ -1879,21 +3188,50 @@ class RealtimeCheckpointController:
         energy_error_delta = float(selected_forecast["abs_energy_total_error_next"]) - float(
             stay_forecast["abs_energy_total_error_next"]
         )
-        if (
-            fidelity_delta < -float(fidelity_loss_tol)
-            and energy_error_delta > float(energy_increase_tol)
-        ):
-            return "exact_forecast_dual_metric_regression"
+        if mode == "dual_metric_v1":
+            if (
+                fidelity_delta < -float(fidelity_loss_tol)
+                and energy_error_delta > float(energy_increase_tol)
+            ):
+                return "exact_forecast_dual_metric_regression"
+            return None
+        if mode not in {"d_shape_barrier_v1", "fidelity_first_barrier_v1"}:
+            return None
+        regression_prefix = (
+            "exact_forecast_fidelity_first"
+            if mode == "fidelity_first_barrier_v1"
+            else "exact_forecast_d_shape"
+        )
+        if fidelity_delta < -float(fidelity_loss_tol):
+            return f"{regression_prefix}_fidelity_regression"
+        if energy_error_delta > float(energy_increase_tol):
+            return f"{regression_prefix}_energy_regression"
+        total_occupation_tol = float(
+            getattr(self.cfg, "exact_forecast_total_occupation_error_increase_tol", 0.0)
+        )
+        total_occ_keys = (
+            "tracking_total_occupation_abs_error_next",
+            "tracking_total_occupation_abs_error_mean",
+        )
+        for key in total_occ_keys:
+            if key not in stay_forecast or key not in selected_forecast:
+                continue
+            stay_value = float(stay_forecast.get(key, float("nan")))
+            selected_value = float(selected_forecast.get(key, float("nan")))
+            if np.isfinite(stay_value) and np.isfinite(selected_value):
+                if float(selected_value) - float(stay_value) > float(total_occupation_tol):
+                    return f"{regression_prefix}_total_occupation_regression"
         return None
 
-    def _forecast_tracking_score(
+    def _forecast_tracking_score_generic(
         self,
         *,
         forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
         curvature_anchor: Mapping[str, Any] | None = None,
+        include_energy_core_terms: bool = True,
     ) -> float:
         if isinstance(forecast, Mapping):
-            if "tracking_score_horizon" in forecast:
+            if include_energy_core_terms and "tracking_score_horizon" in forecast:
                 return float(forecast["tracking_score_horizon"])
             forecasts = [forecast]
         else:
@@ -1911,6 +3249,8 @@ class RealtimeCheckpointController:
             site_occupations_error_weight,
             energy_total_error_weight,
         ) = self._exact_forecast_tracking_error_weights()
+        if not bool(include_energy_core_terms):
+            energy_total_error_weight = 0.0
         score = 0.0
         for weight, item in zip(weights, forecasts):
             fidelity_defect = max(0.0, 1.0 - float(item["fidelity_exact_next"]))
@@ -1941,10 +3281,73 @@ class RealtimeCheckpointController:
             )
         total = float(score / total_weight)
         density_slope_weight = self._exact_forecast_density_slope_weight()
-        if float(density_slope_weight) > 0.0:
-            if isinstance(forecast, Mapping) and "tracking_primary_density_slope_error_mean" in forecast:
-                density_slope_error_mean = float(forecast["tracking_primary_density_slope_error_mean"])
-                total += float(density_slope_weight) * float(density_slope_error_mean)
+        density_curvature_weight = self._exact_forecast_density_curvature_weight()
+        density_excursion_under_weight = self._exact_forecast_density_excursion_under_weight()
+        density_excursion_over_weight = self._exact_forecast_density_excursion_over_weight()
+        density_sign_lag_weight = self._exact_forecast_density_sign_lag_weight()
+        density_postcross_wrong_sign_weight = (
+            self._exact_forecast_density_postcross_wrong_sign_weight()
+        )
+        normalized_terms_cache: dict[str, float] | None = None
+        if (
+            float(density_slope_weight) > 0.0
+            or float(density_curvature_weight) > 0.0
+            or float(density_excursion_under_weight) > 0.0
+            or float(density_excursion_over_weight) > 0.0
+            or float(density_sign_lag_weight) > 0.0
+            or float(density_postcross_wrong_sign_weight) > 0.0
+        ):
+            stored_tracking_terms_available = bool(
+                isinstance(forecast, Mapping)
+                and any(
+                    key in forecast
+                    for key in (
+                        "tracking_primary_density_slope_error_mean",
+                        "tracking_d_curvature_abs_error_mean",
+                        "tracking_d_excursion_under_response_mean",
+                        "tracking_d_excursion_over_response_mean",
+                        "tracking_primary_density_sign_lag_error_mean",
+                        "tracking_primary_density_postcross_wrong_sign_error_mean",
+                    )
+                )
+            )
+            if stored_tracking_terms_available:
+                density_slope_error_mean = float(
+                    forecast.get("tracking_primary_density_slope_error_mean", 0.0)
+                )
+                density_curvature_error_mean = float(
+                    forecast.get("tracking_d_curvature_abs_error_mean", 0.0)
+                )
+                density_excursion_under_error_mean = float(
+                    forecast.get("tracking_d_excursion_under_response_mean", 0.0)
+                )
+                density_excursion_over_error_mean = float(
+                    forecast.get("tracking_d_excursion_over_response_mean", 0.0)
+                )
+                if float(density_slope_weight) > 0.0:
+                    total += float(density_slope_weight) * float(density_slope_error_mean)
+                if float(density_curvature_weight) > 0.0:
+                    total += float(density_curvature_weight) * float(density_curvature_error_mean)
+                if float(density_excursion_under_weight) > 0.0:
+                    total += float(density_excursion_under_weight) * float(
+                        density_excursion_under_error_mean
+                    )
+                if float(density_excursion_over_weight) > 0.0:
+                    total += float(density_excursion_over_weight) * float(
+                        density_excursion_over_error_mean
+                    )
+                if float(density_sign_lag_weight) > 0.0:
+                    density_sign_lag_error_mean = float(
+                        forecast.get("tracking_primary_density_sign_lag_error_mean", 0.0)
+                    )
+                    total += float(density_sign_lag_weight) * float(density_sign_lag_error_mean)
+                if float(density_postcross_wrong_sign_weight) > 0.0:
+                    density_postcross_wrong_sign_error_mean = float(
+                        forecast.get("tracking_primary_density_postcross_wrong_sign_error_mean", 0.0)
+                    )
+                    total += float(density_postcross_wrong_sign_weight) * float(
+                        density_postcross_wrong_sign_error_mean
+                    )
             elif all(
                 ("primary_density_controller_next" in item)
                 and ("primary_density_exact_next" in item)
@@ -1953,39 +3356,117 @@ class RealtimeCheckpointController:
                 and ("energy_total_exact_next" in item)
                 for item in forecasts
             ):
-                _, normalized_terms = self._exact_forecast_normalize_terms(
+                _, normalized_terms_cache = self._exact_forecast_normalize_terms(
                     forecasts=forecasts,
                     weights=weights,
-                    anchor=None,
+                    anchor=curvature_anchor,
                 )
-                density_slope_error_mean = float(normalized_terms["primary_density_slope_error_mean"])
-                total += float(density_slope_weight) * float(density_slope_error_mean)
-        slope_weight, curvature_weight = self._exact_forecast_energy_shape_weights()
-        if float(slope_weight) > 0.0 or float(curvature_weight) > 0.0:
-            shape_terms = self._energy_shape_tracking_terms(
-                forecasts=forecasts,
-                weights=weights,
-                curvature_anchor=curvature_anchor,
-            )
-            total += float(slope_weight) * float(shape_terms["energy_slope_abs_error_mean"])
-            total += float(curvature_weight) * float(
-                shape_terms["energy_curvature_abs_error_mean"]
-            )
-        excursion_under_weight = self._exact_forecast_energy_excursion_under_weight()
-        excursion_over_weight = self._exact_forecast_energy_excursion_over_weight()
-        if float(excursion_under_weight) > 0.0 or float(excursion_over_weight) > 0.0:
-            excursion_terms = self._energy_excursion_tracking_terms(
-                forecasts=forecasts,
-                weights=weights,
-                anchor=curvature_anchor,
-            )
-            total += float(excursion_under_weight) * float(
-                excursion_terms["energy_excursion_under_response_mean"]
-            )
-            total += float(excursion_over_weight) * float(
-                excursion_terms["energy_excursion_over_response_mean"]
-            )
+                density_slope_error_mean = float(normalized_terms_cache["primary_density_slope_error_mean"])
+                if float(density_slope_weight) > 0.0:
+                    total += float(density_slope_weight) * float(density_slope_error_mean)
+                d_shape_terms = self._d_shape_tracking_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                    curvature_anchor=curvature_anchor,
+                )
+                d_excursion_terms = self._d_excursion_tracking_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                    anchor=curvature_anchor,
+                )
+                if float(density_curvature_weight) > 0.0:
+                    total += float(density_curvature_weight) * float(
+                        d_shape_terms["d_curvature_abs_error_mean"]
+                    )
+                if float(density_excursion_under_weight) > 0.0:
+                    total += float(density_excursion_under_weight) * float(
+                        d_excursion_terms["d_excursion_under_response_mean"]
+                    )
+                if float(density_excursion_over_weight) > 0.0:
+                    total += float(density_excursion_over_weight) * float(
+                        d_excursion_terms["d_excursion_over_response_mean"]
+                    )
+                if float(density_sign_lag_weight) > 0.0:
+                    density_sign_lag_error_mean = float(
+                        normalized_terms_cache["primary_density_sign_lag_error_mean"]
+                    )
+                    total += float(density_sign_lag_weight) * float(density_sign_lag_error_mean)
+                if float(density_postcross_wrong_sign_weight) > 0.0:
+                    density_postcross_wrong_sign_error_mean = float(
+                        normalized_terms_cache["primary_density_postcross_wrong_sign_error_mean"]
+                    )
+                    total += float(density_postcross_wrong_sign_weight) * float(
+                        density_postcross_wrong_sign_error_mean
+                    )
+        drive_harmonic_weight = self._exact_forecast_drive_harmonic_weight()
+        if float(drive_harmonic_weight) > 0.0:
+            if isinstance(forecast, Mapping) and "tracking_drive_harmonic_mismatch" in forecast:
+                total += float(drive_harmonic_weight) * float(
+                    forecast["tracking_drive_harmonic_mismatch"]
+                )
+            else:
+                harmonic_terms = self._drive_harmonic_tracking_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                )
+                total += float(drive_harmonic_weight) * float(
+                    harmonic_terms["drive_harmonic_mismatch"]
+                )
+        if bool(include_energy_core_terms):
+            slope_weight, curvature_weight = self._exact_forecast_energy_shape_weights()
+            if float(slope_weight) > 0.0 or float(curvature_weight) > 0.0:
+                shape_terms = self._energy_shape_tracking_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                    curvature_anchor=curvature_anchor,
+                )
+                total += float(slope_weight) * float(shape_terms["energy_slope_abs_error_mean"])
+                total += float(curvature_weight) * float(
+                    shape_terms["energy_curvature_abs_error_mean"]
+                )
+            excursion_under_weight = self._exact_forecast_energy_excursion_under_weight()
+            excursion_over_weight = self._exact_forecast_energy_excursion_over_weight()
+            if float(excursion_under_weight) > 0.0 or float(excursion_over_weight) > 0.0:
+                excursion_terms = self._energy_excursion_tracking_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                    anchor=curvature_anchor,
+                )
+                total += float(excursion_under_weight) * float(
+                    excursion_terms["energy_excursion_under_response_mean"]
+                )
+                total += float(excursion_over_weight) * float(
+                    excursion_terms["energy_excursion_over_response_mean"]
+                )
         return float(total)
+
+    def _forecast_tracking_score(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        if self._exact_v1_d_shape_barrier_ranking_active():
+            return float(
+                self._exact_v1_live_d_score(
+                    forecast=forecast,
+                    curvature_anchor=curvature_anchor,
+                )
+            )
+        if self._exact_v1_fidelity_first_barrier_ranking_active():
+            return float(
+                self._exact_v1_fidelity_first_score(
+                    forecast=forecast,
+                    curvature_anchor=curvature_anchor,
+                )
+            )
+        return float(
+            self._forecast_tracking_score_generic(
+                forecast=forecast,
+                curvature_anchor=curvature_anchor,
+                include_energy_core_terms=True,
+            )
+        )
 
     def _exact_v1_paired_metric(
         self,
@@ -2011,6 +3492,747 @@ class RealtimeCheckpointController:
             selected_value if selected_value is not None else float("inf")
         )
 
+    def _exact_v1_sign_lag_window_active(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> bool:
+        if float(self._exact_forecast_density_sign_lag_weight()) <= 0.0:
+            return False
+        target_floor = self._exact_v1_sign_lag_window_target_gain_floor()
+        if target_floor is None:
+            return False
+        activation = self._exact_v1_sign_lag_window_activation()
+        if float(activation) <= 0.0:
+            return False
+        stay_sign_lag_error, selected_sign_lag_error = self._exact_v1_paired_metric(
+            stay_forecast,
+            selected_forecast,
+            normalized_key="primary_density_sign_lag_next",
+            raw_key="abs_primary_density_sign_lag_next",
+        )
+        return bool(max(float(stay_sign_lag_error), float(selected_sign_lag_error)) >= float(activation))
+
+    def _exact_v1_turn_escape_density_failure_active(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> bool:
+        if float(self._exact_forecast_density_sign_lag_weight()) <= 0.0:
+            return False
+        activation = self._exact_v1_sign_lag_window_activation()
+        if float(activation) <= 0.0:
+            return False
+        stay_sign_lag_error, _selected_sign_lag_error = self._exact_v1_paired_metric(
+            stay_forecast,
+            selected_forecast,
+            normalized_key="primary_density_sign_lag_next",
+            raw_key="abs_primary_density_sign_lag_next",
+        )
+        stay_primary_density_error, selected_primary_density_error = self._exact_v1_paired_metric(
+            stay_forecast,
+            selected_forecast,
+            normalized_key="normalized_primary_density_error_next",
+            raw_key="abs_primary_density_error_next",
+            raw_fallback_key="abs_staggered_error_next",
+        )
+        gain_floor = self._exact_v1_target_gain_floor(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+            below_floor_probe=True,
+        )
+        return bool(
+            float(stay_sign_lag_error) >= float(activation)
+            and float(stay_primary_density_error)
+            > float(selected_primary_density_error) + float(gain_floor)
+        )
+
+    def _exact_v1_d_shape_shadow_only_total(self, forecast: Mapping[str, Any]) -> float | None:
+        total = 0.0
+        for key in (
+            "tracking_d_curvature_abs_error_mean",
+            "tracking_d_excursion_under_response_mean",
+            "tracking_d_excursion_over_response_mean",
+        ):
+            if key not in forecast:
+                return None
+            value = float(forecast.get(key, float("nan")))
+            if not np.isfinite(value):
+                return None
+            total += float(value)
+        return float(total)
+
+    def _exact_v1_d_shape_turn_window_active(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+    ) -> bool:
+        crossed = bool(
+            float(stay_forecast.get("tracking_primary_density_exact_zero_crossed_horizon", 0.0))
+            > 0.0
+        )
+        if bool(crossed):
+            return True
+        activation = self._exact_v1_d_shape_turn_window_abs_activation()
+        if float(activation) <= 0.0:
+            return False
+        min_abs = float(
+            stay_forecast.get("tracking_primary_density_exact_abs_min_horizon", float("inf"))
+        )
+        current_abs = abs(float(stay_forecast.get("primary_density_exact_next", float("nan"))))
+        if (not np.isfinite(min_abs)) or (not np.isfinite(current_abs)):
+            return False
+        return bool(
+            float(min_abs) <= float(activation)
+            and float(min_abs) < float(current_abs) - 1.0e-12
+        )
+
+    def _exact_v1_d_shape_pre_turn_shadow_bridge_enabled(self) -> bool:
+        return bool(getattr(self.cfg, "exact_v1_d_shape_pre_turn_shadow_bridge", False))
+
+    def _exact_v1_d_shape_exact_horizon_moving_toward_turn(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+    ) -> bool:
+        min_abs = float(
+            stay_forecast.get("tracking_primary_density_exact_abs_min_horizon", float("inf"))
+        )
+        current_abs = abs(float(stay_forecast.get("primary_density_exact_next", float("nan"))))
+        if (not np.isfinite(min_abs)) or (not np.isfinite(current_abs)):
+            return False
+        return bool(float(min_abs) < float(current_abs) - 1.0e-12)
+
+    def _exact_v1_primary_density_exact_turn_summary(
+        self,
+        *,
+        forecasts: Sequence[Mapping[str, Any]],
+        primary_density_scale: float,
+    ) -> dict[str, float]:
+        if len(forecasts) == 0 or any("primary_density_exact_next" not in item for item in forecasts):
+            return {
+                "tracking_primary_density_exact_abs_min_horizon": float("inf"),
+                "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+            }
+        exact_primary_density_values = np.asarray(
+            [float(item["primary_density_exact_next"]) for item in forecasts],
+            dtype=float,
+        )
+        exact_primary_density_abs_min_horizon = (
+            float(np.min(np.abs(exact_primary_density_values)))
+            if exact_primary_density_values.size and np.all(np.isfinite(exact_primary_density_values))
+            else float("inf")
+        )
+        exact_sign_eps = max(2.0e-2, 0.1 * float(primary_density_scale))
+        exact_signs = [
+            int(self._primary_density_sign_bucket(float(value), eps=float(exact_sign_eps)))
+            for value in exact_primary_density_values.tolist()
+        ]
+        exact_zero_crossed_horizon = any(
+            int(lhs) != 0 and int(rhs) != 0 and int(lhs) != int(rhs)
+            for lhs, rhs in zip(exact_signs[:-1], exact_signs[1:])
+        )
+        return {
+            "tracking_primary_density_exact_abs_min_horizon": float(
+                exact_primary_density_abs_min_horizon
+            ),
+            "tracking_primary_density_exact_zero_crossed_horizon": float(
+                1.0 if bool(exact_zero_crossed_horizon) else 0.0
+            ),
+        }
+
+    def _exact_v1_d_shape_barrier_score_mode_active(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    ) -> bool:
+        if not self._exact_v1_d_shape_barrier_ranking_active():
+            return False
+        if isinstance(forecast, Mapping):
+            if (
+                "tracking_primary_density_exact_abs_min_horizon" in forecast
+                or "tracking_primary_density_exact_zero_crossed_horizon" in forecast
+            ):
+                return bool(self._exact_v1_d_shape_turn_window_active(stay_forecast=forecast))
+            forecasts = [forecast]
+        else:
+            forecasts = [item for item in forecast]
+        if len(forecasts) == 0:
+            return False
+        turn_summary = self._exact_v1_primary_density_exact_turn_summary(
+            forecasts=forecasts,
+            primary_density_scale=float(
+                self._exact_forecast_scale_floor("exact_forecast_primary_density_scale_floor")
+            ),
+        )
+        representative = dict(forecasts[0])
+        representative.update(turn_summary)
+        return bool(self._exact_v1_d_shape_turn_window_active(stay_forecast=representative))
+
+    def _exact_v1_live_d_shape_core_breakdown(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> dict[str, float]:
+        if isinstance(forecast, Mapping):
+            forecasts = [forecast]
+        else:
+            forecasts = [item for item in forecast]
+        if len(forecasts) == 0:
+            return {
+                "d_value_mean": float("inf"),
+                "d_slope_mean": 0.0,
+                "d_curvature_mean": 0.0,
+                "d_excursion_under_mean": 0.0,
+                "d_excursion_over_mean": 0.0,
+                "total": float("inf"),
+            }
+        weights = self._exact_forecast_tracking_horizon_weights(steps=len(forecasts))
+        total_weight = float(sum(float(x) for x in weights))
+        if total_weight <= 0.0:
+            return {
+                "d_value_mean": float("inf"),
+                "d_slope_mean": 0.0,
+                "d_curvature_mean": 0.0,
+                "d_excursion_under_mean": 0.0,
+                "d_excursion_over_mean": 0.0,
+                "total": float("inf"),
+            }
+
+        d_value_mean = 0.0
+        for weight, item in zip(weights, forecasts):
+            d_error = float(
+                item.get(
+                    "normalized_primary_density_error_next",
+                    item.get("abs_primary_density_error_next", item.get("abs_staggered_error_next", 0.0)),
+                )
+            )
+            if not np.isfinite(d_error):
+                return {
+                    "d_value_mean": float("inf"),
+                    "d_slope_mean": 0.0,
+                    "d_curvature_mean": 0.0,
+                    "d_excursion_under_mean": 0.0,
+                    "d_excursion_over_mean": 0.0,
+                    "total": float("inf"),
+                }
+            d_value_mean += float(weight) * float(d_error)
+        d_value_mean = float(d_value_mean / total_weight)
+
+        slope_mean = None
+        curvature_mean = None
+        under_mean = None
+        over_mean = None
+        if isinstance(forecast, Mapping):
+            slope_mean = float(
+                forecast.get(
+                    "tracking_primary_density_slope_error_mean",
+                    forecast.get(
+                        "primary_density_slope_error_next",
+                        forecast.get("abs_primary_density_slope_error_next", 0.0),
+                    ),
+                )
+            )
+            curvature_mean = float(forecast.get("tracking_d_curvature_abs_error_mean", 0.0))
+            under_mean = float(forecast.get("tracking_d_excursion_under_response_mean", 0.0))
+            over_mean = float(forecast.get("tracking_d_excursion_over_response_mean", 0.0))
+
+        if slope_mean is None or curvature_mean is None or under_mean is None or over_mean is None:
+            can_normalize = bool(
+                all(
+                    ("primary_density_controller_next" in item)
+                    and ("primary_density_exact_next" in item)
+                    and ("doublon_exact_next" in item)
+                    and ("site_occupations_exact_next" in item)
+                    and ("energy_total_exact_next" in item)
+                    for item in forecasts
+                )
+                and (
+                    curvature_anchor is None
+                    or (
+                        "primary_density_controller_next" in curvature_anchor
+                        and "primary_density_exact_next" in curvature_anchor
+                        and "doublon_exact_next" in curvature_anchor
+                        and "site_occupations_exact_next" in curvature_anchor
+                        and "energy_total_exact_next" in curvature_anchor
+                    )
+                )
+            )
+            if can_normalize:
+                _, normalized_terms = self._exact_forecast_normalize_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                    anchor=curvature_anchor,
+                )
+                d_shape_terms = self._d_shape_tracking_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                    curvature_anchor=curvature_anchor,
+                )
+                d_excursion_terms = self._d_excursion_tracking_terms(
+                    forecasts=forecasts,
+                    weights=weights,
+                    anchor=curvature_anchor,
+                )
+                slope_mean = float(normalized_terms["primary_density_slope_error_mean"])
+                curvature_mean = float(d_shape_terms["d_curvature_abs_error_mean"])
+                under_mean = float(d_excursion_terms["d_excursion_under_response_mean"])
+                over_mean = float(d_excursion_terms["d_excursion_over_response_mean"])
+
+        slope_mean = 0.0 if slope_mean is None else float(slope_mean)
+        curvature_mean = 0.0 if curvature_mean is None else float(curvature_mean)
+        under_mean = 0.0 if under_mean is None else float(under_mean)
+        over_mean = 0.0 if over_mean is None else float(over_mean)
+        total = float(
+            float(d_value_mean)
+            + float(slope_mean)
+            + 0.5 * float(curvature_mean)
+            + float(under_mean)
+            + 0.0 * float(over_mean)
+        )
+        return {
+            "d_value_mean": float(d_value_mean),
+            "d_slope_mean": float(slope_mean),
+            "d_curvature_mean": float(curvature_mean),
+            "d_excursion_under_mean": float(under_mean),
+            "d_excursion_over_mean": float(over_mean),
+            "total": float(total),
+        }
+
+    def _exact_v1_live_d_shape_core_score(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        return float(
+            self._exact_v1_live_d_shape_core_breakdown(
+                forecast=forecast,
+                curvature_anchor=curvature_anchor,
+            )["total"]
+        )
+
+    def _exact_v1_fidelity_first_core_score(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        return float(
+            self._forecast_tracking_score_generic(
+                forecast=forecast,
+                curvature_anchor=curvature_anchor,
+                include_energy_core_terms=False,
+            )
+        )
+
+    def _exact_v1_guarded_turn_window_core_score(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        if self._exact_v1_fidelity_first_barrier_ranking_active():
+            return float(
+                self._exact_v1_fidelity_first_core_score(
+                    forecast=forecast,
+                    curvature_anchor=curvature_anchor,
+                )
+            )
+        return float(
+            self._exact_v1_live_d_shape_core_score(
+                forecast=forecast,
+                curvature_anchor=curvature_anchor,
+            )
+        )
+
+    def _exact_v1_live_d_score(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        if isinstance(forecast, Mapping) and "tracking_score_horizon" in forecast:
+            return float(forecast["tracking_score_horizon"])
+        core_score = self._exact_v1_live_d_shape_core_score(
+            forecast=forecast,
+            curvature_anchor=curvature_anchor,
+        )
+        if not np.isfinite(core_score):
+            return float(core_score)
+        return float(
+            float(core_score)
+            + float(
+                self._exact_v1_live_d_barrier_penalty(
+                    forecast=forecast,
+                    curvature_anchor=curvature_anchor,
+                )
+            )
+        )
+
+    def _exact_v1_fidelity_first_score(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        if isinstance(forecast, Mapping) and "tracking_score_horizon" in forecast:
+            return float(forecast["tracking_score_horizon"])
+        core_score = self._exact_v1_fidelity_first_core_score(
+            forecast=forecast,
+            curvature_anchor=curvature_anchor,
+        )
+        if not np.isfinite(core_score):
+            return float(core_score)
+        return float(
+            float(core_score)
+            + float(
+                self._exact_v1_live_d_barrier_penalty(
+                    forecast=forecast,
+                    curvature_anchor=curvature_anchor,
+                )
+            )
+        )
+
+    def _exact_v1_live_d_barrier_breakdown(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> dict[str, float]:
+        if isinstance(forecast, Mapping):
+            forecasts = [forecast]
+            first = dict(forecast)
+        else:
+            forecasts = [item for item in forecast]
+            if len(forecasts) == 0:
+                return {
+                    "energy_total_penalty": 0.0,
+                    "energy_slope_penalty": 0.0,
+                    "energy_curvature_penalty": 0.0,
+                    "energy_excursion_under_penalty": 0.0,
+                    "energy_excursion_over_penalty": 0.0,
+                    "total_occupation_next_penalty": 0.0,
+                    "total_occupation_mean_penalty": 0.0,
+                    "total": 0.0,
+                }
+            first = dict(forecasts[0])
+
+        weights = self._exact_forecast_tracking_horizon_weights(steps=len(forecasts))
+        if (
+            "tracking_total_occupation_abs_error_next" not in first
+            or "tracking_total_occupation_abs_error_mean" not in first
+        ):
+            total_occupation_terms = self._total_occupation_tracking_terms(
+                forecasts=forecasts,
+                weights=weights,
+            )
+            first.setdefault(
+                "tracking_total_occupation_abs_error_next",
+                float(total_occupation_terms["total_occupation_abs_error_next"]),
+            )
+            first.setdefault(
+                "tracking_total_occupation_abs_error_mean",
+                float(total_occupation_terms["total_occupation_abs_error_mean"]),
+            )
+
+        can_compute_energy_terms = bool(
+            all(
+                ("energy_total_controller_next" in item)
+                and ("energy_total_exact_next" in item)
+                for item in forecasts
+            )
+            and (
+                curvature_anchor is None
+                or (
+                    "energy_total_controller_next" in curvature_anchor
+                    and "energy_total_exact_next" in curvature_anchor
+                )
+            )
+        )
+        if can_compute_energy_terms and any(
+            key not in first
+            for key in (
+                "tracking_energy_slope_abs_error_mean",
+                "tracking_energy_curvature_abs_error_mean",
+                "tracking_energy_excursion_under_response_mean",
+                "tracking_energy_excursion_over_response_mean",
+            )
+        ):
+            energy_shape_terms = self._energy_shape_tracking_terms(
+                forecasts=forecasts,
+                weights=weights,
+                curvature_anchor=curvature_anchor,
+            )
+            energy_excursion_terms = self._energy_excursion_tracking_terms(
+                forecasts=forecasts,
+                weights=weights,
+                anchor=curvature_anchor,
+            )
+            first.setdefault(
+                "tracking_energy_slope_abs_error_mean",
+                float(energy_shape_terms["energy_slope_abs_error_mean"]),
+            )
+            first.setdefault(
+                "tracking_energy_curvature_abs_error_mean",
+                float(energy_shape_terms["energy_curvature_abs_error_mean"]),
+            )
+            first.setdefault(
+                "tracking_energy_excursion_under_response_mean",
+                float(energy_excursion_terms["energy_excursion_under_response_mean"]),
+            )
+            first.setdefault(
+                "tracking_energy_excursion_over_response_mean",
+                float(energy_excursion_terms["energy_excursion_over_response_mean"]),
+            )
+
+        energy_total_error = float(first.get("abs_energy_total_error_next", 0.0))
+        energy_slope_mean = float(first.get("tracking_energy_slope_abs_error_mean", 0.0))
+        energy_curvature_mean = float(first.get("tracking_energy_curvature_abs_error_mean", 0.0))
+        energy_excursion_under_mean = float(
+            first.get("tracking_energy_excursion_under_response_mean", 0.0)
+        )
+        energy_excursion_over_mean = float(
+            first.get("tracking_energy_excursion_over_response_mean", 0.0)
+        )
+        total_occ_next = float(first.get("tracking_total_occupation_abs_error_next", 0.0))
+        total_occ_mean = float(first.get("tracking_total_occupation_abs_error_mean", 0.0))
+
+        def _hinge_sq(value: float, cap: float) -> float:
+            if not np.isfinite(value):
+                return float("inf")
+            if float(cap) <= 0.0:
+                return float(value > 0.0)
+            excess = max(0.0, float(value) - float(cap))
+            return float((excess / float(cap)) ** 2)
+
+        energy_total_cap = 1.8e-1
+        energy_slope_cap = 6.0e-2
+        energy_curvature_cap = 8.0e-2
+        energy_excursion_cap = 8.0e-2
+        total_occ_next_cap = 3.0e-2
+        total_occ_mean_cap = 3.0e-2
+
+        breakdown = {
+            "energy_total_penalty": 6.0 * _hinge_sq(float(energy_total_error), float(energy_total_cap)),
+            "energy_slope_penalty": 4.0 * _hinge_sq(float(energy_slope_mean), float(energy_slope_cap)),
+            "energy_curvature_penalty": 2.0
+            * _hinge_sq(float(energy_curvature_mean), float(energy_curvature_cap)),
+            "energy_excursion_under_penalty": 4.0
+            * _hinge_sq(float(energy_excursion_under_mean), float(energy_excursion_cap)),
+            "energy_excursion_over_penalty": 4.0
+            * _hinge_sq(float(energy_excursion_over_mean), float(energy_excursion_cap)),
+            "total_occupation_next_penalty": 5.0
+            * _hinge_sq(float(total_occ_next), float(total_occ_next_cap)),
+            "total_occupation_mean_penalty": 5.0
+            * _hinge_sq(float(total_occ_mean), float(total_occ_mean_cap)),
+        }
+        breakdown["total"] = float(sum(float(value) for value in breakdown.values()))
+        return {str(key): float(value) for key, value in breakdown.items()}
+
+    def _exact_v1_live_d_barrier_penalty(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        return float(
+            self._exact_v1_live_d_barrier_breakdown(
+                forecast=forecast,
+                curvature_anchor=curvature_anchor,
+            )["total"]
+        )
+
+    def _exact_v1_live_d_score_breakdown(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        core = self._exact_v1_live_d_shape_core_breakdown(
+            forecast=forecast,
+            curvature_anchor=curvature_anchor,
+        )
+        barrier = self._exact_v1_live_d_barrier_breakdown(
+            forecast=forecast,
+            curvature_anchor=curvature_anchor,
+        )
+        core_total = float(core["total"])
+        total = float("inf") if not np.isfinite(core_total) else float(core_total) + float(barrier["total"])
+        return {
+            "core": dict(core),
+            "barrier": dict(barrier),
+            "total": float(total),
+        }
+
+    def _exact_v1_d_shape_turn_window_target_win_result(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> tuple[bool, str | None]:
+        if not self._exact_v1_guarded_turn_window_ranking_active():
+            return False, None
+        turn_window_active = self._exact_v1_d_shape_turn_window_active(stay_forecast=stay_forecast)
+        pre_turn_bridge_active = bool(
+            (not turn_window_active)
+            and self._exact_v1_d_shape_pre_turn_shadow_bridge_enabled()
+            and self._exact_v1_d_shape_exact_horizon_moving_toward_turn(
+                stay_forecast=stay_forecast
+            )
+        )
+        if not turn_window_active and not pre_turn_bridge_active:
+            return False, "outside_exact_turn_window"
+        stay_score = float(self._exact_v1_guarded_turn_window_core_score(forecast=stay_forecast))
+        selected_score = float(
+            self._exact_v1_guarded_turn_window_core_score(forecast=selected_forecast)
+        )
+        if not np.isfinite(stay_score) or not np.isfinite(selected_score):
+            return False, None
+        if float(selected_score) >= float(stay_score) - 1.0e-12:
+            return False, "no_tracking_win_vs_stay"
+        stay_shadow_total = self._exact_v1_d_shape_shadow_only_total(stay_forecast)
+        selected_shadow_total = self._exact_v1_d_shape_shadow_only_total(selected_forecast)
+        if stay_shadow_total is None or selected_shadow_total is None:
+            return False, "missing_shadow_turn_signal"
+        if float(selected_shadow_total) >= float(stay_shadow_total) - 1.0e-12:
+            return False, "no_shadow_turn_win_vs_stay"
+        barrier_reason = self._exact_forecast_override_reason(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+        )
+        if barrier_reason is not None:
+            return False, str(barrier_reason)
+        if bool(pre_turn_bridge_active):
+            return True, self._exact_v1_guarded_pre_turn_shadow_bridge_reason()
+        return True, None
+
+    def _exact_v1_d_shape_barrier_protected_horizon_result(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> tuple[bool, str | None]:
+        return self._exact_v1_d_shape_turn_window_target_win_result(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+        )
+
+    def _exact_v1_total_occupation_not_worse(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> bool:
+        for key in (
+            "tracking_total_occupation_abs_error_next",
+            "tracking_total_occupation_abs_error_mean",
+        ):
+            if key not in stay_forecast or key not in selected_forecast:
+                return False
+            stay_value = float(stay_forecast.get(key, float("nan")))
+            selected_value = float(selected_forecast.get(key, float("nan")))
+            if not np.isfinite(stay_value) or not np.isfinite(selected_value):
+                return False
+            if float(selected_value) > float(stay_value) + 1.0e-12:
+                return False
+        return True
+
+    def _exact_v1_below_floor_d_shape_escape_active(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> bool:
+        if not self._exact_v1_below_floor_energy_safe_d_shape_escape_enabled():
+            return False
+        stay_d_shape_total = self._exact_v1_d_shape_shadow_only_total(stay_forecast)
+        selected_d_shape_total = self._exact_v1_d_shape_shadow_only_total(selected_forecast)
+        if stay_d_shape_total is None or selected_d_shape_total is None:
+            return False
+        stay_score = float(self._forecast_tracking_score(forecast=stay_forecast))
+        selected_score = float(self._forecast_tracking_score(forecast=selected_forecast))
+        stay_next_energy_error = float(stay_forecast.get("abs_energy_total_error_next", float("nan")))
+        selected_next_energy_error = float(
+            selected_forecast.get("abs_energy_total_error_next", float("nan"))
+        )
+        if not all(
+            np.isfinite(value)
+            for value in (
+                stay_score,
+                selected_score,
+                stay_next_energy_error,
+                selected_next_energy_error,
+            )
+        ):
+            return False
+        return bool(
+            float(selected_score) < float(stay_score) - 1.0e-12
+            and float(selected_d_shape_total) < float(stay_d_shape_total) - 1.0e-12
+            and float(selected_next_energy_error) <= float(stay_next_energy_error) + 1.0e-12
+            and self._exact_v1_total_occupation_not_worse(
+                stay_forecast=stay_forecast,
+                selected_forecast=selected_forecast,
+            )
+        )
+
+    def _exact_v1_postcross_wrong_sign_window_active(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> bool:
+        target_floor = self._exact_v1_postcross_wrong_sign_target_gain_floor()
+        if target_floor is None:
+            return False
+        activation = self._exact_v1_postcross_wrong_sign_activation()
+        if float(activation) <= 0.0:
+            return False
+        stay_active = float(stay_forecast.get("tracking_primary_density_postcross_wrong_sign_active", 0.0))
+        selected_active = float(selected_forecast.get("tracking_primary_density_postcross_wrong_sign_active", 0.0))
+        if max(float(stay_active), float(selected_active)) <= 0.0:
+            return False
+        stay_debt, selected_debt = self._exact_v1_paired_metric(
+            stay_forecast,
+            selected_forecast,
+            normalized_key="tracking_primary_density_postcross_wrong_sign_error_mean",
+            raw_key="tracking_primary_density_postcross_wrong_sign_abs_error_mean",
+        )
+        if max(float(stay_debt), float(selected_debt)) < float(activation):
+            return False
+        return bool(float(selected_debt) + 1.0e-12 < float(stay_debt))
+
+    def _exact_v1_target_gain_floor(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+        below_floor_probe: bool,
+    ) -> float:
+        floor_value = (
+            self._exact_v1_below_floor_probe_target_gain_floor()
+            if bool(below_floor_probe)
+            else self._exact_v1_density_first_target_gain_floor()
+        )
+        if self._exact_v1_sign_lag_window_active(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+        ):
+            lowered_floor = self._exact_v1_sign_lag_window_target_gain_floor()
+            if lowered_floor is not None:
+                floor_value = min(float(floor_value), float(lowered_floor))
+        if self._exact_v1_postcross_wrong_sign_window_active(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+        ):
+            lowered_floor = self._exact_v1_postcross_wrong_sign_target_gain_floor()
+            if lowered_floor is not None:
+                floor_value = min(float(floor_value), float(lowered_floor))
+        return float(floor_value)
+
     def _exact_v1_componentwise_aspiration_result(
         self,
         *,
@@ -2018,6 +4240,31 @@ class RealtimeCheckpointController:
         selected_forecast: Mapping[str, Any],
         below_floor_probe: bool = False,
     ) -> tuple[bool, str | None]:
+        if self._exact_v1_guarded_turn_window_ranking_active():
+            stay_score = float(self._exact_v1_guarded_turn_window_core_score(forecast=stay_forecast))
+            selected_score = float(
+                self._exact_v1_guarded_turn_window_core_score(forecast=selected_forecast)
+            )
+            if (
+                not np.isfinite(stay_score)
+                or not np.isfinite(selected_score)
+                or float(selected_score) >= float(stay_score) - 1.0e-12
+            ):
+                return False, "no_target_win_vs_stay"
+            if bool(below_floor_probe):
+                energy_window_ok, energy_window_reason = self._exact_v1_below_floor_energy_safe_window(
+                    stay_forecast=stay_forecast,
+                    selected_forecast=selected_forecast,
+                )
+                if not energy_window_ok:
+                    return False, str(energy_window_reason or "outside_energy_safe_window")
+            barrier_reason = self._exact_forecast_override_reason(
+                stay_forecast=stay_forecast,
+                selected_forecast=selected_forecast,
+            )
+            if barrier_reason is not None:
+                return False, str(barrier_reason)
+            return True, None
         stay_primary_density_error, selected_primary_density_error = self._exact_v1_paired_metric(
             stay_forecast,
             selected_forecast,
@@ -2050,13 +4297,42 @@ class RealtimeCheckpointController:
         primary_density_slope_gain = float(stay_primary_density_slope_error) - float(
             selected_primary_density_slope_error
         )
+        stay_sign_lag_error, selected_sign_lag_error = self._exact_v1_paired_metric(
+            stay_forecast,
+            selected_forecast,
+            normalized_key=(
+                "primary_density_sign_lag_next"
+                if float(self._exact_forecast_density_sign_lag_weight()) > 0.0
+                else None
+            ),
+            raw_key="abs_primary_density_sign_lag_next",
+        )
+        sign_lag_gain = float(stay_sign_lag_error) - float(selected_sign_lag_error)
         site_gain = float(stay_site_error) - float(selected_site_error)
-        target_gain_floor = 3.0e-2 if bool(below_floor_probe) else 2.0e-2
+        target_gain_floor = self._exact_v1_target_gain_floor(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+            below_floor_probe=bool(below_floor_probe),
+        )
         material_density_gain = float(primary_density_gain) > float(target_gain_floor)
         material_density_slope_gain = float(primary_density_slope_gain) > float(target_gain_floor)
+        material_sign_lag_gain = float(sign_lag_gain) > float(target_gain_floor)
         material_site_gain = float(site_gain) > float(target_gain_floor)
-        if not (material_density_gain or material_density_slope_gain or material_site_gain):
-            return False, "no_target_win_vs_stay"
+        d_shape_turn_target_win = False
+        if not (
+            material_density_gain
+            or material_density_slope_gain
+            or material_sign_lag_gain
+            or material_site_gain
+        ):
+            d_shape_turn_target_win, _d_shape_turn_target_reason = (
+                self._exact_v1_d_shape_turn_window_target_win_result(
+                    stay_forecast=stay_forecast,
+                    selected_forecast=selected_forecast,
+                )
+            )
+            if not bool(d_shape_turn_target_win):
+                return False, "no_target_win_vs_stay"
 
         if bool(below_floor_probe):
             energy_window_ok, energy_window_reason = self._exact_v1_below_floor_energy_safe_window(
@@ -2094,6 +4370,9 @@ class RealtimeCheckpointController:
         stay_forecast: Mapping[str, Any],
         selected_forecast: Mapping[str, Any],
     ) -> bool:
+        if self._exact_v1_d_shape_barrier_ranking_active():
+            return False
+        sign_lag_enabled = float(self._exact_forecast_density_sign_lag_weight()) > 0.0
         stay_primary_density_error, selected_primary_density_error = self._exact_v1_paired_metric(
             stay_forecast,
             selected_forecast,
@@ -2113,24 +4392,57 @@ class RealtimeCheckpointController:
             normalized_key="normalized_energy_total_error_next",
             raw_key="abs_energy_total_error_next",
         )
+        stay_site_error, selected_site_error = self._exact_v1_paired_metric(
+            stay_forecast,
+            selected_forecast,
+            normalized_key=(
+                "normalized_site_occupations_abs_error_max_next" if bool(sign_lag_enabled) else None
+            ),
+            raw_key="site_occupations_abs_error_max_next",
+        )
+        stay_sign_lag_error, selected_sign_lag_error = self._exact_v1_paired_metric(
+            stay_forecast,
+            selected_forecast,
+            normalized_key=("primary_density_sign_lag_next" if bool(sign_lag_enabled) else None),
+            raw_key="abs_primary_density_sign_lag_next",
+        )
         stay_fidelity_defect = max(0.0, 1.0 - float(stay_forecast["fidelity_exact_next"]))
         selected_fidelity_defect = max(0.0, 1.0 - float(selected_forecast["fidelity_exact_next"]))
         primary_density_gain = float(stay_primary_density_error) - float(selected_primary_density_error)
         primary_density_slope_gain = float(stay_primary_density_slope_error) - float(
             selected_primary_density_slope_error
         )
-        material_density_gain = float(primary_density_gain) > 2.0e-2
-        material_density_slope_gain = float(primary_density_slope_gain) > 2.0e-2
-        if not (material_density_gain or material_density_slope_gain):
+        sign_lag_gain = float(stay_sign_lag_error) - float(selected_sign_lag_error)
+        site_gain = float(stay_site_error) - float(selected_site_error)
+        target_gain_floor = self._exact_v1_target_gain_floor(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+            below_floor_probe=False,
+        )
+        material_density_gain = float(primary_density_gain) > float(target_gain_floor)
+        material_density_slope_gain = float(primary_density_slope_gain) > float(target_gain_floor)
+        material_sign_lag_gain = bool(sign_lag_enabled) and float(sign_lag_gain) > float(target_gain_floor)
+        material_site_gain = bool(sign_lag_enabled) and float(site_gain) > float(target_gain_floor)
+        if not (
+            material_density_gain
+            or material_density_slope_gain
+            or material_sign_lag_gain
+            or material_site_gain
+        ):
             return False
         fidelity_regression = float(selected_fidelity_defect) - float(stay_fidelity_defect)
         energy_regression = float(selected_energy_error) - float(stay_energy_error)
-        if float(fidelity_regression) > 5.0e-2 or float(energy_regression) > 2.5e-1:
+        site_regression = float(selected_site_error) - float(stay_site_error)
+        if (
+            float(fidelity_regression) > 5.0e-2
+            or float(energy_regression) > 2.5e-1
+            or float(site_regression) > 2.0e-2
+        ):
             return False
         if (
             float(fidelity_regression) > 1.0e-2
             and float(energy_regression) > 5.0e-2
-            and not material_density_slope_gain
+            and not (material_density_slope_gain or material_sign_lag_gain)
         ):
             return False
         return True
@@ -2140,6 +4452,8 @@ class RealtimeCheckpointController:
         *,
         forecast: Mapping[str, Any],
     ) -> bool:
+        if self._exact_v1_d_shape_barrier_ranking_active():
+            return False
         fidelity_defect = max(0.0, 1.0 - float(forecast["fidelity_exact_next"]))
         primary_density_error = float(
             forecast.get("abs_primary_density_error_next", forecast.get("abs_staggered_error_next", float("inf")))
@@ -2174,6 +4488,12 @@ class RealtimeCheckpointController:
             return None
         if self._stay_forecast_within_exact_v1_bounded_defect(forecast=stay_forecast):
             return "exact_forecast_stay_within_bounded_defect"
+        if (
+            self._exact_v1_guarded_turn_window_ranking_active()
+            and str(selected.get("exact_v1_admission_reason", ""))
+            == self._exact_v1_guarded_protected_horizon_admission_reason()
+        ):
+            return None
         selected_score = self._forecast_tracking_score(forecast=selected_forecast)
         stay_score = self._forecast_tracking_score(forecast=stay_forecast)
         if float(selected_score) >= float(stay_score) - 1.0e-12:
@@ -2198,7 +4518,10 @@ class RealtimeCheckpointController:
         best_forecast: dict[str, Any] | None = None
         best_score: float | None = None
         best_scale: float | None = None
-        for step_scale in self._candidate_step_scales():
+        for step_scale in self._candidate_step_scales_for_selected(
+            selected=selected,
+            time_stop=time_stop,
+        ):
             scaled_theta_dot_aug, scaled_theta_dot_existing, scaled_eta_dot = self._scale_candidate_theta_dot(
                 candidate_data=candidate_data,
                 baseline_theta_dot=baseline_theta_dot,
@@ -2835,6 +5158,30 @@ class RealtimeCheckpointController:
             out.append(value)
         return tuple(out) if out else (1.0,)
 
+    def _candidate_step_scales_for_selected(
+        self,
+        *,
+        selected: Mapping[str, Any],
+        time_stop: float | None,
+    ) -> tuple[float, ...]:
+        scales = list(self._candidate_step_scales())
+        candidate_label = selected.get("candidate_label")
+        preferred_site_index = self._exact_v1_preferred_site_index_at_time(time_stop=time_stop)
+        if (
+            preferred_site_index is None
+            or self._candidate_primary_site_index(candidate_label) != int(preferred_site_index)
+            or not self._candidate_is_site_turn_family(candidate_label)
+        ):
+            return tuple(scales)
+        for extra in (1.4, 1.6, 1.8, 2.0, 2.5):
+            value = float(extra)
+            rounded = round(value, 12)
+            if any(round(float(existing), 12) == rounded for existing in scales):
+                continue
+            scales.append(value)
+        scales.sort()
+        return tuple(scales)
+
     def _drive_aligned_baseline_step_scales(self) -> tuple[float, ...]:
         raw_values = (0.0, 0.05, 0.1) + tuple(self._candidate_step_scales())
         out: list[float] = []
@@ -2849,6 +5196,19 @@ class RealtimeCheckpointController:
             seen.add(rounded)
             out.append(value)
         return tuple(out) if out else (0.0, 1.0)
+
+    def _drive_aligned_baseline_step_scales_for_time(self, *, time_stop: float | None) -> tuple[float, ...]:
+        scales = list(self._drive_aligned_baseline_step_scales())
+        if self._exact_v1_preferred_site_index_at_time(time_stop=time_stop) is None:
+            return tuple(scales)
+        for extra in (1.4, 1.6, 1.8, 2.0, 2.5):
+            value = float(extra)
+            rounded = round(value, 12)
+            if any(round(float(existing), 12) == rounded for existing in scales):
+                continue
+            scales.append(value)
+        scales.sort()
+        return tuple(scales)
 
     def _candidate_scale_tag(self, scale: float) -> str:
         text = f"{float(scale):.6f}".rstrip("0").rstrip(".")
@@ -2910,6 +5270,8 @@ class RealtimeCheckpointController:
         )
 
     def _exact_forecast_tangent_secant_signed_energy_lead_limit(self) -> float:
+        if self._exact_v1_fidelity_first_barrier_ranking_active():
+            return 0.0
         return max(
             0.0,
             float(
@@ -3371,6 +5733,7 @@ class RealtimeCheckpointController:
         baseline: Mapping[str, Any] | None = None,
         dt: float,
         time_stop: float,
+        debug_variants: list[dict[str, Any]] | None = None,
     ) -> tuple[np.ndarray, float, float, float, dict[str, Any]]:
         best_candidate_theta_dot: np.ndarray | None = None
         best_step_theta_dot: np.ndarray | None = None
@@ -3395,6 +5758,78 @@ class RealtimeCheckpointController:
             tuple[float, float, tuple[float, ...]],
             tuple[np.ndarray, dict[str, Any], float],
         ] = {}
+
+        def _record_debug_variant(
+            *,
+            stage: str,
+            proposal_kind: str,
+            blend_weight: float,
+            step_scale: float,
+            gain_scale: float,
+            theta_dot_direction: np.ndarray,
+            scaled_theta_dot: np.ndarray,
+            forecast: Mapping[str, Any],
+            score: float,
+            current_baseline_norm: float | None,
+            current_drive_norm: float | None,
+            lookahead_drive_norm: float | None,
+        ) -> None:
+            if debug_variants is None:
+                return
+            live_d_breakdown = (
+                self._exact_v1_live_d_score_breakdown(forecast=forecast)
+                if self._exact_v1_d_shape_barrier_ranking_active()
+                else None
+            )
+            debug_variants.append(
+                {
+                    "stage": str(stage),
+                    "proposal_kind": str(proposal_kind),
+                    "blend_weight": float(blend_weight),
+                    "step_scale": float(step_scale),
+                    "gain_scale": float(gain_scale),
+                    "tracking_score_total": float(score),
+                    "current_baseline_norm": (
+                        None if current_baseline_norm is None else float(current_baseline_norm)
+                    ),
+                    "current_drive_norm": (
+                        None if current_drive_norm is None else float(current_drive_norm)
+                    ),
+                    "lookahead_drive_norm": (
+                        None if lookahead_drive_norm is None else float(lookahead_drive_norm)
+                    ),
+                    "theta_dot_direction_norm": float(
+                        np.linalg.norm(np.asarray(theta_dot_direction, dtype=float).reshape(-1))
+                    ),
+                    "scaled_theta_dot_norm": float(
+                        np.linalg.norm(np.asarray(scaled_theta_dot, dtype=float).reshape(-1))
+                    ),
+                    "forecast_fidelity_exact_next": float(
+                        forecast.get("fidelity_exact_next", float("nan"))
+                    ),
+                    "forecast_abs_energy_total_error_next": float(
+                        forecast.get("abs_energy_total_error_next", float("nan"))
+                    ),
+                    "forecast_abs_primary_density_error_next": float(
+                        forecast.get(
+                            "abs_primary_density_error_next",
+                            forecast.get("abs_staggered_error_next", float("nan")),
+                        )
+                    ),
+                    "forecast_site_occupations_abs_error_max_next": float(
+                        forecast.get("site_occupations_abs_error_max_next", float("nan"))
+                    ),
+                    "live_d_core": (
+                        None if live_d_breakdown is None else dict(live_d_breakdown["core"])
+                    ),
+                    "live_d_barrier": (
+                        None if live_d_breakdown is None else dict(live_d_breakdown["barrier"])
+                    ),
+                    "live_d_total": (
+                        None if live_d_breakdown is None else float(live_d_breakdown["total"])
+                    ),
+                }
+            )
 
         def _evaluate_step(
             blend_weight: float,
@@ -3462,6 +5897,20 @@ class RealtimeCheckpointController:
                 float(blend_weight),
                 theta_dot,
                 float(step_scale),
+            )
+            _record_debug_variant(
+                stage="step",
+                proposal_kind=str(proposal_kind),
+                blend_weight=float(blend_weight),
+                step_scale=float(step_scale),
+                gain_scale=1.0,
+                theta_dot_direction=np.asarray(theta_dot, dtype=float).reshape(-1),
+                scaled_theta_dot=np.asarray(scaled_theta_dot, dtype=float).reshape(-1),
+                forecast=dict(forecast),
+                score=float(score),
+                current_baseline_norm=current_baseline_norm,
+                current_drive_norm=current_drive_norm,
+                lookahead_drive_norm=lookahead_drive_norm,
             )
             choose = False
             if (
@@ -3596,7 +6045,9 @@ class RealtimeCheckpointController:
         for proposal in proposal_records:
             blend_weight = float(proposal.get("blend_weight", 0.0) or 0.0)
             theta_dot = np.asarray(proposal["theta_dot_direction"], dtype=float).reshape(-1)
-            for step_scale in self._drive_aligned_baseline_step_scales():
+            for step_scale in self._drive_aligned_baseline_step_scales_for_time(
+                time_stop=time_stop,
+            ):
                 _consider_step(
                     proposal,
                     str(proposal.get("proposal_kind", "norm_locked_blend_v1")),
@@ -3704,6 +6155,20 @@ class RealtimeCheckpointController:
                 float(score),
             )
             gain_evaluated[rounded] = cached
+            _record_debug_variant(
+                stage="gain",
+                proposal_kind=(best_proposal_kind or "unknown"),
+                blend_weight=(0.0 if best_blend_weight is None else float(best_blend_weight)),
+                step_scale=(1.0 if best_scale is None else float(best_scale)),
+                gain_scale=float(gain_scale),
+                theta_dot_direction=np.asarray(best_step_theta_dot, dtype=float).reshape(-1),
+                scaled_theta_dot=np.asarray(gained_theta_dot, dtype=float).reshape(-1),
+                forecast=dict(forecast),
+                score=float(score),
+                current_baseline_norm=best_current_baseline_norm,
+                current_drive_norm=best_current_drive_norm,
+                lookahead_drive_norm=best_lookahead_drive_norm,
+            )
             return cached
 
         def _consider_gain(gain_scale: float) -> None:
@@ -4914,15 +7379,55 @@ class RealtimeCheckpointController:
             / max(int(self.current_layout.logical_parameter_count), 1)
         )
 
-    def _candidate_pool_terms(self) -> list[tuple[int, AnsatzTerm]]:
+    def _candidate_pool_terms(
+        self,
+        *,
+        baseline: Mapping[str, Any] | None = None,
+        time_start: float | None = None,
+        time_stop: float | None = None,
+    ) -> list[tuple[int, AnsatzTerm]]:
         current_source_labels = self._current_source_labels()
-        out: list[tuple[int, AnsatzTerm]] = []
+        available: list[tuple[int, AnsatzTerm]] = []
+        repeated: list[tuple[int, AnsatzTerm]] = []
         for pool_index, term in enumerate(self.replay_context.family_pool):
+            candidate = (int(pool_index), term)
             source_label = str(term.label)
-            if (not self.allow_repeats) and source_label in current_source_labels:
+            if source_label in current_source_labels:
+                repeated.append(candidate)
+                if bool(self.allow_repeats):
+                    available.append(candidate)
                 continue
-            out.append((int(pool_index), term))
-        return out
+            available.append(candidate)
+        if available:
+            preferred_site_index = self._exact_v1_preferred_site_index_at_time(time_stop=time_stop)
+            if preferred_site_index is not None:
+                available_has_preferred_turn = any(
+                    self._candidate_primary_site_index(getattr(term, "label", None)) == int(preferred_site_index)
+                    and self._candidate_is_site_turn_family(getattr(term, "label", None))
+                    for _, term in available
+                )
+                if not available_has_preferred_turn:
+                    repeated_preferred_turn = [
+                        (int(pool_index), term)
+                        for pool_index, term in repeated
+                        if self._candidate_primary_site_index(getattr(term, "label", None)) == int(preferred_site_index)
+                        and self._candidate_is_site_turn_family(getattr(term, "label", None))
+                    ]
+                    if repeated_preferred_turn:
+                        seen_pool_indices = {int(pool_index) for pool_index, _ in available}
+                        available.extend(
+                            (int(pool_index), term)
+                            for pool_index, term in repeated_preferred_turn
+                            if int(pool_index) not in seen_pool_indices
+                        )
+            return available
+        if self._exact_v1_sign_reversal_repeat_reopen_active(
+            baseline=baseline,
+            time_start=time_start,
+            time_stop=time_stop,
+        ):
+            return repeated
+        return []
 
     def _candidate_positions(self) -> list[int]:
         logical_count = int(self.current_layout.logical_parameter_count)
@@ -5024,6 +7529,118 @@ class RealtimeCheckpointController:
             "raw_tangents": {int(k): np.asarray(v, dtype=complex).reshape(-1) for k, v in raw_tangents.items()},
         }
 
+    def _candidate_primary_site_index(self, candidate_label: str | None) -> int | None:
+        if candidate_label in {None, ""}:
+            return None
+        match = re.search(r"site=(\d+)", str(candidate_label))
+        if match is None:
+            return None
+        return int(match.group(1))
+
+    def _candidate_is_site_turn_family(self, candidate_label: str | None) -> bool:
+        if candidate_label in {None, ""}:
+            return False
+        label = str(candidate_label)
+        return bool(
+            label.startswith("paop_full:paop_disp(")
+            or label.startswith("paop_full:paop_cloud_p(")
+        )
+
+    def _exact_v1_preferred_site_index_at_time(self, *, time_stop: float | None) -> int | None:
+        if not self._exact_v1_d_shape_barrier_ranking_active() or time_stop is None:
+            return None
+        exact_obs = self._observable_snapshot(self._exact_state_at(float(time_stop)))
+        primary_density_exact = float(self._primary_density_value_from_snapshot(exact_obs))
+        if (not np.isfinite(primary_density_exact)) or (
+            abs(float(primary_density_exact)) < float(self._exact_v1_d_shape_turn_window_abs_activation())
+        ):
+            return None
+        site_values = np.asarray(
+            exact_obs.get("site_occupations", exact_obs.get("n_site", [])),
+            dtype=float,
+        ).reshape(-1)
+        if site_values.size < 2 or not np.all(np.isfinite(site_values)):
+            return None
+        return int(np.argmax(site_values))
+
+    def _exact_v1_shortlist_preferred_site_index(self, *, checkpoint_ctx: Any) -> int | None:
+        return self._exact_v1_preferred_site_index_at_time(
+            time_stop=getattr(checkpoint_ctx, "time_stop", None),
+        )
+
+    def _inject_preferred_site_shortlist_record(
+        self,
+        *,
+        records: Sequence[Mapping[str, Any]],
+        shortlist: Sequence[Mapping[str, Any]],
+        preferred_site_index: int | None,
+    ) -> list[dict[str, Any]]:
+        shortlist_records_local = [dict(item) for item in shortlist]
+        if preferred_site_index is None or not shortlist_records_local:
+            return shortlist_records_local
+
+        def _record_key(item: Mapping[str, Any]) -> tuple[str, int]:
+            return (
+                str(item.get("candidate_identity", item.get("candidate_label"))),
+                int(item.get("position_id", -1)),
+            )
+
+        def _best_record(candidates: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+            if not candidates:
+                return None
+            ordered = sorted(
+                (dict(item) for item in candidates),
+                key=lambda item: (
+                    float(item.get("scout_score", float("-inf"))),
+                    float(item.get("simple_score", float("-inf"))),
+                ),
+                reverse=True,
+            )
+            return ordered[0] if ordered else None
+
+        preferred_records = [
+            dict(item)
+            for item in records
+            if self._candidate_primary_site_index(item.get("candidate_label")) == int(preferred_site_index)
+        ]
+        if not preferred_records:
+            return shortlist_records_local
+
+        preferred_turn_records = [
+            dict(item)
+            for item in preferred_records
+            if self._candidate_is_site_turn_family(item.get("candidate_label"))
+        ]
+        shortlist_has_preferred_turn = any(
+            self._candidate_primary_site_index(item.get("candidate_label")) == int(preferred_site_index)
+            and self._candidate_is_site_turn_family(item.get("candidate_label"))
+            for item in shortlist_records_local
+        )
+        preferred: dict[str, Any] | None = None
+        if not shortlist_has_preferred_turn:
+            preferred = _best_record(preferred_turn_records)
+        if preferred is None and any(
+            self._candidate_primary_site_index(item.get("candidate_label")) == int(preferred_site_index)
+            for item in shortlist_records_local
+        ):
+            return shortlist_records_local
+        if preferred is None:
+            preferred = _best_record(preferred_records)
+        if preferred is None:
+            return shortlist_records_local
+        preferred_key = _record_key(preferred)
+        if any(_record_key(item) == preferred_key for item in shortlist_records_local):
+            return shortlist_records_local
+        shortlist_records_local.sort(
+            key=lambda item: (
+                float(item.get("scout_score", float("-inf"))),
+                float(item.get("simple_score", float("-inf"))),
+            ),
+            reverse=True,
+        )
+        shortlist_records_local[-1] = preferred
+        return shortlist_records_local
+
     def _scout_candidates(
         self,
         *,
@@ -5038,7 +7655,11 @@ class RealtimeCheckpointController:
         current_terms_window = self.current_terms[
             max(0, len(self.current_terms) - int(self.cfg.active_window_size)) :
         ]
-        for candidate_pool_index, candidate_term in self._candidate_pool_terms():
+        for candidate_pool_index, candidate_term in self._candidate_pool_terms(
+            baseline=baseline,
+            time_start=(None if checkpoint_ctx.time_start is None else float(checkpoint_ctx.time_start)),
+            time_stop=(None if checkpoint_ctx.time_stop is None else float(checkpoint_ctx.time_stop)),
+        ):
             for position_id in self._candidate_positions():
                 candidate_data = self._candidate_executor_data(
                     checkpoint_ctx=checkpoint_ctx,
@@ -5143,11 +7764,18 @@ class RealtimeCheckpointController:
                         "candidate_term": candidate_term,
                     }
                 )
-        return shortlist_records(
+        shortlist = shortlist_records(
             records,
             cfg=(self._shortlist_cfg if shortlist_cfg is None else shortlist_cfg),
             score_key="scout_score",
             tie_break_score_key="scout_score",
+        )
+        return self._inject_preferred_site_shortlist_record(
+            records=records,
+            shortlist=shortlist,
+            preferred_site_index=self._exact_v1_shortlist_preferred_site_index(
+                checkpoint_ctx=checkpoint_ctx,
+            ),
         )
 
     def _compressed_confirm_gain(
@@ -5335,13 +7963,122 @@ class RealtimeCheckpointController:
             and float(gain_exact) >= float(exact_floor) - 1.0e-12
         )
 
-    def _exact_v1_below_floor_probe_limit(self) -> int:
-        if int(self._exact_v1_append_lane_stall_streak) < int(self._exact_v1_below_floor_probe_stall_threshold()):
+    def _exact_v1_below_floor_probe_limit(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any] | None = None,
+    ) -> int:
+        if int(self._exact_v1_append_lane_stall_streak) < int(
+            self._exact_v1_below_floor_probe_stall_threshold(stay_forecast=stay_forecast)
+        ):
             return 0
         return 1
 
-    def _exact_v1_below_floor_probe_stall_threshold(self) -> int:
-        return 3
+    def _exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold(self) -> int:
+        return max(
+            0,
+            int(
+                getattr(
+                    self.cfg,
+                    "exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold",
+                    0,
+                )
+            ),
+        )
+
+    def _exact_v1_below_floor_probe_stall_threshold(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any] | None = None,
+    ) -> int:
+        threshold = 3
+        if (
+            stay_forecast is not None
+            and self._exact_v1_d_shape_barrier_ranking_active()
+            and not self._exact_v1_d_shape_turn_window_active(stay_forecast=stay_forecast)
+        ):
+            override = self._exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold()
+            if int(override) > 0:
+                threshold = max(int(threshold), int(override))
+        return int(threshold)
+
+    def _exact_v1_repeat_reopen_mode(self) -> str:
+        return str(getattr(self.cfg, "exact_v1_repeat_reopen_mode", "off")).strip().lower()
+
+    def _exact_v1_repeat_reopen_stall_threshold(self) -> int:
+        return max(1, int(self._exact_v1_below_floor_probe_stall_threshold()))
+
+    def _exact_v1_sign_reversal_repeat_reopen_active(
+        self,
+        *,
+        baseline: Mapping[str, Any] | None,
+        time_start: float | None,
+        time_stop: float | None,
+    ) -> bool:
+        if bool(self.allow_repeats):
+            return False
+        if str(self.cfg.mode) != "exact_v1":
+            return False
+        if self._exact_v1_repeat_reopen_mode() != "sign_reversal_window":
+            return False
+        if baseline is None or time_start is None or time_stop is None:
+            return False
+        if int(self._exact_v1_append_lane_stall_streak) < int(self._exact_v1_repeat_reopen_stall_threshold()):
+            return False
+        psi_current = np.asarray(baseline.get("psi", ()), dtype=complex).reshape(-1)
+        if psi_current.size == 0:
+            return False
+        controller_density = float(
+            self._primary_density_value_from_snapshot(
+                self._observable_snapshot(psi_current)
+            )
+        )
+        exact_current = float(
+            self._primary_density_value_from_snapshot(
+                self._observable_snapshot(self._exact_state_at(float(time_start)))
+            )
+        )
+        exact_next = float(
+            self._primary_density_value_from_snapshot(
+                self._observable_snapshot(self._exact_state_at(float(time_stop)))
+            )
+        )
+        if not all(
+            np.isfinite(float(value))
+            for value in (controller_density, exact_current, exact_next)
+        ):
+            return False
+
+        sign_eps = 5.0e-2
+        gap_floor = max(5.0e-2, 2.0 * float(self.cfg.miss_threshold))
+
+        def _sign_bucket(value: float) -> int:
+            if float(value) > float(sign_eps):
+                return 1
+            if float(value) < -float(sign_eps):
+                return -1
+            return 0
+
+        ctrl_sign = _sign_bucket(controller_density)
+        exact_current_sign = _sign_bucket(exact_current)
+        exact_next_sign = _sign_bucket(exact_next)
+        sign_mismatch_now = (
+            int(ctrl_sign) != 0
+            and int(exact_current_sign) != 0
+            and int(ctrl_sign) != int(exact_current_sign)
+        )
+        exact_flip_next = (
+            int(exact_current_sign) != 0
+            and int(exact_next_sign) != 0
+            and int(exact_current_sign) != int(exact_next_sign)
+        )
+        controller_holds_old_branch = bool(
+            exact_flip_next and int(ctrl_sign) == int(exact_current_sign)
+        )
+        return bool(
+            abs(float(controller_density) - float(exact_current)) >= float(gap_floor)
+            and (sign_mismatch_now or controller_holds_old_branch)
+        )
 
     def _exact_v1_below_floor_energy_safe_window(
         self,
@@ -5351,7 +8088,34 @@ class RealtimeCheckpointController:
     ) -> tuple[bool, str | None]:
         stay_next_energy_error = float(stay_forecast.get("abs_energy_total_error_next", float("inf")))
         if float(stay_next_energy_error) > 1.0e-2:
-            return False, "outside_energy_safe_window"
+            allow_turn_escape = False
+            allow_d_shape_escape = False
+            if bool(getattr(self.cfg, "exact_v1_below_floor_energy_safe_turn_escape", False)):
+                stay_turn_error = self._exact_v1_site_turn_error_total(stay_forecast)
+                selected_turn_error = self._exact_v1_site_turn_error_total(selected_forecast)
+                selected_next_energy_error = float(
+                    selected_forecast.get("abs_energy_total_error_next", float("inf"))
+                )
+                if (
+                    stay_turn_error is not None
+                    and selected_turn_error is not None
+                    and self._exact_v1_turn_escape_density_failure_active(
+                        stay_forecast=stay_forecast,
+                        selected_forecast=selected_forecast,
+                    )
+                    and float(self._forecast_tracking_score(forecast=selected_forecast))
+                    < float(self._forecast_tracking_score(forecast=stay_forecast)) - 1.0e-12
+                    and float(selected_turn_error) < float(stay_turn_error) - 1.0e-12
+                    and float(selected_next_energy_error) <= float(stay_next_energy_error) + 1.0e-12
+                ):
+                    allow_turn_escape = True
+            if self._exact_v1_below_floor_d_shape_escape_active(
+                stay_forecast=stay_forecast,
+                selected_forecast=selected_forecast,
+            ):
+                allow_d_shape_escape = True
+            if not (allow_turn_escape or allow_d_shape_escape):
+                return False, "outside_energy_safe_window"
         shape_caps: tuple[tuple[str, float, str], ...] = (
             (
                 "tracking_energy_slope_abs_error_mean",
@@ -5663,6 +8427,99 @@ class RealtimeCheckpointController:
                 return "append_candidate", record
         return "stay", None
 
+    def _exact_v1_evaluate_confirmed_candidate(
+        self,
+        *,
+        baseline_theta_dot: np.ndarray | Sequence[float],
+        record: Mapping[str, Any],
+        rank_index: int,
+        dt: float,
+        time_stop: float,
+        stay_forecast_payload: Mapping[str, Any] | None,
+        diag_enabled: bool,
+        stay_diag_summary: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        scaled_record, forecast = self._select_exact_v1_candidate_step_scale(
+            baseline_theta_dot=np.asarray(baseline_theta_dot, dtype=float).reshape(-1),
+            selected=record,
+            dt=float(dt),
+            time_stop=float(time_stop),
+        )
+        score = float(self._forecast_tracking_score(forecast=forecast))
+        admission_reason = "exact_confirm_pass"
+        rejection_reason: str | None = None
+        passes_exact_gate = self._passes_exact_confirm_thresholds(record)
+        near_miss_gate = False
+        below_floor_probe = False
+        protected_horizon_admit = False
+        protected_horizon_reason: str | None = None
+        if not passes_exact_gate:
+            near_miss_gate = self._exact_v1_near_miss_confirm_thresholds(record)
+            if stay_forecast_payload is not None:
+                protected_horizon_admit, protected_horizon_reason = (
+                    self._exact_v1_d_shape_barrier_protected_horizon_result(
+                        stay_forecast=stay_forecast_payload,
+                        selected_forecast=forecast,
+                    )
+                )
+            if not near_miss_gate and not protected_horizon_admit:
+                below_floor_probe = int(rank_index) < int(
+                    self._exact_v1_below_floor_probe_limit(stay_forecast=stay_forecast_payload)
+                )
+                if not below_floor_probe:
+                    rejection_reason = str(protected_horizon_reason or "below_near_miss_floor")
+        if rejection_reason is None and protected_horizon_admit:
+            admission_reason = self._exact_v1_guarded_protected_horizon_admission_reason()
+        elif rejection_reason is None and (near_miss_gate or below_floor_probe):
+            if stay_forecast_payload is None:
+                rejection_reason = "missing_stay_forecast"
+            else:
+                aspiration_pass, aspiration_reason = self._exact_v1_componentwise_aspiration_result(
+                    stay_forecast=stay_forecast_payload,
+                    selected_forecast=forecast,
+                    below_floor_probe=bool(below_floor_probe),
+                )
+                if not aspiration_pass:
+                    rejection_reason = str(aspiration_reason or "fails_componentwise_aspiration")
+                else:
+                    admission_reason = (
+                        "near_miss_componentwise_aspiration"
+                        if near_miss_gate
+                        else "below_floor_componentwise_aspiration"
+                    )
+        admitted = rejection_reason is None
+        candidate_diag_entry = (
+            None
+            if not diag_enabled
+            else self._exact_v1_postcross_candidate_compare_entry(
+                record=scaled_record,
+                forecast=forecast,
+                score_total=float(score),
+                stay_summary=stay_diag_summary,
+                admitted=bool(admitted),
+                admission_reason=(None if not admitted else str(admission_reason)),
+                rejection_reason=(None if admitted else str(rejection_reason)),
+            )
+        )
+        return {
+            "scaled_record": dict(scaled_record),
+            "forecast": dict(forecast),
+            "score": float(score),
+            "admitted": bool(admitted),
+            "admission_reason": str(admission_reason),
+            "rejection_reason": (None if rejection_reason is None else str(rejection_reason)),
+            "passes_exact_gate": bool(passes_exact_gate),
+            "near_miss_gate": bool(near_miss_gate),
+            "below_floor_probe": bool(below_floor_probe),
+            "protected_horizon_admit": bool(protected_horizon_admit),
+            "protected_horizon_reason": (
+                None if protected_horizon_reason is None else str(protected_horizon_reason)
+            ),
+            "candidate_diag_entry": (
+                None if candidate_diag_entry is None else dict(candidate_diag_entry)
+            ),
+        }
+
     def _select_action_exact_v1(
         self,
         *,
@@ -5673,64 +8530,139 @@ class RealtimeCheckpointController:
         stay_forecast: Mapping[str, Any] | None = None,
     ) -> tuple[str, Mapping[str, Any] | None]:
         self._last_exact_v1_selection_reason = None
+        self._last_exact_v1_postcross_compare_diag = None
+        diag_enabled = bool(self._exact_v1_postcross_compare_diag_enabled())
+        stay_forecast_payload = None if stay_forecast is None else dict(stay_forecast)
+        stay_diag_summary = (
+            None
+            if (not diag_enabled or stay_forecast_payload is None)
+            else self._forecast_postcross_compare_summary(forecast=stay_forecast_payload)
+        )
+        diag_entries: list[dict[str, Any]] = []
+        evaluated_count = 0
+        admitted_count = 0
+        postcross_active_evaluated_count = 0
+        postcross_active_admitted_count = 0
+        best_diag_entry: dict[str, Any] | None = None
         if float(baseline["summary"].rho_miss) <= float(self.cfg.miss_threshold):
             self._last_exact_v1_selection_reason = "below_miss_threshold"
+            if diag_enabled:
+                self._last_exact_v1_postcross_compare_diag = {
+                    "weight": float(self._exact_forecast_density_postcross_wrong_sign_weight()),
+                    "evaluated_count": 0,
+                    "admitted_count": 0,
+                    "postcross_active_evaluated_count": 0,
+                    "postcross_active_admitted_count": 0,
+                    "postcross_active_rejected_count": 0,
+                    "stay": stay_diag_summary,
+                    "selected_pre_override": None,
+                    "runner_up_compare": None,
+                }
             return "stay", None
         if not confirmed:
             self._last_exact_v1_selection_reason = "no_confirmed_candidates"
+            if diag_enabled:
+                self._last_exact_v1_postcross_compare_diag = {
+                    "weight": float(self._exact_forecast_density_postcross_wrong_sign_weight()),
+                    "evaluated_count": 0,
+                    "admitted_count": 0,
+                    "postcross_active_evaluated_count": 0,
+                    "postcross_active_admitted_count": 0,
+                    "postcross_active_rejected_count": 0,
+                    "stay": stay_diag_summary,
+                    "selected_pre_override": None,
+                    "runner_up_compare": None,
+                }
             return "stay", None
-        stay_forecast_payload = None if stay_forecast is None else dict(stay_forecast)
         best_record: dict[str, Any] | None = None
         best_score: float | None = None
         rejection_counts: dict[str, int] = {}
         for rank_index, record in enumerate(self._sorted_confirmed_by_gain(confirmed)):
-            passes_exact_gate = self._passes_exact_confirm_thresholds(record)
-            near_miss_gate = False
-            below_floor_probe = False
-            if not passes_exact_gate:
-                near_miss_gate = self._exact_v1_near_miss_confirm_thresholds(record)
-                if not near_miss_gate:
-                    below_floor_probe = int(rank_index) < int(self._exact_v1_below_floor_probe_limit())
-                    if not below_floor_probe:
-                        rejection_counts["below_near_miss_floor"] = (
-                            int(rejection_counts.get("below_near_miss_floor", 0)) + 1
-                        )
-                        continue
-            scaled_record, forecast = self._select_exact_v1_candidate_step_scale(
+            evaluation = self._exact_v1_evaluate_confirmed_candidate(
                 baseline_theta_dot=np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1),
-                selected=record,
+                record=record,
+                rank_index=int(rank_index),
                 dt=float(dt),
                 time_stop=float(time_stop),
+                stay_forecast_payload=stay_forecast_payload,
+                diag_enabled=bool(diag_enabled),
+                stay_diag_summary=stay_diag_summary,
             )
-            score = self._forecast_tracking_score(forecast=forecast)
-            admission_reason = "exact_confirm_pass"
-            if near_miss_gate or below_floor_probe:
-                if stay_forecast_payload is None:
-                    rejection_counts["missing_stay_forecast"] = (
-                        int(rejection_counts.get("missing_stay_forecast", 0)) + 1
+            scaled_record = dict(evaluation["scaled_record"])
+            score = float(evaluation["score"])
+            admission_reason = str(evaluation["admission_reason"])
+            rejection_reason = evaluation["rejection_reason"]
+            evaluated_count += 1
+            candidate_diag_entry = evaluation["candidate_diag_entry"]
+            if candidate_diag_entry is not None and bool(candidate_diag_entry["postcross_active"]):
+                postcross_active_evaluated_count += 1
+            if not bool(evaluation["admitted"]):
+                if rejection_reason is not None:
+                    rejection_counts[str(rejection_reason)] = (
+                        int(rejection_counts.get(str(rejection_reason), 0)) + 1
                     )
-                    continue
-                aspiration_pass, aspiration_reason = self._exact_v1_componentwise_aspiration_result(
-                    stay_forecast=stay_forecast_payload,
-                    selected_forecast=forecast,
-                    below_floor_probe=bool(below_floor_probe),
-                )
-                if not aspiration_pass:
-                    reason_key = str(aspiration_reason or "fails_componentwise_aspiration")
-                    rejection_counts[reason_key] = int(rejection_counts.get(reason_key, 0)) + 1
-                    continue
-                admission_reason = (
-                    "near_miss_componentwise_aspiration"
-                    if near_miss_gate
-                    else "below_floor_componentwise_aspiration"
-                )
+                if candidate_diag_entry is not None:
+                    diag_entries.append(candidate_diag_entry)
+                continue
+            admitted_count += 1
+            if candidate_diag_entry is not None:
+                if bool(candidate_diag_entry["postcross_active"]):
+                    postcross_active_admitted_count += 1
+                diag_entries.append(candidate_diag_entry)
             if best_record is None or best_score is None or float(score) < float(best_score) - 1.0e-12:
                 best_record = dict(scaled_record)
-                best_record["exact_confirm_passed"] = bool(passes_exact_gate)
-                best_record["exact_confirm_near_miss_admitted"] = bool(near_miss_gate)
-                best_record["exact_confirm_below_floor_probed"] = bool(below_floor_probe)
+                best_record["exact_confirm_passed"] = bool(evaluation["passes_exact_gate"])
+                best_record["exact_confirm_near_miss_admitted"] = bool(evaluation["near_miss_gate"])
+                best_record["exact_confirm_below_floor_probed"] = bool(evaluation["below_floor_probe"])
                 best_record["exact_v1_admission_reason"] = str(admission_reason)
                 best_score = float(score)
+                best_diag_entry = (None if candidate_diag_entry is None else dict(candidate_diag_entry))
+        if diag_enabled:
+            runner_up_entry: dict[str, Any] | None = None
+            if best_diag_entry is None:
+                if diag_entries:
+                    runner_up_entry = min(
+                        diag_entries,
+                        key=lambda item: (
+                            float(item.get("tracking_score_total", float("inf"))),
+                            str(item.get("candidate_identity", "")),
+                        ),
+                    )
+            else:
+                selected_identity = (
+                    str(best_diag_entry.get("candidate_identity", "")),
+                    int(best_diag_entry.get("position_id", -1)),
+                )
+                non_selected_entries = [
+                    item
+                    for item in diag_entries
+                    if (
+                        str(item.get("candidate_identity", "")),
+                        int(item.get("position_id", -1)),
+                    )
+                    != selected_identity
+                ]
+                if non_selected_entries:
+                    runner_up_entry = min(
+                        non_selected_entries,
+                        key=lambda item: (
+                            float(item.get("tracking_score_total", float("inf"))),
+                            str(item.get("candidate_identity", "")),
+                        ),
+                    )
+            self._last_exact_v1_postcross_compare_diag = {
+                "weight": float(self._exact_forecast_density_postcross_wrong_sign_weight()),
+                "evaluated_count": int(evaluated_count),
+                "admitted_count": int(admitted_count),
+                "postcross_active_evaluated_count": int(postcross_active_evaluated_count),
+                "postcross_active_admitted_count": int(postcross_active_admitted_count),
+                "postcross_active_rejected_count": int(
+                    max(0, int(postcross_active_evaluated_count) - int(postcross_active_admitted_count))
+                ),
+                "stay": stay_diag_summary,
+                "selected_pre_override": best_diag_entry,
+                "runner_up_compare": runner_up_entry,
+            }
         if best_record is None:
             if rejection_counts:
                 self._last_exact_v1_selection_reason = max(
@@ -5779,8 +8711,445 @@ class RealtimeCheckpointController:
             "labels": self._current_scaffold_labels(),
         }
 
+    def debug_probe_exact_v1(
+        self,
+        *,
+        probe_checkpoints: Sequence[int],
+        force_stay_checkpoints: Sequence[int] = (),
+        candidate_rank_limit: int = 4,
+        baseline_variant_limit: int = 8,
+        reference_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if str(self.cfg.mode) != "exact_v1":
+            raise ValueError("debug_probe_exact_v1 requires cfg.mode='exact_v1'")
+        checkpoint_ids = sorted({int(x) for x in probe_checkpoints})
+        if not checkpoint_ids:
+            raise ValueError("probe_checkpoints must be non-empty")
+        if int(checkpoint_ids[-1]) >= int(len(self.times)):
+            raise ValueError("probe checkpoint out of range")
+        force_stay_ids = sorted({int(x) for x in force_stay_checkpoints})
+        force_stay_set = set(force_stay_ids)
+        if any(int(x) < 0 or int(x) >= int(len(self.times)) for x in force_stay_set):
+            raise ValueError("force_stay checkpoint out of range")
+        reference_rows_by_checkpoint: dict[int, Mapping[str, Any]] = {}
+        if isinstance(reference_payload, Mapping):
+            for row in reference_payload.get("trajectory", []) or []:
+                if isinstance(row, Mapping) and "checkpoint_index" in row:
+                    reference_rows_by_checkpoint[int(row["checkpoint_index"])] = row
+
+        def _float_equal(lhs: Any, rhs: Any, tol: float = 1.0e-9) -> bool:
+            if lhs is None or rhs is None:
+                return lhs is rhs
+            try:
+                lhs_f = float(lhs)
+                rhs_f = float(rhs)
+            except (TypeError, ValueError):
+                return lhs == rhs
+            if not np.isfinite(lhs_f) or not np.isfinite(rhs_f):
+                return lhs_f == rhs_f
+            return bool(abs(lhs_f - rhs_f) <= float(tol))
+
+        probe_results: list[dict[str, Any]] = []
+        max_checkpoint = int(checkpoint_ids[-1])
+        for checkpoint_index, time_value in enumerate(self.times):
+            if int(checkpoint_index) > int(max_checkpoint):
+                break
+            time_stop = None
+            if int(checkpoint_index) + 1 < int(len(self.times)):
+                time_stop = float(self.times[int(checkpoint_index) + 1])
+            step_sample_time = self._projection_sample_time(float(time_value), time_stop)
+            step_hamiltonian = self._step_hamiltonian_artifacts(float(step_sample_time))
+            psi_current = self.current_executor.prepare_state(self.current_theta, self.replay_context.psi_ref)
+            checkpoint_ctx = make_checkpoint_context(
+                checkpoint_index=int(checkpoint_index),
+                time_start=float(time_value),
+                time_stop=(None if time_stop is None else float(time_stop)),
+                scaffold_labels=self._current_scaffold_labels(),
+                theta=self.current_theta,
+                psi=psi_current,
+                logical_count=int(self.current_layout.logical_parameter_count),
+                runtime_count=int(self.current_layout.runtime_parameter_count),
+                resolved_family=str(self.replay_context.family_info.get("resolved", "unknown")),
+                grouping_mode=str(self.cfg.grouping_mode),
+                structure_locked=False,
+            )
+            cache = ExactCheckpointValueCache(
+                checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+                grouping_mode=str(self.cfg.grouping_mode),
+            )
+            geometry_memo = DerivedGeometryMemo(
+                checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+            )
+            baseline_exact = self._baseline_geometry(
+                checkpoint_ctx,
+                cache,
+                geometry_memo,
+                step_hamiltonian=step_hamiltonian,
+            )
+            baseline_for_decision = baseline_exact
+            degraded_reason: str | None = None
+            baseline_step_scale: float | None = None
+            baseline_blend_weight: float | None = None
+            baseline_gain_scale: float | None = None
+            baseline_proposal_kind: str | None = None
+            baseline_step_forecast: dict[str, Any] | None = None
+            baseline_variants: list[dict[str, Any]] = []
+            dt = 0.0 if time_stop is None else float(time_stop - float(time_value))
+            if (
+                time_stop is not None
+                and bool(self._drive_aligned_density_active)
+            ):
+                try:
+                    (
+                        scaled_theta_dot,
+                        baseline_step_scale,
+                        baseline_blend_weight,
+                        baseline_gain_scale,
+                        baseline_step_forecast,
+                    ) = self._select_exact_v1_baseline_step_scale(
+                        checkpoint_index=int(checkpoint_index),
+                        baseline_theta_dot=np.asarray(
+                            baseline_exact["theta_dot_step"], dtype=float
+                        ).reshape(-1),
+                        baseline=baseline_exact,
+                        dt=float(dt),
+                        time_stop=float(time_stop),
+                        debug_variants=baseline_variants,
+                    )
+                    baseline_for_decision = dict(baseline_exact)
+                    baseline_for_decision["theta_dot_step"] = np.asarray(
+                        scaled_theta_dot, dtype=float
+                    ).reshape(-1)
+                    baseline_proposal_kind = (
+                        None
+                        if baseline_step_forecast is None
+                        else baseline_step_forecast.get("baseline_proposal_kind")
+                    )
+                except Exception as exc:
+                    degraded_reason = f"exact_baseline_step_scale_error: {type(exc).__name__}: {exc}"
+            predicted_displacement = self._predicted_displacement(
+                dt=float(dt),
+                baseline=baseline_for_decision,
+            )
+            motion_telemetry = self._motion_telemetry(
+                theta_dot=np.asarray(baseline_for_decision["theta_dot_step"], dtype=float).reshape(-1),
+                predicted_displacement=float(predicted_displacement),
+            )
+            self._decrement_prune_cooldowns()
+            self._record_prune_histories(baseline=baseline_for_decision)
+            if degraded_reason is not None:
+                controller_lane, controller_lane_reason = "stay", str(degraded_reason)
+            else:
+                controller_lane, controller_lane_reason = self._controller_lane(
+                    time_stop=time_stop,
+                    rho_miss=float(baseline_exact["summary"].rho_miss),
+                    prune_candidates_available=False,
+                    prune_reason="exact_rho_miss_below_threshold",
+                )
+
+            shortlist = (
+                self._scout_candidates(
+                    checkpoint_ctx=checkpoint_ctx,
+                    cache=cache,
+                    geometry_memo=geometry_memo,
+                    baseline=baseline_exact,
+                    predicted_displacement=float(predicted_displacement),
+                    shortlist_cfg=self._shortlist_cfg_for_motion(motion_telemetry),
+                )
+                if (time_stop is not None and str(controller_lane) == "append")
+                else []
+            )
+            confirmed = (
+                self._confirm_candidates(
+                    checkpoint_ctx=checkpoint_ctx,
+                    cache=cache,
+                    geometry_memo=geometry_memo,
+                    baseline=baseline_exact,
+                    shortlist=shortlist,
+                )
+                if shortlist
+                else []
+            )
+            if time_stop is None:
+                action_kind, selected = "stay", None
+            else:
+                action_kind, selected = self._select_action_exact_v1(
+                    baseline=baseline_for_decision,
+                    confirmed=confirmed,
+                    dt=float(dt),
+                    time_stop=float(time_stop),
+                    stay_forecast=baseline_step_forecast,
+                )
+            proposed_action_kind = str(action_kind)
+            proposed_selected = selected
+            forecast_stay: dict[str, Any] | None = None
+            forecast_selected: dict[str, Any] | None = None
+            exact_forecast_error: str | None = None
+            decision_override_reason: str | None = None
+            if time_stop is not None:
+                try:
+                    if baseline_step_forecast is None:
+                        stay_theta_forecast = np.asarray(
+                            self.current_theta
+                            + float(dt) * np.asarray(baseline_for_decision["theta_dot_step"], dtype=float),
+                            dtype=float,
+                        ).reshape(-1)
+                        forecast_stay = self._exact_step_forecast(
+                            time_stop=float(time_stop),
+                            executor=self.current_executor,
+                            theta_runtime=stay_theta_forecast,
+                        )
+                    else:
+                        forecast_stay = dict(baseline_step_forecast)
+                    if str(proposed_action_kind) == "append_candidate" and proposed_selected is not None:
+                        proposed_selected, forecast_selected = self._select_exact_v1_candidate_step_scale(
+                            baseline_theta_dot=np.asarray(
+                                baseline_for_decision["theta_dot_step"], dtype=float
+                            ).reshape(-1),
+                            selected=proposed_selected,
+                            dt=float(dt),
+                            time_stop=float(time_stop),
+                        )
+                except Exception as exc:
+                    exact_forecast_error = f"{type(exc).__name__}: {exc}"
+                    forecast_stay = None
+                    forecast_selected = None
+            if (
+                decision_override_reason is None
+                and forecast_stay is not None
+                and forecast_selected is not None
+            ):
+                forecast_override_reason = self._exact_forecast_override_reason(
+                    stay_forecast=forecast_stay,
+                    selected_forecast=forecast_selected,
+                )
+                if forecast_override_reason is None:
+                    forecast_override_reason = self._exact_v1_forecast_override_reason(
+                        stay_forecast=forecast_stay,
+                        selected_forecast=forecast_selected,
+                        action_kind=str(proposed_action_kind),
+                        selected=proposed_selected,
+                    )
+                if forecast_override_reason is not None:
+                    decision_override_reason = str(forecast_override_reason)
+            if decision_override_reason is not None:
+                action_kind, selected = "stay", None
+            else:
+                action_kind, selected = str(proposed_action_kind), proposed_selected
+
+            forced_stay_applied = False
+            if int(checkpoint_index) in force_stay_set and str(action_kind) == "append_candidate":
+                forced_stay_applied = True
+                action_kind, selected = "stay", None
+
+            if int(checkpoint_index) in checkpoint_ids:
+                stay_summary = (
+                    None
+                    if forecast_stay is None
+                    else self._forecast_postcross_compare_summary(forecast=forecast_stay)
+                )
+                candidate_entries: list[dict[str, Any]] = []
+                if time_stop is not None:
+                    for rank_index, record in enumerate(
+                        self._sorted_confirmed_by_gain(confirmed)[: max(0, int(candidate_rank_limit))]
+                    ):
+                        evaluation = self._exact_v1_evaluate_confirmed_candidate(
+                            baseline_theta_dot=np.asarray(
+                                baseline_for_decision["theta_dot_step"], dtype=float
+                            ).reshape(-1),
+                            record=record,
+                            rank_index=int(rank_index),
+                            dt=float(dt),
+                            time_stop=float(time_stop),
+                            stay_forecast_payload=forecast_stay,
+                            diag_enabled=True,
+                            stay_diag_summary=stay_summary,
+                        )
+                        entry = {
+                            "rank": int(rank_index),
+                            "admitted": bool(evaluation["admitted"]),
+                            "admission_reason": str(evaluation["admission_reason"]),
+                            "rejection_reason": evaluation["rejection_reason"],
+                            "passes_exact_gate": bool(evaluation["passes_exact_gate"]),
+                            "near_miss_gate": bool(evaluation["near_miss_gate"]),
+                            "below_floor_probe": bool(evaluation["below_floor_probe"]),
+                            "protected_horizon_admit": bool(evaluation["protected_horizon_admit"]),
+                        }
+                        candidate_diag_entry = evaluation["candidate_diag_entry"]
+                        if candidate_diag_entry is not None:
+                            entry.update(candidate_diag_entry)
+                        candidate_entries.append(entry)
+                chosen_baseline_summary = (
+                    None
+                    if forecast_stay is None
+                    else {
+                        "step_scale": (
+                            None if baseline_step_scale is None else float(baseline_step_scale)
+                        ),
+                        "blend_weight": (
+                            None if baseline_blend_weight is None else float(baseline_blend_weight)
+                        ),
+                        "gain_scale": (
+                            None if baseline_gain_scale is None else float(baseline_gain_scale)
+                        ),
+                        "proposal_kind": (
+                            None if baseline_proposal_kind is None else str(baseline_proposal_kind)
+                        ),
+                        **self._forecast_postcross_compare_summary(forecast=forecast_stay),
+                    }
+                )
+                baseline_variants_sorted = sorted(
+                    [dict(item) for item in baseline_variants],
+                    key=lambda item: (
+                        float(item.get("tracking_score_total", float("inf"))),
+                        float(item.get("gain_scale", 1.0)),
+                        float(item.get("step_scale", float("inf"))),
+                    ),
+                )[: max(0, int(baseline_variant_limit))]
+                reference_row = reference_rows_by_checkpoint.get(int(checkpoint_index))
+                reference_parity = None
+                if reference_row is not None:
+                    fields = {
+                        "proposed_action_kind": (
+                            reference_row.get("proposed_action_kind"),
+                            str(proposed_action_kind),
+                        ),
+                        "exact_v1_selection_reason": (
+                            reference_row.get("exact_v1_selection_reason"),
+                            getattr(self, "_last_exact_v1_selection_reason", None),
+                        ),
+                        "candidate_label": (
+                            reference_row.get("candidate_label"),
+                            (None if selected is None else str(selected.get("candidate_label"))),
+                        ),
+                        "proposed_candidate_label": (
+                            reference_row.get("proposed_candidate_label"),
+                            (
+                                None
+                                if proposed_selected is None
+                                else str(proposed_selected.get("candidate_label"))
+                            ),
+                        ),
+                        "baseline_step_scale": (
+                            reference_row.get("baseline_step_scale"),
+                            baseline_step_scale,
+                        ),
+                        "selected_step_scale": (
+                            reference_row.get("selected_step_scale"),
+                            (
+                                None
+                                if proposed_selected is None
+                                or proposed_selected.get("candidate_step_scale") is None
+                                else float(proposed_selected["candidate_step_scale"])
+                            ),
+                        ),
+                        "decision_override_reason": (
+                            reference_row.get("decision_override_reason"),
+                            decision_override_reason,
+                        ),
+                    }
+                    comparisons: dict[str, Any] = {}
+                    for field_name, (expected, actual) in fields.items():
+                        matches = (
+                            _float_equal(expected, actual)
+                            if field_name in {"baseline_step_scale", "selected_step_scale"}
+                            else expected == actual
+                        )
+                        comparisons[str(field_name)] = {
+                            "expected": expected,
+                            "actual": actual,
+                            "matches": bool(matches),
+                        }
+                    reference_parity = {
+                        "reference_checkpoint_found": True,
+                        "all_match": bool(all(item["matches"] for item in comparisons.values())),
+                        "fields": comparisons,
+                    }
+                probe_results.append(
+                    {
+                        "checkpoint_index": int(checkpoint_index),
+                        "time": float(time_value),
+                        "physical_time": float(step_hamiltonian.physical_time),
+                        "controller_lane": str(controller_lane),
+                        "controller_lane_reason": str(controller_lane_reason),
+                        "rho_miss": float(baseline_for_decision["summary"].rho_miss),
+                        "logical_block_count": int(self.current_layout.logical_parameter_count),
+                        "runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
+                        "shortlist_count": int(len(shortlist)),
+                        "confirmed_count": int(len(confirmed)),
+                        "selection_reason": getattr(self, "_last_exact_v1_selection_reason", None),
+                        "proposed_action_kind": str(proposed_action_kind),
+                        "final_action_kind": str(action_kind),
+                        "forced_stay_applied": bool(forced_stay_applied),
+                        "decision_override_reason": decision_override_reason,
+                        "exact_forecast_error": exact_forecast_error,
+                        "stay": stay_summary,
+                        "baseline_chosen": chosen_baseline_summary,
+                        "baseline_variants": baseline_variants_sorted,
+                        "candidates": candidate_entries,
+                        "reference_parity": reference_parity,
+                    }
+                )
+
+            if str(self.cfg.mode) == "exact_v1":
+                if str(controller_lane) == "append" and str(proposed_action_kind) == "stay":
+                    self._exact_v1_append_lane_stall_streak = int(self._exact_v1_append_lane_stall_streak) + 1
+                else:
+                    self._exact_v1_append_lane_stall_streak = 0
+
+            if str(action_kind) == "append_candidate" and selected is not None:
+                candidate_data = dict(selected["candidate_data"])
+                self.current_terms = list(candidate_data["aug_terms"])
+                self.current_layout = candidate_data["aug_layout"]
+                self.current_executor = candidate_data["aug_executor"]
+                self.current_theta = np.asarray(
+                    candidate_data["theta_aug"]
+                    + float(dt) * np.asarray(selected["theta_dot_aug"], dtype=float),
+                    dtype=float,
+                ).reshape(-1)
+                self._append_counter += 1
+                selected_position_id = int(selected["position_id"])
+                self._previous_append_position = int(selected_position_id)
+                self._planning_audit.commit(planning_group_keys_for_term(selected["candidate_term"]))
+                appended_carrier = selected["candidate_data"].get("candidate_carrier")
+                appended_label = str(
+                    selected["candidate_label"]
+                    if appended_carrier is None
+                    else getattr(appended_carrier, "label", selected["candidate_label"])
+                )
+                self._block_birth_checkpoint[appended_label] = int(checkpoint_index)
+                self._block_cooldown[appended_label] = 0
+                self._block_burden[appended_label] = float(selected["candidate_summary"].compile_proxy_total)
+                self._block_motion_history.setdefault(appended_label, [])
+                self._block_fit_history.setdefault(appended_label, [])
+                self._record_theta_dot_history(
+                    np.asarray(selected["theta_dot_aug"], dtype=float).reshape(-1)
+                )
+            else:
+                self.current_theta = np.asarray(
+                    self.current_theta
+                    + float(dt) * np.asarray(baseline_for_decision["theta_dot_step"], dtype=float),
+                    dtype=float,
+                ).reshape(-1)
+                self._record_theta_dot_history(
+                    np.asarray(baseline_for_decision["theta_dot_step"], dtype=float).reshape(-1)
+                )
+            self._set_previous_block_theta_snapshot()
+
+        return {
+            "mode": "exact_v1_debug_probe",
+            "probe_checkpoints": [int(x) for x in checkpoint_ids],
+            "force_stay_checkpoints": [int(x) for x in force_stay_ids],
+            "candidate_rank_limit": int(candidate_rank_limit),
+            "baseline_variant_limit": int(baseline_variant_limit),
+            "checkpoints": probe_results,
+        }
+
     def run(self) -> ControllerRunArtifacts:
         self._run_wallclock_start = time.perf_counter()
+        early_stop_reason: str | None = None
+        early_stop_checkpoint_index: int | None = None
+        early_stop_time: float | None = None
         try:
             self._write_progress(stage="run_start", force=True)
             self._write_partial_payload(stage="run_start")
@@ -5851,6 +9220,7 @@ class RealtimeCheckpointController:
                     if str(self.cfg.mode) == "off"
                     else "incremental_gain_ratio"
                 )
+                self._last_exact_v1_postcross_compare_diag = None
                 dt = 0.0 if time_stop is None else float(time_stop - float(time_value))
                 if (
                     time_stop is not None
@@ -6496,6 +9866,17 @@ class RealtimeCheckpointController:
                         "oracle_estimate_kind": oracle_estimate_kind,
                         "selection_metric": str(selection_metric),
                         "exact_v1_selection_reason": getattr(self, "_last_exact_v1_selection_reason", None),
+                        **(
+                            {
+                                "exact_v1_postcross_compare_diag": getattr(
+                                    self,
+                                    "_last_exact_v1_postcross_compare_diag",
+                                    None,
+                                )
+                            }
+                            if self._exact_v1_postcross_compare_diag_enabled()
+                            else {}
+                        ),
                         "exact_v1_append_lane_stall_streak": (
                             int(self._exact_v1_append_lane_stall_streak)
                             if str(self.cfg.mode) == "exact_v1"
@@ -6982,6 +10363,25 @@ class RealtimeCheckpointController:
                     degraded_reason=(None if degraded_reason is None else str(degraded_reason)),
                 )
                 self._write_partial_payload(stage="checkpoint_done")
+                early_stop_reason = self._progress_early_stop_reason(
+                    checkpoint_index=int(checkpoint_index)
+                )
+                if early_stop_reason is not None:
+                    early_stop_checkpoint_index = int(checkpoint_index)
+                    early_stop_time = float(time_value)
+                    self._write_progress(
+                        stage="early_stop",
+                        force=True,
+                        status="stopped_early",
+                        checkpoint_index=int(checkpoint_index),
+                        time=float(time_value),
+                        early_stop_reason=str(early_stop_reason),
+                    )
+                    self._write_partial_payload(
+                        status="stopped_early",
+                        stage="early_stop",
+                    )
+                    break
 
             append_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "append_candidate"))
             prune_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "prune_coordinate"))
@@ -7065,7 +10465,11 @@ class RealtimeCheckpointController:
                     if str(self.cfg.mode) == "oracle_v1"
                     else ("off" if str(self.cfg.mode) == "off" else "exact")
                 ),
-                "status": ("completed_with_fallback" if int(self._degraded_checkpoint_count) > 0 else "completed"),
+                "status": (
+                    "stopped_early"
+                    if early_stop_reason is not None
+                    else ("completed_with_fallback" if int(self._degraded_checkpoint_count) > 0 else "completed")
+                ),
                 "decision_backend": (
                     executed_backends[0]
                     if len(executed_backends) == 1
@@ -7248,6 +10652,11 @@ class RealtimeCheckpointController:
                 },
                 "planning_audit": dict(self._planning_audit.summary()),
                 "temporal_measurement_ledger": dict(self._temporal_ledger.summary()),
+                "early_stop_reason": (None if early_stop_reason is None else str(early_stop_reason)),
+                "early_stop_checkpoint_index": (
+                    None if early_stop_checkpoint_index is None else int(early_stop_checkpoint_index)
+                ),
+                "early_stop_time": (None if early_stop_time is None else float(early_stop_time)),
             }
             reference = {
                 "kind": (
@@ -7279,14 +10688,15 @@ class RealtimeCheckpointController:
                     else f"interval_{str(self._drive_config.drive_time_sampling).strip().lower()}_plus_t0_with_final_endpoint_fallback"
                 ),
             }
+            final_status = str(summary.get("status", "completed"))
             self._write_progress(
                 stage="run_complete",
                 force=True,
-                status="completed",
+                status=final_status,
                 summary=summary,
             )
             self._write_partial_payload(
-                status="completed",
+                status=final_status,
                 stage="run_complete",
                 summary=summary,
             )

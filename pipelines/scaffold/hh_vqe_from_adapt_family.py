@@ -30,19 +30,21 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from pipelines.hardcoded.adapt_pipeline import (
-    _build_hh_termwise_augmented_pool,
+from pipelines.static_adapt.builders.hh_pool_presets import (
     _build_hh_full_meta_pool,
-    _build_hh_pareto_lean_l3_pool,
     _build_hh_pareto_lean_l2_pool,
+    _build_hh_pareto_lean_l3_pool,
     _build_hh_pareto_lean_pool,
+)
+from pipelines.static_adapt.builders.primitive_pools import (
+    _build_hh_termwise_augmented_pool,
     _build_hh_uccsd_fermion_lifted_pool,
     _build_hva_pool,
     _build_paop_pool,
     _deduplicate_pool_terms,
     _deduplicate_pool_terms_lightweight,
 )
-from pipelines.hardcoded.hh_continuation_generators import rebuild_polynomial_from_serialized_terms
+from pipelines.scaffold.hh_continuation_generators import rebuild_polynomial_from_serialized_terms
 from src.quantum.ansatz_parameterization import (
     AnsatzParameterLayout,
     build_parameter_layout,
@@ -63,7 +65,7 @@ from src.quantum.vqe_latex_python_pairs import (
     exact_ground_energy_sector_hh,
     vqe_minimize,
 )
-from pipelines.hardcoded.hh_continuation_replay import (
+from pipelines.scaffold.hh_continuation_replay import (
     ReplayControllerConfig,
     run_phase1_replay,
     run_phase2_replay,
@@ -747,31 +749,44 @@ def _inject_replay_terms_from_payload(
 ) -> None:
     if not isinstance(payload, Mapping):
         return
-    continuation = payload.get("continuation", {})
-    if not isinstance(continuation, Mapping):
-        return
-    raw_selected_meta = continuation.get("selected_generator_metadata", [])
-    if not isinstance(raw_selected_meta, Sequence):
-        return
-    for raw_meta in raw_selected_meta:
-        if not isinstance(raw_meta, Mapping):
+    stack: list[Any] = [payload]
+    seen_ids: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        cur_id = id(cur)
+        if cur_id in seen_ids:
             continue
-        lbl = str(raw_meta.get("candidate_label", "")).strip()
-        if lbl == "" or lbl in label_to_term:
-            continue
-        compile_meta = raw_meta.get("compile_metadata", {})
-        serialized_terms = (
-            compile_meta.get("serialized_terms_exyz", [])
-            if isinstance(compile_meta, Mapping)
-            else []
-        )
-        if not isinstance(serialized_terms, Sequence):
-            continue
-        try:
-            poly = rebuild_polynomial_from_serialized_terms(serialized_terms)
-        except Exception:
-            continue
-        label_to_term[lbl] = AnsatzTerm(label=str(lbl), polynomial=poly)
+        seen_ids.add(cur_id)
+        if isinstance(cur, Mapping):
+            lbl = str(cur.get("candidate_label", "")).strip()
+            if lbl != "" and lbl not in label_to_term:
+                compile_meta = cur.get("compile_metadata", {})
+                if (not isinstance(compile_meta, Mapping)) or ("serialized_terms_exyz" not in compile_meta):
+                    generator_meta = cur.get("generator_metadata", {})
+                    compile_meta = (
+                        generator_meta.get("compile_metadata", {})
+                        if isinstance(generator_meta, Mapping)
+                        else {}
+                    )
+                serialized_terms = (
+                    compile_meta.get("serialized_terms_exyz", [])
+                    if isinstance(compile_meta, Mapping)
+                    else []
+                )
+                if isinstance(serialized_terms, Sequence):
+                    try:
+                        poly = rebuild_polynomial_from_serialized_terms(serialized_terms)
+                    except Exception:
+                        poly = None
+                    if poly is not None:
+                        label_to_term[lbl] = AnsatzTerm(label=str(lbl), polynomial=poly)
+            for value in cur.values():
+                if isinstance(value, (Mapping, list, tuple)):
+                    stack.append(value)
+        elif isinstance(cur, (list, tuple)):
+            for value in cur:
+                if isinstance(value, (Mapping, list, tuple)):
+                    stack.append(value)
 
 
 def _build_replay_terms_from_adapt_labels(

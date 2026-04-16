@@ -21,7 +21,7 @@ from docs.reports.report_pages import (
     render_manifest_overview_page,
     render_section_divider_page,
 )
-from pipelines.hardcoded.handoff_state_bundle import build_statevector_manifest
+from pipelines.scaffold.handoff_state_bundle import build_statevector_manifest
 
 plt = get_plt() if HAS_MATPLOTLIB else None  # type: ignore[assignment]
 PdfPages = get_PdfPages() if HAS_MATPLOTLIB else type("PdfPages", (), {})  # type: ignore[misc]
@@ -244,7 +244,7 @@ def build_output_payload(
     psi0: np.ndarray,
     ansatz_input_state_for_adapt: np.ndarray,
     ansatz_input_state_source: str,
-    ansatz_input_state_kind: str,
+    ansatz_input_state_kind: str | None,
     trajectory: Sequence[Mapping[str, Any]],
     adapt_ref_import: dict[str, Any] | None,
     dense_eigh_enabled: bool,
@@ -467,7 +467,10 @@ def build_output_payload(
             "phase3_enable_rescue": bool(args.phase3_enable_rescue),
             "phase3_lifetime_cost_mode": str(args.phase3_lifetime_cost_mode),
             "phase3_runtime_split_mode": str(args.phase3_runtime_split_mode),
+            "phase3_runtime_split_selection_mode": str(args.phase3_runtime_split_selection_mode),
+            "phase3_runtime_split_max_subset_size": int(args.phase3_runtime_split_max_subset_size),
             "phase3_selector_geometry_mode": str(args.phase3_selector_geometry_mode),
+            "phase3_parent_collapse_debug_max_depth": int(args.phase3_parent_collapse_debug_max_depth),
             "phase3_backend_cost_mode": str(args.phase3_backend_cost_mode),
             "phase3_backend_name": (
                 None if args.phase3_backend_name in {None, ""} else str(args.phase3_backend_name)
@@ -515,7 +518,11 @@ def build_output_payload(
         "ground_state": {
             "exact_energy": float(gs_energy_exact),
             "exact_energy_source": str(gs_energy_source),
-            "method": ("dense_eigh" if hmat is not None else "sector_exact_only_no_dense_eigh"),
+            "method": (
+                "python_matrix_eigendecomposition"
+                if hmat is not None
+                else "sector_exact_only_no_dense_eigh"
+            ),
         },
         "adapt_vqe": adapt_payload,
         "initial_state": build_statevector_manifest(
@@ -530,7 +537,7 @@ def build_output_payload(
             handoff_state_kind=ansatz_input_state_kind,
             amplitude_cutoff=1e-12,
         ),
-        "trajectory": list(trajectory),
+        "trajectory": trajectory,
     }
     if str(args.adapt_inner_optimizer).strip().upper() == "SPSA":
         payload["settings"]["adapt_spsa"] = {

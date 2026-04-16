@@ -16,17 +16,17 @@ from pipelines.exact_bench.noise_oracle_runtime import (
     normalize_runtime_raw_sampler_profile_config,
     normalize_symmetry_mitigation_config,
 )
-from pipelines.hardcoded.hh_continuation_scoring import (
+from pipelines.scaffold.hh_continuation_scoring import (
     MeasurementCacheAudit,
     measurement_group_keys_for_term,
 )
-from pipelines.hardcoded.hh_continuation_types import MeasurementCacheStats
-from pipelines.hardcoded.hh_fixed_manifold_observables import (
+from pipelines.scaffold.hh_continuation_types import MeasurementCacheStats
+from pipelines.time_dynamics.hh_fixed_manifold_observables import (
     CheckpointObservablePlan,
     ObservableSpec,
     build_checkpoint_observable_plan_from_layout,
 )
-from pipelines.hardcoded.hh_realtime_checkpoint_types import (
+from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     DerivedGeometryKey,
     GeometryValueKey,
     MeasurementTierConfig,

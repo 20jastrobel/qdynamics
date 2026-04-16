@@ -8,7 +8,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from pipelines.hardcoded.hh_continuation_types import (
+from pipelines.scaffold.hh_continuation_types import (
     Phase2OptimizerMemoryAdapter,
     QNSPSARefreshPlan,
     ReplayPhaseTelemetry,

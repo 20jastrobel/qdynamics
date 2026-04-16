@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from pipelines.hardcoded.hh_continuation_types import PhaseControllerSnapshot
+from pipelines.scaffold.hh_continuation_types import PhaseControllerSnapshot
 
 
 @dataclass(frozen=True)

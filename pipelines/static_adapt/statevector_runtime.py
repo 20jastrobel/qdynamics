@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import time
 from typing import Any, Callable
 
@@ -22,7 +21,7 @@ from src.quantum.pauli_polynomial_class import PauliPolynomial
 
 
 def _to_ixyz(label_exyz: str) -> str:
-    return str(label_exyz).replace("e", "i")
+    return str(label_exyz).replace("e", "I").upper()
 
 
 def _compile_pauli_action(label_exyz: str, nq: int) -> CompiledPauliAction:
@@ -35,21 +34,24 @@ def _apply_compiled_pauli(psi: np.ndarray, action: CompiledPauliAction) -> np.nd
 
 def _compile_polynomial_action(
     poly: Any,
+    tol: float = 1e-15,
     *,
-    ignore_identity: bool = False,
-    coefficient_tolerance: float = 1e-15,
-    sort_terms: bool = True,
+    pauli_action_cache: dict[str, CompiledPauliAction] | None = None,
 ) -> CompiledPolynomialAction:
     poly_obj = poly if isinstance(poly, PauliPolynomial) else PauliPolynomial.from_pauli_terms(poly.return_polynomial())
+    terms = poly_obj.return_polynomial()
+    if not terms:
+        return CompiledPolynomialAction(nq=0, terms=tuple())
     return _compile_polynomial_action_shared(
         poly_obj,
-        ignore_identity=bool(ignore_identity),
-        coefficient_tolerance=float(coefficient_tolerance),
-        sort_terms=bool(sort_terms),
+        tol=float(tol),
+        pauli_action_cache=pauli_action_cache,
     )
 
 
 def _apply_compiled_polynomial(state: np.ndarray, compiled_poly: CompiledPolynomialAction) -> np.ndarray:
+    if int(getattr(compiled_poly, "nq", 0)) == 0 and len(compiled_poly.terms) == 0:
+        return np.zeros_like(state)
     return _apply_compiled_polynomial_shared(state, compiled_poly)
 
 
@@ -58,12 +60,14 @@ def _apply_exp_term(
     action: CompiledPauliAction,
     coeff: complex,
     alpha: float,
+    tol: float = 1e-12,
 ) -> np.ndarray:
     return _apply_exp_term_shared(
         psi=psi,
         action=action,
         coeff=complex(coeff),
-        alpha=float(alpha),
+        dt=float(alpha),
+        tol=float(tol),
     )
 
 
@@ -76,14 +80,16 @@ def _evolve_trotter_suzuki2_absolute(
     trotter_steps,
 ):
     psi = np.array(psi0, copy=True)
+    if abs(time_value) <= 1e-15:
+        return psi
     dt = float(time_value) / float(trotter_steps)
-    half = dt / 2.0
+    half = 0.5 * dt
     for _ in range(trotter_steps):
         for label in ordered_labels:
             psi = _apply_exp_term(psi, compiled_actions[label], coeff_map[label], half)
         for label in reversed(ordered_labels):
             psi = _apply_exp_term(psi, compiled_actions[label], coeff_map[label], half)
-    return psi
+    return _normalize_state(psi)
 
 
 def _expectation_hamiltonian(psi: np.ndarray, hmat: np.ndarray) -> float:

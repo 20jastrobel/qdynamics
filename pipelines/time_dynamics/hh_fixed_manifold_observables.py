@@ -14,7 +14,7 @@ from pipelines.exact_bench.noise_oracle_runtime import (
     build_runtime_layout_circuit,
     pauli_poly_to_sparse_pauli_op,
 )
-from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
+from pipelines.scaffold.hh_vqe_from_adapt_family import ReplayScaffoldContext
 from src.quantum.ansatz_parameterization import AnsatzParameterLayout
 from src.quantum.pauli_polynomial_class import PauliPolynomial
 from src.quantum.qubitization_module import PauliTerm

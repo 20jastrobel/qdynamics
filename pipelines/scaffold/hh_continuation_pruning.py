@@ -9,7 +9,7 @@ from typing import Callable, Sequence
 
 import numpy as np
 
-from pipelines.hardcoded.hh_continuation_types import PruneDecision
+from pipelines.scaffold.hh_continuation_types import PruneDecision
 
 
 @dataclass(frozen=True)

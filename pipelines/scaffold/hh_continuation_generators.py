@@ -8,7 +8,7 @@ import itertools
 import hashlib
 from typing import Any, Mapping, Sequence
 
-from pipelines.hardcoded.hh_continuation_types import GeneratorMetadata, GeneratorSplitEvent
+from pipelines.scaffold.hh_continuation_types import GeneratorMetadata, GeneratorSplitEvent
 from src.quantum.hubbard_latex_python_pairs import SPIN_DN, SPIN_UP, mode_index
 from src.quantum.pauli_polynomial_class import PauliPolynomial
 from src.quantum.qubitization_module import PauliTerm

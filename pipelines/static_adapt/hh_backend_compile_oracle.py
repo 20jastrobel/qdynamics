@@ -12,7 +12,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from pipelines.hardcoded.adapt_circuit_execution import build_structural_ansatz_circuit
-from pipelines.hardcoded.hh_continuation_types import CompileCostEstimate
+from pipelines.scaffold.hh_continuation_types import CompileCostEstimate
 from pipelines.qiskit_backend_tools import (
     compile_circuit_for_backend,
     compiled_gate_stats,

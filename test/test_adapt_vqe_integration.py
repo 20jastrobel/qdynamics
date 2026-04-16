@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 import pipelines.exact_bench.noise_oracle_runtime as _raw_runtime
+import pipelines.static_adapt.engine_support as _engine_support_mod
 
 # Ensure repo root is on path
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,7 @@ from src.quantum.hubbard_latex_python_pairs import (
     build_hubbard_holstein_hamiltonian,
     boson_qubits_per_site,
 )
+from src.quantum.pauli_polynomial_class import PauliPolynomial
 from src.quantum.vqe_latex_python_pairs import (
     AnsatzTerm,
     exact_ground_energy_sector,
@@ -101,6 +103,132 @@ def _fermion_sector_weights(
 
 class TestCompiledPauliCache:
     """Parity and performance checks for cached compiled Pauli actions."""
+
+    def test_reopt_helper_cluster_remains_wrapper_visible(self):
+        expected_names = [
+            "_logical_theta_alias",
+            "_VALID_REOPT_POLICIES",
+            "_VALID_ADAPT_INNER_OPTIMIZERS",
+            "_scipy_adapt_heartbeat_event",
+            "_scipy_adapt_optimizer_options",
+            "_run_scipy_adapt_optimizer",
+            "_resolve_reopt_active_indices",
+            "_make_reduced_objective",
+        ]
+        for name in expected_names:
+            assert hasattr(_adapt_mod, name), f"wrapper surface missing {name}"
+            assert getattr(_adapt_mod, name) is getattr(_engine_support_mod, name)
+
+    def test_seq2p_helper_cluster_remains_wrapper_visible(self):
+        expected_names = [
+            "_ADAPTLogicalCandidate",
+            "_parse_seq2p_step_label",
+            "_build_seq2p_logical_candidates",
+            "_logical_candidate_gradient_summary",
+        ]
+        for name in expected_names:
+            assert hasattr(_adapt_mod, name), f"wrapper surface missing {name}"
+        assert _adapt_mod._parse_seq2p_step_label is _engine_support_mod._parse_seq2p_step_label
+        assert _adapt_mod._build_seq2p_logical_candidates is _engine_support_mod._build_seq2p_logical_candidates
+        assert _adapt_mod._logical_candidate_gradient_summary is _engine_support_mod._logical_candidate_gradient_summary
+
+    def test_gradient_state_helper_cluster_remains_wrapper_visible(self):
+        expected_names = [
+            "_apply_pauli_polynomial_uncached",
+            "_apply_pauli_polynomial",
+            "_commutator_gradient",
+            "_prepare_adapt_state",
+            "_adapt_energy_fn",
+        ]
+        for name in expected_names:
+            assert hasattr(_adapt_mod, name), f"wrapper surface missing {name}"
+            assert getattr(_adapt_mod, name) is getattr(_engine_support_mod, name)
+
+    def test_to_ixyz_wrapper_surface_matches_live_contract(self):
+        assert _adapt_mod._to_ixyz("exyz") == "IXYZ"
+
+    def test_empty_polynomial_compiled_sentinel_returns_zero_apply(self):
+        psi = np.array([1.0, 0.0, 0.0, 0.0], dtype=complex)
+        compiled = _compile_polynomial_action(PauliPolynomial("JW"))
+        hpsi = _apply_compiled_polynomial(psi, compiled)
+        assert int(compiled.nq) == 0
+        assert len(compiled.terms) == 0
+        assert np.array_equal(hpsi, np.zeros_like(psi))
+
+    def test_trajectory_wrapper_injects_ai_log(self, monkeypatch: pytest.MonkeyPatch):
+        captured: dict[str, object] = {}
+
+        def _fake_runtime(**kwargs):
+            captured["ai_log"] = kwargs.get("ai_log")
+            return ([{"time": 0.0, "fidelity": 1.0}], [])
+
+        monkeypatch.setattr(_adapt_mod, "_simulate_trajectory_runtime", _fake_runtime)
+        rows, exact_states = _adapt_mod._simulate_trajectory(
+            num_sites=2,
+            psi0=np.array([1.0, 0.0, 0.0, 0.0], dtype=complex),
+            hmat=np.eye(4, dtype=complex),
+            ordered_labels_exyz=["ee"],
+            coeff_map_exyz={"ee": 0.0},
+            trotter_steps=1,
+            t_final=0.0,
+            num_times=1,
+            suzuki_order=2,
+        )
+
+        assert captured["ai_log"] is _adapt_mod._ai_log
+        assert rows == [{"time": 0.0, "fidelity": 1.0}]
+        assert exact_states == []
+
+    def test_build_seq2p_logical_candidates_groups_adjacent_pairs(self):
+        poly = PauliPolynomial("JW")
+        pool = [
+            AnsatzTerm(label="pair_a::step=ferm", polynomial=poly),
+            AnsatzTerm(label="pair_a::step=motif", polynomial=poly),
+            AnsatzTerm(label="pair_b::step=ferm", polynomial=poly),
+            AnsatzTerm(label="pair_b::step=motif", polynomial=poly),
+        ]
+
+        candidates = _adapt_mod._build_seq2p_logical_candidates(pool, family_id="seq2p_family")
+
+        assert _adapt_mod._parse_seq2p_step_label("pair_a::step=ferm") == ("pair_a", "ferm")
+        assert _adapt_mod._parse_seq2p_step_label("pair_a::step=motif") == ("pair_a", "motif")
+        assert len(candidates) == 2
+        assert candidates[0].logical_label == "pair_a"
+        assert candidates[0].pool_indices == (0, 1)
+        assert candidates[0].parameterization == "double_sequential"
+        assert candidates[0].family_id == "seq2p_family"
+        assert candidates[1].logical_label == "pair_b"
+        assert candidates[1].pool_indices == (2, 3)
+        assert candidates[1].parameterization == "double_sequential"
+        assert candidates[1].family_id == "seq2p_family"
+        assert isinstance(candidates[0], _adapt_mod._ADAPTLogicalCandidate)
+        assert candidates[0].__class__ is _engine_support_mod._ADAPTLogicalCandidate
+
+    def test_logical_candidate_gradient_summary_uses_euclidean_score(self):
+        candidate = _adapt_mod._ADAPTLogicalCandidate(
+            logical_label="pair_a",
+            pool_indices=(0, 1),
+            parameterization="double_sequential",
+            family_id="seq2p_family",
+        )
+        score, signed_components, abs_components = _adapt_mod._logical_candidate_gradient_summary(
+            candidate,
+            np.array([3.0, -4.0], dtype=float),
+        )
+
+        assert signed_components == [3.0, -4.0]
+        assert abs_components == [3.0, 4.0]
+        assert score == pytest.approx(5.0)
+
+    def test_build_seq2p_logical_candidates_rejects_misordered_pair(self):
+        poly = PauliPolynomial("JW")
+        pool = [
+            AnsatzTerm(label="pair_a::step=motif", polynomial=poly),
+            AnsatzTerm(label="pair_a::step=ferm", polynomial=poly),
+        ]
+
+        with pytest.raises(ValueError, match="expected adjacent ferm/motif terms"):
+            _adapt_mod._build_seq2p_logical_candidates(pool, family_id="seq2p_family")
 
     @staticmethod
     def _random_state(nq: int, seed: int = 13) -> np.ndarray:
@@ -415,6 +543,24 @@ class TestAdaptCLIParsing:
         )
         with pytest.raises(SystemExit):
             _adapt_mod.parse_args()
+
+    def test_parse_defaults_phase3_runtime_split_max_subset_size_to_three(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
+        args = _adapt_mod.parse_args()
+        assert int(args.phase3_runtime_split_max_subset_size) == 3
+
+    def test_parse_accepts_phase3_runtime_split_max_subset_size(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--phase3-runtime-split-max-subset-size",
+                "4",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert int(args.phase3_runtime_split_max_subset_size) == 4
 
     def test_parse_defaults_phase3_oracle_gradient_mode_off(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
@@ -5890,12 +6036,12 @@ class TestAdaptRefExactEnergyReuse:
         tmp_path: Path,
         ref_payload: dict[str, object],
         exact_impl,
-    ) -> tuple[dict[str, object], dict[str, float | None]]:
+    ) -> tuple[dict[str, object], dict[str, object]]:
         ref_json = tmp_path / "warm_ref.json"
         out_json = tmp_path / "adapt_out.json"
         ref_json.write_text(json.dumps(ref_payload), encoding="utf-8")
 
-        captured: dict[str, float | None] = {"exact_gs_override": None}
+        captured: dict[str, object] = {"exact_gs_override": None}
         dim = 1 << cls._hh_nq_total()
 
         def _fake_run_hardcoded_adapt_vqe(**kwargs):
@@ -5962,6 +6108,10 @@ class TestAdaptRefExactEnergyReuse:
 
         assert payload["ground_state"]["exact_energy_source"] == "adapt_ref_json"
         assert payload["ground_state"]["exact_energy"] == pytest.approx(0.15866790412572704)
+        assert payload["ground_state"]["method"] == "python_matrix_eigendecomposition"
+        assert payload["settings"]["phase3_runtime_split_selection_mode"] == "proxy_child_set_preselection"
+        assert int(payload["settings"]["phase3_runtime_split_max_subset_size"]) == 3
+        assert int(payload["settings"]["phase3_parent_collapse_debug_max_depth"]) == 0
         assert captured["exact_gs_override"] == pytest.approx(0.15866790412572704)
         assert bool(payload["adapt_ref_import"]["exact_energy_reused"]) is True
         assert payload["adapt_ref_import"]["exact_energy_reuse_mismatches"] == []
