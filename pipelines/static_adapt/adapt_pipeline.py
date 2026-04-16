@@ -240,6 +240,14 @@ from pipelines.static_adapt.engine_support import (
     _adapt_energy_fn,
     _apply_pauli_polynomial,
     _apply_pauli_polynomial_uncached,
+    _beam_dedup,
+    _beam_label_signature,
+    _beam_prune,
+    _beam_prune_key,
+    _beam_prune_key_payload,
+    _beam_round10_theta,
+    _branch_optimizer_seed,
+    _branch_state_fingerprint,
     _build_seq2p_logical_candidates,
     _commutator_gradient,
     _logical_candidate_gradient_summary,
@@ -247,6 +255,7 @@ from pipelines.static_adapt.engine_support import (
     _logical_theta_alias,
     _make_reduced_objective,
     _prepare_adapt_state,
+    _proposal_fingerprint,
     _resolve_adapt_continuation_mode,
     _resolve_cli_adapt_continuation_mode,
     _resolve_reopt_active_indices,
@@ -6064,101 +6073,6 @@ def _run_hardcoded_adapt_vqe(
                 executor = _build_compiled_executor(list(ops))
                 beam_executor_memo[key] = executor
             return executor
-
-        def _beam_label_signature(ops: Sequence[AnsatzTerm]) -> tuple[str, ...]:
-            return tuple(str(op.label) for op in ops)
-
-        def _beam_round10_theta(theta_now: np.ndarray) -> tuple[float, ...]:
-            theta_vec = np.asarray(theta_now, dtype=float).reshape(-1)
-            return tuple(round(float(x), 10) for x in theta_vec.tolist())
-
-        def _branch_state_fingerprint(branch: _BeamBranchState) -> str:
-            payload = {
-                "depth_local": int(branch.depth_local),
-                "labels": list(_beam_label_signature(branch.selected_ops)),
-                "theta_round10": list(_beam_round10_theta(branch.theta)),
-            }
-            return hashlib.sha256(
-                json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
-            ).hexdigest()
-
-        def _proposal_fingerprint(
-            *,
-            parent: _BeamBranchState,
-            plan: _BranchExpansionPlan,
-        ) -> str:
-            payload = {
-                "parent": _branch_state_fingerprint(parent),
-                "candidate_pool_index": int(plan.candidate_pool_index),
-                "position_id": int(plan.position_id),
-                "selection_mode": str(plan.selection_mode),
-                "candidate_label": str(plan.candidate_label),
-                "init_theta": round(float(plan.init_theta), 12),
-            }
-            return hashlib.sha256(
-                json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
-            ).hexdigest()
-
-        def _branch_optimizer_seed(
-            *,
-            base_seed: int,
-            stage_tag: str,
-            depth_local: int,
-            parent_state_fingerprint: str,
-            proposal_fingerprint: str | None,
-        ) -> int:
-            payload = {
-                "base_seed": int(base_seed),
-                "stage_tag": str(stage_tag),
-                "depth_local": int(depth_local),
-                "parent_state_fingerprint": str(parent_state_fingerprint),
-                "proposal_fingerprint": (None if proposal_fingerprint is None else str(proposal_fingerprint)),
-            }
-            digest = hashlib.sha256(
-                json.dumps(payload, sort_keys=True).encode("utf-8")
-            ).digest()
-            return int.from_bytes(digest[:8], "big") % (2**31 - 1)
-
-        def _beam_prune_key_payload(branch: _BeamBranchState) -> dict[str, Any]:
-            return {
-                "energy": float(branch.energy_current),
-                "cumulative_selector_score": float(branch.cumulative_selector_score),
-                "cumulative_selector_burden": float(branch.cumulative_selector_burden),
-                "ansatz_depth": int(len(branch.selected_ops)),
-                "labels": list(_beam_label_signature(branch.selected_ops)),
-                "theta_round10": [float(x) for x in _beam_round10_theta(branch.theta)],
-                "theta_round10_digits": 10,
-                "branch_id": int(branch.branch_id),
-            }
-
-        def _beam_prune_key(branch: _BeamBranchState) -> tuple[Any, ...]:
-            payload = _beam_prune_key_payload(branch)
-            return (
-                float(payload["energy"]),
-                -float(payload["cumulative_selector_score"]),
-                float(payload["cumulative_selector_burden"]),
-                int(payload["ansatz_depth"]),
-                tuple(str(x) for x in payload["labels"]),
-                tuple(float(x) for x in payload["theta_round10"]),
-                int(payload["branch_id"]),
-            )
-
-        def _beam_dedup(branches: Sequence[_BeamBranchState]) -> list[_BeamBranchState]:
-            keep: dict[str, _BeamBranchState] = {}
-            for branch in branches:
-                fingerprint = _branch_state_fingerprint(branch)
-                incumbent = keep.get(fingerprint)
-                if incumbent is None or _beam_prune_key(branch) < _beam_prune_key(incumbent):
-                    keep[fingerprint] = branch
-            return list(keep.values())
-
-        def _beam_prune(
-            branches: Sequence[_BeamBranchState],
-            *,
-            cap: int,
-        ) -> list[_BeamBranchState]:
-            deduped = _beam_dedup(branches)
-            return sorted(deduped, key=_beam_prune_key)[: int(max(0, cap))]
 
         def _evaluate_beam_branch(
             branch: _BeamBranchState,
