@@ -12,7 +12,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from pipelines.hardcoded.adapt_circuit_cost import _load_adapt_result, reconstruct_imported_adapt_circuit
+from pipelines.scaffold.adapt_circuit_cost import _load_adapt_result, reconstruct_imported_adapt_circuit
 from src.quantum.ansatz_parameterization import deserialize_layout, project_runtime_theta_block_mean, serialize_layout
 
 

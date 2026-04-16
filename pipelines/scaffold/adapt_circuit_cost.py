@@ -22,7 +22,7 @@ import numpy as np
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from pipelines.hardcoded.adapt_pipeline import (
+from pipelines.static_adapt.builders.hh_pool_presets import (
     _build_hh_full_meta_pool,
     _build_hh_pareto_lean_l3_pool,
     _build_hh_pareto_lean_l2_pool,

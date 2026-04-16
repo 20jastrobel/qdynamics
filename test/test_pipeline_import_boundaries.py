@@ -11,6 +11,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 STATIC_ADAPT_CLI_CONFIG = REPO_ROOT / "pipelines" / "static_adapt" / "cli_config.py"
 SCAFFOLD_REPLAY = REPO_ROOT / "pipelines" / "scaffold" / "hh_vqe_from_adapt_family.py"
 STATIC_ADAPT_PIPELINE = REPO_ROOT / "pipelines" / "static_adapt" / "adapt_pipeline.py"
+SCAFFOLD_COMPILE_SCOUT = REPO_ROOT / "pipelines" / "scaffold" / "adapt_circuit_cost.py"
+SCAFFOLD_PROMOTE_LOCKED = REPO_ROOT / "pipelines" / "scaffold" / "promote_locked_imported_scaffold.py"
 
 
 def _import_targets(path: Path) -> list[str]:
@@ -39,6 +41,31 @@ def _root_descendant_offenders(path: Path, *, forbidden_root: str) -> list[str]:
 
 def _exact_offenders(path: Path, *, forbidden: set[str]) -> list[str]:
     return [target for target in _import_targets(path) if target in forbidden]
+
+
+def _relative_import_offenders(path: Path) -> list[int]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return sorted(
+        {
+            int(getattr(node, "lineno", -1))
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and int(node.level) > 0
+        }
+    )
+
+
+def test_guarded_pipeline_files_use_absolute_imports_only() -> None:
+    guarded_paths = [
+        STATIC_ADAPT_CLI_CONFIG,
+        SCAFFOLD_REPLAY,
+        STATIC_ADAPT_PIPELINE,
+        SCAFFOLD_COMPILE_SCOUT,
+        SCAFFOLD_PROMOTE_LOCKED,
+    ]
+    for path in guarded_paths:
+        offenders = _relative_import_offenders(path)
+        rel_path = path.relative_to(REPO_ROOT)
+        assert offenders == [], f"{rel_path} must use absolute imports only; relative imports at lines {offenders!r}"
 
 
 def test_cli_config_has_no_hardcoded_imports() -> None:
@@ -73,4 +100,33 @@ def test_static_adapt_pipeline_avoids_hardcoded_facade_imports() -> None:
     assert offenders == [], (
         f"{rel_path} must not import hardcoded facade modules; found {offenders!r}. "
         "Shared leaf import pipelines.hardcoded.adapt_circuit_execution is intentionally allowed."
+    )
+
+
+def test_scaffold_compile_scout_avoids_hardcoded_adapt_pipeline_wrapper() -> None:
+    offenders = _exact_offenders(
+        SCAFFOLD_COMPILE_SCOUT,
+        forbidden={
+            "pipelines.hardcoded",
+            "pipelines.hardcoded.adapt_pipeline",
+        },
+    )
+    rel_path = SCAFFOLD_COMPILE_SCOUT.relative_to(REPO_ROOT)
+    assert offenders == [], (
+        f"{rel_path} must not import hardcoded ADAPT facade modules; found {offenders!r}. "
+        "Shared leaf imports like pipelines.hardcoded.adapt_circuit_execution remain intentionally allowed."
+    )
+
+
+def test_scaffold_promote_locked_avoids_hardcoded_compile_scout_wrapper() -> None:
+    offenders = _exact_offenders(
+        SCAFFOLD_PROMOTE_LOCKED,
+        forbidden={
+            "pipelines.hardcoded",
+            "pipelines.hardcoded.adapt_circuit_cost",
+        },
+    )
+    rel_path = SCAFFOLD_PROMOTE_LOCKED.relative_to(REPO_ROOT)
+    assert offenders == [], (
+        f"{rel_path} must not import hardcoded compile-scout facade modules; found {offenders!r}"
     )
