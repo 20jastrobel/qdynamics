@@ -3242,6 +3242,69 @@ def test_motion_scheduler_policy_scales_shortlist_confirm_and_budget() -> None:
     )
 
 
+def test_oracle_confirm_limit_with_selection_policy_preserves_current_topk_bridge_behavior(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    motion = MotionSchedulerTelemetry(
+        regime="calm",
+        direction_cosine=0.999,
+        rate_change_l2=0.01,
+        rate_change_ratio=0.01,
+        acceleration_l2=0.0,
+        curvature_cosine=1.0,
+        direction_reversal=False,
+        curvature_sign_flip=False,
+        kink_score=0.01,
+    )
+
+    controller_topk = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="oracle_v1", oracle_selection_policy="measured_topk_oracle_energy"),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=OracleConfig(noise_mode="ideal", oracle_aggregate="mean"),
+    )
+    monkeypatch.setattr(controller_topk, "_oracle_confirm_limit_for_motion", lambda **kwargs: 1)
+    controller_topk._oracle_base_config = SimpleNamespace(noise_mode="shots")
+    assert controller_topk._oracle_confirm_limit_with_selection_policy(
+        confirmed_count=5,
+        refresh_pressure="low",
+        motion=motion,
+    ) == 3
+    controller_topk._oracle_base_config = SimpleNamespace(noise_mode="backend_scheduled")
+    assert controller_topk._oracle_confirm_limit_with_selection_policy(
+        confirmed_count=5,
+        refresh_pressure="low",
+        motion=motion,
+    ) == 1
+
+    controller_other_policy = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="oracle_v1", oracle_selection_policy="exact_gain_ratio"),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=OracleConfig(noise_mode="ideal", oracle_aggregate="mean"),
+    )
+    monkeypatch.setattr(controller_other_policy, "_oracle_confirm_limit_for_motion", lambda **kwargs: 1)
+    controller_other_policy._oracle_base_config = SimpleNamespace(noise_mode="shots")
+    assert controller_other_policy._oracle_confirm_limit_with_selection_policy(
+        confirmed_count=5,
+        refresh_pressure="low",
+        motion=motion,
+    ) == 1
+
+
 def test_realtime_controller_drive_step_hamiltonian_uses_time_dependent_total_h(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
