@@ -11,6 +11,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import pipelines.hardcoded.hh_vqe_from_adapt_family as hardcoded_replay_mod
+import pipelines.scaffold.hh_vqe_from_adapt_family as scaffold_replay_mod
+
 from pipelines.hardcoded.hh_vqe_from_adapt_family import (
     RunConfig,
     build_replay_scaffold_context,
@@ -22,6 +25,20 @@ from pipelines.hardcoded.hh_vqe_from_adapt_family import (
 from src.quantum.ansatz_parameterization import build_parameter_layout, serialize_layout
 from src.quantum.hubbard_latex_python_pairs import build_hubbard_holstein_hamiltonian
 from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial, PauliTerm
+
+
+def test_hardcoded_replay_wrapper_aliases_scaffold_owner() -> None:
+    assert hardcoded_replay_mod is scaffold_replay_mod
+    for name in (
+        "RunConfig",
+        "ReplayScaffoldContext",
+        "_build_pool_for_family",
+        "_resolve_family",
+        "_resolve_family_from_metadata",
+        "build_replay_scaffold_context",
+        "parse_args",
+    ):
+        assert getattr(hardcoded_replay_mod, name) is getattr(scaffold_replay_mod, name)
 
 
 def _mk_cfg(tmp_path: Path, *, generator_family: str = "match_adapt", fallback_family: str = "full_meta") -> RunConfig:

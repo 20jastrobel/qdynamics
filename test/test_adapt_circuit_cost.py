@@ -15,6 +15,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import pipelines.hardcoded.adapt_circuit_cost as hardcoded_compile_scout_mod
+import pipelines.scaffold.adapt_circuit_cost as scaffold_compile_scout_mod
+
 from pipelines.hardcoded.adapt_circuit_cost import (
     CompileScoutConfig,
     _build_ansatz_circuit,
@@ -29,6 +32,17 @@ from pipelines.hardcoded.adapt_circuit_cost import (
 from pipelines.hardcoded.imported_artifact_resolution import ImportedArtifactResolution
 from src.quantum.ansatz_parameterization import build_parameter_layout, serialize_layout
 from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial, PauliTerm
+
+
+def test_hardcoded_compile_scout_wrapper_aliases_scaffold_owner() -> None:
+    assert hardcoded_compile_scout_mod is scaffold_compile_scout_mod
+    for name in (
+        "CompileScoutConfig",
+        "resolve_compile_scout_config",
+        "reconstruct_imported_adapt_circuit",
+        "run_compile_scout",
+    ):
+        assert getattr(hardcoded_compile_scout_mod, name) is getattr(scaffold_compile_scout_mod, name)
 
 
 def _legacy_scaffold_terms() -> list[AnsatzTerm]:

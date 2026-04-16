@@ -11,6 +11,7 @@ import numpy as np
 
 import pipelines.hardcoded.adapt_pipeline as hardcoded_adapt
 import pipelines.static_adapt.adapt_pipeline as static_adapt
+import pipelines.static_adapt.cli_config as cli_config
 import pipelines.static_adapt.engine_support as engine_support
 from pipelines.scaffold.hh_continuation_scoring import MeasurementCacheAudit
 from pipelines.scaffold.hh_continuation_stage_control import StageController, StageControllerConfig
@@ -26,6 +27,10 @@ _BEAM_HELPER_NAMES = [
     "_beam_prune_key",
     "_beam_dedup",
     "_beam_prune",
+]
+_CLI_CONFIG_BEAM_POLICY_NAMES = [
+    "ResolvedBeamCapacityPolicy",
+    "_resolve_beam_capacity_policy",
 ]
 
 
@@ -99,6 +104,12 @@ def test_adapt_pipeline_uses_engine_support_beam_helper_identities() -> None:
         assert getattr(hardcoded_adapt, name) is getattr(engine_support, name)
 
 
+def test_adapt_pipeline_uses_cli_config_beam_policy_identities() -> None:
+    for name in _CLI_CONFIG_BEAM_POLICY_NAMES:
+        assert getattr(static_adapt, name) is getattr(cli_config, name)
+        assert getattr(hardcoded_adapt, name) is getattr(cli_config, name)
+
+
 def test_alias_loaded_hardcoded_wrapper_resolves_engine_support_identities() -> None:
     spec = importlib.util.spec_from_file_location(
         "hardcoded_adapt_pipeline_identity_check",
@@ -117,6 +128,8 @@ def test_alias_loaded_hardcoded_wrapper_resolves_engine_support_identities() -> 
             *_BEAM_HELPER_NAMES,
         ):
             assert getattr(module, name) is getattr(engine_support, name)
+        for name in _CLI_CONFIG_BEAM_POLICY_NAMES:
+            assert getattr(module, name) is getattr(cli_config, name)
     finally:
         sys.modules.pop(spec.name, None)
 
