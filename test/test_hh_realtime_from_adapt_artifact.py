@@ -17,11 +17,13 @@ from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
     RealtimeCheckpointController,
 )
 from pipelines.hardcoded.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
+from pipelines.hardcoded.hh_realtime_from_adapt_artifact import build_parser
 from pipelines.hardcoded.hh_realtime_from_adapt_artifact import main as realtime_main
 from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
 from src.quantum.ansatz_parameterization import build_parameter_layout
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
 from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial, PauliTerm, hamiltonian_matrix
+from test_support.json_parity import assert_json_parity
 
 
 def _two_qubit_drive_context(
@@ -150,12 +152,87 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
     assert payload["summary"]["exact_forecast_tangent_secant_signed_energy_lead_limit"] == pytest.approx(
         float(direct.summary["exact_forecast_tangent_secant_signed_energy_lead_limit"])
     )
-    assert len(payload["trajectory"]) == len(direct.trajectory)
-    assert payload["trajectory"][0]["time"] == pytest.approx(float(direct.trajectory[0]["time"]))
-    assert payload["trajectory"][0]["physical_time"] == pytest.approx(
-        float(direct.trajectory[0]["physical_time"])
+    assert_json_parity(
+        payload["summary"],
+        dict(direct.summary),
+        approx_prefixes=((),),
     )
-    assert payload["trajectory"][0]["rho_miss"] == pytest.approx(float(direct.trajectory[0]["rho_miss"]))
+    assert_json_parity(
+        payload["trajectory"],
+        [dict(row) for row in direct.trajectory],
+        approx_prefixes=((),),
+    )
+    assert_json_parity(
+        payload["ledger"],
+        [dict(row) for row in direct.ledger],
+        approx_prefixes=((),),
+    )
+    assert_json_parity(
+        payload["reference"],
+        dict(direct.reference),
+        approx_prefixes=((),),
+    )
+
+
+def test_hh_realtime_from_adapt_artifact_wires_progress_and_partial_payload_outputs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_realtime_from_adapt_artifact.load_run_context",
+        _fake_load_run_context,
+    )
+    output_json = tmp_path / "with_progress.json"
+    progress_json = tmp_path / "realtime_progress.json"
+    partial_payload_json = tmp_path / "partial_payload.json"
+    exit_code = realtime_main(
+        [
+            "--artifact-json",
+            str(tmp_path / "artifact.json"),
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "progress_contract",
+            "--disable-drive",
+            "--t-final",
+            "0.2",
+            "--num-times",
+            "3",
+            "--progress-json",
+            str(progress_json),
+            "--partial-payload-json",
+            str(partial_payload_json),
+        ]
+    )
+    payload = json.loads(output_json.read_text(encoding="utf-8"))
+    progress = json.loads(progress_json.read_text(encoding="utf-8"))
+    partial = json.loads(partial_payload_json.read_text(encoding="utf-8"))
+
+    assert int(exit_code) == 0
+    assert payload["logging"]["progress_json"] == str(progress_json.resolve())
+    assert payload["logging"]["partial_payload_json"] == str(partial_payload_json.resolve())
+    assert progress["stage"] == "run_complete"
+    assert progress["status"] == payload["summary"]["status"]
+    assert progress["summary"] == payload["summary"]
+    assert partial["stage"] == "run_complete"
+    assert partial["status"] == payload["summary"]["status"]
+    assert partial["mode"] == payload["summary"]["mode"]
+    assert_json_parity(partial["trajectory"], payload["trajectory"], approx_prefixes=((),))
+    assert_json_parity(partial["ledger"], payload["ledger"], approx_prefixes=((),))
+    assert partial["summary"] == payload["summary"]
+    assert partial["reference"]["controller_state"]["logical_block_count"] == payload["summary"]["final_logical_block_count"]
+    assert partial["reference"]["controller_state"]["runtime_parameter_count"] == payload["summary"]["final_runtime_parameter_count"]
+    assert isinstance(partial["reference"]["controller_state"]["labels"], list)
 
 
 def test_hh_realtime_from_adapt_artifact_serializes_nondefault_controller_weights(
@@ -275,3 +352,20 @@ def test_hh_realtime_from_adapt_artifact_oracle_v1_serializes_qpu_oracle_default
     assert oracle_cfg["mitigation"]["local_gate_twirling_scope"] == "2q_only"
     assert payload["oracle_capability"]["supported"] is True
     assert captured["oracle_base_config"].backend_name == "FakeMarrakesh"
+
+
+def test_hh_realtime_from_adapt_artifact_parser_accepts_fidelity_first_guardrail_mode() -> None:
+    parser = build_parser()
+
+    args = parser.parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--output-json",
+            "out.json",
+            "--checkpoint-controller-exact-forecast-guardrail-mode",
+            "fidelity_first_barrier_v1",
+        ]
+    )
+
+    assert args.checkpoint_controller_exact_forecast_guardrail_mode == "fidelity_first_barrier_v1"

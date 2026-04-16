@@ -47,6 +47,7 @@ from pipelines.time_dynamics.hh_realtime_measurement import (
     validate_controller_oracle_base_config,
     validate_controller_tiers_mean_only,
 )
+from pipelines.time_dynamics import hh_realtime_progress as _realtime_progress
 from pipelines.scaffold.hh_vqe_from_adapt_family import ReplayScaffoldContext
 from src.quantum.ansatz_parameterization import (
     AnsatzParameterLayout,
@@ -1177,22 +1178,19 @@ class RealtimeCheckpointController:
             if self._run_wallclock_start is None
             else float(time.perf_counter() - float(self._run_wallclock_start))
         )
-        payload: dict[str, Any] = {
-            "status": "running",
-            "stage": str(stage),
-            "mode": str(self.cfg.mode),
-            "append_count": int(self._append_counter),
-            "prune_count": int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "prune_coordinate")),
-            "trajectory_points": int(len(self._trajectory)),
-            "ledger_entries": int(len(self._ledger)),
-            "logical_block_count": int(self.current_layout.logical_parameter_count),
-            "runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
-            "total_checkpoints": int(len(self.times)),
-            "wallclock_elapsed_s": elapsed,
-        }
-        payload.update(self._progress_observable_metrics())
-        payload.update(extra)
-        return payload
+        return _realtime_progress.build_progress_payload(
+            mode=str(self.cfg.mode),
+            append_count=int(self._append_counter),
+            prune_count=int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "prune_coordinate")),
+            trajectory_points=int(len(self._trajectory)),
+            ledger_entries=int(len(self._ledger)),
+            logical_block_count=int(self.current_layout.logical_parameter_count),
+            runtime_parameter_count=int(self.current_layout.runtime_parameter_count),
+            total_checkpoints=int(len(self.times)),
+            wallclock_elapsed_s=elapsed,
+            observable_metrics=self._progress_observable_metrics(),
+            extra={"stage": str(stage), **extra},
+        )
 
     def _write_progress(self, *, stage: str, force: bool = False, **extra: Any) -> None:
         if self._progress_path is None:
@@ -1206,10 +1204,7 @@ class RealtimeCheckpointController:
         ):
             return
         payload = self._progress_payload(stage=str(stage), **extra)
-        tmp_path = self._progress_path.with_suffix(f"{self._progress_path.suffix}.tmp")
-        tmp_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        tmp_path.replace(self._progress_path)
+        _realtime_progress.write_json_atomic(self._progress_path, payload)
         self._last_progress_emit_wallclock = float(now)
 
     def _write_partial_payload(
@@ -1221,34 +1216,18 @@ class RealtimeCheckpointController:
     ) -> None:
         if self._partial_payload_path is None:
             return
-        executed_backends = sorted({str(row.get("decision_backend", "exact")) for row in self._ledger})
-        payload_summary = (
-            dict(summary)
-            if summary is not None
-            else {
-                "append_count": int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "append_candidate")),
-                "prune_count": int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "prune_coordinate")),
-                "stay_count": int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "stay")),
-                "executed_decision_backends": list(executed_backends),
-                "final_logical_block_count": int(self.current_layout.logical_parameter_count),
-                "final_runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
-            }
+        payload = _realtime_progress.build_partial_payload(
+            status=str(status),
+            stage=str(stage),
+            mode=str(self.cfg.mode),
+            trajectory=self._trajectory,
+            ledger=self._ledger,
+            controller_state=self._controller_state_payload(),
+            logical_block_count=int(self.current_layout.logical_parameter_count),
+            runtime_parameter_count=int(self.current_layout.runtime_parameter_count),
+            summary=summary,
         )
-        payload = {
-            "status": str(status),
-            "stage": str(stage),
-            "mode": str(self.cfg.mode),
-            "trajectory": [dict(row) for row in self._trajectory],
-            "ledger": [dict(row) for row in self._ledger],
-            "reference": {
-                "controller_state": self._controller_state_payload(),
-            },
-            "summary": payload_summary,
-        }
-        tmp_path = self._partial_payload_path.with_suffix(f"{self._partial_payload_path.suffix}.tmp")
-        tmp_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        tmp_path.replace(self._partial_payload_path)
+        _realtime_progress.write_json_atomic(self._partial_payload_path, payload)
 
     def _analytic_noise_enabled(self) -> bool:
         if self._analytic_noise_model == "iid_gaussian_legacy":
