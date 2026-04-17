@@ -122,6 +122,7 @@ def test_available_adapt_pool_keys_include_current_hubbard_and_hh_pools() -> Non
         "sq_dens_only",
         "vlf_sq_dens",
         "hamiltonian_quadratures",
+        "family_max",
     )
 
 

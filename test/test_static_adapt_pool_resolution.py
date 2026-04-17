@@ -400,6 +400,81 @@ def test_resolve_spinless_hva_pool_plan_uses_family_specific_hva_terms() -> None
     assert all(str(term.label).startswith("hva_term::") for term in plan.pool)
 
 
+def test_resolve_extended_family_max_pool_plan_unions_structured_generators() -> None:
+    resolved = resolve_problem_context(
+        ProblemRequest(
+            problem_key="extended_hubbard",
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+            v_nn=1.5,
+        )
+    )
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="family_max",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="extended_hubbard",
+            num_sites=2,
+            n_ph_max=0,
+            adapt_pool="family_max",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    labels = [str(term.label) for term in plan.pool]
+    assert plan.pool_key == "family_max"
+    assert plan.method_name == "hardcoded_adapt_vqe_family_max"
+    assert any(label.startswith("uccsd_") for label in labels)
+    assert any(label.startswith("ham_quad::") for label in labels)
+    assert any(label.startswith("ham_block::") for label in labels)
+    assert any("pair_hop" in label for label in labels)
+    assert any("exchange_" in label for label in labels)
+
+
+def test_resolve_spinless_family_max_pool_plan_unions_structured_generators() -> None:
+    resolved = _resolved_spinless_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="family_max",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="spinless_tv",
+            num_sites=4,
+            n_ph_max=0,
+            adapt_pool="family_max",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    labels = [str(term.label) for term in plan.pool]
+    assert plan.pool_key == "family_max"
+    assert plan.method_name == "hardcoded_adapt_vqe_family_max_spinless"
+    assert not any(label.startswith("uccsd_") for label in labels)
+    assert any(label.startswith("ham_quad::") for label in labels)
+    assert any(label.startswith("ham_block::") for label in labels)
+    assert any("three_site_bridge" in label for label in labels)
+
+
 def test_resolve_hh_legacy_hamiltonian_blocks_pool_plan_is_grouped() -> None:
     resolved = _resolved_hh_context()
     plan = resolve_pool_plan(

@@ -21,6 +21,7 @@ from .hh_pool_presets import (
 )
 from .primitive_pools import (
     _build_cse_pool,
+    _build_family_max_pool,
     _build_family_hva_pool,
     _build_full_hamiltonian_pool,
     _build_hamiltonian_blocks_pool,
@@ -343,10 +344,25 @@ def resolve_pool_plan(
                         molecular_problem=molecular_problem,
                     )
                     method_name = "hardcoded_adapt_vqe_hva_molecular"
+                elif pool_key == "family_max":
+                    pool = _build_family_max_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        num_particles=num_particles,
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        molecular_problem=molecular_problem,
+                    )
+                    method_name = "hardcoded_adapt_vqe_family_max_molecular"
                 else:
                     raise ValueError(
                         "For problem='molecular_restricted_closed_shell', valid pools are "
-                        "uccsd, full_hamiltonian, hamiltonian_blocks, and hva."
+                        "uccsd, full_hamiltonian, hamiltonian_blocks, hva, and family_max."
                     )
             elif problem_key == "spinless_tv":
                 if pool_key == "full_hamiltonian":
@@ -396,10 +412,24 @@ def resolve_pool_plan(
                         boundary=str(request.boundary),
                     )
                     method_name = "hardcoded_adapt_vqe_hva_spinless"
+                elif pool_key == "family_max":
+                    pool = _build_family_max_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        num_particles=num_particles,
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                    )
+                    method_name = "hardcoded_adapt_vqe_family_max_spinless"
                 else:
                     raise ValueError(
                         "For problem='spinless_tv', valid pools are full_hamiltonian, "
-                        "hamiltonian_quadratures, hamiltonian_blocks, and hva."
+                        "hamiltonian_quadratures, hamiltonian_blocks, hva, and family_max."
                     )
             else:
                 if pool_key == "uccsd":
@@ -469,6 +499,25 @@ def resolve_pool_plan(
                         boundary=str(request.boundary),
                     )
                     method_name = "hardcoded_adapt_vqe_hva_family"
+                elif pool_key == "family_max":
+                    if problem_key == "hubbard":
+                        raise ValueError(
+                            "For problem='hubbard', pool='family_max' is not valid. "
+                            "Use uccsd, cse, full_hamiltonian, or hamiltonian_blocks."
+                        )
+                    pool = _build_family_max_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        num_particles=num_particles,
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                    )
+                    method_name = "hardcoded_adapt_vqe_family_max"
                 elif pool_key == "full_meta":
                     raise ValueError("Pool 'full_meta' is only valid for problem='hh'.")
                 elif pool_key == "uccsd_paop_lf_full":

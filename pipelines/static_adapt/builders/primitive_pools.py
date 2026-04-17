@@ -443,6 +443,165 @@ def _build_hamiltonian_quadratures_pool(
     return pool
 
 
+def _deduplicate_pool_terms(pool: list[AnsatzTerm]) -> list[AnsatzTerm]:
+    """Deduplicate a pool by PauliPolynomial signature while preserving first occurrence order."""
+    dedup_pool: list[AnsatzTerm] = []
+    seen: set[tuple[tuple[str, float], ...]] = set()
+    for term in pool:
+        sig = _polynomial_signature(term.polynomial)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        dedup_pool.append(term)
+    return dedup_pool
+
+
+def _build_family_max_pool(
+    *,
+    problem_key: str,
+    num_sites: int,
+    num_particles: tuple[int, int],
+    t: float,
+    u: float,
+    dv: float,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
+    ordering: str,
+    boundary: str,
+    molecular_problem: Any | None = None,
+) -> list[AnsatzTerm]:
+    """Build a large sector-safe family pool by unioning admissible structured generators."""
+    key = str(problem_key).strip().lower()
+    pool: list[AnsatzTerm] = []
+    if key == "molecular_restricted_closed_shell":
+        pool.extend(
+            _build_molecular_uccsd_pool(
+                int(num_sites),
+                tuple(int(x) for x in num_particles),
+                str(ordering),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                molecular_problem=molecular_problem,
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                molecular_problem=molecular_problem,
+            )
+        )
+        return _deduplicate_pool_terms(pool)
+    if key == "spinless_tv":
+        pool.extend(
+            _build_hamiltonian_quadratures_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+            )
+        )
+        return _deduplicate_pool_terms(pool)
+    if key in {"ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}:
+        pool.extend(
+            _build_uccsd_pool(
+                int(num_sites),
+                tuple(int(x) for x in num_particles),
+                str(ordering),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_quadratures_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                ordering=str(ordering),
+                boundary=str(boundary),
+            )
+        )
+        return _deduplicate_pool_terms(pool)
+    raise ValueError(f"Unsupported problem for family_max pool: {problem_key!r}")
+
+
 def _polynomial_signature(poly: Any, tol: float = 1e-12) -> tuple[tuple[str, float], ...]:
     """Canonical real-valued signature for deduplicating PauliPolynomial generators."""
     items: list[tuple[str, float]] = []
@@ -927,6 +1086,7 @@ def _deduplicate_pool_terms_lightweight(pool: list[AnsatzTerm]) -> list[AnsatzTe
 __all__ = [
     "_HH_UCCSD_PAOP_PRODUCT_SPECS",
     "_build_cse_pool",
+    "_build_family_max_pool",
     "_build_family_hva_pool",
     "_build_full_hamiltonian_pool",
     "_build_hamiltonian_blocks_pool",

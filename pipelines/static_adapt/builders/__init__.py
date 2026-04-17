@@ -17,6 +17,7 @@ from .problem_setup import (
 from .primitive_pools import (
     _HH_UCCSD_PAOP_PRODUCT_SPECS,
     _build_cse_pool,
+    _build_family_max_pool,
     _build_family_hva_pool,
     _build_full_hamiltonian_pool,
     _build_hamiltonian_blocks_pool,
@@ -56,6 +57,7 @@ __all__ = [
     "_HH_STAGED_CONTINUATION_MODES",
     "_HH_UCCSD_PAOP_PRODUCT_SPECS",
     "_build_cse_pool",
+    "_build_family_max_pool",
     "_build_family_hva_pool",
     "_build_full_hamiltonian_pool",
     "_build_hamiltonian_blocks_pool",

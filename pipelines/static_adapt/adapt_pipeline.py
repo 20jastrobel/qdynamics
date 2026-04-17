@@ -2029,11 +2029,12 @@ def _run_hardcoded_adapt_vqe(
             "extended_hubbard",
             "ttprime_hubbard",
             "spinless_tv",
-        } and pool_key_norm in {"hva", "hamiltonian_blocks", "hamiltonian_quadratures"}:
+        } and pool_key_norm in {"hva", "hamiltonian_blocks", "hamiltonian_quadratures", "family_max"}:
             return "logical_shared"
         if key == "molecular_restricted_closed_shell" and pool_key_norm in {
             "hva",
             "hamiltonian_blocks",
+            "family_max",
         }:
             return "logical_shared"
         return "per_pauli_term"

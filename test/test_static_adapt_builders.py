@@ -711,6 +711,49 @@ def test_build_family_hva_pool_matches_spinless_physical_primitives() -> None:
     assert any("three_site_bridge" in str(term.label) for term in pool)
 
 
+def test_build_family_max_pool_unions_spinful_lattice_generators() -> None:
+    pool = primitive_pools._build_family_max_pool(
+        problem_key="extended_hubbard",
+        num_sites=2,
+        num_particles=tuple(half_filled_num_particles(2)),
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    labels = [str(term.label) for term in pool]
+    assert any(label.startswith("uccsd_") for label in labels)
+    assert any(label.startswith("ham_quad::") for label in labels)
+    assert any(label.startswith("ham_block::") for label in labels)
+    assert any("pair_hop" in label for label in labels)
+    assert any("exchange_" in label for label in labels)
+    sigs = [primitive_pools._polynomial_signature(term.polynomial) for term in pool]
+    assert len(sigs) == len(set(sigs))
+
+
+def test_build_family_max_pool_unions_spinless_lattice_generators() -> None:
+    pool = primitive_pools._build_family_max_pool(
+        problem_key="spinless_tv",
+        num_sites=4,
+        num_particles=(2, 0),
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    labels = [str(term.label) for term in pool]
+    assert not any(label.startswith("uccsd_") for label in labels)
+    assert any(label.startswith("ham_quad::") for label in labels)
+    assert any(label.startswith("ham_block::") for label in labels)
+    assert any("three_site_bridge" in label for label in labels)
+    sigs = [primitive_pools._polynomial_signature(term.polynomial) for term in pool]
+    assert len(sigs) == len(set(sigs))
+
+
 def test_build_hamiltonian_quadratures_pool_matches_ionic_quadratures() -> None:
     pool = primitive_pools._build_hamiltonian_quadratures_pool(
         problem_key="ionic_hubbard",

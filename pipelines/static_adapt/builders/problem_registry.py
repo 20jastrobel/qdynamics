@@ -729,6 +729,7 @@ _SPINFUL_LATTICE_POOL_KEYS = (
     "uccsd",
     "full_hamiltonian",
     "hamiltonian_blocks",
+    "family_max",
 )
 
 _MOLECULAR_POOL_KEYS = (
@@ -736,6 +737,7 @@ _MOLECULAR_POOL_KEYS = (
     "full_hamiltonian",
     "hamiltonian_blocks",
     "hva",
+    "family_max",
 )
 
 _SPINLESS_POOL_KEYS = (
@@ -743,6 +745,7 @@ _SPINLESS_POOL_KEYS = (
     "hva",
     "full_hamiltonian",
     "hamiltonian_blocks",
+    "family_max",
 )
 
 _HH_POOL_KEYS = (

@@ -878,6 +878,75 @@ class TestAdaptResolvedProblemContext:
         weights = _fermion_sector_weights(psi, num_sites=2, ordering="blocked")
         assert float(weights.get((1, 1), 0.0)) > 0.999999
 
+    def test_extended_family_max_pool_uses_logical_shared_parameterization(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="extended_hubbard",
+                num_sites=2,
+                t=1.0,
+                u=4.0,
+                dv=0.25,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+                v_nn=1.5,
+            )
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=resolved.hamiltonian,
+            resolved_problem_context=resolved,
+            num_sites=2,
+            ordering="blocked",
+            problem="extended_hubbard",
+            adapt_pool="family_max",
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            boundary="open",
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            adapt_continuation_mode="legacy",
+            max_depth=2,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=80,
+            seed=17,
+            v_nn=1.5,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_inner_optimizer="POWELL",
+        )
+        assert payload["parameterization_mode"] == "logical_shared"
+        assert int(payload["ansatz_depth"]) > 0
+        assert _runtime_theta_matches_logical_blocks(payload)
+        selected_ops = _selected_ops_from_payload(
+            resolved_problem=resolved,
+            payload=payload,
+            continuation_mode="legacy",
+        )
+        executor = CompiledAnsatzExecutor(
+            selected_ops,
+            parameterization_mode=str(payload["parameterization_mode"]),
+        )
+        theta_use = np.asarray(
+            payload.get("logical_optimal_point", payload["optimal_point"]),
+            dtype=float,
+        )
+        psi = executor.prepare_state(
+            theta_use,
+            resolved.reference_state.build_state(),
+        )
+        weights = _fermion_sector_weights(psi, num_sites=2, ordering="blocked")
+        assert float(weights.get((1, 1), 0.0)) > 0.999999
+
 
 class TestAdaptCLIParsing:
     """CLI parsing includes newly supported ADAPT pool options."""
@@ -917,6 +986,15 @@ class TestAdaptCLIParsing:
         )
         args = _adapt_mod.parse_args()
         assert str(args.adapt_pool) == "hamiltonian_quadratures"
+
+    def test_parse_accepts_family_max_pool(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--problem", "extended_hubbard", "--adapt-pool", "family_max"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.adapt_pool) == "family_max"
 
     def test_parse_accepts_molecular_problem_json(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         json_path = _write_molecular_problem_json(tmp_path)
