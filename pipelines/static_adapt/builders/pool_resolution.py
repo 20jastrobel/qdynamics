@@ -23,6 +23,7 @@ from .primitive_pools import (
     _build_cse_pool,
     _build_full_hamiltonian_pool,
     _build_hamiltonian_blocks_pool,
+    _build_molecular_uccsd_pool,
     _build_uccsd_pool,
     _polynomial_signature,
 )
@@ -154,6 +155,12 @@ def resolve_pool_plan(
         if resolved_problem.sector.num_particles is not None
         else tuple(half_filled_num_particles(int(request.num_sites)))
     )
+    runtime_data = (
+        dict(resolved_problem.runtime_data)
+        if isinstance(resolved_problem.runtime_data, Mapping)
+        else {}
+    )
+    molecular_problem = runtime_data.get("molecular_problem")
 
     full_meta_class_filter_meta: dict[str, Any] | None = None
     full_meta_label_filter_meta: dict[str, Any] | None = None
@@ -290,49 +297,83 @@ def resolve_pool_plan(
                 ai_log=ai_log,
             )
         else:
-            if pool_key == "uccsd":
-                pool = _build_uccsd_pool(int(request.num_sites), num_particles, str(request.ordering))
-                method_name = "hardcoded_adapt_vqe_uccsd"
-            elif pool_key == "cse":
-                pool = _build_cse_pool(
-                    int(request.num_sites),
-                    str(request.ordering),
-                    float(request.t),
-                    float(request.u),
-                    float(request.dv),
-                    str(request.boundary),
-                )
-                method_name = "hardcoded_adapt_vqe_cse"
-            elif pool_key == "full_hamiltonian":
-                pool = _build_full_hamiltonian_pool(resolved_problem.hamiltonian)
-                method_name = "hardcoded_adapt_vqe_full_hamiltonian"
-            elif pool_key == "hamiltonian_blocks":
-                pool = _build_hamiltonian_blocks_pool(
-                    problem_key=str(problem_key),
-                    num_sites=int(request.num_sites),
-                    t=float(request.t),
-                    u=float(request.u),
-                    dv=float(request.dv),
-                    omega0=float(request.omega0),
-                    g_ep=float(request.g_ep),
-                    n_ph_max=int(request.n_ph_max),
-                    boson_encoding=str(request.boson_encoding),
-                    ordering=str(request.ordering),
-                    boundary=str(request.boundary),
-                    include_zero_point=bool(request.include_zero_point),
-                )
-                method_name = "hardcoded_adapt_vqe_hamiltonian_blocks"
-            elif pool_key == "hva":
-                raise ValueError(
-                    "For problem='hubbard', pool='hva' is not valid. "
-                    "Use uccsd, cse, full_hamiltonian, or hamiltonian_blocks."
-                )
-            elif pool_key == "full_meta":
-                raise ValueError("Pool 'full_meta' is only valid for problem='hh'.")
-            elif pool_key == "uccsd_paop_lf_full":
-                raise ValueError("Pool 'uccsd_paop_lf_full' is only valid for problem='hh'.")
+            if problem_key == "molecular_restricted_closed_shell":
+                if pool_key == "uccsd":
+                    pool = _build_molecular_uccsd_pool(
+                        int(request.num_sites),
+                        num_particles,
+                        str(request.ordering),
+                    )
+                    method_name = "hardcoded_adapt_vqe_uccsd_molecular"
+                elif pool_key == "full_hamiltonian":
+                    pool = _build_full_hamiltonian_pool(resolved_problem.hamiltonian)
+                    method_name = "hardcoded_adapt_vqe_full_hamiltonian"
+                elif pool_key == "hamiltonian_blocks":
+                    pool = _build_hamiltonian_blocks_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
+                        molecular_problem=molecular_problem,
+                    )
+                    method_name = "hardcoded_adapt_vqe_hamiltonian_blocks_molecular"
+                else:
+                    raise ValueError(
+                        "For problem='molecular_restricted_closed_shell', valid pools are "
+                        "uccsd, full_hamiltonian, and hamiltonian_blocks."
+                    )
             else:
-                raise ValueError(f"Unsupported adapt pool '{adapt_pool}'.")
+                if pool_key == "uccsd":
+                    pool = _build_uccsd_pool(int(request.num_sites), num_particles, str(request.ordering))
+                    method_name = "hardcoded_adapt_vqe_uccsd"
+                elif pool_key == "cse":
+                    pool = _build_cse_pool(
+                        int(request.num_sites),
+                        str(request.ordering),
+                        float(request.t),
+                        float(request.u),
+                        float(request.dv),
+                        str(request.boundary),
+                    )
+                    method_name = "hardcoded_adapt_vqe_cse"
+                elif pool_key == "full_hamiltonian":
+                    pool = _build_full_hamiltonian_pool(resolved_problem.hamiltonian)
+                    method_name = "hardcoded_adapt_vqe_full_hamiltonian"
+                elif pool_key == "hamiltonian_blocks":
+                    pool = _build_hamiltonian_blocks_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
+                    )
+                    method_name = "hardcoded_adapt_vqe_hamiltonian_blocks"
+                elif pool_key == "hva":
+                    raise ValueError(
+                        "For problem='hubbard', pool='hva' is not valid. "
+                        "Use uccsd, cse, full_hamiltonian, or hamiltonian_blocks."
+                    )
+                elif pool_key == "full_meta":
+                    raise ValueError("Pool 'full_meta' is only valid for problem='hh'.")
+                elif pool_key == "uccsd_paop_lf_full":
+                    raise ValueError("Pool 'uccsd_paop_lf_full' is only valid for problem='hh'.")
+                else:
+                    raise ValueError(f"Unsupported adapt pool '{adapt_pool}'.")
         pool_stage_family = [str(pool_key)] * int(len(pool))
         pool_family_ids = [str(pool_key)] * int(len(pool))
 

@@ -90,7 +90,8 @@ def build_problem_hamiltonian(
     boundary: str,
     include_zero_point: bool = True,
 ) -> Any:
-    if str(problem_key).strip().lower() == "hh":
+    problem_key_norm = str(problem_key).strip().lower()
+    if problem_key_norm == "hh":
         return build_hubbard_holstein_hamiltonian(
             dims=int(num_sites),
             J=float(t),
@@ -107,15 +108,17 @@ def build_problem_hamiltonian(
             pbc=(str(boundary) == "periodic"),
             include_zero_point=bool(include_zero_point),
         )
-    return build_hubbard_hamiltonian(
-        dims=int(num_sites),
-        t=float(t),
-        U=float(u),
-        v=float(dv),
-        repr_mode="JW",
-        indexing=str(ordering),
-        pbc=(str(boundary) == "periodic"),
-    )
+    if problem_key_norm == "hubbard":
+        return build_hubbard_hamiltonian(
+            dims=int(num_sites),
+            t=float(t),
+            U=float(u),
+            v=float(dv),
+            repr_mode="JW",
+            indexing=str(ordering),
+            pbc=(str(boundary) == "periodic"),
+        )
+    raise ValueError(f"Unsupported problem family for build_problem_hamiltonian: {problem_key!r}")
 
 
 def _state_from_amplitudes_qn_to_q0(
@@ -323,7 +326,8 @@ def _exact_gs_energy_for_problem(
     ai_log: Callable[..., None] | None = None,
 ) -> float:
     """Dispatch to the correct sector-filtered exact ground energy."""
-    if str(problem).strip().lower() == "hh":
+    problem_key = str(problem).strip().lower()
+    if problem_key == "hh":
         if (
             t is not None
             and u is not None
@@ -386,6 +390,13 @@ def _exact_gs_energy_for_problem(
             num_particles=num_particles,
             n_ph_max=int(n_ph_max),
             boson_encoding=str(boson_encoding),
+            indexing=str(indexing),
+        )
+    if problem_key == "molecular_restricted_closed_shell":
+        return exact_ground_energy_sector(
+            h_poly,
+            num_sites=int(num_sites),
+            num_particles=num_particles,
             indexing=str(indexing),
         )
     return exact_ground_energy_sector(

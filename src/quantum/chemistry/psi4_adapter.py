@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
@@ -52,6 +54,108 @@ class RestrictedClosedShellMolecularProblem:
             "one_body_integrals_mo": np.asarray(self.one_body_integrals_mo, dtype=float).tolist(),
             "two_body_integrals_mo": np.asarray(self.two_body_integrals_mo, dtype=float).tolist(),
         }
+
+
+def restricted_closed_shell_problem_from_jsonable(
+    payload: Mapping[str, Any],
+) -> RestrictedClosedShellMolecularProblem:
+    if not isinstance(payload, Mapping):
+        raise ValueError("Molecular problem payload must be a mapping.")
+    try:
+        n_spatial_orbitals = int(payload["n_spatial_orbitals"])
+        n_alpha = int(payload["n_alpha"])
+        n_beta = int(payload["n_beta"])
+        one_body_integrals_mo = np.asarray(payload["one_body_integrals_mo"], dtype=float)
+        two_body_integrals_mo = np.asarray(payload["two_body_integrals_mo"], dtype=float)
+    except KeyError as exc:
+        raise ValueError(f"Missing molecular problem field: {exc.args[0]}") from exc
+    except Exception as exc:
+        raise ValueError(f"Invalid molecular problem payload: {exc}") from exc
+
+    if int(n_spatial_orbitals) <= 0:
+        raise ValueError("n_spatial_orbitals must be positive.")
+    reference = str(payload.get("reference", "rhf")).strip().lower()
+    if reference != "rhf":
+        raise ValueError("Restricted closed-shell JSON payload requires reference='rhf'.")
+    multiplicity = int(payload.get("multiplicity", 1))
+    if int(multiplicity) != 1:
+        raise ValueError("Restricted closed-shell JSON payload requires multiplicity=1.")
+    if int(n_alpha) != int(n_beta):
+        raise ValueError(
+            "Restricted closed-shell JSON payload requires n_alpha == n_beta."
+        )
+    if one_body_integrals_mo.shape != (int(n_spatial_orbitals), int(n_spatial_orbitals)):
+        raise ValueError(
+            "one_body_integrals_mo shape must equal "
+            f"({int(n_spatial_orbitals)}, {int(n_spatial_orbitals)}); "
+            f"got {tuple(one_body_integrals_mo.shape)}."
+        )
+    if two_body_integrals_mo.shape != (
+        int(n_spatial_orbitals),
+        int(n_spatial_orbitals),
+        int(n_spatial_orbitals),
+        int(n_spatial_orbitals),
+    ):
+        raise ValueError(
+            "two_body_integrals_mo shape must equal "
+            f"({int(n_spatial_orbitals)}, {int(n_spatial_orbitals)}, "
+            f"{int(n_spatial_orbitals)}, {int(n_spatial_orbitals)}); "
+            f"got {tuple(two_body_integrals_mo.shape)}."
+        )
+    n_spin_orbitals_raw = payload.get("n_spin_orbitals")
+    if n_spin_orbitals_raw is not None and int(n_spin_orbitals_raw) != 2 * int(n_spatial_orbitals):
+        raise ValueError(
+            "n_spin_orbitals must equal 2 * n_spatial_orbitals for restricted closed-shell problems."
+        )
+    if int(n_alpha) < 0 or int(n_beta) < 0:
+        raise ValueError("n_alpha and n_beta must be non-negative.")
+
+    return RestrictedClosedShellMolecularProblem(
+        geometry_spec=str(payload.get("geometry_spec", "")),
+        basis=str(payload.get("basis", "unknown")),
+        charge=int(payload.get("charge", 0)),
+        multiplicity=int(multiplicity),
+        reference=str(reference),
+        n_spatial_orbitals=int(n_spatial_orbitals),
+        n_alpha=int(n_alpha),
+        n_beta=int(n_beta),
+        hf_energy=float(payload.get("hf_energy", 0.0)),
+        nuclear_repulsion_energy=float(payload.get("nuclear_repulsion_energy", 0.0)),
+        one_body_integrals_mo=np.asarray(one_body_integrals_mo, dtype=float),
+        two_body_integrals_mo=np.asarray(two_body_integrals_mo, dtype=float),
+    )
+
+
+def _unwrap_restricted_closed_shell_problem_payload(payload: Any) -> Mapping[str, Any]:
+    if not isinstance(payload, Mapping):
+        raise ValueError("Molecular JSON payload must be an object.")
+    if "n_spatial_orbitals" in payload:
+        return payload
+    nested_problem = payload.get("problem")
+    if isinstance(nested_problem, Mapping) and "n_spatial_orbitals" in nested_problem:
+        return nested_problem
+    chemistry_payload = payload.get("chemistry")
+    if isinstance(chemistry_payload, Mapping):
+        if "n_spatial_orbitals" in chemistry_payload:
+            return chemistry_payload
+        nested_problem = chemistry_payload.get("problem")
+        if isinstance(nested_problem, Mapping) and "n_spatial_orbitals" in nested_problem:
+            return nested_problem
+    raise ValueError(
+        "Could not find a restricted closed-shell molecular problem object in the provided JSON payload."
+    )
+
+
+def load_restricted_closed_shell_problem_from_json(
+    json_path: str | Path,
+) -> RestrictedClosedShellMolecularProblem:
+    path = Path(json_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Molecular problem JSON not found: {path}")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return restricted_closed_shell_problem_from_jsonable(
+        _unwrap_restricted_closed_shell_problem_payload(payload)
+    )
 
 
 def _matrix_to_ndarray(obj: Any) -> np.ndarray:

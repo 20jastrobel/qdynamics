@@ -102,7 +102,28 @@ class TestHHFullMetaClassFilter:
         pool, _meta = _full_meta_pool()
         families = {_classify_hh_full_meta_label(str(term.label)) for term in pool}
         assert None not in families
-        assert families == set(_adapt_mod._HH_FULL_META_ALLOWED_CLASSES)
+        assert families.issubset(set(_adapt_mod._HH_FULL_META_ALLOWED_CLASSES))
+        assert {
+            "hh_termwise_unit",
+            "hh_termwise_quadrature",
+            "uccsd_sing",
+            "uccsd_dbl",
+            "hva_layer",
+            "paop_disp",
+            "paop_hopdrag",
+            "paop_dbl_p",
+        }.issubset(families)
+
+    def test_builder_reports_broader_full_meta_component_surface(self):
+        _pool, meta = _full_meta_pool()
+        built = set(meta["built_component_keys"])
+        assert {"paop_min", "paop_std", "paop_lf_std", "paop_lf2_std"}.issubset(built)
+        assert int(meta["raw_paop_min"]) > 0
+        assert int(meta["raw_paop_std"]) > 0
+        assert int(meta["raw_paop_lf_std"]) > 0
+        assert int(meta["raw_paop_lf2_std"]) > 0
+        assert "skipped_component_keys" in meta
+        assert "skipped_component_errors" in meta
 
     def test_filter_keeps_requested_classes_and_reports_counts(self, tmp_path: Path):
         keep_spec_path = tmp_path / "keep_spec.json"

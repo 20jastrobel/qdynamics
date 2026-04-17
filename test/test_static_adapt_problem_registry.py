@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from pipelines.static_adapt.builders import problem_registry, problem_setup
+from src.quantum.chemistry.molecular_hamiltonian import (
+    build_restricted_closed_shell_molecular_hamiltonian,
+)
+from src.quantum.chemistry.psi4_adapter import (
+    load_restricted_closed_shell_problem_from_json,
+)
 
 
 def _assert_coeff_maps_match(lhs: dict[str, complex], rhs: dict[str, complex], tol: float = 1e-12) -> None:
@@ -17,8 +25,57 @@ def _assert_coeff_maps_match(lhs: dict[str, complex], rhs: dict[str, complex], t
         assert abs(complex(lhs[label]) - complex(rhs[label])) <= float(tol), label
 
 
+def _write_molecular_problem_json(tmp_path: Path) -> Path:
+    payload: dict[str, Any] = {
+        "geometry_spec": "H 0.0 0.0 0.0\nH 0.0 0.0 0.7414",
+        "basis": "sto-3g",
+        "charge": 0,
+        "multiplicity": 1,
+        "reference": "rhf",
+        "n_spatial_orbitals": 2,
+        "n_spin_orbitals": 4,
+        "n_alpha": 1,
+        "n_beta": 1,
+        "hf_energy": -1.1166843871,
+        "nuclear_repulsion_energy": 0.7151043391,
+        "one_body_integrals_mo": [
+            [-1.252477303982, 0.0],
+            [0.0, -0.475934275355],
+        ],
+        "two_body_integrals_mo": [
+            [
+                [
+                    [0.674493166181, 0.0],
+                    [0.0, 0.181287518779],
+                ],
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+            ],
+            [
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+                [
+                    [0.6634721010, 0.0],
+                    [0.0, 0.6973980100],
+                ],
+            ],
+        ],
+    }
+    path = tmp_path / "molecular_problem.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
 def test_available_problem_keys_match_current_surface() -> None:
-    assert problem_registry.available_problem_keys() == ("hubbard", "hh")
+    assert problem_registry.available_problem_keys() == (
+        "hubbard",
+        "hh",
+        "molecular_restricted_closed_shell",
+    )
 
 
 def test_available_adapt_pool_keys_include_current_hubbard_and_hh_pools() -> None:
@@ -211,12 +268,149 @@ def test_resolve_problem_context_from_namespace_uses_existing_cli_fields() -> No
     assert resolved.default_continuation_mode == "phase3_v1"
 
 
+def test_resolve_molecular_problem_context_matches_loader_and_layout(tmp_path: Path) -> None:
+    json_path = _write_molecular_problem_json(tmp_path)
+    request = problem_registry.ProblemRequest(
+        problem_key="molecular_restricted_closed_shell",
+        num_sites=2,
+        t=0.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+        molecular_problem_json=str(json_path),
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    loaded_problem = load_restricted_closed_shell_problem_from_json(json_path)
+    wrapped = build_restricted_closed_shell_molecular_hamiltonian(
+        loaded_problem,
+        ordering="blocked",
+    )
+    _, resolved_map = problem_setup._collect_hardcoded_terms_exyz(resolved.hamiltonian)
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _assert_coeff_maps_match(resolved_map, wrapped_map)
+    assert resolved.layout.total_qubits == 4
+    assert resolved.layout.fermion_qubits == 4
+    assert resolved.layout.boson_qubits == 0
+    assert resolved.default_controller_profile == "legacy"
+    assert resolved.default_continuation_mode == "legacy"
+    assert resolved.default_pool_key == "uccsd"
+    assert resolved.default_pool_resolution_scope == "family_default"
+    assert resolved.default_sector_label == "closed_shell_fixed_number_sector"
+    assert resolved.reference_state.kind == "restricted_hartree_fock"
+    assert resolved.exact_target.kind == "exact_ground_energy_sector_molecular"
+    assert resolved.sector.comparison_space_label == "spin_orbital_register"
+    assert tuple(resolved.default_num_particles) == (1, 1)
+    assert resolved.runtime_data is not None
+    assert str(resolved.runtime_data.get("molecular_problem_json")) == str(json_path)
+
+
+def test_resolve_molecular_problem_context_from_namespace_derives_num_sites_from_json(
+    tmp_path: Path,
+) -> None:
+    json_path = _write_molecular_problem_json(tmp_path)
+    args = SimpleNamespace(
+        problem="molecular_restricted_closed_shell",
+        molecular_problem_json=json_path,
+        L=99,
+        t=0.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context_from_namespace(args)
+    assert resolved.family_key == "molecular_restricted_closed_shell"
+    assert resolved.request.num_sites == 2
+    assert resolved.layout.total_qubits == 4
+
+
+def test_resolve_molecular_problem_context_requires_problem_json() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="molecular_restricted_closed_shell",
+        num_sites=2,
+        t=0.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+        molecular_problem_json=None,
+    )
+    try:
+        problem_registry.resolve_problem_context(request)
+    except ValueError as exc:
+        assert "molecular-problem-json" in str(exc)
+    else:
+        raise AssertionError("Expected a ValueError when the molecular JSON path is missing.")
+
+
+def test_resolve_molecular_problem_context_rejects_interleaved_ordering(tmp_path: Path) -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="molecular_restricted_closed_shell",
+        num_sites=2,
+        t=0.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="interleaved",
+        boundary="open",
+        include_zero_point=True,
+        molecular_problem_json=str(_write_molecular_problem_json(tmp_path)),
+    )
+    try:
+        problem_registry.resolve_problem_context(request)
+    except ValueError as exc:
+        assert "ordering='blocked'" in str(exc)
+    else:
+        raise AssertionError("Expected a ValueError for interleaved molecular ordering.")
+
+
+def test_load_molecular_problem_json_rejects_open_shell_payload(tmp_path: Path) -> None:
+    json_path = _write_molecular_problem_json(tmp_path)
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    payload["n_beta"] = 0
+    json_path.write_text(json.dumps(payload), encoding="utf-8")
+    try:
+        load_restricted_closed_shell_problem_from_json(json_path)
+    except ValueError as exc:
+        assert "n_alpha == n_beta" in str(exc)
+    else:
+        raise AssertionError("Expected open-shell molecular JSON to be rejected.")
+
+
 def test_problem_registry_continuation_defaults_match_current_runtime_behavior() -> None:
     assert problem_registry.default_continuation_mode_for_problem("hubbard") == "legacy"
     assert problem_registry.default_continuation_mode_for_problem("hh") == "phase3_v1"
+    assert (
+        problem_registry.default_continuation_mode_for_problem("molecular_restricted_closed_shell")
+        == "legacy"
+    )
+    assert problem_registry.supported_continuation_modes_for_problem(
+        "molecular_restricted_closed_shell"
+    ) == ("legacy",)
 
 
-def test_problem_registry_runtime_default_pool_resolution_matches_current_behavior() -> None:
+def test_problem_registry_runtime_default_pool_resolution_matches_current_behavior(
+    tmp_path: Path,
+) -> None:
     resolved_hubbard = problem_registry.resolve_problem_context(
         problem_registry.ProblemRequest(
             problem_key="hubbard",
@@ -249,6 +443,23 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             include_zero_point=True,
         )
     )
+    resolved_molecular = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=2,
+            t=0.0,
+            u=0.0,
+            dv=0.0,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+            molecular_problem_json=str(_write_molecular_problem_json(tmp_path)),
+        )
+    )
     assert (
         problem_registry.resolve_runtime_default_pool_key(
             resolved_hubbard,
@@ -269,6 +480,13 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             continuation_mode="phase3_v1",
         )
         == "paop_lf_std"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_molecular,
+            continuation_mode="legacy",
+        )
+        == "uccsd"
     )
 
 

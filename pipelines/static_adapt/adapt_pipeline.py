@@ -882,6 +882,7 @@ def _run_hardcoded_adapt_vqe(
     num_sites: int,
     ordering: str,
     problem: str,
+    molecular_problem_json: str | None = None,
     adapt_pool: str | None,
     t: float,
     u: float,
@@ -1472,6 +1473,11 @@ def _run_hardcoded_adapt_vqe(
         ordering=str(ordering),
         boundary=str(boundary),
         include_zero_point=bool(include_zero_point),
+        molecular_problem_json=(
+            None
+            if molecular_problem_json in {None, ""}
+            else str(Path(molecular_problem_json))
+        ),
     )
     if resolved_problem_context is not None:
         resolved_problem = resolved_problem_context
@@ -12856,6 +12862,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args,
         exact_energy_impl=_exact_gs_energy_for_problem,
     )
+    args.L = int(resolved_problem.request.num_sites)
     prob = str(resolved_problem.family_key)
     output_json = args.output_json or (json_dir / f"adapt_{prob}_L{args.L}.json")
     output_pdf = args.output_pdf or (pdf_dir / f"adapt_{prob}_L{args.L}.pdf")

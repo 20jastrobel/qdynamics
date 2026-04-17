@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 
+from src.quantum.chemistry.molecular_hamiltonian import (
+    build_restricted_closed_shell_molecular_hamiltonian,
+)
+from src.quantum.chemistry.psi4_adapter import (
+    load_restricted_closed_shell_problem_from_json,
+)
+from src.quantum.hartree_fock_reference_state import hartree_fock_statevector
 from src.quantum.hubbard_latex_python_pairs import boson_qubits_per_site
 from src.quantum.vqe_latex_python_pairs import half_filled_num_particles
 
@@ -35,12 +43,24 @@ class ProblemRequest:
     ordering: str
     boundary: str
     include_zero_point: bool = True
+    molecular_problem_json: str | None = None
 
     @classmethod
     def from_namespace(cls, args: Any) -> "ProblemRequest":
+        problem_key = canonical_problem_key(getattr(args, "problem", "hubbard"))
+        molecular_problem_json_raw = getattr(args, "molecular_problem_json", None)
+        molecular_problem_json = (
+            None
+            if molecular_problem_json_raw in {None, ""}
+            else str(Path(molecular_problem_json_raw))
+        )
+        num_sites = int(getattr(args, "L"))
+        if problem_key == "molecular_restricted_closed_shell" and molecular_problem_json is not None:
+            problem = load_restricted_closed_shell_problem_from_json(Path(molecular_problem_json))
+            num_sites = int(problem.n_spatial_orbitals)
         return cls(
-            problem_key=canonical_problem_key(getattr(args, "problem", "hubbard")),
-            num_sites=int(getattr(args, "L")),
+            problem_key=problem_key,
+            num_sites=int(num_sites),
             t=float(getattr(args, "t")),
             u=float(getattr(args, "u")),
             dv=float(getattr(args, "dv")),
@@ -51,6 +71,7 @@ class ProblemRequest:
             ordering=str(getattr(args, "ordering")),
             boundary=str(getattr(args, "boundary")),
             include_zero_point=bool(getattr(args, "include_zero_point", True)),
+            molecular_problem_json=molecular_problem_json,
         )
 
 
@@ -170,6 +191,7 @@ class ResolvedProblemContext:
     exact_target_label: str
     exact_comparison_space_label: str
     default_num_particles: tuple[int, int]
+    runtime_data: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +208,7 @@ class ProblemFamilySpec:
     exact_target_label: str
     exact_comparison_space_label: str
     _layout_builder: Callable[[ProblemRequest], RegisterLayoutSpec]
+    _context_resolver: Callable[..., ResolvedProblemContext] | None = None
 
     def resolve(
         self,
@@ -197,6 +220,13 @@ class ProblemFamilySpec:
         if canonical_problem_key(request.problem_key) != self.family_key:
             raise ValueError(
                 f"Problem request key {request.problem_key!r} does not match family {self.family_key!r}."
+            )
+        if self._context_resolver is not None:
+            return self._context_resolver(
+                self,
+                request,
+                hamiltonian=hamiltonian,
+                exact_energy_impl=exact_energy_impl,
             )
         if (
             len(self.supported_boson_encodings) > 0
@@ -258,6 +288,7 @@ class ProblemFamilySpec:
             exact_target_label=str(self.exact_target_label),
             exact_comparison_space_label=str(self.exact_comparison_space_label),
             default_num_particles=default_num_particles,
+            runtime_data=None,
         )
 
 
@@ -443,9 +474,177 @@ def _build_exact_target_spec(
     )
 
 
+def _load_molecular_problem_from_request(request: ProblemRequest) -> Any:
+    raw_path = request.molecular_problem_json
+    if raw_path in {None, ""}:
+        raise ValueError(
+            "problem='molecular_restricted_closed_shell' requires --molecular-problem-json."
+        )
+    return load_restricted_closed_shell_problem_from_json(Path(str(raw_path)))
+
+
+def _build_molecular_layout(
+    *,
+    request: ProblemRequest,
+    molecular_problem: Any,
+) -> RegisterLayoutSpec:
+    fermion_qubits = int(molecular_problem.n_spin_orbitals)
+    return RegisterLayoutSpec(
+        total_qubits=int(fermion_qubits),
+        fermion_qubits=int(fermion_qubits),
+        boson_qubits=0,
+        ordering=str(request.ordering),
+        boson_encoding=None,
+        blocks=(
+            RegisterBlockSpec(
+                name="fermion",
+                kind="fermion",
+                start_qubit=0,
+                stop_qubit=int(fermion_qubits),
+            ),
+        ),
+    )
+
+
+def _resolve_molecular_problem_context(
+    family_spec: ProblemFamilySpec,
+    request: ProblemRequest,
+    *,
+    hamiltonian: Any | None = None,
+    exact_energy_impl: Callable[..., float] | None = None,
+) -> ResolvedProblemContext:
+    if str(request.ordering).strip().lower() != "blocked":
+        raise ValueError(
+            "molecular_restricted_closed_shell currently supports ordering='blocked' only."
+        )
+    molecular_problem = _load_molecular_problem_from_request(request)
+    if int(request.num_sites) != int(molecular_problem.n_spatial_orbitals):
+        raise ValueError(
+            "molecular_restricted_closed_shell request.num_sites must equal "
+            f"n_spatial_orbitals from the JSON payload; got request.num_sites={request.num_sites} "
+            f"and n_spatial_orbitals={molecular_problem.n_spatial_orbitals}."
+        )
+    layout = _build_molecular_layout(
+        request=request,
+        molecular_problem=molecular_problem,
+    )
+    h_poly = (
+        hamiltonian
+        if hamiltonian is not None
+        else build_restricted_closed_shell_molecular_hamiltonian(
+            molecular_problem,
+            ordering=str(request.ordering),
+        )
+    )
+    num_particles = tuple(int(x) for x in molecular_problem.num_particles)
+
+    def _build_state() -> np.ndarray:
+        return np.asarray(
+            hartree_fock_statevector(
+                int(molecular_problem.n_spatial_orbitals),
+                num_particles,
+                indexing=str(request.ordering),
+            ),
+            dtype=complex,
+        ).reshape(-1)
+
+    exact_energy_callable = (
+        _exact_gs_energy_for_problem
+        if exact_energy_impl is None
+        else exact_energy_impl
+    )
+
+    def _resolve_energy(*, ai_log: Callable[..., None] | None = None) -> float:
+        return float(
+            exact_energy_callable(
+                h_poly,
+                problem=str(family_spec.family_key),
+                num_sites=int(molecular_problem.n_spatial_orbitals),
+                num_particles=num_particles,
+                indexing=str(request.ordering),
+                n_ph_max=0,
+                boson_encoding="binary",
+                t=float(request.t),
+                u=float(request.u),
+                dv=float(request.dv),
+                omega0=float(request.omega0),
+                g_ep=float(request.g_ep),
+                boundary=str(request.boundary),
+                include_zero_point=bool(request.include_zero_point),
+                ai_log=ai_log,
+            )
+        )
+
+    return ResolvedProblemContext(
+        family_key=str(family_spec.family_key),
+        request=request,
+        layout=layout,
+        hamiltonian=h_poly,
+        sector=SectorSelection(
+            label="closed_shell_fixed_number_sector",
+            comparison_space_label="spin_orbital_register",
+            constraints=(
+                FixedCountConstraint(
+                    quantity="n_up",
+                    value=int(num_particles[0]),
+                    scope="full_register",
+                ),
+                FixedCountConstraint(
+                    quantity="n_dn",
+                    value=int(num_particles[1]),
+                    scope="full_register",
+                ),
+            ),
+            num_particles=num_particles,
+        ),
+        reference_state=ReferenceStateSpec(
+            kind="restricted_hartree_fock",
+            source_label="hf",
+            state_kind="reference_state",
+            build_state=_build_state,
+        ),
+        exact_target=ExactTargetSpec(
+            kind="exact_ground_energy_sector_molecular",
+            comparison_space_label="spin_orbital_register",
+            resolve_energy=_resolve_energy,
+            exact_state_policy="dense_diagonalization_if_available",
+            build_fallback_anchor_state=_build_state,
+            fallback_policy="reference_state_anchor_when_exact_state_unavailable",
+        ),
+        default_controller_profile=str(family_spec.default_controller_profile),
+        default_continuation_mode=str(family_spec.default_continuation_mode),
+        admissible_pool_keys=tuple(family_spec.admissible_pool_keys),
+        default_pool_key=(
+            None
+            if family_spec.default_pool_key is None
+            else str(family_spec.default_pool_key)
+        ),
+        default_pool_resolution_scope=str(family_spec.default_pool_resolution_scope),
+        default_sector_label=str(family_spec.default_sector_label),
+        default_reference_label=str(family_spec.default_reference_label),
+        exact_target_label=str(family_spec.exact_target_label),
+        exact_comparison_space_label=str(family_spec.exact_comparison_space_label),
+        default_num_particles=num_particles,
+        runtime_data={
+            "molecular_problem": molecular_problem,
+            "molecular_problem_json": (
+                None
+                if request.molecular_problem_json in {None, ""}
+                else str(request.molecular_problem_json)
+            ),
+        },
+    )
+
+
 _HUBBARD_POOL_KEYS = (
     "uccsd",
     "cse",
+    "full_hamiltonian",
+    "hamiltonian_blocks",
+)
+
+_MOLECULAR_POOL_KEYS = (
+    "uccsd",
     "full_hamiltonian",
     "hamiltonian_blocks",
 )
@@ -517,6 +716,21 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         exact_comparison_space_label="fermion_register_with_truncated_bosons",
         _layout_builder=_build_hh_layout,
     ),
+    "molecular_restricted_closed_shell": ProblemFamilySpec(
+        family_key="molecular_restricted_closed_shell",
+        default_controller_profile="legacy",
+        default_continuation_mode="legacy",
+        admissible_pool_keys=_MOLECULAR_POOL_KEYS,
+        default_pool_key="uccsd",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=(),
+        default_sector_label="closed_shell_fixed_number_sector",
+        default_reference_label="restricted_hartree_fock",
+        exact_target_label="exact_ground_energy_sector_molecular",
+        exact_comparison_space_label="spin_orbital_register",
+        _layout_builder=_build_hubbard_layout,
+        _context_resolver=_resolve_molecular_problem_context,
+    ),
 }
 
 
@@ -574,6 +788,8 @@ def resolve_runtime_default_pool_key(
 def supported_continuation_modes_for_problem(problem_key: str) -> tuple[str, ...]:
     """Return phase-1 compatibility tokens accepted for this family."""
     key = canonical_problem_key(problem_key)
+    if key == "molecular_restricted_closed_shell":
+        return ("legacy",)
     if key == "hh":
         return ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")
     return ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")

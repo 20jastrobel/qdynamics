@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -12,6 +14,51 @@ from pipelines.static_adapt.builders.pool_resolution import (
     resolve_requested_pool_filters,
 )
 from pipelines.static_adapt.builders.problem_registry import ProblemRequest, resolve_problem_context
+
+
+def _write_molecular_problem_json(tmp_path: Path) -> Path:
+    payload: dict[str, Any] = {
+        "geometry_spec": "H 0.0 0.0 0.0\nH 0.0 0.0 0.7414",
+        "basis": "sto-3g",
+        "charge": 0,
+        "multiplicity": 1,
+        "reference": "rhf",
+        "n_spatial_orbitals": 2,
+        "n_spin_orbitals": 4,
+        "n_alpha": 1,
+        "n_beta": 1,
+        "hf_energy": -1.1166843871,
+        "nuclear_repulsion_energy": 0.7151043391,
+        "one_body_integrals_mo": [
+            [-1.252477303982, 0.0],
+            [0.0, -0.475934275355],
+        ],
+        "two_body_integrals_mo": [
+            [
+                [
+                    [0.674493166181, 0.0],
+                    [0.0, 0.181287518779],
+                ],
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+            ],
+            [
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+                [
+                    [0.6634721010, 0.0],
+                    [0.0, 0.6973980100],
+                ],
+            ],
+        ],
+    }
+    path = tmp_path / "molecular_problem.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def _resolved_hubbard_context():
@@ -48,6 +95,26 @@ def _resolved_hh_context():
             ordering="blocked",
             boundary="open",
             include_zero_point=True,
+        )
+    )
+
+
+def _resolved_molecular_context(tmp_path: Path):
+    return resolve_problem_context(
+        ProblemRequest(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=2,
+            t=0.0,
+            u=0.0,
+            dv=0.0,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+            molecular_problem_json=str(_write_molecular_problem_json(tmp_path)),
         )
     )
 
@@ -270,3 +337,82 @@ def test_resolve_hh_phase1_full_meta_override_flag_matches_runtime_behavior() ->
     assert plan.phase1_residual_indices == set()
     assert set(plan.pool_stage_family) == {"core"}
     assert set(plan.pool_family_ids) == {"full_meta"}
+
+
+def test_resolve_molecular_default_pool_plan_matches_uccsd_default(tmp_path: Path) -> None:
+    resolved = _resolved_molecular_context(tmp_path)
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool=None,
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=2,
+            n_ph_max=0,
+            adapt_pool=None,
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "uccsd"
+    assert plan.method_name == "hardcoded_adapt_vqe_uccsd_molecular"
+    assert len(plan.pool) > 0
+    assert set(plan.pool_stage_family) == {"uccsd"}
+    assert set(plan.pool_family_ids) == {"uccsd"}
+
+
+def test_resolve_molecular_hamiltonian_blocks_pool_plan_is_grouped(tmp_path: Path) -> None:
+    resolved = _resolved_molecular_context(tmp_path)
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="hamiltonian_blocks",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=2,
+            n_ph_max=0,
+            adapt_pool="hamiltonian_blocks",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "hamiltonian_blocks"
+    assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_blocks_molecular"
+    assert len(plan.pool) == 2
+    assert any(len(term.polynomial.return_polynomial()) > 1 for term in plan.pool)
+    assert all(str(term.label).startswith("ham_block::") for term in plan.pool)
+
+
+def test_resolve_molecular_full_hamiltonian_pool_plan_is_available(tmp_path: Path) -> None:
+    resolved = _resolved_molecular_context(tmp_path)
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="full_hamiltonian",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=2,
+            n_ph_max=0,
+            adapt_pool="full_hamiltonian",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "full_hamiltonian"
+    assert plan.method_name == "hardcoded_adapt_vqe_full_hamiltonian"
+    assert len(plan.pool) > 0

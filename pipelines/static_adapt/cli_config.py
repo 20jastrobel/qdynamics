@@ -675,14 +675,23 @@ def _resolve_adapt_stop_policy(
 def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=(
-            "Hardcoded ADAPT-VQE Hubbard / Hubbard-Holstein pipeline. "
-            "Direct HH CLI runs default to phase3_v1 continuation."
+            "Hardcoded ADAPT-VQE static pipeline across registered problem families. "
+            "Direct HH CLI runs default to phase3_v1 continuation; the molecular closed-shell pilot is legacy-only."
         )
     )
     p.add_argument("--L", type=int, default=2)
     p.add_argument("--t", type=float, default=1.0)
     p.add_argument("--u", type=float, default=4.0)
     p.add_argument("--problem", choices=list(available_problem_keys()), default="hubbard")
+    p.add_argument(
+        "--molecular-problem-json",
+        type=Path,
+        default=None,
+        help=(
+            "JSON payload for the molecular_restricted_closed_shell pilot family. "
+            "When provided, the static ADAPT front end derives the spin-orbital register size from this file."
+        ),
+    )
     p.add_argument("--dv", type=float, default=0.0)
     p.add_argument("--omega0", type=float, default=0.0)
     p.add_argument("--g-ep", type=float, default=0.0, help="Holstein electron-phonon coupling g.")
@@ -712,7 +721,8 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=None,
         help=(
             "ADAPT pool family. If omitted, runtime resolves problem-aware defaults: "
-            "hubbard->uccsd; hh+phase3_v1 (direct canonical path)->paop_lf_std core + residual full_meta; "
+            "hubbard->uccsd; molecular_restricted_closed_shell->uccsd; "
+            "hh+phase3_v1 (direct canonical path)->paop_lf_std core + residual full_meta; "
             "hh+legacy->full_meta compatibility path; hh+phase1_v1/phase2_v1->older compatibility paths with the same narrow core + residual full_meta curriculum. "
             "Use hamiltonian_blocks for the grouped symmetry-preserving Hamiltonian bootstrap; HH also supports opt-in scaffold-derived presets pareto_lean, pareto_lean_l3, and pareto_lean_l2."
         ),
@@ -1799,6 +1809,11 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "num_sites": int(args.L),
         "ordering": str(args.ordering),
         "problem": str(args.problem),
+        "molecular_problem_json": (
+            None
+            if args.molecular_problem_json is None
+            else str(Path(args.molecular_problem_json))
+        ),
         "adapt_pool": str(args.adapt_pool) if args.adapt_pool is not None else None,
         "t": float(args.t),
         "u": float(args.u),

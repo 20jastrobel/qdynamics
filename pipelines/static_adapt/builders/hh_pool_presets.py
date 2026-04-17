@@ -13,9 +13,11 @@ from src.quantum.pauli_words import PauliTerm
 from src.quantum.vqe_latex_python_pairs import AnsatzTerm
 
 from .primitive_pools import (
+    _HH_UCCSD_PAOP_PRODUCT_SPECS,
     _build_full_hamiltonian_pool,
     _build_hamiltonian_blocks_pool,
     _build_hh_termwise_augmented_pool,
+    _build_hh_uccsd_paop_product_pool,
     _build_hh_uccsd_fermion_lifted_pool,
     _build_hva_pool,
     _build_paop_pool,
@@ -25,7 +27,14 @@ from .primitive_pools import (
     _polynomial_signature,
 )
 
-_HH_FULL_META_CLASSIFIER_VERSION = "hh_full_meta_v1"
+_HH_FULL_META_CLASSIFIER_VERSION = "hh_full_meta_v2"
+_HH_FULL_META_EXTRA_PAOP_KEYS = (
+    "paop_min",
+    "paop_std",
+    "paop_lf_std",
+    "paop_lf2_std",
+)
+_HH_FULL_META_PRODUCT_KEYS = tuple(_HH_UCCSD_PAOP_PRODUCT_SPECS.keys())
 _HH_FULL_META_ALLOWED_CLASSES = (
     "hh_termwise_unit",
     "hh_termwise_quadrature",
@@ -41,6 +50,9 @@ _HH_FULL_META_ALLOWED_CLASSES = (
     "paop_dbl_x",
     "paop_curdrag",
     "paop_hop2",
+    "uccsd_paop_product",
+    "uccsd_paop_product_seq_ferm",
+    "uccsd_paop_product_seq_motif",
 )
 
 
@@ -82,24 +94,32 @@ def _classify_hh_full_meta_label(label: str) -> str | None:
         return "uccsd_sing"
     if label_str.startswith("uccsd_ferm_lifted::uccsd_dbl("):
         return "uccsd_dbl"
-    if label_str.startswith("paop_full:paop_cloud_p("):
-        return "paop_cloud_p"
-    if label_str.startswith("paop_full:paop_cloud_x("):
-        return "paop_cloud_x"
-    if label_str.startswith("paop_full:paop_disp("):
-        return "paop_disp"
-    if label_str.startswith("paop_full:paop_dbl("):
-        return "paop_dbl"
-    if label_str.startswith("paop_full:paop_hopdrag("):
-        return "paop_hopdrag"
-    if label_str.startswith("paop_lf_full:paop_dbl_p("):
-        return "paop_dbl_p"
-    if label_str.startswith("paop_lf_full:paop_dbl_x("):
-        return "paop_dbl_x"
-    if label_str.startswith("paop_lf_full:paop_curdrag("):
-        return "paop_curdrag"
-    if label_str.startswith("paop_lf_full:paop_hop2("):
-        return "paop_hop2"
+    if label_str.startswith("uccsd_otimes_paop_seq2p::"):
+        if label_str.endswith("::step=ferm"):
+            return "uccsd_paop_product_seq_ferm"
+        if label_str.endswith("::step=motif"):
+            return "uccsd_paop_product_seq_motif"
+    if label_str.startswith("uccsd_otimes_paop::"):
+        return "uccsd_paop_product"
+    if label_str.startswith("paop_"):
+        if ":paop_cloud_p(" in label_str:
+            return "paop_cloud_p"
+        if ":paop_cloud_x(" in label_str:
+            return "paop_cloud_x"
+        if ":paop_disp(" in label_str:
+            return "paop_disp"
+        if ":paop_dbl(" in label_str:
+            return "paop_dbl"
+        if ":paop_hopdrag(" in label_str:
+            return "paop_hopdrag"
+        if ":paop_dbl_p(" in label_str:
+            return "paop_dbl_p"
+        if ":paop_dbl_x(" in label_str:
+            return "paop_dbl_x"
+        if ":paop_curdrag(" in label_str:
+            return "paop_curdrag"
+        if ":paop_hop2(" in label_str:
+            return "paop_hop2"
     return None
 
 
@@ -366,7 +386,18 @@ def _build_hh_full_meta_pool(
     paop_normalization: str,
     num_particles: tuple[int, int],
     ai_log: Callable[..., None] | None = None,
-) -> tuple[list[AnsatzTerm], dict[str, int]]:
+) -> tuple[list[AnsatzTerm], dict[str, Any]]:
+    merged: list[AnsatzTerm] = []
+    meta: dict[str, Any] = {}
+    built_component_keys: list[str] = []
+    skipped_component_keys: list[str] = []
+    skipped_component_errors: dict[str, str] = {}
+
+    def _append_component(component_key: str, pool_terms: Sequence[AnsatzTerm]) -> None:
+        built_component_keys.append(str(component_key))
+        meta[f"raw_{component_key}"] = int(len(pool_terms))
+        merged.extend(list(pool_terms))
+
     uccsd_lifted_pool = _build_hh_uccsd_fermion_lifted_pool(
         int(num_sites),
         int(n_ph_max),
@@ -375,6 +406,7 @@ def _build_hh_full_meta_pool(
         str(boundary),
         num_particles=num_particles,
     )
+    _append_component("uccsd_lifted", uccsd_lifted_pool)
     hva_pool = _build_hva_pool(
         int(num_sites),
         float(t),
@@ -387,12 +419,14 @@ def _build_hh_full_meta_pool(
         str(ordering),
         str(boundary),
     )
+    _append_component("hva", hva_pool)
     termwise_aug: list[AnsatzTerm] = []
     if abs(float(g_ep)) > 1e-15:
         termwise_aug = [
             AnsatzTerm(label=f"hh_termwise_{term.label}", polynomial=term.polynomial)
             for term in _build_hh_termwise_augmented_pool(h_poly)
         ]
+    _append_component("hh_termwise_augmented", termwise_aug)
     paop_full_t0 = time.perf_counter()
     paop_full_pool = _build_paop_pool(
         int(num_sites),
@@ -414,6 +448,7 @@ def _build_hh_full_meta_pool(
             size=int(len(paop_full_pool)),
             elapsed_s=float(time.perf_counter() - paop_full_t0),
         )
+    _append_component("paop_full", paop_full_pool)
     paop_lf_full_t0 = time.perf_counter()
     paop_lf_full_pool = _build_paop_pool(
         int(num_sites),
@@ -435,21 +470,74 @@ def _build_hh_full_meta_pool(
             size=int(len(paop_lf_full_pool)),
             elapsed_s=float(time.perf_counter() - paop_lf_full_t0),
         )
-    merged = (
-        list(uccsd_lifted_pool)
-        + list(hva_pool)
-        + list(termwise_aug)
-        + list(paop_full_pool)
-        + list(paop_lf_full_pool)
-    )
-    meta = {
-        "raw_uccsd_lifted": int(len(uccsd_lifted_pool)),
-        "raw_hva": int(len(hva_pool)),
-        "raw_hh_termwise_augmented": int(len(termwise_aug)),
-        "raw_paop_full": int(len(paop_full_pool)),
-        "raw_paop_lf_full": int(len(paop_lf_full_pool)),
-        "raw_total": int(len(merged)),
-    }
+    _append_component("paop_lf_full", paop_lf_full_pool)
+
+    for pool_key in _HH_FULL_META_EXTRA_PAOP_KEYS:
+        t0 = time.perf_counter()
+        pool_terms = _build_paop_pool(
+            int(num_sites),
+            int(n_ph_max),
+            str(boson_encoding),
+            str(ordering),
+            str(boundary),
+            str(pool_key),
+            int(paop_r),
+            bool(paop_split_paulis),
+            float(paop_prune_eps),
+            str(paop_normalization),
+            num_particles,
+        )
+        _append_component(str(pool_key), pool_terms)
+        if callable(ai_log):
+            ai_log(
+                "hardcoded_adapt_full_meta_subpool_built",
+                subpool=str(pool_key),
+                size=int(len(pool_terms)),
+                elapsed_s=float(time.perf_counter() - t0),
+            )
+
+    for pool_key in _HH_FULL_META_PRODUCT_KEYS:
+        t0 = time.perf_counter()
+        try:
+            pool_terms, component_meta = _build_hh_uccsd_paop_product_pool(
+                int(num_sites),
+                int(n_ph_max),
+                str(boson_encoding),
+                str(ordering),
+                str(boundary),
+                str(pool_key),
+                int(paop_r),
+                bool(paop_split_paulis),
+                float(paop_prune_eps),
+                str(paop_normalization),
+                num_particles,
+            )
+        except RuntimeError as exc:
+            skipped_component_keys.append(str(pool_key))
+            skipped_component_errors[str(pool_key)] = f"{type(exc).__name__}: {exc}"
+            if callable(ai_log):
+                ai_log(
+                    "hardcoded_adapt_full_meta_subpool_skipped",
+                    subpool=str(pool_key),
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    elapsed_s=float(time.perf_counter() - t0),
+                )
+            continue
+        _append_component(str(pool_key), pool_terms)
+        meta[f"component_meta_{pool_key}"] = dict(component_meta)
+        if callable(ai_log):
+            ai_log(
+                "hardcoded_adapt_full_meta_subpool_built",
+                subpool=str(pool_key),
+                size=int(len(pool_terms)),
+                elapsed_s=float(time.perf_counter() - t0),
+            )
+
+    meta["raw_total"] = int(len(merged))
+    meta["built_component_keys"] = list(built_component_keys)
+    meta["skipped_component_keys"] = list(skipped_component_keys)
+    meta["skipped_component_errors"] = dict(skipped_component_errors)
     dedup_t0 = time.perf_counter()
     if int(n_ph_max) >= 2:
         dedup_pool = _deduplicate_pool_terms_lightweight(merged)
@@ -868,6 +956,27 @@ def build_hh_pool_by_key(
                     **dict(full_meta_label_filter_meta),
                 )
         return list(pool_full), "hardcoded_adapt_vqe_full_meta", full_meta_class_filter_meta, full_meta_label_filter_meta
+
+    if key in _HH_FULL_META_PRODUCT_KEYS:
+        product_pool, product_meta = _build_hh_uccsd_paop_product_pool(
+            int(num_sites),
+            int(n_ph_max),
+            str(boson_encoding),
+            str(ordering),
+            str(boundary),
+            key,
+            int(paop_r),
+            bool(paop_split_paulis),
+            float(paop_prune_eps),
+            str(paop_normalization),
+            num_particles,
+        )
+        if callable(ai_log):
+            ai_log(
+                "hardcoded_adapt_uccsd_paop_product_pool_built",
+                **dict(product_meta),
+            )
+        return list(product_pool), f"hardcoded_adapt_vqe_{key}", None, None
 
     if key == "pareto_lean":
         pool_lean, lean_sizes = _build_hh_pareto_lean_pool(

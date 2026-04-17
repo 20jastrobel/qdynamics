@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -35,6 +36,12 @@ from src.quantum.hubbard_latex_python_pairs import (
     boson_qubits_per_site,
 )
 from src.quantum.pauli_polynomial_class import PauliPolynomial
+from src.quantum.chemistry.molecular_hamiltonian import (
+    build_restricted_closed_shell_molecular_hamiltonian,
+)
+from src.quantum.chemistry.psi4_adapter import (
+    load_restricted_closed_shell_problem_from_json,
+)
 from src.quantum.vqe_latex_python_pairs import (
     AnsatzTerm,
     exact_ground_energy_sector,
@@ -77,6 +84,51 @@ _make_reduced_objective = _adapt_mod._make_reduced_objective
 _VALID_REOPT_POLICIES = _adapt_mod._VALID_REOPT_POLICIES
 _Phase3OracleGradientConfig = _adapt_mod.Phase3OracleGradientConfig
 _FinalNoiseAuditConfig = _adapt_mod.FinalNoiseAuditConfig
+
+
+def _write_molecular_problem_json(tmp_path: Path) -> Path:
+    payload: dict[str, Any] = {
+        "geometry_spec": "H 0.0 0.0 0.0\nH 0.0 0.0 0.7414",
+        "basis": "sto-3g",
+        "charge": 0,
+        "multiplicity": 1,
+        "reference": "rhf",
+        "n_spatial_orbitals": 2,
+        "n_spin_orbitals": 4,
+        "n_alpha": 1,
+        "n_beta": 1,
+        "hf_energy": -1.1166843871,
+        "nuclear_repulsion_energy": 0.7151043391,
+        "one_body_integrals_mo": [
+            [-1.252477303982, 0.0],
+            [0.0, -0.475934275355],
+        ],
+        "two_body_integrals_mo": [
+            [
+                [
+                    [0.674493166181, 0.0],
+                    [0.0, 0.181287518779],
+                ],
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+            ],
+            [
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+                [
+                    [0.6634721010, 0.0],
+                    [0.0, 0.6973980100],
+                ],
+            ],
+        ],
+    }
+    path = tmp_path / "molecular_problem.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def _fermion_sector_weights(
@@ -492,6 +544,63 @@ class TestAdaptResolvedProblemContext:
                 finite_angle_min_improvement=1e-12,
             )
 
+    def test_run_hardcoded_adapt_vqe_accepts_matching_molecular_resolved_problem_context(
+        self,
+        tmp_path: Path,
+    ):
+        json_path = _write_molecular_problem_json(tmp_path)
+        h_poly = build_restricted_closed_shell_molecular_hamiltonian(
+            load_restricted_closed_shell_problem_from_json(json_path),
+            ordering="blocked",
+        )
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="molecular_restricted_closed_shell",
+                num_sites=2,
+                t=0.0,
+                u=0.0,
+                dv=0.0,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+                molecular_problem_json=str(json_path),
+            ),
+            hamiltonian=h_poly,
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=h_poly,
+            resolved_problem_context=resolved,
+            num_sites=2,
+            ordering="blocked",
+            problem="molecular_restricted_closed_shell",
+            molecular_problem_json=str(json_path),
+            adapt_pool="uccsd",
+            t=0.0,
+            u=0.0,
+            dv=0.0,
+            boundary="open",
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            adapt_continuation_mode="legacy",
+            max_depth=1,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=10,
+            seed=17,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+        )
+        assert str(payload["pool_type"]) == "uccsd"
+        assert math.isfinite(float(payload["energy"]))
+
 
 class TestAdaptCLIParsing:
     """CLI parsing includes newly supported ADAPT pool options."""
@@ -522,6 +631,30 @@ class TestAdaptCLIParsing:
         )
         args = _adapt_mod.parse_args()
         assert str(args.adapt_pool) == "hamiltonian_blocks"
+
+    def test_parse_accepts_molecular_problem_json(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        json_path = _write_molecular_problem_json(tmp_path)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--problem",
+                "molecular_restricted_closed_shell",
+                "--molecular-problem-json",
+                str(json_path),
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.problem) == "molecular_restricted_closed_shell"
+        assert Path(args.molecular_problem_json) == json_path
+
+    def test_continuation_mode_resolver_rejects_phase3_for_molecular(self):
+        with pytest.raises(ValueError, match="adapt_continuation_mode must be one of"):
+            _adapt_mod._resolve_cli_adapt_continuation_mode(
+                problem="molecular_restricted_closed_shell",
+                requested_mode="phase3_v1",
+            )
 
     def test_parse_accepts_pareto_lean_pool(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(

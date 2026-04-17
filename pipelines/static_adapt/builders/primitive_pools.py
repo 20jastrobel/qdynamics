@@ -20,6 +20,11 @@ from src.quantum.vqe_latex_python_pairs import (
     HubbardTermwiseAnsatz,
     half_filled_num_particles,
 )
+from src.quantum.chemistry.molecular_hamiltonian import (
+    build_one_body_jw_polynomial,
+    build_two_body_jw_polynomial,
+)
+from src.quantum.chemistry.molecular_uccsd import build_molecular_uccsd_pool
 
 try:
     from src.quantum.operator_pools import make_pool as make_paop_pool
@@ -94,6 +99,21 @@ def _build_uccsd_pool(
     return list(dummy_ansatz.base_terms)
 
 
+def _build_molecular_uccsd_pool(
+    num_sites: int,
+    num_particles: tuple[int, int],
+    ordering: str,
+) -> list[AnsatzTerm]:
+    """Build the molecular UCCSD operator pool for the closed-shell pilot family."""
+    return list(
+        build_molecular_uccsd_pool(
+            n_spatial_orbitals=int(num_sites),
+            num_particles=tuple(int(x) for x in num_particles),
+            ordering=str(ordering),
+        )
+    )
+
+
 def _build_cse_pool(
     num_sites: int,
     ordering: str,
@@ -163,6 +183,7 @@ def _build_hamiltonian_blocks_pool(
     ordering: str,
     boundary: str,
     include_zero_point: bool = True,
+    molecular_problem: Any | None = None,
 ) -> list[AnsatzTerm]:
     """Build a symmetry-preserving Hamiltonian-derived pool from physical grouped terms."""
     key = str(problem_key).strip().lower()
@@ -197,6 +218,39 @@ def _build_hamiltonian_blocks_pool(
             pbc=(str(boundary).strip().lower() == "periodic"),
             include_zero_point=bool(include_zero_point),
         ).base_terms
+    elif key == "molecular_restricted_closed_shell":
+        if molecular_problem is None:
+            raise ValueError(
+                "molecular_problem is required for molecular_restricted_closed_shell hamiltonian_blocks."
+            )
+        pool: list[AnsatzTerm] = []
+        one_body = _clean_real_pool_polynomial(
+            build_one_body_jw_polynomial(
+                molecular_problem,
+                ordering=str(ordering),
+            )
+        )
+        two_body = _clean_real_pool_polynomial(
+            build_two_body_jw_polynomial(
+                molecular_problem,
+                ordering=str(ordering),
+            )
+        )
+        if len(one_body.return_polynomial()) > 0:
+            pool.append(
+                AnsatzTerm(
+                    label="ham_block::molecular_one_body",
+                    polynomial=one_body,
+                )
+            )
+        if len(two_body.return_polynomial()) > 0:
+            pool.append(
+                AnsatzTerm(
+                    label="ham_block::molecular_two_body",
+                    polynomial=two_body,
+                )
+            )
+        return pool
     else:
         raise ValueError(f"Unsupported problem for hamiltonian_blocks pool: {problem_key!r}")
     return [
@@ -694,6 +748,7 @@ __all__ = [
     "_build_cse_pool",
     "_build_full_hamiltonian_pool",
     "_build_hamiltonian_blocks_pool",
+    "_build_molecular_uccsd_pool",
     "_build_hh_termwise_augmented_pool",
     "_build_hh_uccsd_fermion_lifted_pool",
     "_build_hh_uccsd_paop_product_pool",

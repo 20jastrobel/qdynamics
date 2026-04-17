@@ -27,12 +27,21 @@ plt = get_plt() if HAS_MATPLOTLIB else None  # type: ignore[assignment]
 PdfPages = get_PdfPages() if HAS_MATPLOTLIB else type("PdfPages", (), {})  # type: ignore[misc]
 
 
+def _model_name_for_problem(problem: str) -> str:
+    problem_key = str(problem).strip().lower()
+    if problem_key == "hh":
+        return "Hubbard-Holstein"
+    if problem_key == "molecular_restricted_closed_shell":
+        return "Restricted closed-shell molecular"
+    return "Hubbard"
+
+
 def _write_pipeline_pdf(pdf_path: Path, payload: dict[str, Any], run_command: str) -> None:
     require_matplotlib()
     settings = payload.get("settings", {})
     adapt = payload.get("adapt_vqe", {})
     problem = settings.get("problem", "hubbard")
-    model_name = "Hubbard-Holstein" if problem == "hh" else "Hubbard"
+    model_name = _model_name_for_problem(str(problem))
 
     manifest_sections: list[tuple[str, list[tuple[str, Any]]]] = [
         (
@@ -84,6 +93,15 @@ def _write_pipeline_pdf(pdf_path: Path, payload: dict[str, Any], run_command: st
                     ("g_ep", settings.get("g_ep")),
                     ("n_ph_max", settings.get("n_ph_max")),
                     ("Boson encoding", settings.get("boson_encoding")),
+                ],
+            )
+        )
+    elif str(problem).strip().lower() == "molecular_restricted_closed_shell":
+        manifest_sections.append(
+            (
+                "Molecular problem source",
+                [
+                    ("Problem JSON", settings.get("molecular_problem_json")),
                 ],
             )
         )
@@ -268,6 +286,11 @@ def build_output_payload(
             "t": float(args.t),
             "u": float(args.u),
             "problem": str(args.problem),
+            "molecular_problem_json": (
+                None
+                if getattr(args, "molecular_problem_json", None) is None
+                else str(args.molecular_problem_json)
+            ),
             "omega0": float(args.omega0),
             "g_ep": float(args.g_ep),
             "n_ph_max": int(args.n_ph_max),
@@ -283,7 +306,18 @@ def build_output_payload(
             "dense_eigh_max_dim": int(args.dense_eigh_max_dim),
             "dense_eigh_enabled": bool(dense_eigh_enabled),
             "hilbert_dim": int(hilbert_dim),
-            "adapt_pool": (str(args.adapt_pool) if args.adapt_pool is not None else None),
+            "adapt_pool": (
+                str(args.adapt_pool)
+                if args.adapt_pool is not None
+                else (
+                    adapt_payload.get("pool_type")
+                    if adapt_payload.get("pool_type") not in {None, ""}
+                    else None
+                )
+            ),
+            "adapt_pool_requested": (
+                str(args.adapt_pool) if args.adapt_pool is not None else None
+            ),
             "adapt_pool_class_filter_json": (
                 str(args.adapt_pool_class_filter_json)
                 if args.adapt_pool_class_filter_json is not None

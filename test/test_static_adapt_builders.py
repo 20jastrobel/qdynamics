@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -10,6 +12,13 @@ if str(REPO_ROOT) not in sys.path:
 import pipelines.hardcoded.adapt_pipeline as hc_adapt
 import pipelines.static_adapt.adapt_pipeline_legacy_20260322 as legacy_adapt
 from pipelines.static_adapt.builders import hh_pool_presets, primitive_pools, problem_setup
+from src.quantum.chemistry.molecular_hamiltonian import (
+    build_one_body_jw_polynomial,
+    build_two_body_jw_polynomial,
+)
+from src.quantum.chemistry.psi4_adapter import (
+    load_restricted_closed_shell_problem_from_json,
+)
 from src.quantum.hubbard_latex_python_pairs import (
     build_hubbard_hamiltonian,
     build_hubbard_holstein_hamiltonian,
@@ -36,6 +45,51 @@ def _assert_ansatz_terms_match(lhs_terms: list, rhs_terms: list, tol: float = 1e
         _, lhs_map = problem_setup._collect_hardcoded_terms_exyz(lhs_term.polynomial)
         _, rhs_map = problem_setup._collect_hardcoded_terms_exyz(rhs_term.polynomial)
         _assert_coeff_maps_match(lhs_map, rhs_map, tol=tol)
+
+
+def _write_molecular_problem_json(tmp_path: Path) -> Path:
+    payload: dict[str, Any] = {
+        "geometry_spec": "H 0.0 0.0 0.0\nH 0.0 0.0 0.7414",
+        "basis": "sto-3g",
+        "charge": 0,
+        "multiplicity": 1,
+        "reference": "rhf",
+        "n_spatial_orbitals": 2,
+        "n_spin_orbitals": 4,
+        "n_alpha": 1,
+        "n_beta": 1,
+        "hf_energy": -1.1166843871,
+        "nuclear_repulsion_energy": 0.7151043391,
+        "one_body_integrals_mo": [
+            [-1.252477303982, 0.0],
+            [0.0, -0.475934275355],
+        ],
+        "two_body_integrals_mo": [
+            [
+                [
+                    [0.674493166181, 0.0],
+                    [0.0, 0.181287518779],
+                ],
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+            ],
+            [
+                [
+                    [0.0, 0.181287518779],
+                    [0.181287518779, 0.0],
+                ],
+                [
+                    [0.6634721010, 0.0],
+                    [0.0, 0.6973980100],
+                ],
+            ],
+        ],
+    }
+    path = tmp_path / "molecular_problem.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def test_build_problem_hamiltonian_matches_hubbard_builder() -> None:
@@ -99,6 +153,27 @@ def test_build_problem_hamiltonian_matches_hh_builder() -> None:
     _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
     _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
     _assert_coeff_maps_match(wrapped_map, direct_map)
+
+
+def test_build_problem_hamiltonian_rejects_unknown_problem_family() -> None:
+    try:
+        problem_setup.build_problem_hamiltonian(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=2,
+            t=0.0,
+            u=0.0,
+            dv=0.0,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+        )
+    except ValueError as exc:
+        assert "Unsupported problem family" in str(exc)
+    else:
+        raise AssertionError("Expected unsupported family to raise.")
 
 
 def test_exact_gs_energy_for_problem_matches_built_hh_hamiltonian_with_static_dv() -> None:
@@ -212,6 +287,41 @@ def test_build_hamiltonian_blocks_pool_matches_hh_physical_termwise_generators()
         type(term)(label=f"ham_block::{term.label}", polynomial=term.polynomial)
         for term in direct.base_terms
     ])
+    assert any(len(term.polynomial.return_polynomial()) > 1 for term in pool)
+
+
+def test_build_hamiltonian_blocks_pool_matches_molecular_grouped_builders(
+    tmp_path: Path,
+) -> None:
+    molecular_problem = load_restricted_closed_shell_problem_from_json(
+        _write_molecular_problem_json(tmp_path)
+    )
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="molecular_restricted_closed_shell",
+        num_sites=2,
+        t=0.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        molecular_problem=molecular_problem,
+    )
+    direct = [
+        type(pool[0])(
+            label="ham_block::molecular_one_body",
+            polynomial=build_one_body_jw_polynomial(molecular_problem, ordering="blocked"),
+        ),
+        type(pool[0])(
+            label="ham_block::molecular_two_body",
+            polynomial=build_two_body_jw_polynomial(molecular_problem, ordering="blocked"),
+        ),
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
     assert any(len(term.polynomial.return_polynomial()) > 1 for term in pool)
 
 
@@ -367,3 +477,53 @@ def test_build_hh_pool_by_key_matches_direct_full_meta_builder() -> None:
     assert direct_meta["raw_total"] >= len(direct_pool)
     assert len(dispatch_pool) == len(direct_pool)
     assert [term.label for term in dispatch_pool] == [term.label for term in direct_pool]
+
+
+def test_build_hh_pool_by_key_dispatches_uccsd_paop_product_family(monkeypatch) -> None:
+    h_poly = problem_setup.build_problem_hamiltonian(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.0,
+        omega0=1.0,
+        g_ep=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+    )
+    fake_pool = primitive_pools._build_full_hamiltonian_pool(h_poly, normalize_coeff=True)[:1]
+
+    def _fake_product_pool(*_args, **_kwargs):
+        return list(fake_pool), {"family": "uccsd_otimes_paop_lf_std"}
+
+    monkeypatch.setattr(
+        hh_pool_presets,
+        "_build_hh_uccsd_paop_product_pool",
+        _fake_product_pool,
+    )
+
+    dispatch_pool, method_name, class_meta, label_meta = hh_pool_presets.build_hh_pool_by_key(
+        pool_key_hh="uccsd_otimes_paop_lf_std",
+        h_poly=h_poly,
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        omega0=1.0,
+        g_ep=0.5,
+        dv=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        paop_r=2,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        num_particles=half_filled_num_particles(2),
+    )
+    assert method_name == "hardcoded_adapt_vqe_uccsd_otimes_paop_lf_std"
+    assert class_meta is None
+    assert label_meta is None
+    assert [term.label for term in dispatch_pool] == [term.label for term in fake_pool]
