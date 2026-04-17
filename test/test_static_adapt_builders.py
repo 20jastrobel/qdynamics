@@ -650,6 +650,8 @@ def test_build_family_hva_pool_matches_extended_physical_primitives() -> None:
     ]
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
+    assert any("pair_hop" in str(term.label) for term in pool)
+    assert any("exchange_" in str(term.label) for term in pool)
 
 
 def test_build_family_hva_pool_matches_ttprime_physical_primitives() -> None:
@@ -678,6 +680,8 @@ def test_build_family_hva_pool_matches_ttprime_physical_primitives() -> None:
     ]
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
+    assert any("opp_spin_assist" in str(term.label) for term in pool)
+    assert any("three_site_bridge" in str(term.label) for term in pool)
 
 
 def test_build_family_hva_pool_matches_spinless_physical_primitives() -> None:
@@ -701,9 +705,10 @@ def test_build_family_hva_pool_matches_spinless_physical_primitives() -> None:
             boundary="open",
         )
         if len(poly.return_polynomial()) > 0
-    ]
+    ] 
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
+    assert any("three_site_bridge" in str(term.label) for term in pool)
 
 
 def test_build_hamiltonian_quadratures_pool_matches_ionic_quadratures() -> None:
@@ -759,6 +764,8 @@ def test_build_hamiltonian_quadratures_pool_matches_extended_quadratures() -> No
     ]
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
+    assert any("pair_hop" in str(term.label) for term in pool)
+    assert any("exchange_" in str(term.label) for term in pool)
 
 
 def test_build_hamiltonian_quadratures_pool_matches_ttprime_quadratures() -> None:
@@ -787,6 +794,8 @@ def test_build_hamiltonian_quadratures_pool_matches_ttprime_quadratures() -> Non
     ]
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
+    assert any("opp_spin_assist" in str(term.label) for term in pool)
+    assert any("three_site_bridge" in str(term.label) for term in pool)
 
 
 def test_build_hamiltonian_quadratures_pool_matches_spinless_quadratures() -> None:
@@ -813,6 +822,7 @@ def test_build_hamiltonian_quadratures_pool_matches_spinless_quadratures() -> No
     ]
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
+    assert any("three_site_bridge" in str(term.label) for term in pool)
 
 
 def test_build_hva_pool_matches_layerwise_hh_drive_convention() -> None:
