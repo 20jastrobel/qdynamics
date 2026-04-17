@@ -215,6 +215,62 @@ def test_problem_registry_continuation_defaults_match_current_runtime_behavior()
     assert problem_registry.default_continuation_mode_for_problem("hh") == "phase3_v1"
 
 
+def test_problem_registry_runtime_default_pool_resolution_matches_current_behavior() -> None:
+    resolved_hubbard = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="hubbard",
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.0,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=1,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+    resolved_hh = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="hh",
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.0,
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_hubbard,
+            continuation_mode="legacy",
+        )
+        == "uccsd"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_hh,
+            continuation_mode="legacy",
+        )
+        == "full_meta"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_hh,
+            continuation_mode="phase3_v1",
+        )
+        == "paop_lf_std"
+    )
+
+
 def test_problem_registry_exact_target_energy_matches_existing_dispatch_for_hh() -> None:
     request = problem_registry.ProblemRequest(
         problem_key="hh",

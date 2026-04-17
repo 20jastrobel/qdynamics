@@ -200,7 +200,6 @@ from pipelines.static_adapt.builders.problem_setup import (
     _HH_STAGED_CONTINUATION_MODES,
     _build_hamiltonian_matrix,
     _collect_hardcoded_terms_exyz,
-    _default_adapt_input_state,
     _exact_gs_energy_for_problem,
     _exact_reference_state_for_hh,
     _load_adapt_initial_state,
@@ -209,7 +208,15 @@ from pipelines.static_adapt.builders.problem_setup import (
     _resolve_exact_energy_override_from_adapt_ref,
     _validate_adapt_ref_metadata_for_exact_reuse,
 )
-from pipelines.static_adapt.builders.problem_registry import resolve_problem_context_from_namespace
+from pipelines.static_adapt.builders.pool_resolution import (
+    resolve_pool_plan,
+    resolve_requested_pool_filters,
+)
+from pipelines.static_adapt.builders.problem_registry import (
+    ProblemRequest,
+    resolve_problem_context,
+    resolve_problem_context_from_namespace,
+)
 
 from pipelines.static_adapt.cli_config import (
     FinalNoiseAuditConfig,
@@ -871,6 +878,7 @@ def _phase2_record_sort_key(record: Mapping[str, Any]) -> tuple[float, float, in
 def _run_hardcoded_adapt_vqe(
     *,
     h_poly: Any,
+    resolved_problem_context: Any | None = None,
     num_sites: int,
     ordering: str,
     problem: str,
@@ -1451,53 +1459,56 @@ def _run_hardcoded_adapt_vqe(
                 raise ValueError("transpile_shortlist_v1 does not accept --phase3-backend-name.")
             if len(phase3_backend_shortlist_tokens) < 1:
                 raise ValueError("transpile_shortlist_v1 requires --phase3-backend-shortlist.")
-    pool_key_input = None if adapt_pool is None else str(adapt_pool).strip().lower()
-    full_meta_class_filter_spec: HHFullMetaClassFilterSpec | None = None
-    full_meta_label_filter_spec: HHFullMetaLabelFilterSpec | None = None
-    if adapt_pool_class_filter_json is not None:
-        if str(problem_key) != "hh":
-            raise ValueError("adapt_pool_class_filter_json is only valid for problem='hh'.")
-        if pool_key_input != "full_meta":
-            raise ValueError("adapt_pool_class_filter_json is only valid when adapt_pool='full_meta'.")
-        full_meta_class_filter_spec = _load_hh_full_meta_class_filter_spec(Path(adapt_pool_class_filter_json))
-        if (
-            full_meta_class_filter_spec.source_num_sites is not None
-            and int(full_meta_class_filter_spec.source_num_sites) != int(num_sites)
-        ):
+    runtime_request = ProblemRequest(
+        problem_key=str(problem_key),
+        num_sites=int(num_sites),
+        t=float(t),
+        u=float(u),
+        dv=float(dv),
+        omega0=float(omega0),
+        g_ep=float(g_ep),
+        n_ph_max=int(n_ph_max),
+        boson_encoding=str(boson_encoding),
+        ordering=str(ordering),
+        boundary=str(boundary),
+        include_zero_point=bool(include_zero_point),
+    )
+    if resolved_problem_context is not None:
+        resolved_problem = resolved_problem_context
+        if resolved_problem.request != runtime_request:
             raise ValueError(
-                "HH full_meta class filter source_num_sites does not match this run: "
-                f"got {full_meta_class_filter_spec.source_num_sites}, expected {num_sites}."
+                "resolved_problem_context does not match raw ADAPT inputs: "
+                f"resolved_request={resolved_problem.request!r}, runtime_request={runtime_request!r}"
             )
-        if (
-            full_meta_class_filter_spec.source_n_ph_max is not None
-            and int(full_meta_class_filter_spec.source_n_ph_max) != int(n_ph_max)
-        ):
+        if resolved_problem.hamiltonian is not h_poly:
             raise ValueError(
-                "HH full_meta class filter source_n_ph_max does not match this run: "
-                f"got {full_meta_class_filter_spec.source_n_ph_max}, expected {n_ph_max}."
+                "resolved_problem_context does not match raw ADAPT inputs: "
+                "resolved Hamiltonian object differs from provided h_poly."
             )
-    if adapt_pool_label_filter_json is not None:
-        if str(problem_key) != "hh":
-            raise ValueError("adapt_pool_label_filter_json is only valid for problem='hh'.")
-        if pool_key_input != "full_meta":
-            raise ValueError("adapt_pool_label_filter_json is only valid when adapt_pool='full_meta'.")
-        full_meta_label_filter_spec = _load_hh_full_meta_label_filter_spec(Path(adapt_pool_label_filter_json))
-        if (
-            full_meta_label_filter_spec.source_num_sites is not None
-            and int(full_meta_label_filter_spec.source_num_sites) != int(num_sites)
-        ):
-            raise ValueError(
-                "HH full_meta label filter source_num_sites does not match this run: "
-                f"got {full_meta_label_filter_spec.source_num_sites}, expected {num_sites}."
-            )
-        if (
-            full_meta_label_filter_spec.source_n_ph_max is not None
-            and int(full_meta_label_filter_spec.source_n_ph_max) != int(n_ph_max)
-        ):
-            raise ValueError(
-                "HH full_meta label filter source_n_ph_max does not match this run: "
-                f"got {full_meta_label_filter_spec.source_n_ph_max}, expected {n_ph_max}."
-            )
+    else:
+        resolved_problem = resolve_problem_context(
+            runtime_request,
+            hamiltonian=h_poly,
+        )
+    pool_filters = resolve_requested_pool_filters(
+        problem_key=str(problem_key),
+        num_sites=int(num_sites),
+        n_ph_max=int(n_ph_max),
+        adapt_pool=adapt_pool,
+        adapt_pool_class_filter_json=(
+            Path(adapt_pool_class_filter_json)
+            if adapt_pool_class_filter_json is not None
+            else None
+        ),
+        adapt_pool_label_filter_json=(
+            Path(adapt_pool_label_filter_json)
+            if adapt_pool_label_filter_json is not None
+            else None
+        ),
+    )
+    pool_key_input = pool_filters.pool_key_input
+    full_meta_class_filter_spec = pool_filters.full_meta_class_filter_spec
+    full_meta_label_filter_spec = pool_filters.full_meta_label_filter_spec
     adapt_spsa_params = {
         "a": float(adapt_spsa_a),
         "c": float(adapt_spsa_c),
@@ -1622,14 +1633,12 @@ def _run_hardcoded_adapt_vqe(
         adapt_ref_json=(str(adapt_ref_json) if adapt_ref_json is not None else None),
     )
 
-    num_particles = half_filled_num_particles(int(num_sites))
-    psi_ref, _, _ = _default_adapt_input_state(
-        problem=str(problem_key),
-        num_sites=int(num_sites),
-        ordering=str(ordering),
-        n_ph_max=int(n_ph_max),
-        boson_encoding=str(boson_encoding),
+    num_particles = (
+        tuple(resolved_problem.sector.num_particles)
+        if resolved_problem.sector.num_particles is not None
+        else tuple(resolved_problem.default_num_particles)
     )
+    psi_ref = resolved_problem.reference_state.build_state()
     if problem_key != "hh":
         hf_bits = str(
             hartree_fock_bitstring(
@@ -1651,235 +1660,31 @@ def _run_hardcoded_adapt_vqe(
             dim=int(psi_ref.size),
         )
 
-    # Build operator pool(s)
-    full_meta_class_filter_meta: dict[str, Any] | None = None
-    full_meta_label_filter_meta: dict[str, Any] | None = None
-
-    pool_stage_family: list[str] = []
-    pool_family_ids: list[str] = []
-    phase1_core_limit = 0
-    phase1_residual_indices: set[int] = set()
-    phase1_depth0_full_meta_override = False
-    if continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"} and problem_key == "hh":
-        if pool_key_input in ("full_meta", "pareto_lean", "pareto_lean_l2", "pareto_lean_gate_pruned"):
-            phase1_depth0_full_meta_override = True
-            pool, _pool_method, full_meta_class_filter_meta, full_meta_label_filter_meta = build_hh_pool_by_key(
-                pool_key_hh=str(pool_key_input),
-                h_poly=h_poly,
-                num_sites=int(num_sites),
-                t=float(t),
-                u=float(u),
-                omega0=float(omega0),
-                g_ep=float(g_ep),
-                dv=float(dv),
-                n_ph_max=int(n_ph_max),
-                boson_encoding=str(boson_encoding),
-                ordering=str(ordering),
-                boundary=str(boundary),
-                paop_r=int(paop_r),
-                paop_split_paulis=bool(paop_split_paulis),
-                paop_prune_eps=float(paop_prune_eps),
-                paop_normalization=str(paop_normalization),
-                num_particles=num_particles,
-                full_meta_class_filter_spec=full_meta_class_filter_spec,
-                full_meta_label_filter_spec=full_meta_label_filter_spec,
-                ai_log=_ai_log,
-            )
-            phase1_core_limit = int(len(pool))
-            phase1_residual_indices = set()
-            pool_stage_family = ["core"] * int(len(pool))
-            pool_family_ids = [str(pool_key_input)] * int(len(pool))
-            _ai_log(
-                "hardcoded_adapt_phase1_depth0_full_meta_override",
-                continuation_mode=str(continuation_mode),
-                pool_key=str(pool_key_input),
-                pool_size=int(len(pool)),
-            )
-        else:
-            core_key = str(pool_key_input if pool_key_input is not None else "paop_lf_std")
-            core_pool, _core_method, _core_class_filter_meta, _core_label_filter_meta = build_hh_pool_by_key(
-                pool_key_hh=core_key,
-                h_poly=h_poly,
-                num_sites=int(num_sites),
-                t=float(t),
-                u=float(u),
-                omega0=float(omega0),
-                g_ep=float(g_ep),
-                dv=float(dv),
-                n_ph_max=int(n_ph_max),
-                boson_encoding=str(boson_encoding),
-                ordering=str(ordering),
-                boundary=str(boundary),
-                paop_r=int(paop_r),
-                paop_split_paulis=bool(paop_split_paulis),
-                paop_prune_eps=float(paop_prune_eps),
-                paop_normalization=str(paop_normalization),
-                num_particles=num_particles,
-                full_meta_class_filter_spec=full_meta_class_filter_spec,
-                full_meta_label_filter_spec=full_meta_label_filter_spec,
-                ai_log=_ai_log,
-            )
-            residual_pool, _residual_method, full_meta_class_filter_meta, full_meta_label_filter_meta = build_hh_pool_by_key(
-                pool_key_hh="full_meta",
-                h_poly=h_poly,
-                num_sites=int(num_sites),
-                t=float(t),
-                u=float(u),
-                omega0=float(omega0),
-                g_ep=float(g_ep),
-                dv=float(dv),
-                n_ph_max=int(n_ph_max),
-                boson_encoding=str(boson_encoding),
-                ordering=str(ordering),
-                boundary=str(boundary),
-                paop_r=int(paop_r),
-                paop_split_paulis=bool(paop_split_paulis),
-                paop_prune_eps=float(paop_prune_eps),
-                paop_normalization=str(paop_normalization),
-                num_particles=num_particles,
-                full_meta_class_filter_spec=full_meta_class_filter_spec,
-                full_meta_label_filter_spec=full_meta_label_filter_spec,
-                ai_log=_ai_log,
-            )
-            seen_sig = {_polynomial_signature(op.polynomial) for op in core_pool}
-            residual_unique: list[AnsatzTerm] = []
-            for op in residual_pool:
-                sig = _polynomial_signature(op.polynomial)
-                if sig in seen_sig:
-                    continue
-                seen_sig.add(sig)
-                residual_unique.append(op)
-            pool = list(core_pool) + list(residual_unique)
-            phase1_core_limit = int(len(core_pool))
-            phase1_residual_indices = set(range(int(phase1_core_limit), int(len(pool))))
-            pool_stage_family = (["core"] * int(phase1_core_limit)) + (["residual"] * int(len(residual_unique)))
-            pool_family_ids = ([str(core_key)] * int(phase1_core_limit)) + (["full_meta"] * int(len(residual_unique)))
-        method_name = f"hardcoded_adapt_vqe_{str(continuation_mode)}_hh"
-        pool_key = str(continuation_mode)
-    else:
-        pool_key = str(pool_key_input if pool_key_input is not None else ("uccsd" if problem_key == "hubbard" else "full_meta"))
-        if problem_key == "hh":
-            pool, method_name, full_meta_class_filter_meta, full_meta_label_filter_meta = build_hh_pool_by_key(
-                pool_key_hh=pool_key,
-                h_poly=h_poly,
-                num_sites=int(num_sites),
-                t=float(t),
-                u=float(u),
-                omega0=float(omega0),
-                g_ep=float(g_ep),
-                dv=float(dv),
-                n_ph_max=int(n_ph_max),
-                boson_encoding=str(boson_encoding),
-                ordering=str(ordering),
-                boundary=str(boundary),
-                paop_r=int(paop_r),
-                paop_split_paulis=bool(paop_split_paulis),
-                paop_prune_eps=float(paop_prune_eps),
-                paop_normalization=str(paop_normalization),
-                num_particles=num_particles,
-                full_meta_class_filter_spec=full_meta_class_filter_spec,
-                full_meta_label_filter_spec=full_meta_label_filter_spec,
-                ai_log=_ai_log,
-            )
-        else:
-            if pool_key == "uccsd":
-                pool = _build_uccsd_pool(int(num_sites), num_particles, str(ordering))
-                method_name = "hardcoded_adapt_vqe_uccsd"
-            elif pool_key == "cse":
-                pool = _build_cse_pool(
-                    int(num_sites),
-                    str(ordering),
-                    float(t),
-                    float(u),
-                    float(dv),
-                    str(boundary),
-                )
-                method_name = "hardcoded_adapt_vqe_cse"
-            elif pool_key == "full_hamiltonian":
-                pool = _build_full_hamiltonian_pool(h_poly)
-                method_name = "hardcoded_adapt_vqe_full_hamiltonian"
-            elif pool_key == "hva":
-                raise ValueError(
-                    "For problem='hubbard', pool='hva' is not valid. "
-                    "Use uccsd, cse, or full_hamiltonian."
-                )
-            elif pool_key == "full_meta":
-                raise ValueError("Pool 'full_meta' is only valid for problem='hh'.")
-            elif pool_key == "uccsd_paop_lf_full":
-                raise ValueError("Pool 'uccsd_paop_lf_full' is only valid for problem='hh'.")
-            else:
-                raise ValueError(f"Unsupported adapt pool '{adapt_pool}'.")
-        pool_stage_family = [str(pool_key)] * int(len(pool))
-        pool_family_ids = [str(pool_key)] * int(len(pool))
-
-    qpb = int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding))) if problem_key == "hh" else 1
-    pool_symmetry_specs: list[dict[str, Any] | None] = [None] * int(len(pool))
-    pool_generator_registry: dict[str, dict[str, Any]] = {}
-    if problem_key == "hh" and len(pool) > 0:
-        base_pool_symmetry_specs = [
-            dict(
-                build_symmetry_spec(
-                    family_id=str(pool_family_ids[idx] if idx < len(pool_family_ids) else "unknown"),
-                    mitigation_mode=str(phase3_symmetry_mitigation_mode_key),
-                ).__dict__
-            )
-            for idx in range(len(pool))
-        ]
-        raw_pool_generator_registry = build_pool_generator_registry(
-            terms=pool,
-            family_ids=pool_family_ids,
-            num_sites=int(num_sites),
-            ordering=str(ordering),
-            qpb=int(max(1, qpb)),
-            symmetry_specs=base_pool_symmetry_specs,
-            split_policy=("deliberate_split" if bool(paop_split_paulis) else "preserve"),
-        )
-        filtered_pool: list[AnsatzTerm] = []
-        filtered_stage_family: list[str] = []
-        filtered_family_ids: list[str] = []
-        filtered_specs: list[dict[str, Any] | None] = []
-        filtered_registry: dict[str, dict[str, Any]] = {}
-        removed_labels: list[str] = []
-        removed_family_ids: list[str] = []
-        for idx, term in enumerate(pool):
-            label = str(term.label)
-            meta = raw_pool_generator_registry.get(label)
-            spec = (
-                meta.get("symmetry_spec")
-                if isinstance(meta, Mapping)
-                else base_pool_symmetry_specs[idx]
-            )
-            if isinstance(spec, Mapping) and bool(spec.get("hard_guard", False)):
-                removed_labels.append(label)
-                removed_family_ids.append(str(pool_family_ids[idx] if idx < len(pool_family_ids) else "unknown"))
-                continue
-            filtered_pool.append(term)
-            filtered_stage_family.append(str(pool_stage_family[idx] if idx < len(pool_stage_family) else pool_key))
-            filtered_family_ids.append(str(pool_family_ids[idx] if idx < len(pool_family_ids) else pool_key))
-            filtered_specs.append(dict(spec) if isinstance(spec, Mapping) else None)
-            if isinstance(meta, Mapping):
-                filtered_registry[label] = dict(meta)
-        if removed_labels:
-            _ai_log(
-                "hardcoded_adapt_hh_pool_symmetry_filtered",
-                removed_count=int(len(removed_labels)),
-                kept_count=int(len(filtered_pool)),
-                removed_labels_sample=[str(x) for x in removed_labels[:12]],
-                removed_families_sample=[str(x) for x in removed_family_ids[:12]],
-            )
-        pool = filtered_pool
-        pool_stage_family = filtered_stage_family
-        pool_family_ids = filtered_family_ids
-        pool_symmetry_specs = filtered_specs
-        pool_generator_registry = filtered_registry
-        if continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"}:
-            phase1_core_limit = int(sum(1 for stage in pool_stage_family if str(stage) == "core"))
-            phase1_residual_indices = {
-                int(idx) for idx, stage in enumerate(pool_stage_family) if str(stage) == "residual"
-            }
-
-    if len(pool) == 0:
-        raise ValueError(f"ADAPT pool '{pool_key}' produced no operators for problem='{problem_key}'.")
+    pool_plan = resolve_pool_plan(
+        resolved_problem=resolved_problem,
+        continuation_mode=str(continuation_mode),
+        adapt_pool=adapt_pool,
+        paop_r=int(paop_r),
+        paop_split_paulis=bool(paop_split_paulis),
+        paop_prune_eps=float(paop_prune_eps),
+        paop_normalization=str(paop_normalization),
+        phase3_symmetry_mitigation_mode=str(phase3_symmetry_mitigation_mode_key),
+        filter_resolution=pool_filters,
+        ai_log=_ai_log,
+    )
+    pool = pool_plan.pool
+    pool_key = str(pool_plan.pool_key)
+    method_name = str(pool_plan.method_name)
+    pool_stage_family = list(pool_plan.pool_stage_family)
+    pool_family_ids = list(pool_plan.pool_family_ids)
+    phase1_core_limit = int(pool_plan.phase1_core_limit)
+    phase1_residual_indices = set(pool_plan.phase1_residual_indices)
+    phase1_depth0_full_meta_override = bool(pool_plan.phase1_depth0_full_meta_override)
+    full_meta_class_filter_meta = pool_plan.full_meta_class_filter_meta
+    full_meta_label_filter_meta = pool_plan.full_meta_label_filter_meta
+    pool_symmetry_specs = list(pool_plan.pool_symmetry_specs)
+    pool_generator_registry = dict(pool_plan.pool_generator_registry)
+    qpb = int(pool_plan.qpb)
 
     seq2p_logical_mode = bool(
         problem_key == "hh"
@@ -13194,6 +12999,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             **_build_run_hardcoded_adapt_vqe_kwargs(
                 args,
                 h_poly=h_poly,
+                resolved_problem_context=resolved_problem,
                 cli_adapt_continuation_mode=str(cli_adapt_continuation_mode),
                 adapt_ref_base_depth=int(adapt_ref_base_depth),
                 psi_ref_override=psi_ref_override_for_adapt,

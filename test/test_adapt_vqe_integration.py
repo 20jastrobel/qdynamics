@@ -46,6 +46,7 @@ from src.quantum.vqe_latex_python_pairs import (
 import builtins
 import importlib.util
 from pipelines.hardcoded.hh_continuation_types import CompileCostEstimate
+from pipelines.static_adapt.builders.problem_registry import ProblemRequest, resolve_problem_context
 
 _spec = importlib.util.spec_from_file_location(
     "hardcoded_adapt_pipeline",
@@ -380,6 +381,117 @@ class TestAdaptCompiledStateBackendParity:
 # ============================================================================
 # Pool builder tests
 # ============================================================================
+
+class TestAdaptResolvedProblemContext:
+    def test_run_hardcoded_adapt_vqe_accepts_matching_resolved_problem_context(self):
+        h_poly = build_hubbard_hamiltonian(
+            dims=2,
+            t=1.0,
+            U=4.0,
+            v=0.0,
+            repr_mode="JW",
+            indexing="blocked",
+            pbc=True,
+        )
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="hubbard",
+                num_sites=2,
+                t=1.0,
+                u=4.0,
+                dv=0.0,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=1,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="periodic",
+                include_zero_point=True,
+            ),
+            hamiltonian=h_poly,
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=h_poly,
+            resolved_problem_context=resolved,
+            num_sites=2,
+            ordering="blocked",
+            problem="hubbard",
+            adapt_pool="uccsd",
+            t=1.0,
+            u=4.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=10,
+            seed=17,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+        )
+        assert str(payload["pool_type"]) == "uccsd"
+        assert math.isfinite(float(payload["energy"]))
+
+    def test_run_hardcoded_adapt_vqe_rejects_mismatched_resolved_problem_context(self):
+        h_poly = build_hubbard_hamiltonian(
+            dims=2,
+            t=1.0,
+            U=4.0,
+            v=0.0,
+            repr_mode="JW",
+            indexing="blocked",
+            pbc=True,
+        )
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="hubbard",
+                num_sites=2,
+                t=1.0,
+                u=4.0,
+                dv=0.0,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=1,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="periodic",
+                include_zero_point=True,
+            ),
+            hamiltonian=h_poly,
+        )
+        with pytest.raises(ValueError, match="resolved_problem_context does not match raw ADAPT inputs"):
+            _run_hardcoded_adapt_vqe(
+                h_poly=h_poly,
+                resolved_problem_context=resolved,
+                num_sites=3,
+                ordering="blocked",
+                problem="hubbard",
+                adapt_pool="uccsd",
+                t=1.0,
+                u=4.0,
+                dv=0.0,
+                boundary="periodic",
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=1,
+                boson_encoding="binary",
+                max_depth=1,
+                eps_grad=1e-6,
+                eps_energy=1e-10,
+                maxiter=1,
+                seed=17,
+                allow_repeats=False,
+                finite_angle_fallback=True,
+                finite_angle=0.1,
+                finite_angle_min_improvement=1e-12,
+            )
+
 
 class TestAdaptCLIParsing:
     """CLI parsing includes newly supported ADAPT pool options."""

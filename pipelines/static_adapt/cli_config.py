@@ -1785,6 +1785,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
     args: argparse.Namespace,
     *,
     h_poly: Any,
+    resolved_problem_context: Any | None = None,
     cli_adapt_continuation_mode: str,
     adapt_ref_base_depth: int,
     psi_ref_override: Any,
@@ -1794,6 +1795,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
 ) -> dict[str, Any]:
     return {
         "h_poly": h_poly,
+        "resolved_problem_context": resolved_problem_context,
         "num_sites": int(args.L),
         "ordering": str(args.ordering),
         "problem": str(args.problem),

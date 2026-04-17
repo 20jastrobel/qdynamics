@@ -539,6 +539,27 @@ def default_continuation_mode_for_problem(problem_key: str) -> str:
     return str(get_problem_family_spec(problem_key).default_continuation_mode)
 
 
+def resolve_runtime_default_pool_key(
+    resolved_problem: ResolvedProblemContext,
+    *,
+    continuation_mode: str,
+) -> str:
+    if (
+        resolved_problem.default_pool_key is not None
+        and str(resolved_problem.default_pool_resolution_scope) == "family_default"
+    ):
+        return str(resolved_problem.default_pool_key)
+    if str(resolved_problem.family_key) == "hh":
+        if str(continuation_mode).strip().lower() in {"phase1_v1", "phase2_v1", "phase3_v1"}:
+            return "paop_lf_std"
+        return "full_meta"
+    if resolved_problem.default_pool_key is not None:
+        return str(resolved_problem.default_pool_key)
+    raise ValueError(
+        f"No runtime default pool key is defined for family {resolved_problem.family_key!r}."
+    )
+
+
 def supported_continuation_modes_for_problem(problem_key: str) -> tuple[str, ...]:
     """Return phase-1 compatibility tokens accepted for this family."""
     key = canonical_problem_key(problem_key)
@@ -587,5 +608,6 @@ __all__ = [
     "get_problem_family_spec",
     "resolve_problem_context",
     "resolve_problem_context_from_namespace",
+    "resolve_runtime_default_pool_key",
     "supported_continuation_modes_for_problem",
 ]
