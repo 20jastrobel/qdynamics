@@ -23,6 +23,7 @@ _BEAM_HELPER_NAMES = [
     "_branch_state_fingerprint",
     "_proposal_fingerprint",
     "_branch_optimizer_seed",
+    "_resolve_beam_local_reopt_seed_inputs",
     "_beam_prune_key_payload",
     "_beam_prune_key",
     "_beam_dedup",
@@ -177,6 +178,17 @@ def test_beam_fingerprint_and_seed_helpers_match_contract() -> None:
         parent_state_fingerprint=engine_support._branch_state_fingerprint(branch),
         proposal_fingerprint=expected_proposal,
     ) == expected_seed
+
+
+def test_resolve_beam_local_reopt_seed_inputs_shares_seed_across_siblings() -> None:
+    assert engine_support._resolve_beam_local_reopt_seed_inputs(
+        proposal_count=2,
+        proposal_fingerprint="fp-123",
+    ) == ("parent_shared", None)
+    assert engine_support._resolve_beam_local_reopt_seed_inputs(
+        proposal_count=1,
+        proposal_fingerprint="fp-123",
+    ) == ("proposal_conditioned", "fp-123")
 
 
 def test_beam_dedup_keeps_incumbent_on_exact_prune_key_tie() -> None:

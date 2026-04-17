@@ -284,6 +284,18 @@ def _branch_optimizer_seed(
     return int.from_bytes(digest[:8], "big") % (2**31 - 1)
 
 
+def _resolve_beam_local_reopt_seed_inputs(
+    *,
+    proposal_count: int,
+    proposal_fingerprint: str | None,
+) -> tuple[str, str | None]:
+    if int(proposal_count) > 1:
+        return "parent_shared", None
+    return "proposal_conditioned", (
+        None if proposal_fingerprint is None else str(proposal_fingerprint)
+    )
+
+
 def _beam_prune_key_payload(branch: _BeamBranchState) -> dict[str, Any]:
     return {
         "energy": float(branch.energy_current),

@@ -6679,6 +6679,88 @@ class TestHHBeamRuntimeFallbackRegression:
         assert float(payload["abs_delta_e"]) < 2e-2
         assert int(payload["ansatz_depth"]) >= 6
 
+    def test_beam_shared_seed_policy_is_plumbed_for_multi_admission_spsa(self):
+        h_poly = build_hubbard_holstein_hamiltonian(
+            dims=2,
+            J=1.0,
+            U=4.0,
+            omega0=1.0,
+            g=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            repr_mode="JW",
+            indexing="blocked",
+            pbc=False,
+            include_zero_point=True,
+        )
+
+        payload, _psi = _run_hardcoded_adapt_vqe(
+            h_poly=h_poly,
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="pareto_lean_l2",
+            t=1.0,
+            u=4.0,
+            dv=0.0,
+            boundary="open",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=5e-7,
+            eps_energy=1e-9,
+            maxiter=50,
+            seed=7,
+            adapt_inner_optimizer="SPSA",
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_state_backend="compiled",
+            adapt_reopt_policy="windowed",
+            adapt_window_size=999999,
+            adapt_window_topk=999999,
+            adapt_full_refit_every=8,
+            adapt_final_full_refit=True,
+            adapt_drop_floor=-1.0,
+            adapt_grad_floor=-1.0,
+            adapt_continuation_mode="phase3_v1",
+            phase1_prune_enabled=True,
+            phase1_prune_fraction=0.25,
+            phase1_prune_max_candidates=6,
+            phase1_prune_max_regression=1e-8,
+            phase1_probe_max_positions=999999,
+            phase1_trough_margin_ratio=1.0,
+            phase1_shortlist_size=64,
+            phase2_shortlist_fraction=1.0,
+            phase2_shortlist_size=64,
+            phase2_enable_batching=False,
+            phase2_batch_target_size=8,
+            phase2_batch_size_cap=16,
+            phase2_batch_near_degenerate_ratio=0.98,
+            phase2_lambda_H=1e-6,
+            phase2_rho=0.25,
+            phase2_gamma_N=1.0,
+            phase3_symmetry_mitigation_mode="verify_only",
+            phase3_enable_rescue=True,
+            phase3_backend_cost_mode="proxy",
+            phase3_runtime_split_mode="off",
+            phase3_lifetime_cost_mode="off",
+            adapt_beam_live_branches=3,
+            adapt_beam_children_per_parent=2,
+            adapt_beam_terminated_keep=3,
+        )
+
+        assert payload["success"] is True
+        assert payload["history"]
+        first_row = payload["history"][0]
+        assert int(first_row["beam_parent_proposal_family_size"]) == 2
+        assert str(first_row["beam_local_optimizer_seed_policy"]) == "parent_shared"
+        assert isinstance(first_row["beam_local_optimizer_seed"], int)
+        assert first_row["beam_local_optimizer_seed_proposal_fingerprint"] is None
+
     def test_final_only_prune_mode_routes_to_final_checkpoint(self):
         h_poly = build_hubbard_holstein_hamiltonian(
             dims=2,

@@ -264,6 +264,7 @@ from pipelines.static_adapt.engine_support import (
     _make_reduced_objective,
     _prepare_adapt_state,
     _proposal_fingerprint,
+    _resolve_beam_local_reopt_seed_inputs,
     _resolve_adapt_continuation_mode,
     _resolve_cli_adapt_continuation_mode,
     _resolve_reopt_active_indices,
@@ -7366,6 +7367,20 @@ def _run_hardcoded_adapt_vqe(
                 child.phase2_last_optimizer_memory_source = "unavailable"
 
             if adapt_inner_optimizer_key == "SPSA":
+                proposal_fingerprint_local = _proposal_fingerprint(parent=base_branch, plan=plan)
+                beam_local_seed_policy_local, beam_local_seed_proposal_fingerprint_local = (
+                    _resolve_beam_local_reopt_seed_inputs(
+                        proposal_count=int(len(scratch.proposals)),
+                        proposal_fingerprint=proposal_fingerprint_local,
+                    )
+                )
+                beam_local_optimizer_seed_local = _branch_optimizer_seed(
+                    base_seed=int(seed),
+                    stage_tag="local_reopt",
+                    depth_local=int(depth_local),
+                    parent_state_fingerprint=_branch_state_fingerprint(base_branch),
+                    proposal_fingerprint=beam_local_seed_proposal_fingerprint_local,
+                )
                 local_last_hb_t = optimizer_t0_local
 
                 def _beam_local_spsa_callback(ev: dict[str, Any]) -> None:
@@ -7400,13 +7415,7 @@ def _run_hardcoded_adapt_vqe(
                     fun=_obj_opt_local,
                     x0=opt_x0_local,
                     maxiter=int(maxiter),
-                    seed=_branch_optimizer_seed(
-                        base_seed=int(seed),
-                        stage_tag="local_reopt",
-                        depth_local=int(depth_local),
-                        parent_state_fingerprint=_branch_state_fingerprint(base_branch),
-                        proposal_fingerprint=_proposal_fingerprint(parent=base_branch, plan=plan),
-                    ),
+                    seed=int(beam_local_optimizer_seed_local),
                     a=float(adapt_spsa_a),
                     c=float(adapt_spsa_c),
                     alpha=float(adapt_spsa_alpha),
@@ -7447,6 +7456,9 @@ def _run_hardcoded_adapt_vqe(
                         source=f"beam.depth{int(depth + 1)}.merge",
                     )
             else:
+                beam_local_seed_policy_local = "not_applicable"
+                beam_local_optimizer_seed_local = None
+                beam_local_seed_proposal_fingerprint_local = None
                 result_local = _run_scipy_adapt_optimizer(
                     method_key=str(adapt_inner_optimizer_key),
                     objective=_obj_opt_local,
@@ -7624,6 +7636,17 @@ def _run_hardcoded_adapt_vqe(
                 "beam_structural_mode": "stop_or_single_admission",
                 "beam_parent_proposal_family_size": int(len(scratch.proposals)),
                 "beam_parent_stop_terminal_also_materialized": True,
+                "beam_local_optimizer_seed_policy": str(beam_local_seed_policy_local),
+                "beam_local_optimizer_seed": (
+                    None
+                    if beam_local_optimizer_seed_local is None
+                    else int(beam_local_optimizer_seed_local)
+                ),
+                "beam_local_optimizer_seed_proposal_fingerprint": (
+                    None
+                    if beam_local_seed_proposal_fingerprint_local is None
+                    else str(beam_local_seed_proposal_fingerprint_local)
+                ),
                 "selector_score": _selector_score_value(phase1_feature_selected_local),
                 "selector_burden": _selector_burden_value(phase1_feature_selected_local),
                 "positions_considered": [int(x) for x in scratch.phase1_last_positions_considered],
