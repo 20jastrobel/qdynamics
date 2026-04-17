@@ -438,10 +438,12 @@ _HUBBARD_POOL_KEYS = (
     "uccsd",
     "cse",
     "full_hamiltonian",
+    "hamiltonian_blocks",
 )
 
 _HH_POOL_KEYS = (
     "full_hamiltonian",
+    "hamiltonian_blocks",
     "hva",
     "full_meta",
     "pareto_lean",

@@ -16,6 +16,7 @@ from src.quantum.vqe_latex_python_pairs import (
     AnsatzTerm,
     HardcodedUCCSDAnsatz,
     HubbardHolsteinLayerwiseAnsatz,
+    HubbardHolsteinPhysicalTermwiseAnsatz,
     HubbardTermwiseAnsatz,
     half_filled_num_particles,
 )
@@ -146,6 +147,65 @@ def _build_full_hamiltonian_pool(
         generator.add_term(PauliTerm(nq, ps=label, pc=float(term_coeff)))
         pool.append(AnsatzTerm(label=f"{label_prefix}({label})", polynomial=generator))
     return pool
+
+
+def _build_hamiltonian_blocks_pool(
+    *,
+    problem_key: str,
+    num_sites: int,
+    t: float,
+    u: float,
+    dv: float,
+    omega0: float,
+    g_ep: float,
+    n_ph_max: int,
+    boson_encoding: str,
+    ordering: str,
+    boundary: str,
+    include_zero_point: bool = True,
+) -> list[AnsatzTerm]:
+    """Build a symmetry-preserving Hamiltonian-derived pool from physical grouped terms."""
+    key = str(problem_key).strip().lower()
+    if key == "hubbard":
+        base_terms = HubbardTermwiseAnsatz(
+            dims=int(num_sites),
+            t=float(t),
+            U=float(u),
+            v=float(dv),
+            reps=1,
+            repr_mode="JW",
+            indexing=str(ordering),
+            pbc=(str(boundary).strip().lower() == "periodic"),
+            include_potential_terms=True,
+        ).base_terms
+    elif key == "hh":
+        base_terms = HubbardHolsteinPhysicalTermwiseAnsatz(
+            dims=int(num_sites),
+            J=float(t),
+            U=float(u),
+            omega0=float(omega0),
+            g=float(g_ep),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            v=None,
+            v_t=float(dv),
+            v0=None,
+            t_eval=None,
+            reps=1,
+            repr_mode="JW",
+            indexing=str(ordering),
+            pbc=(str(boundary).strip().lower() == "periodic"),
+            include_zero_point=bool(include_zero_point),
+        ).base_terms
+    else:
+        raise ValueError(f"Unsupported problem for hamiltonian_blocks pool: {problem_key!r}")
+    return [
+        AnsatzTerm(
+            label=f"ham_block::{term.label}",
+            polynomial=_clean_real_pool_polynomial(term.polynomial),
+        )
+        for term in base_terms
+    ]
 
 
 def _polynomial_signature(poly: Any, tol: float = 1e-12) -> tuple[tuple[str, float], ...]:
@@ -633,6 +693,7 @@ __all__ = [
     "_HH_UCCSD_PAOP_PRODUCT_SPECS",
     "_build_cse_pool",
     "_build_full_hamiltonian_pool",
+    "_build_hamiltonian_blocks_pool",
     "_build_hh_termwise_augmented_pool",
     "_build_hh_uccsd_fermion_lifted_pool",
     "_build_hh_uccsd_paop_product_pool",

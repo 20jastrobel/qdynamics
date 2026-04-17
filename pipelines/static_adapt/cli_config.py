@@ -714,7 +714,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
             "ADAPT pool family. If omitted, runtime resolves problem-aware defaults: "
             "hubbard->uccsd; hh+phase3_v1 (direct canonical path)->paop_lf_std core + residual full_meta; "
             "hh+legacy->full_meta compatibility path; hh+phase1_v1/phase2_v1->older compatibility paths with the same narrow core + residual full_meta curriculum. "
-            "HH also supports opt-in scaffold-derived presets pareto_lean, pareto_lean_l3, and pareto_lean_l2."
+            "Use hamiltonian_blocks for the grouped symmetry-preserving Hamiltonian bootstrap; HH also supports opt-in scaffold-derived presets pareto_lean, pareto_lean_l3, and pareto_lean_l2."
         ),
     )
     p.add_argument(

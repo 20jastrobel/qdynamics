@@ -514,6 +514,15 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert str(args.adapt_pool) == "full_meta"
 
+    def test_parse_accepts_hamiltonian_blocks_pool(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--adapt-pool", "hamiltonian_blocks"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.adapt_pool) == "hamiltonian_blocks"
+
     def test_parse_accepts_pareto_lean_pool(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
             sys,

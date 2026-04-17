@@ -22,6 +22,7 @@ from .hh_pool_presets import (
 from .primitive_pools import (
     _build_cse_pool,
     _build_full_hamiltonian_pool,
+    _build_hamiltonian_blocks_pool,
     _build_uccsd_pool,
     _polynomial_signature,
 )
@@ -305,10 +306,26 @@ def resolve_pool_plan(
             elif pool_key == "full_hamiltonian":
                 pool = _build_full_hamiltonian_pool(resolved_problem.hamiltonian)
                 method_name = "hardcoded_adapt_vqe_full_hamiltonian"
+            elif pool_key == "hamiltonian_blocks":
+                pool = _build_hamiltonian_blocks_pool(
+                    problem_key=str(problem_key),
+                    num_sites=int(request.num_sites),
+                    t=float(request.t),
+                    u=float(request.u),
+                    dv=float(request.dv),
+                    omega0=float(request.omega0),
+                    g_ep=float(request.g_ep),
+                    n_ph_max=int(request.n_ph_max),
+                    boson_encoding=str(request.boson_encoding),
+                    ordering=str(request.ordering),
+                    boundary=str(request.boundary),
+                    include_zero_point=bool(request.include_zero_point),
+                )
+                method_name = "hardcoded_adapt_vqe_hamiltonian_blocks"
             elif pool_key == "hva":
                 raise ValueError(
                     "For problem='hubbard', pool='hva' is not valid. "
-                    "Use uccsd, cse, or full_hamiltonian."
+                    "Use uccsd, cse, full_hamiltonian, or hamiltonian_blocks."
                 )
             elif pool_key == "full_meta":
                 raise ValueError("Pool 'full_meta' is only valid for problem='hh'.")

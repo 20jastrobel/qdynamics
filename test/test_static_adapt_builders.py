@@ -16,6 +16,8 @@ from src.quantum.hubbard_latex_python_pairs import (
 )
 from src.quantum.vqe_latex_python_pairs import (
     HubbardHolsteinLayerwiseAnsatz,
+    HubbardHolsteinPhysicalTermwiseAnsatz,
+    HubbardTermwiseAnsatz,
     exact_ground_energy_sector_hh,
     half_filled_num_particles,
 )
@@ -140,6 +142,79 @@ def test_exact_gs_energy_for_problem_matches_built_hh_hamiltonian_with_static_dv
     assert abs(e_dispatch - e_direct) < 1e-10
 
 
+def test_build_hamiltonian_blocks_pool_matches_hubbard_termwise_generators() -> None:
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="periodic",
+    )
+    direct = HubbardTermwiseAnsatz(
+        dims=2,
+        t=1.0,
+        U=4.0,
+        v=0.25,
+        reps=1,
+        repr_mode="JW",
+        indexing="blocked",
+        pbc=True,
+        include_potential_terms=True,
+    )
+    assert [str(term.label) for term in pool] == [f"ham_block::{term.label}" for term in direct.base_terms]
+    _assert_ansatz_terms_match(pool, [
+        type(term)(label=f"ham_block::{term.label}", polynomial=term.polynomial)
+        for term in direct.base_terms
+    ])
+    assert any(len(term.polynomial.return_polynomial()) > 1 for term in pool)
+
+
+def test_build_hamiltonian_blocks_pool_matches_hh_physical_termwise_generators() -> None:
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.1,
+        omega0=1.0,
+        g_ep=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = HubbardHolsteinPhysicalTermwiseAnsatz(
+        dims=2,
+        J=1.0,
+        U=4.0,
+        omega0=1.0,
+        g=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        v=None,
+        v_t=0.1,
+        v0=None,
+        t_eval=None,
+        reps=1,
+        repr_mode="JW",
+        indexing="blocked",
+        pbc=False,
+        include_zero_point=True,
+    )
+    assert [str(term.label) for term in pool] == [f"ham_block::{term.label}" for term in direct.base_terms]
+    _assert_ansatz_terms_match(pool, [
+        type(term)(label=f"ham_block::{term.label}", polynomial=term.polynomial)
+        for term in direct.base_terms
+    ])
+    assert any(len(term.polynomial.return_polynomial()) > 1 for term in pool)
+
+
 def test_build_hva_pool_matches_layerwise_hh_drive_convention() -> None:
     dv = 0.1
     pool = primitive_pools._build_hva_pool(
@@ -191,6 +266,47 @@ def test_adapt_pipeline_reexports_extracted_helpers() -> None:
     assert hc_adapt._exact_gs_energy_for_problem is problem_setup._exact_gs_energy_for_problem
     assert hc_adapt._exact_reference_state_for_hh is problem_setup._exact_reference_state_for_hh
     assert hc_adapt.build_hh_pool_by_key is hh_pool_presets.build_hh_pool_by_key
+
+
+def test_build_hh_pool_by_key_accepts_hamiltonian_blocks() -> None:
+    num_particles = half_filled_num_particles(2)
+    h_poly = problem_setup.build_problem_hamiltonian(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.1,
+        omega0=1.0,
+        g_ep=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+    )
+    dispatch_pool, method_name, class_meta, label_meta = hh_pool_presets.build_hh_pool_by_key(
+        pool_key_hh="hamiltonian_blocks",
+        h_poly=h_poly,
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        omega0=1.0,
+        g_ep=0.5,
+        dv=0.1,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        paop_r=2,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        num_particles=num_particles,
+    )
+    assert method_name == "hardcoded_adapt_vqe_hamiltonian_blocks_hh"
+    assert class_meta is None
+    assert label_meta is None
+    assert len(dispatch_pool) > 0
+    assert all(str(term.label).startswith("ham_block::") for term in dispatch_pool)
 
 
 def test_build_hh_pool_by_key_matches_direct_full_meta_builder() -> None:

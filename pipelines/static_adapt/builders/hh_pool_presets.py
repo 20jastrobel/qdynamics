@@ -14,6 +14,7 @@ from src.quantum.vqe_latex_python_pairs import AnsatzTerm
 
 from .primitive_pools import (
     _build_full_hamiltonian_pool,
+    _build_hamiltonian_blocks_pool,
     _build_hh_termwise_augmented_pool,
     _build_hh_uccsd_fermion_lifted_pool,
     _build_hva_pool,
@@ -1078,10 +1079,30 @@ def build_hh_pool_by_key(
     if key == "full_hamiltonian":
         return _build_full_hamiltonian_pool(h_poly, normalize_coeff=True), "hardcoded_adapt_vqe_full_hamiltonian_hh", None, None
 
+    if key == "hamiltonian_blocks":
+        return (
+            _build_hamiltonian_blocks_pool(
+                problem_key="hh",
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+            ),
+            "hardcoded_adapt_vqe_hamiltonian_blocks_hh",
+            None,
+            None,
+        )
+
     raise ValueError(
         "For problem='hh', supported ADAPT pools are: "
         "hva, full_meta, pareto_lean, pareto_lean_l2, pareto_lean_gate_pruned, uccsd_paop_lf_full, paop, paop_min, paop_std, paop_full, "
-        "paop_lf, paop_lf_std, paop_lf2_std, paop_lf_full, full_hamiltonian"
+        "paop_lf, paop_lf_std, paop_lf2_std, paop_lf_full, full_hamiltonian, hamiltonian_blocks"
     )
 
 

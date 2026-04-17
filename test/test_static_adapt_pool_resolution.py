@@ -162,6 +162,88 @@ def test_resolve_hh_legacy_default_pool_plan_matches_current_default() -> None:
     assert set(plan.pool_family_ids) == {"full_meta"}
 
 
+def test_resolve_hubbard_hamiltonian_blocks_pool_plan_is_grouped() -> None:
+    resolved = _resolved_hubbard_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="hamiltonian_blocks",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hubbard",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="hamiltonian_blocks",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "hamiltonian_blocks"
+    assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_blocks"
+    assert len(plan.pool) > 0
+    assert any(len(term.polynomial.return_polynomial()) > 1 for term in plan.pool)
+    assert all(str(term.label).startswith("ham_block::") for term in plan.pool)
+
+
+def test_resolve_hh_legacy_hamiltonian_blocks_pool_plan_is_grouped() -> None:
+    resolved = _resolved_hh_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="hamiltonian_blocks",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hh",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="hamiltonian_blocks",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "hamiltonian_blocks"
+    assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_blocks_hh"
+    assert len(plan.pool) > 0
+    assert any(len(term.polynomial.return_polynomial()) > 1 for term in plan.pool)
+    assert all(str(term.label).startswith("ham_block::") for term in plan.pool)
+
+
+def test_resolve_hh_phase3_hamiltonian_blocks_core_plus_residual() -> None:
+    resolved = _resolved_hh_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="phase3_v1",
+        adapt_pool="hamiltonian_blocks",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hh",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="hamiltonian_blocks",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "phase3_v1"
+    assert plan.phase1_depth0_full_meta_override is False
+    assert plan.phase1_core_limit > 0
+    assert len(plan.phase1_residual_indices) > 0
+    assert "hamiltonian_blocks" in set(plan.pool_family_ids)
+    assert "full_meta" in set(plan.pool_family_ids)
+
+
 def test_resolve_hh_phase1_full_meta_override_flag_matches_runtime_behavior() -> None:
     resolved = _resolved_hh_context()
     plan = resolve_pool_plan(

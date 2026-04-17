@@ -26,6 +26,7 @@ def test_available_adapt_pool_keys_include_current_hubbard_and_hh_pools() -> Non
         "uccsd",
         "cse",
         "full_hamiltonian",
+        "hamiltonian_blocks",
         "hva",
         "full_meta",
         "pareto_lean",
