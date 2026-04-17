@@ -5,10 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
+import numpy as np
+
 from src.quantum.hubbard_latex_python_pairs import boson_qubits_per_site
 from src.quantum.vqe_latex_python_pairs import half_filled_num_particles
 
-from .problem_setup import build_problem_hamiltonian
+from .problem_setup import (
+    _default_adapt_input_state,
+    _exact_gs_energy_for_problem,
+    build_problem_hamiltonian,
+)
 
 
 def canonical_problem_key(problem_key: str) -> str:
@@ -79,11 +85,81 @@ class RegisterLayoutSpec:
 
 
 @dataclass(frozen=True)
+class FixedCountConstraint:
+    quantity: str
+    value: int
+    scope: str = "full_register"
+    kind: str = "fixed_count"
+
+
+@dataclass(frozen=True)
+class ParityConstraint:
+    quantity: str
+    parity: str
+    scope: str = "full_register"
+    kind: str = "parity"
+
+
+@dataclass(frozen=True)
+class WeightedChargeConstraint:
+    quantity: str
+    weights: tuple[tuple[str, int], ...]
+    value: int
+    scope: str = "full_register"
+    kind: str = "weighted_charge"
+
+
+@dataclass(frozen=True)
+class TruncationConstraint:
+    quantity: str
+    max_local_occupancy: int
+    scope: str = "full_register"
+    kind: str = "truncation"
+
+
+SectorConstraint = (
+    FixedCountConstraint
+    | ParityConstraint
+    | WeightedChargeConstraint
+    | TruncationConstraint
+)
+
+
+@dataclass(frozen=True)
+class SectorSelection:
+    label: str
+    comparison_space_label: str
+    constraints: tuple[SectorConstraint, ...]
+    num_particles: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class ReferenceStateSpec:
+    kind: str
+    source_label: str
+    state_kind: str
+    build_state: Callable[[], np.ndarray]
+
+
+@dataclass(frozen=True)
+class ExactTargetSpec:
+    kind: str
+    comparison_space_label: str
+    resolve_energy: Callable[..., float]
+    exact_state_policy: str
+    build_fallback_anchor_state: Callable[[], np.ndarray]
+    fallback_policy: str
+
+
+@dataclass(frozen=True)
 class ResolvedProblemContext:
     family_key: str
     request: ProblemRequest
     layout: RegisterLayoutSpec
     hamiltonian: Any
+    sector: SectorSelection
+    reference_state: ReferenceStateSpec
+    exact_target: ExactTargetSpec
     default_controller_profile: str
     default_continuation_mode: str
     admissible_pool_keys: tuple[str, ...]
@@ -145,11 +221,31 @@ class ProblemFamilySpec:
                 boundary=str(request.boundary),
                 include_zero_point=bool(request.include_zero_point),
             )
+        default_num_particles = tuple(half_filled_num_particles(int(request.num_sites)))
+        sector = _build_sector_selection(
+            family_key=str(self.family_key),
+            request=request,
+            default_num_particles=default_num_particles,
+        )
+        reference_state = _build_reference_state_spec(
+            family_key=str(self.family_key),
+            request=request,
+        )
+        exact_target = _build_exact_target_spec(
+            family_key=str(self.family_key),
+            request=request,
+            h_poly=h_poly,
+            sector=sector,
+            reference_state=reference_state,
+        )
         return ResolvedProblemContext(
             family_key=str(self.family_key),
             request=request,
             layout=layout,
             hamiltonian=h_poly,
+            sector=sector,
+            reference_state=reference_state,
+            exact_target=exact_target,
             default_controller_profile=str(self.default_controller_profile),
             default_continuation_mode=str(self.default_continuation_mode),
             admissible_pool_keys=tuple(self.admissible_pool_keys),
@@ -159,7 +255,7 @@ class ProblemFamilySpec:
             default_reference_label=str(self.default_reference_label),
             exact_target_label=str(self.exact_target_label),
             exact_comparison_space_label=str(self.exact_comparison_space_label),
-            default_num_particles=tuple(half_filled_num_particles(int(request.num_sites))),
+            default_num_particles=default_num_particles,
         )
 
 
@@ -212,6 +308,129 @@ def _build_hh_layout(request: ProblemRequest) -> RegisterLayoutSpec:
                 stop_qubit=int(total_qubits),
             ),
         ),
+    )
+
+
+def _build_sector_selection(
+    *,
+    family_key: str,
+    request: ProblemRequest,
+    default_num_particles: tuple[int, int],
+) -> SectorSelection:
+    if str(family_key) == "hh":
+        return SectorSelection(
+            label="half_filled_fermion_sector",
+            comparison_space_label="fermion_register_with_truncated_bosons",
+            constraints=(
+                FixedCountConstraint(
+                    quantity="n_up",
+                    value=int(default_num_particles[0]),
+                    scope="fermion_register",
+                ),
+                FixedCountConstraint(
+                    quantity="n_dn",
+                    value=int(default_num_particles[1]),
+                    scope="fermion_register",
+                ),
+                TruncationConstraint(
+                    quantity="phonon_occupancy",
+                    max_local_occupancy=int(request.n_ph_max),
+                    scope="boson_register",
+                ),
+            ),
+            num_particles=tuple(default_num_particles),
+        )
+    return SectorSelection(
+        label="half_filled_spin_sector",
+        comparison_space_label="full_register",
+        constraints=(
+            FixedCountConstraint(
+                quantity="n_up",
+                value=int(default_num_particles[0]),
+                scope="full_register",
+            ),
+            FixedCountConstraint(
+                quantity="n_dn",
+                value=int(default_num_particles[1]),
+                scope="full_register",
+            ),
+        ),
+        num_particles=tuple(default_num_particles),
+    )
+
+
+def _build_reference_state_spec(
+    *,
+    family_key: str,
+    request: ProblemRequest,
+) -> ReferenceStateSpec:
+    def _build_state() -> np.ndarray:
+        psi_ref, _source, _kind = _default_adapt_input_state(
+            problem=str(family_key),
+            num_sites=int(request.num_sites),
+            ordering=str(request.ordering),
+            n_ph_max=int(request.n_ph_max),
+            boson_encoding=str(request.boson_encoding),
+        )
+        return np.asarray(psi_ref, dtype=complex).reshape(-1)
+
+    return ReferenceStateSpec(
+        kind=(
+            "hubbard_holstein_reference_state"
+            if str(family_key) == "hh"
+            else "hartree_fock"
+        ),
+        source_label="hf",
+        state_kind="reference_state",
+        build_state=_build_state,
+    )
+
+
+def _build_exact_target_spec(
+    *,
+    family_key: str,
+    request: ProblemRequest,
+    h_poly: Any,
+    sector: SectorSelection,
+    reference_state: ReferenceStateSpec,
+) -> ExactTargetSpec:
+    def _resolve_energy(*, ai_log: Callable[..., None] | None = None) -> float:
+        num_particles = (
+            tuple(sector.num_particles)
+            if sector.num_particles is not None
+            else tuple(half_filled_num_particles(int(request.num_sites)))
+        )
+        return float(
+            _exact_gs_energy_for_problem(
+                h_poly,
+                problem=str(family_key),
+                num_sites=int(request.num_sites),
+                num_particles=num_particles,
+                indexing=str(request.ordering),
+                n_ph_max=int(request.n_ph_max),
+                boson_encoding=str(request.boson_encoding),
+                t=float(request.t),
+                u=float(request.u),
+                dv=float(request.dv),
+                omega0=float(request.omega0),
+                g_ep=float(request.g_ep),
+                boundary=str(request.boundary),
+                include_zero_point=bool(request.include_zero_point),
+                ai_log=ai_log,
+            )
+        )
+
+    return ExactTargetSpec(
+        kind=(
+            "exact_ground_energy_sector_hh"
+            if str(family_key) == "hh"
+            else "exact_ground_energy_sector"
+        ),
+        comparison_space_label=str(sector.comparison_space_label),
+        resolve_energy=_resolve_energy,
+        exact_state_policy="dense_diagonalization_if_available",
+        build_fallback_anchor_state=reference_state.build_state,
+        fallback_policy="reference_state_anchor_when_exact_state_unavailable",
     )
 
 
@@ -349,11 +568,18 @@ def resolve_problem_context_from_namespace(
 
 
 __all__ = [
+    "ExactTargetSpec",
+    "FixedCountConstraint",
+    "ParityConstraint",
     "ProblemRequest",
     "ProblemFamilySpec",
     "RegisterBlockSpec",
     "RegisterLayoutSpec",
+    "ReferenceStateSpec",
     "ResolvedProblemContext",
+    "SectorSelection",
+    "TruncationConstraint",
+    "WeightedChargeConstraint",
     "available_adapt_pool_keys",
     "available_problem_keys",
     "canonical_problem_key",

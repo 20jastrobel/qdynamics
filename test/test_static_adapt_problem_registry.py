@@ -105,6 +105,20 @@ def test_resolve_hubbard_problem_context_matches_existing_builder_and_layout() -
     assert resolved.default_pool_resolution_scope == "family_default"
     assert resolved.default_sector_label == "half_filled_spin_sector"
     assert tuple(resolved.default_num_particles) == (1, 1)
+    assert resolved.sector.label == "half_filled_spin_sector"
+    assert resolved.sector.comparison_space_label == "full_register"
+    assert [c.kind for c in resolved.sector.constraints] == ["fixed_count", "fixed_count"]
+    assert resolved.reference_state.kind == "hartree_fock"
+    assert resolved.reference_state.source_label == "hf"
+    assert resolved.reference_state.state_kind == "reference_state"
+    assert resolved.exact_target.kind == "exact_ground_energy_sector"
+    assert resolved.exact_target.comparison_space_label == "full_register"
+    assert resolved.exact_target.fallback_policy == "reference_state_anchor_when_exact_state_unavailable"
+    ref_state = resolved.reference_state.build_state()
+    anchor_state = resolved.exact_target.build_fallback_anchor_state()
+    assert ref_state.shape == anchor_state.shape
+    assert abs(float((ref_state.conj() @ ref_state).real) - 1.0) < 1e-10
+    assert abs(float((anchor_state.conj() @ anchor_state).real) - 1.0) < 1e-10
 
 
 def test_resolve_hh_problem_context_matches_existing_builder_and_layout() -> None:
@@ -151,6 +165,27 @@ def test_resolve_hh_problem_context_matches_existing_builder_and_layout() -> Non
     assert resolved.default_pool_resolution_scope == "controller_resolved"
     assert resolved.default_sector_label == "half_filled_fermion_sector"
     assert tuple(resolved.default_num_particles) == (1, 1)
+    assert resolved.sector.label == "half_filled_fermion_sector"
+    assert resolved.sector.comparison_space_label == "fermion_register_with_truncated_bosons"
+    assert [c.kind for c in resolved.sector.constraints] == [
+        "fixed_count",
+        "fixed_count",
+        "truncation",
+    ]
+    assert resolved.reference_state.kind == "hubbard_holstein_reference_state"
+    assert resolved.reference_state.source_label == "hf"
+    assert resolved.reference_state.state_kind == "reference_state"
+    assert resolved.exact_target.kind == "exact_ground_energy_sector_hh"
+    assert (
+        resolved.exact_target.comparison_space_label
+        == "fermion_register_with_truncated_bosons"
+    )
+    assert resolved.exact_target.fallback_policy == "reference_state_anchor_when_exact_state_unavailable"
+    ref_state = resolved.reference_state.build_state()
+    anchor_state = resolved.exact_target.build_fallback_anchor_state()
+    assert ref_state.shape == anchor_state.shape
+    assert abs(float((ref_state.conj() @ ref_state).real) - 1.0) < 1e-10
+    assert abs(float((anchor_state.conj() @ anchor_state).real) - 1.0) < 1e-10
 
 
 def test_resolve_problem_context_from_namespace_uses_existing_cli_fields() -> None:
@@ -178,3 +213,38 @@ def test_resolve_problem_context_from_namespace_uses_existing_cli_fields() -> No
 def test_problem_registry_continuation_defaults_match_current_runtime_behavior() -> None:
     assert problem_registry.default_continuation_mode_for_problem("hubbard") == "legacy"
     assert problem_registry.default_continuation_mode_for_problem("hh") == "phase3_v1"
+
+
+def test_problem_registry_exact_target_energy_matches_existing_dispatch_for_hh() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=0.0,
+        dv=1.0,
+        omega0=0.5,
+        g_ep=0.3535534,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    direct = problem_setup._exact_gs_energy_for_problem(
+        resolved.hamiltonian,
+        problem="hh",
+        num_sites=2,
+        num_particles=(1, 1),
+        indexing="blocked",
+        n_ph_max=1,
+        boson_encoding="binary",
+        t=1.0,
+        u=0.0,
+        dv=1.0,
+        omega0=0.5,
+        g_ep=0.3535534,
+        boundary="open",
+        include_zero_point=True,
+    )
+    assert abs(float(resolved.exact_target.resolve_energy()) - float(direct)) < 1e-10

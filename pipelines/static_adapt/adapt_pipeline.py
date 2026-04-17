@@ -13115,13 +13115,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             adapt_ref_base_depth=int(adapt_ref_base_depth),
         )
     else:
-        ansatz_input_state_for_adapt, ansatz_input_state_source, ansatz_input_state_kind = _default_adapt_input_state(
-            problem=str(problem_key),
-            num_sites=int(args.L),
-            ordering=str(args.ordering),
-            n_ph_max=int(args.n_ph_max),
-            boson_encoding=str(args.boson_encoding),
-        )
+        ansatz_input_state_for_adapt = resolved_problem.reference_state.build_state()
+        ansatz_input_state_source = str(resolved_problem.reference_state.source_label)
+        ansatz_input_state_kind = str(resolved_problem.reference_state.state_kind)
 
 
     resolved_main_cli_configs = _resolve_main_cli_configs(
@@ -13139,10 +13135,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     phase3_oracle_gradient_config = resolved_main_cli_configs.phase3_oracle_gradient_config
     final_noise_audit_config = resolved_main_cli_configs.final_noise_audit_config
 
-    # Sector-filtered exact ground state: ADAPT-VQE preserves particle number,
-    # so compare against the GS within the same (n_alpha, n_beta) sector.
-    # For HH: use fermion-only sector filtering (phonon qubits free).
-    num_particles_main = tuple(resolved_problem.default_num_particles)
+    # Sector-filtered exact ground state:
+    # the resolved problem context owns the comparison-space / sector semantics.
     gs_energy_exact, gs_energy_source, exact_energy_reuse_mismatches = _resolve_exact_energy_override_from_adapt_ref(
         adapt_ref_meta=adapt_ref_meta,
         args=args,
@@ -13150,23 +13144,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         continuation_mode=str(cli_adapt_continuation_mode),
     )
     if gs_energy_exact is None:
-        gs_energy_exact = _exact_gs_energy_for_problem(
-            h_poly,
-            problem=problem_key,
-            num_sites=int(args.L),
-            num_particles=num_particles_main,
-            indexing=str(args.ordering),
-            n_ph_max=int(args.n_ph_max),
-            boson_encoding=str(args.boson_encoding),
-            t=float(args.t),
-            u=float(args.u),
-            dv=float(args.dv),
-            omega0=float(args.omega0),
-            g_ep=float(args.g_ep),
-            boundary=str(args.boundary),
-            include_zero_point=bool(args.include_zero_point),
-            ai_log=_ai_log,
-        )
+        gs_energy_exact = resolved_problem.exact_target.resolve_energy(ai_log=_ai_log)
         gs_energy_source = "computed"
     if adapt_ref_import is not None:
         adapt_ref_import["exact_energy_reused"] = bool(gs_energy_source == "adapt_ref_json")
@@ -13206,26 +13184,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 np.asarray(evecs_full[:, gs_idx_fallback], dtype=complex).reshape(-1)
             )
         psi_exact_ground = psi_exact_ground_opt
-    elif problem_key == "hh":
-        psi_exact_ground = _normalize_state(
-            np.asarray(
-                hubbard_holstein_reference_state(
-                    dims=int(args.L),
-                    num_particles=num_particles_main,
-                    n_ph_max=int(args.n_ph_max),
-                    boson_encoding=str(args.boson_encoding),
-                    indexing=str(args.ordering),
-                ),
-                dtype=complex,
-            ).reshape(-1)
-        )
     else:
-        psi_exact_ground = _normalize_state(
-            np.asarray(
-                hartree_fock_statevector(int(args.L), num_particles_main, indexing=str(args.ordering)),
-                dtype=complex,
-            ).reshape(-1)
-        )
+        psi_exact_ground = resolved_problem.exact_target.build_fallback_anchor_state()
 
     # 2) Run ADAPT-VQE
     adapt_payload: dict[str, Any]
@@ -13272,27 +13232,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         psi_adapt = psi_exact_ground
 
     # 3) Select initial state for dynamics
-    num_particles = half_filled_num_particles(int(args.L))
-    if problem_key == "hh":
-        psi_hf = _normalize_state(
-            np.asarray(
-                hubbard_holstein_reference_state(
-                    dims=int(args.L),
-                    num_particles=num_particles,
-                    n_ph_max=int(args.n_ph_max),
-                    boson_encoding=str(args.boson_encoding),
-                    indexing=str(args.ordering),
-                ),
-                dtype=complex,
-            ).reshape(-1)
-        )
-    else:
-        psi_hf = _normalize_state(
-            np.asarray(
-                hartree_fock_statevector(int(args.L), num_particles, indexing=str(args.ordering)),
-                dtype=complex,
-            ).reshape(-1)
-        )
+    psi_hf = resolved_problem.reference_state.build_state()
 
     if args.initial_state_source == "adapt_vqe" and bool(adapt_payload.get("success", False)):
         psi0 = psi_adapt
