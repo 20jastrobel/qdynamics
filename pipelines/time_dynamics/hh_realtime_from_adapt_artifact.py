@@ -174,6 +174,7 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         primary_density_weight = args.checkpoint_controller_exact_forecast_tracking_staggered_error_weight
     return RealtimeCheckpointConfig(
         mode=str(args.checkpoint_controller_mode),
+        oracle_selection_policy=str(args.checkpoint_controller_oracle_selection_policy),
         miss_threshold=float(args.checkpoint_controller_miss_threshold),
         gain_ratio_threshold=float(args.checkpoint_controller_gain_ratio_threshold),
         append_margin_abs=float(args.checkpoint_controller_append_margin_abs),
@@ -189,6 +190,9 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         candidate_step_scales=_parse_float_tuple(args.checkpoint_controller_candidate_step_scales),
         exact_forecast_baseline_step_refine_rounds=int(
             args.checkpoint_controller_exact_forecast_baseline_step_refine_rounds
+        ),
+        exact_forecast_baseline_proposal_mode=str(
+            args.checkpoint_controller_exact_forecast_baseline_proposal_mode
         ),
         exact_forecast_baseline_blend_weights=_parse_float_tuple(
             args.checkpoint_controller_exact_forecast_baseline_blend_weights
@@ -233,6 +237,24 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         exact_forecast_density_slope_weight=float(
             args.checkpoint_controller_exact_forecast_density_slope_weight
         ),
+        exact_forecast_density_curvature_weight=float(
+            args.checkpoint_controller_exact_forecast_density_curvature_weight
+        ),
+        exact_forecast_density_excursion_under_weight=float(
+            args.checkpoint_controller_exact_forecast_density_excursion_under_weight
+        ),
+        exact_forecast_density_excursion_over_weight=float(
+            args.checkpoint_controller_exact_forecast_density_excursion_over_weight
+        ),
+        exact_forecast_density_sign_lag_weight=float(
+            args.checkpoint_controller_exact_forecast_density_sign_lag_weight
+        ),
+        exact_forecast_density_postcross_wrong_sign_weight=float(
+            args.checkpoint_controller_exact_forecast_density_postcross_wrong_sign_weight
+        ),
+        exact_forecast_drive_harmonic_weight=float(
+            args.checkpoint_controller_exact_forecast_drive_harmonic_weight
+        ),
         exact_forecast_energy_slope_weight=float(
             args.checkpoint_controller_exact_forecast_energy_slope_weight
         ),
@@ -247,6 +269,96 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         ),
         exact_forecast_energy_excursion_rel_tolerance=float(
             args.checkpoint_controller_exact_forecast_energy_excursion_rel_tolerance
+        ),
+        exact_v1_repeat_reopen_mode=str(
+            args.checkpoint_controller_exact_v1_repeat_reopen_mode
+        ),
+        exact_v1_density_first_target_gain_floor=float(
+            args.checkpoint_controller_exact_v1_density_first_target_gain_floor
+        ),
+        exact_v1_below_floor_probe_target_gain_floor=float(
+            args.checkpoint_controller_exact_v1_below_floor_probe_target_gain_floor
+        ),
+        exact_v1_sign_lag_window_activation=float(
+            args.checkpoint_controller_exact_v1_sign_lag_window_activation
+        ),
+        exact_v1_sign_lag_window_target_gain_floor=(
+            None
+            if args.checkpoint_controller_exact_v1_sign_lag_window_target_gain_floor is None
+            else float(args.checkpoint_controller_exact_v1_sign_lag_window_target_gain_floor)
+        ),
+        exact_v1_postcross_wrong_sign_activation=float(
+            args.checkpoint_controller_exact_v1_postcross_wrong_sign_activation
+        ),
+        exact_v1_postcross_wrong_sign_target_gain_floor=(
+            None
+            if args.checkpoint_controller_exact_v1_postcross_wrong_sign_target_gain_floor is None
+            else float(args.checkpoint_controller_exact_v1_postcross_wrong_sign_target_gain_floor)
+        ),
+        exact_v1_postcross_compare_diag=bool(
+            args.checkpoint_controller_exact_v1_postcross_compare_diag
+        ),
+        exact_v1_below_floor_energy_safe_turn_escape=bool(
+            args.checkpoint_controller_exact_v1_below_floor_energy_safe_turn_escape
+        ),
+        exact_v1_below_floor_energy_safe_d_shape_escape=bool(
+            args.checkpoint_controller_exact_v1_below_floor_energy_safe_d_shape_escape
+        ),
+        exact_v1_d_shape_turn_window_abs_activation=float(
+            args.checkpoint_controller_exact_v1_d_shape_turn_window_abs_activation
+        ),
+        exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold=int(
+            args.checkpoint_controller_exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold
+        ),
+        exact_v1_d_shape_pre_turn_shadow_bridge=bool(
+            args.checkpoint_controller_exact_v1_d_shape_pre_turn_shadow_bridge
+        ),
+        exact_v1_single_surface_commit_law=bool(
+            args.checkpoint_controller_exact_v1_single_surface_commit_law
+        ),
+        exact_forecast_guardrail_mode=str(args.checkpoint_controller_exact_forecast_guardrail_mode),
+        exact_forecast_fidelity_loss_tol=float(
+            args.checkpoint_controller_exact_forecast_fidelity_loss_tol
+        ),
+        exact_forecast_abs_energy_error_increase_tol=float(
+            args.checkpoint_controller_exact_forecast_abs_energy_error_increase_tol
+        ),
+        exact_forecast_total_occupation_error_increase_tol=float(
+            args.checkpoint_controller_exact_forecast_total_occupation_error_increase_tol
+        ),
+        shortlist_size=int(args.checkpoint_controller_shortlist_size),
+        shortlist_fraction=float(args.checkpoint_controller_shortlist_fraction),
+        active_window_size=int(args.checkpoint_controller_active_window_size),
+        max_probe_positions=int(args.checkpoint_controller_max_probe_positions),
+        regularization_lambda=float(args.checkpoint_controller_regularization_lambda),
+        candidate_regularization_lambda=float(
+            args.checkpoint_controller_candidate_regularization_lambda
+        ),
+        pinv_rcond=float(args.checkpoint_controller_pinv_rcond),
+        compile_penalty_weight=float(args.checkpoint_controller_compile_penalty_weight),
+        measurement_penalty_weight=float(args.checkpoint_controller_measurement_penalty_weight),
+        directional_penalty_weight=float(args.checkpoint_controller_directional_penalty_weight),
+        confirm_compress_fraction=float(args.checkpoint_controller_confirm_compress_fraction),
+        confirm_compress_min_modes=int(args.checkpoint_controller_confirm_compress_min_modes),
+        confirm_compress_max_modes=int(args.checkpoint_controller_confirm_compress_max_modes),
+        progress_observable_window=int(args.checkpoint_controller_progress_observable_window),
+        progress_early_stop_min_checkpoint=int(
+            args.checkpoint_controller_progress_early_stop_min_checkpoint
+        ),
+        progress_early_stop_site_error_mean_max=(
+            None
+            if args.checkpoint_controller_progress_early_stop_site_error_mean_max is None
+            else float(args.checkpoint_controller_progress_early_stop_site_error_mean_max)
+        ),
+        progress_early_stop_primary_density_error_mean_max=(
+            None
+            if args.checkpoint_controller_progress_early_stop_primary_density_error_mean_max is None
+            else float(args.checkpoint_controller_progress_early_stop_primary_density_error_mean_max)
+        ),
+        progress_early_stop_energy_error_mean_max=(
+            None
+            if args.checkpoint_controller_progress_early_stop_energy_error_mean_max is None
+            else float(args.checkpoint_controller_progress_early_stop_energy_error_mean_max)
         ),
     )
 
@@ -274,6 +386,65 @@ def build_drive_config(
         drive_t0=float(args.drive_t0),
         exact_steps_multiplier=int(args.exact_steps_multiplier),
     )
+
+
+def build_controller_bundle_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    artifact_json = Path(args.artifact_json).expanduser().resolve()
+    spec = FixedManifoldRunSpec(
+        name=str(args.run_tag),
+        artifact_json=artifact_json,
+        loader_mode=str(args.loader_mode),
+        generator_family=str(args.generator_family),
+        fallback_family=str(args.fallback_family),
+    )
+    loaded = load_run_context(
+        spec,
+        tag=str(args.run_tag),
+        lock_fixed_manifold=bool(args.lock_fixed_manifold),
+    )
+    cfg = build_controller_config(args)
+    oracle_config = build_oracle_config(args)
+    n_sites = int(
+        getattr(
+            getattr(loaded, "cfg", None),
+            "L",
+            getattr(getattr(loaded.replay_context, "cfg", None), "L", 1),
+        )
+    )
+    ordering = str(
+        getattr(
+            getattr(loaded, "cfg", None),
+            "ordering",
+            getattr(getattr(loaded.replay_context, "cfg", None), "ordering", "blocked"),
+        )
+    )
+    drive_config = build_drive_config(args, n_sites=n_sites, ordering=ordering)
+    replay_context = loaded.replay_context
+    h_poly = replay_context.h_poly
+    hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
+    controller = RealtimeCheckpointController(
+        cfg=cfg,
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=np.asarray(loaded.psi_initial, dtype=complex),
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=bool(args.allow_repeats),
+        t_final=float(args.t_final),
+        num_times=int(args.num_times),
+        drive_config=drive_config,
+        oracle_base_config=oracle_config,
+        progress_path=getattr(args, "progress_json", None),
+        partial_payload_path=getattr(args, "partial_payload_json", None),
+    )
+    resolved_drive_config = getattr(controller, "_drive_config", drive_config)
+    return {
+        "loaded": loaded,
+        "cfg": cfg,
+        "oracle_config": oracle_config,
+        "drive_config": resolved_drive_config,
+        "controller": controller,
+    }
 
 
 def build_output_payload(
@@ -329,56 +500,13 @@ def build_output_payload(
 
 "Built Math: H_mat = matrix(H_poly), theta*(t) = Controller(H_mat, psi_0, theta_0), payload = {summary, trajectory, ledger}."
 def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
-    artifact_json = Path(args.artifact_json).expanduser().resolve()
     output_json = Path(args.output_json).expanduser().resolve()
-    spec = FixedManifoldRunSpec(
-        name=str(args.run_tag),
-        artifact_json=artifact_json,
-        loader_mode=str(args.loader_mode),
-        generator_family=str(args.generator_family),
-        fallback_family=str(args.fallback_family),
-    )
-    loaded = load_run_context(
-        spec,
-        tag=str(args.run_tag),
-        lock_fixed_manifold=bool(args.lock_fixed_manifold),
-    )
-    cfg = build_controller_config(args)
-    oracle_config = build_oracle_config(args)
-    n_sites = int(
-        getattr(
-            getattr(loaded, "cfg", None),
-            "L",
-            getattr(getattr(loaded.replay_context, "cfg", None), "L", 1),
-        )
-    )
-    ordering = str(
-        getattr(
-            getattr(loaded, "cfg", None),
-            "ordering",
-            getattr(getattr(loaded.replay_context, "cfg", None), "ordering", "blocked"),
-        )
-    )
-    drive_config = build_drive_config(args, n_sites=n_sites, ordering=ordering)
-    replay_context = loaded.replay_context
-    h_poly = replay_context.h_poly
-    hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
-    controller = RealtimeCheckpointController(
-        cfg=cfg,
-        replay_context=replay_context,
-        h_poly=h_poly,
-        hmat=hmat,
-        psi_initial=np.asarray(loaded.psi_initial, dtype=complex),
-        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
-        allow_repeats=bool(args.allow_repeats),
-        t_final=float(args.t_final),
-        num_times=int(args.num_times),
-        drive_config=drive_config,
-        oracle_base_config=oracle_config,
-        progress_path=getattr(args, "progress_json", None),
-        partial_payload_path=getattr(args, "partial_payload_json", None),
-    )
-    resolved_drive_config = getattr(controller, "_drive_config", drive_config)
+    bundle = build_controller_bundle_from_args(args)
+    loaded = bundle["loaded"]
+    cfg = bundle["cfg"]
+    oracle_config = bundle["oracle_config"]
+    resolved_drive_config = bundle["drive_config"]
+    controller = bundle["controller"]
     result = controller.run()
     payload = build_output_payload(
         args=args,
@@ -422,6 +550,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--exact-steps-multiplier", type=int, default=4)
     parser.add_argument("--checkpoint-controller-mode", default="exact_v1")
     parser.add_argument(
+        "--checkpoint-controller-oracle-selection-policy",
+        choices=["measured_gain_commit_veto", "measured_topk_oracle_energy"],
+        default="measured_gain_commit_veto",
+    )
+    parser.add_argument(
         "--checkpoint-controller-noise-mode",
         choices=["ideal", "shots", "aer_noise", "backend_scheduled", "runtime"],
         default=None,
@@ -459,7 +592,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-controller-miss-threshold", type=float, default=0.05)
     parser.add_argument("--checkpoint-controller-gain-ratio-threshold", type=float, default=0.02)
     parser.add_argument("--checkpoint-controller-append-margin-abs", type=float, default=1e-6)
-    parser.add_argument("--checkpoint-controller-confirm-score-mode", default="compressed_whitened_v1")
+    parser.add_argument("--checkpoint-controller-shortlist-size", type=int, default=4)
+    parser.add_argument("--checkpoint-controller-shortlist-fraction", type=float, default=0.15)
+    parser.add_argument("--checkpoint-controller-active-window-size", type=int, default=3)
+    parser.add_argument("--checkpoint-controller-max-probe-positions", type=int, default=4)
+    parser.add_argument("--checkpoint-controller-regularization-lambda", type=float, default=1e-8)
+    parser.add_argument("--checkpoint-controller-candidate-regularization-lambda", type=float, default=1e-8)
+    parser.add_argument("--checkpoint-controller-pinv-rcond", type=float, default=1e-10)
+    parser.add_argument("--checkpoint-controller-compile-penalty-weight", type=float, default=0.05)
+    parser.add_argument("--checkpoint-controller-measurement-penalty-weight", type=float, default=0.02)
+    parser.add_argument("--checkpoint-controller-directional-penalty-weight", type=float, default=0.01)
+    parser.add_argument(
+        "--checkpoint-controller-confirm-score-mode",
+        choices=("exact_gain_ratio", "compressed_whitened_v1"),
+        default="compressed_whitened_v1",
+    )
+    parser.add_argument("--checkpoint-controller-confirm-compress-fraction", type=float, default=0.5)
+    parser.add_argument("--checkpoint-controller-confirm-compress-min-modes", type=int, default=1)
+    parser.add_argument("--checkpoint-controller-confirm-compress-max-modes", type=int, default=8)
     parser.add_argument("--checkpoint-controller-prune-mode", default="off")
     parser.add_argument("--checkpoint-controller-prune-miss-threshold", type=float, default=0.02)
     parser.add_argument("--checkpoint-controller-prune-loss-threshold", type=float, default=0.01)
@@ -478,6 +628,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--checkpoint-controller-exact-forecast-baseline-step-refine-rounds",
         type=int,
         default=0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-baseline-proposal-mode",
+        choices=("norm_locked_blend_v1", "anticipatory_drive_basis_v1"),
+        default="norm_locked_blend_v1",
     )
     parser.add_argument(
         "--checkpoint-controller-exact-forecast-baseline-blend-weights",
@@ -552,6 +707,36 @@ def build_parser() -> argparse.ArgumentParser:
         default=1.0,
     )
     parser.add_argument(
+        "--checkpoint-controller-exact-forecast-density-curvature-weight",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-density-excursion-under-weight",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-density-excursion-over-weight",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-density-sign-lag-weight",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-density-postcross-wrong-sign-weight",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-drive-harmonic-weight",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
         "--checkpoint-controller-exact-forecast-energy-slope-weight",
         type=float,
         default=0.0,
@@ -575,6 +760,160 @@ def build_parser() -> argparse.ArgumentParser:
         "--checkpoint-controller-exact-forecast-energy-excursion-rel-tolerance",
         type=float,
         default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-repeat-reopen-mode",
+        choices=("off", "sign_reversal_window"),
+        default="off",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-density-first-target-gain-floor",
+        type=float,
+        default=2.0e-2,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-below-floor-probe-target-gain-floor",
+        type=float,
+        default=3.0e-2,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-sign-lag-window-activation",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-sign-lag-window-target-gain-floor",
+        type=float,
+        default=None,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-postcross-wrong-sign-activation",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-postcross-wrong-sign-target-gain-floor",
+        type=float,
+        default=None,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-postcross-compare-diag",
+        action="store_true",
+        help="Persist exact_v1 stay/selected/runner-up postcross score diagnostics.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-below-floor-energy-safe-turn-escape",
+        action="store_true",
+        help=(
+            "Allow a below-floor probe to bypass the blanket outside-energy-safe-window "
+            "rejection when it improves total tracking score, combined per-site turn telemetry, "
+            "and does not worsen raw next-step energy."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-below-floor-energy-safe-d-shape-escape",
+        action="store_true",
+        help=(
+            "Allow a below-floor probe to bypass the blanket outside-energy-safe-window "
+            "rejection when it improves total tracking score, the shadow d-shape total "
+            "(curvature plus excursion under/over), and does not worsen raw next-step energy "
+            "or total occupation N."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-d-shape-turn-window-abs-activation",
+        type=float,
+        default=0.0,
+        help=(
+            "Optional exact-only min-|d| horizon activation for the d-shape protected-horizon "
+            "bridge. The bridge is active on exact zero-cross horizons, or when the exact "
+            "horizon min |d| falls below this threshold while still moving closer to zero."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-d-shape-outside-turn-below-floor-probe-stall-threshold",
+        type=int,
+        default=0,
+        help=(
+            "Optional default-off stall-streak override for below-floor probing when "
+            "d_shape_barrier_v1 is active but the exact turn window is not. Use this to "
+            "delay old componentwise aspiration retries before the true turn window."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-d-shape-pre-turn-shadow-bridge",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Default-off protected-horizon bridge for d_shape_barrier_v1 before the exact turn "
+            "window is active. It only opens when the exact horizon is still moving toward the turn, "
+            "the candidate beats stay on total tracking score and shadow d-shape total, and the usual "
+            "energy/fidelity/total-occupation guardrails still pass."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-v1-single-surface-commit-law",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Experimental A/B seam: use the same full forecast tracking surface for guarded "
+            "componentwise aspiration admission and final commit-vs-stay override decisions."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-guardrail-mode",
+        choices=(
+            "off",
+            "dual_metric_v1",
+            "d_shape_barrier_v1",
+            "fidelity_first_barrier_v1",
+        ),
+        default="off",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-fidelity-loss-tol",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-abs-energy-error-increase-tol",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-forecast-total-occupation-error-increase-tol",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-observable-window",
+        type=int,
+        default=16,
+        help="Rolling window size for progress heartbeat exact-delta means.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-early-stop-min-checkpoint",
+        type=int,
+        default=0,
+        help="Minimum completed checkpoint index before opt-in progress early-stop thresholds can trigger.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-early-stop-site-error-mean-max",
+        type=float,
+        default=None,
+        help="Optional rolling-mean max-site-occupation exact-error threshold for early stop.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-early-stop-primary-density-error-mean-max",
+        type=float,
+        default=None,
+        help="Optional rolling-mean primary-density exact-error threshold for early stop.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-early-stop-energy-error-mean-max",
+        type=float,
+        default=None,
+        help="Optional rolling-mean total-energy exact-error threshold for early stop.",
     )
     return parser
 

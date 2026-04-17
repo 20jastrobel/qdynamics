@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {
+      "case_name": "raw_exact_selector_diag_current",
+      "artifact_json": "artifacts/agent_runs/20260413_hh_l2_raw_exact_selector_diag_current/json/result.json",
+      "provenance_note": "Current selector-diag artifact where the LF-double comparator stays retained but loses admission; recent offline decomposition marked trust_gain dominant."
+    },
+    {
+      "case_name": "raw_exact_no_quadrature_depth7",
+      "artifact_json": "artifacts/agent_runs/20260413_hh_l2_raw_exact_no_quadrature_depth7/json/result.json",
+      "provenance_note": "No-quadrature depth-7 selector artifact; recent offline decomposition marked trust_gain dominant against the LF-double comparator."
+    },
+    {
+      "case_name": "collapse_tol_1e4",
+      "artifact_json": "artifacts/agent_runs/20260411_hh_l2_exact_reduced_collapse_tol_sweep_5b01b68/tol_1e-4/json/result.json",
+      "provenance_note": "Reduced-collapse tolerance sweep case retained as a mixed-gap comparator reference."
+    }
+  ]
+}

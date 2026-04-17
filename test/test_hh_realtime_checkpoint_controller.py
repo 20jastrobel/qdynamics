@@ -5015,6 +5015,50 @@ def test_exact_v1_forecast_override_reason_allows_protected_horizon_append_despi
     assert reason is None
 
 
+def test_exact_v1_forecast_override_reason_allows_fidelity_first_turn_local_target_win_append_despite_nonimproving_tracking_score() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode="fidelity_first_barrier_v1",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+
+    reason = controller._exact_v1_forecast_override_reason(
+        stay_forecast={
+            "fidelity_exact_next": 0.78,
+            "abs_energy_total_error_next": 0.18,
+            "abs_primary_density_error_next": 0.0114,
+            "abs_doublon_error_next": 0.0,
+            "site_occupations_abs_error_max_next": 0.0057,
+            "tracking_score_horizon": 0.18,
+        },
+        selected_forecast={
+            "fidelity_exact_next": 0.779,
+            "abs_energy_total_error_next": 0.18,
+            "abs_primary_density_error_next": 0.0113,
+            "abs_doublon_error_next": 0.0,
+            "site_occupations_abs_error_max_next": 0.0056,
+            "tracking_score_horizon": 0.19,
+        },
+        action_kind="append_candidate",
+        selected={
+            "candidate_label": "candidate_a",
+            "exact_v1_admission_reason": "fidelity_first_turn_local_target_win",
+        },
+    )
+
+    assert reason is None
+
+
 def test_exact_v1_forecast_override_reason_allows_density_first_append_despite_nonimproving_tracking_score() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
@@ -5570,12 +5614,18 @@ def test_confirm_candidates_oracle_prefers_damped_candidate_step_scale(
     assert float(rec["candidate_summary"].selected_step_scale) == pytest.approx(0.25)
 
 
-def test_candidate_step_scales_for_selected_extend_preferred_site_turn_family() -> None:
+@pytest.mark.parametrize(
+    "guardrail_mode",
+    ("d_shape_barrier_v1", "fidelity_first_barrier_v1"),
+)
+def test_candidate_step_scales_for_selected_extend_preferred_site_turn_family(
+    guardrail_mode: str,
+) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
             mode="exact_v1",
-            exact_forecast_guardrail_mode="d_shape_barrier_v1",
+            exact_forecast_guardrail_mode=guardrail_mode,
             candidate_step_scales=(0.25, 1.0),
             exact_v1_d_shape_turn_window_abs_activation=0.04,
         ),
@@ -9695,12 +9745,270 @@ def test_exact_v1_fidelity_first_protected_horizon_uses_fidelity_core_with_shado
     assert reason is None
 
 
-def test_exact_v1_preferred_site_index_at_time_uses_site_occupations_snapshot() -> None:
+def test_exact_v1_fidelity_first_protected_horizon_allows_material_turn_local_win_despite_nonimproving_core() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
             mode="exact_v1",
-            exact_forecast_guardrail_mode="d_shape_barrier_v1",
+            exact_forecast_guardrail_mode="fidelity_first_barrier_v1",
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_fidelity_defect_weight=1.0,
+            exact_forecast_tracking_primary_density_error_weight=0.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=0.0,
+            exact_forecast_density_curvature_weight=0.0,
+            exact_forecast_density_excursion_under_weight=0.0,
+            exact_forecast_density_excursion_over_weight=0.0,
+            exact_forecast_fidelity_loss_tol=0.02,
+            exact_forecast_abs_energy_error_increase_tol=0.08,
+            exact_forecast_total_occupation_error_increase_tol=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    stay_forecast = {
+        "fidelity_exact_next": 0.90,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "normalized_energy_total_error_next": 0.10,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.08,
+        "tracking_d_excursion_under_response_mean": 0.06,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.03, 0.03],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.01, 0.01],
+        "tracking_site_excursion_under_response_mean_by_site": [0.02, 0.02],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+    selected_forecast = {
+        "fidelity_exact_next": 0.89,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "normalized_energy_total_error_next": 0.10,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.03,
+        "tracking_d_excursion_under_response_mean": 0.01,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.02, 0.02],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.005, 0.005],
+        "tracking_site_excursion_under_response_mean_by_site": [0.005, 0.005],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+
+    assert float(controller._exact_v1_guarded_turn_window_core_score(forecast=selected_forecast)) > float(
+        controller._exact_v1_guarded_turn_window_core_score(forecast=stay_forecast)
+    )
+    assert controller._exact_v1_d_shape_shadow_only_total(selected_forecast) < controller._exact_v1_d_shape_shadow_only_total(stay_forecast)
+
+    allowed, reason = controller._exact_v1_d_shape_barrier_protected_horizon_result(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+    )
+
+    assert bool(allowed) is True
+    assert reason is None
+
+
+def test_exact_v1_fidelity_first_protected_horizon_allows_combined_onset_win_before_signlag_window() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode="fidelity_first_barrier_v1",
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_fidelity_defect_weight=1.0,
+            exact_forecast_tracking_primary_density_error_weight=0.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=0.0,
+            exact_forecast_density_curvature_weight=0.0,
+            exact_forecast_density_excursion_under_weight=0.0,
+            exact_forecast_density_excursion_over_weight=0.0,
+            exact_forecast_density_sign_lag_weight=0.0,
+            exact_forecast_fidelity_loss_tol=0.02,
+            exact_forecast_abs_energy_error_increase_tol=0.08,
+            exact_forecast_total_occupation_error_increase_tol=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    stay_forecast = {
+        "fidelity_exact_next": 0.90,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "normalized_energy_total_error_next": 0.10,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.08,
+        "tracking_d_excursion_under_response_mean": 0.06,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.03, 0.03],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.01, 0.01],
+        "tracking_site_excursion_under_response_mean_by_site": [0.02, 0.02],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+    selected_forecast = {
+        "fidelity_exact_next": 0.89,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "normalized_energy_total_error_next": 0.10,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.075,
+        "tracking_d_excursion_under_response_mean": 0.054,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.027, 0.027],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.009, 0.009],
+        "tracking_site_excursion_under_response_mean_by_site": [0.019, 0.019],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+
+    assert float(controller._exact_v1_guarded_turn_window_core_score(forecast=selected_forecast)) > float(
+        controller._exact_v1_guarded_turn_window_core_score(forecast=stay_forecast)
+    )
+
+    allowed, reason = controller._exact_v1_d_shape_barrier_protected_horizon_result(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+    )
+
+    assert bool(allowed) is True
+    assert reason is None
+
+
+def test_exact_v1_fidelity_first_turn_local_target_win_rejects_tiny_combined_onset_gains() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode="fidelity_first_barrier_v1",
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_fidelity_defect_weight=1.0,
+            exact_forecast_tracking_primary_density_error_weight=0.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=0.0,
+            exact_forecast_density_curvature_weight=0.0,
+            exact_forecast_density_excursion_under_weight=0.0,
+            exact_forecast_density_excursion_over_weight=0.0,
+            exact_forecast_density_sign_lag_weight=0.0,
+            exact_forecast_fidelity_loss_tol=0.02,
+            exact_forecast_abs_energy_error_increase_tol=0.08,
+            exact_forecast_total_occupation_error_increase_tol=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    stay_forecast = {
+        "fidelity_exact_next": 0.90,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "normalized_energy_total_error_next": 0.10,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.08,
+        "tracking_d_excursion_under_response_mean": 0.06,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.03, 0.03],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.01, 0.01],
+        "tracking_site_excursion_under_response_mean_by_site": [0.02, 0.02],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+    selected_forecast = {
+        "fidelity_exact_next": 0.89,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "normalized_energy_total_error_next": 0.10,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.0785,
+        "tracking_d_excursion_under_response_mean": 0.059,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.0297, 0.0297],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.0099, 0.0099],
+        "tracking_site_excursion_under_response_mean_by_site": [0.0198, 0.0198],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+
+    allowed, reason = controller._exact_v1_fidelity_first_turn_local_target_win_result(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+        below_floor_probe=False,
+    )
+
+    assert bool(allowed) is False
+    assert str(reason) == "no_turn_local_target_win_vs_stay"
+
+
+@pytest.mark.parametrize(
+    "guardrail_mode",
+    ("d_shape_barrier_v1", "fidelity_first_barrier_v1"),
+)
+def test_exact_v1_preferred_site_index_at_time_uses_site_occupations_snapshot(
+    guardrail_mode: str,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode=guardrail_mode,
             exact_v1_d_shape_turn_window_abs_activation=0.04,
         ),
         replay_context=replay_context,
@@ -9723,10 +10031,16 @@ def test_exact_v1_preferred_site_index_at_time_uses_site_occupations_snapshot() 
     assert preferred_site == 1
 
 
-def test_inject_preferred_site_shortlist_record_replaces_worst_with_preferred_site_candidate() -> None:
+@pytest.mark.parametrize(
+    "guardrail_mode",
+    ("d_shape_barrier_v1", "fidelity_first_barrier_v1"),
+)
+def test_inject_preferred_site_shortlist_record_replaces_worst_with_preferred_site_candidate(
+    guardrail_mode: str,
+) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
-        cfg=RealtimeCheckpointConfig(mode="exact_v1", exact_forecast_guardrail_mode="d_shape_barrier_v1"),
+        cfg=RealtimeCheckpointConfig(mode="exact_v1", exact_forecast_guardrail_mode=guardrail_mode),
         replay_context=replay_context,
         h_poly=h_poly,
         hmat=hmat,
@@ -9772,10 +10086,16 @@ def test_inject_preferred_site_shortlist_record_replaces_worst_with_preferred_si
     assert any(str(item["candidate_identity"]) == "site0_a" for item in injected)
 
 
-def test_inject_preferred_site_shortlist_record_keeps_shortlist_when_preferred_site_already_present() -> None:
+@pytest.mark.parametrize(
+    "guardrail_mode",
+    ("d_shape_barrier_v1", "fidelity_first_barrier_v1"),
+)
+def test_inject_preferred_site_shortlist_record_keeps_shortlist_when_preferred_site_already_present(
+    guardrail_mode: str,
+) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
-        cfg=RealtimeCheckpointConfig(mode="exact_v1", exact_forecast_guardrail_mode="d_shape_barrier_v1"),
+        cfg=RealtimeCheckpointConfig(mode="exact_v1", exact_forecast_guardrail_mode=guardrail_mode),
         replay_context=replay_context,
         h_poly=h_poly,
         hmat=hmat,
@@ -9811,10 +10131,16 @@ def test_inject_preferred_site_shortlist_record_keeps_shortlist_when_preferred_s
     assert injected == shortlist
 
 
-def test_inject_preferred_site_shortlist_record_upgrades_generic_preferred_site_to_turn_family() -> None:
+@pytest.mark.parametrize(
+    "guardrail_mode",
+    ("d_shape_barrier_v1", "fidelity_first_barrier_v1"),
+)
+def test_inject_preferred_site_shortlist_record_upgrades_generic_preferred_site_to_turn_family(
+    guardrail_mode: str,
+) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
-        cfg=RealtimeCheckpointConfig(mode="exact_v1", exact_forecast_guardrail_mode="d_shape_barrier_v1"),
+        cfg=RealtimeCheckpointConfig(mode="exact_v1", exact_forecast_guardrail_mode=guardrail_mode),
         replay_context=replay_context,
         h_poly=h_poly,
         hmat=hmat,
@@ -9860,14 +10186,19 @@ def test_inject_preferred_site_shortlist_record_upgrades_generic_preferred_site_
     assert not any(str(item["candidate_identity"]) == "site1_generic" for item in injected)
 
 
+@pytest.mark.parametrize(
+    "guardrail_mode",
+    ("d_shape_barrier_v1", "fidelity_first_barrier_v1"),
+)
 def test_candidate_pool_terms_reopens_preferred_site_turn_family_when_only_generic_nonrepeats_remain(
     monkeypatch: pytest.MonkeyPatch,
+    guardrail_mode: str,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
             mode="exact_v1",
-            exact_forecast_guardrail_mode="d_shape_barrier_v1",
+            exact_forecast_guardrail_mode=guardrail_mode,
             exact_v1_d_shape_turn_window_abs_activation=0.04,
         ),
         replay_context=replay_context,
@@ -10092,6 +10423,51 @@ def test_debug_probe_exact_v1_returns_checkpoint_payload() -> None:
     assert "baseline_variants" in row
     assert "stay" in row
     assert "candidates" in row
+    assert "candidate_stage_of_death" in row
+    assert isinstance(row["candidate_stage_of_death"], list)
+    assert row["guarded_commit_surface_mode"] == "guarded_turn_window_core"
+
+
+def test_debug_probe_exact_v1_reports_single_surface_commit_mode_when_enabled() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=0.0,
+            gain_ratio_threshold=0.0,
+            append_margin_abs=1.0e-6,
+            exact_v1_postcross_compare_diag=True,
+            exact_forecast_guardrail_mode="d_shape_barrier_v1",
+            exact_v1_d_shape_turn_window_abs_activation=0.0,
+            exact_v1_single_surface_commit_law=True,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_horizon_weights=(1.0,),
+            exact_forecast_tracking_fidelity_defect_weight=0.0,
+            exact_forecast_tracking_primary_density_error_weight=1.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=1.0,
+            candidate_step_scales=(0.2,),
+            exact_forecast_baseline_blend_weights=(0.0,),
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+
+    payload = controller.debug_probe_exact_v1(
+        probe_checkpoints=[0],
+        candidate_rank_limit=2,
+        baseline_variant_limit=3,
+    )
+
+    assert payload["checkpoints"][0]["guarded_commit_surface_mode"] == "forecast_tracking_total"
 
 
 def test_exact_v1_d_shape_turn_window_active_requires_exact_turn_signal() -> None:
@@ -10319,6 +10695,339 @@ def test_exact_v1_componentwise_aspiration_allows_d_shape_turn_window_target_win
 
     assert bool(allowed) is True
     assert reason is None
+
+
+def test_exact_v1_componentwise_aspiration_allows_fidelity_first_turn_local_target_win_despite_nonimproving_full_score() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode="fidelity_first_barrier_v1",
+            exact_v1_single_surface_commit_law=True,
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_fidelity_defect_weight=1.0,
+            exact_forecast_tracking_primary_density_error_weight=0.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=0.0,
+            exact_forecast_density_curvature_weight=0.0,
+            exact_forecast_density_excursion_under_weight=0.0,
+            exact_forecast_density_excursion_over_weight=0.0,
+            exact_forecast_fidelity_loss_tol=0.01,
+            exact_forecast_abs_energy_error_increase_tol=0.02,
+            exact_forecast_total_occupation_error_increase_tol=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    stay_forecast = {
+        "fidelity_exact_next": 0.80,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_score_horizon": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.08,
+        "tracking_d_excursion_under_response_mean": 0.06,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.03, 0.03],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.01, 0.01],
+        "tracking_site_excursion_under_response_mean_by_site": [0.02, 0.02],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+    selected_forecast = {
+        "fidelity_exact_next": 0.801,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_score_horizon": 0.19,
+        "tracking_d_curvature_abs_error_mean": 0.03,
+        "tracking_d_excursion_under_response_mean": 0.01,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.02, 0.02],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.005, 0.005],
+        "tracking_site_excursion_under_response_mean_by_site": [0.005, 0.005],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+
+    allowed, reason = controller._exact_v1_componentwise_aspiration_result(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+        below_floor_probe=False,
+    )
+    admission_reason = controller._exact_v1_fidelity_first_turn_local_target_admission_reason(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+        below_floor_probe=False,
+    )
+
+    assert bool(allowed) is True
+    assert reason is None
+    assert str(admission_reason) == "fidelity_first_turn_local_target_win"
+
+
+def test_exact_v1_componentwise_aspiration_keeps_fidelity_first_turn_local_target_win_material() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode="fidelity_first_barrier_v1",
+            exact_v1_single_surface_commit_law=True,
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_fidelity_defect_weight=1.0,
+            exact_forecast_tracking_primary_density_error_weight=0.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=0.0,
+            exact_forecast_density_curvature_weight=0.0,
+            exact_forecast_density_excursion_under_weight=0.0,
+            exact_forecast_density_excursion_over_weight=0.0,
+            exact_forecast_fidelity_loss_tol=0.01,
+            exact_forecast_abs_energy_error_increase_tol=0.02,
+            exact_forecast_total_occupation_error_increase_tol=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    stay_forecast = {
+        "fidelity_exact_next": 0.80,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_score_horizon": 0.10,
+        "tracking_d_curvature_abs_error_mean": 0.08,
+        "tracking_d_excursion_under_response_mean": 0.06,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.03, 0.03],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.01, 0.01],
+        "tracking_site_excursion_under_response_mean_by_site": [0.02, 0.02],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+    selected_forecast = {
+        "fidelity_exact_next": 0.801,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_score_horizon": 0.19,
+        "tracking_d_curvature_abs_error_mean": 0.079,
+        "tracking_d_excursion_under_response_mean": 0.059,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_site_slope_abs_error_mean_by_site": [0.0298, 0.0298],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.0098, 0.0098],
+        "tracking_site_excursion_under_response_mean_by_site": [0.0198, 0.0198],
+        "tracking_site_excursion_over_response_mean_by_site": [0.0, 0.0],
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+
+    allowed, reason = controller._exact_v1_componentwise_aspiration_result(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+        below_floor_probe=False,
+    )
+
+    assert bool(allowed) is False
+    assert str(reason) == "no_target_win_vs_stay"
+
+
+def test_forecast_postcross_compare_summary_exposes_truth_metrics() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1"),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    forecast = {
+        "fidelity_exact_next": 0.875,
+        "abs_energy_total_error_next": 0.012,
+        "site_occupations_abs_error_max_next": 0.034,
+        "abs_primary_density_error_next": 0.056,
+        "tracking_primary_density_postcross_wrong_sign_error_mean": 0.0,
+        "tracking_primary_density_postcross_wrong_sign_abs_error_mean": 0.0,
+        "tracking_primary_density_postcross_wrong_sign_active": 0.0,
+        "tracking_d_curvature_abs_error_mean": 0.01,
+        "tracking_d_excursion_under_response_mean": 0.02,
+        "tracking_d_excursion_over_response_mean": 0.03,
+        "tracking_site_slope_abs_error_mean_by_site": [0.04, 0.05],
+        "tracking_site_curvature_abs_error_mean_by_site": [0.06, 0.07],
+        "tracking_site_excursion_under_response_mean_by_site": [0.08, 0.09],
+        "tracking_site_excursion_over_response_mean_by_site": [0.01, 0.02],
+        "tracking_total_occupation_abs_error_next": 0.003,
+        "tracking_total_occupation_abs_error_mean": 0.004,
+    }
+
+    summary = controller._forecast_postcross_compare_summary(forecast=forecast, score_total=1.23)
+
+    assert summary["fidelity_exact_next"] == pytest.approx(0.875)
+    assert summary["abs_energy_total_error_next"] == pytest.approx(0.012)
+    assert summary["site_occupations_abs_error_max_next"] == pytest.approx(0.034)
+    assert summary["abs_primary_density_error_next"] == pytest.approx(0.056)
+
+
+
+def test_exact_v1_componentwise_aspiration_uses_full_commit_surface_when_flag_enabled() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    legacy = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode="d_shape_barrier_v1",
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_fidelity_defect_weight=0.0,
+            exact_forecast_tracking_primary_density_error_weight=0.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=0.0,
+            exact_forecast_density_curvature_weight=10.0,
+            exact_forecast_density_excursion_under_weight=10.0,
+            exact_forecast_density_excursion_over_weight=0.0,
+            exact_forecast_fidelity_loss_tol=0.01,
+            exact_forecast_abs_energy_error_increase_tol=0.02,
+            exact_forecast_total_occupation_error_increase_tol=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    single_surface = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_guardrail_mode="d_shape_barrier_v1",
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+            exact_v1_single_surface_commit_law=True,
+            exact_forecast_tracking_horizon_steps=1,
+            exact_forecast_tracking_fidelity_defect_weight=0.0,
+            exact_forecast_tracking_primary_density_error_weight=0.0,
+            exact_forecast_tracking_doublon_error_weight=0.0,
+            exact_forecast_tracking_site_occupations_error_weight=0.0,
+            exact_forecast_tracking_energy_total_error_weight=0.0,
+            exact_forecast_density_slope_weight=0.0,
+            exact_forecast_density_curvature_weight=10.0,
+            exact_forecast_density_excursion_under_weight=10.0,
+            exact_forecast_density_excursion_over_weight=0.0,
+            exact_forecast_fidelity_loss_tol=0.01,
+            exact_forecast_abs_energy_error_increase_tol=0.02,
+            exact_forecast_total_occupation_error_increase_tol=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    stay_forecast = {
+        "fidelity_exact_next": 0.80,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "abs_energy_total_error_next": 0.10,
+        "tracking_energy_slope_abs_error_mean": 0.01,
+        "tracking_energy_curvature_abs_error_mean": 0.0,
+        "tracking_energy_excursion_under_response_mean": 0.0,
+        "tracking_energy_excursion_over_response_mean": 0.0,
+        "tracking_d_curvature_abs_error_mean": 0.4,
+        "tracking_d_excursion_under_response_mean": 0.3,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+    selected_forecast = {
+        "fidelity_exact_next": 0.799,
+        "abs_primary_density_error_next": 0.0,
+        "abs_doublon_error_next": 0.0,
+        "site_occupations_abs_error_max_next": 0.0,
+        "abs_energy_total_error_next": 0.11,
+        "tracking_energy_slope_abs_error_mean": 0.18,
+        "tracking_energy_curvature_abs_error_mean": 0.0,
+        "tracking_energy_excursion_under_response_mean": 0.0,
+        "tracking_energy_excursion_over_response_mean": 0.0,
+        "tracking_d_curvature_abs_error_mean": 0.1,
+        "tracking_d_excursion_under_response_mean": 0.0,
+        "tracking_d_excursion_over_response_mean": 0.0,
+        "tracking_total_occupation_abs_error_next": 0.01,
+        "tracking_total_occupation_abs_error_mean": 0.02,
+        "primary_density_exact_next": 0.08,
+        "tracking_primary_density_exact_abs_min_horizon": 0.02,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+
+    assert float(legacy._exact_v1_guarded_turn_window_core_score(forecast=selected_forecast)) < float(
+        legacy._exact_v1_guarded_turn_window_core_score(forecast=stay_forecast)
+    )
+    assert float(legacy._forecast_tracking_score(forecast=selected_forecast)) > float(
+        legacy._forecast_tracking_score(forecast=stay_forecast)
+    )
+
+    legacy_allowed, legacy_reason = legacy._exact_v1_componentwise_aspiration_result(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+        below_floor_probe=False,
+    )
+    single_allowed, single_reason = single_surface._exact_v1_componentwise_aspiration_result(
+        stay_forecast=stay_forecast,
+        selected_forecast=selected_forecast,
+        below_floor_probe=False,
+    )
+
+    assert bool(legacy_allowed) is True
+    assert legacy_reason is None
+    assert bool(single_allowed) is False
+    assert str(single_reason) == "no_target_win_vs_stay"
 
 
 def test_exact_v1_below_floor_probe_limit_uses_d_shape_outside_turn_override() -> None:

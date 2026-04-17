@@ -33,12 +33,13 @@ It is intentionally the front-page pointer so the noisy-surface run recipe is vi
 
 The current checkout now has a clean cost-vs-energy ranking at the canonical `L=2, U=4.0, g=0.5` point:
 
-- The frozen legacy route still wins the repo-wide cost-vs-energy objective at essentially the same energy gate: `81` 2Q at `|\Delta E|=5.6178234645e-05`.
-- The best current-route comparable replay is still heavier: `168` 2Q at `|\Delta E|=5.7102691670e-05`.
-- The best current fullhorse-style replay is heavier again: `193` 2Q at `|\Delta E|=5.7102730821e-05`.
-- The best saved diagnostic native recovery branch remains the `children_off + repeats_off + hist` line: `160` 2Q at `|\Delta E|=5.6178241861e-05`.
-- A fresh Optuna-guided global-lane search on the same bridge surface improves that current-code non-legacy burden to `151` 2Q at `|\Delta E|=5.6178252746e-05`, still heavier than the legacy `81`-2Q oracle but now the best fresh current-code line found in this checkout.
+<!-- AUTO_HH_TOP2_SUMMARY_START -->
+- Powell legacy incumbents: best `75` 2Q at `|\Delta E|=5.6178234644e-05`; runner-up `81` 2Q at `|\Delta E|=5.6178234645e-05`.
+- Powell current-route incumbents: best `98` 2Q at `|\Delta E|=5.6178234645e-05`; runner-up `118` 2Q at `|\Delta E|=5.6178234645e-05`.
+- SPSA legacy incumbents: no in-band feasible candidate yet; search still running.
+- SPSA current-route incumbents: best so far `0` 2Q at `|\Delta E|=5.6178234645e-05`; runner-up pending.
 - The validated public/deployment anchor remains the April 5 SPSA route at `218` 2Q and `|\Delta E|=1.0822209459e-04`.
+<!-- AUTO_HH_TOP2_SUMMARY_END -->
 
 ## Raw HF-Start Direct ADAPT Table (`|\Delta E|\sim 10^{-4}`)
 
@@ -52,12 +53,23 @@ The current checkout now has a clean cost-vs-energy ranking at the canonical `L=
 | Best current fullhorse-style replay | `20260410_hh_l2_current_fullhorse_recovery_v1/fullhorse_spliton_norepeats_motif` | `full_meta` current fullhorse-style route | `5.7102730821e-05` | 16 | 41 | 193 | 592 |
 | Current-code reproduction of March 22 low-energy regime | `20260409_hh_l2_hist81_repro_powell_histbare_d16_v1` | `full_meta` historicalized POWELL surface | `5.7217492583e-05` | 17 | 54 | 265 | 786 |
 | Best current native recovery branch on today's diagnostic surface | `20260409_hh_l2_children_repeat_bridge_diag_v1` (`children_off + repeats_off + hist`) | `full_meta` diagnostic bridge surface | `5.6178241861e-05` | 13 | 36 | 160 | 408 |
-| Best fresh current-code global-search line | `20260413_hh_l2_cost_energy_optuna_pilot_v3/global/eps_6.200em05/trial_0014` | `bridge_diag`-based Optuna global lane (`proxy_reduced`, repeats off, motif off, live prune) | `5.6178252746e-05` | 13 | 36 | 151 | 408 |
+<!-- AUTO_HH_TOP2_ROWS_START -->
+| Best Powell legacy-focused compatibility-search line | `artifacts/agent_runs/20260414_hh_l2_legacy_focus_optuna_v1/legacy/eps_6.200em05/trial_0016` | legacy Powell Optuna lane (`runtime_split` on, no batching, transpile-single burden, no prune) | `5.6178234644e-05` | 16 | 29 | 75 | 178 |
+| Runner-up Powell legacy-focused compatibility-search line | `artifacts/agent_runs/20260414_hh_l2_legacy_focus_optuna_v1/legacy/eps_6.200em05/trial_0001` | legacy Powell Optuna lane (`runtime_split` on, batching on, transpile-single burden, prune on) | `5.6178234645e-05` | 16 | 27 | 81 | 151 |
+| Best Powell current-code focused-bridge search line | `artifacts/agent_runs/20260414_hh_l2_bridge_diag_focus_optuna_v1/global/eps_6.200em05/trial_0024` | focused `bridge_diag` Powell Optuna global lane (`proxy_reduced`, repeats off, shortlist split on, no prune) | `5.6178234645e-05` | 13 | 28 | 98 | 267 |
+| Runner-up Powell current-code focused-bridge search line | `artifacts/agent_runs/20260414_hh_l2_bridge_diag_focus_optuna_v1/global/eps_6.200em05/trial_0005` | focused `bridge_diag` Powell Optuna global lane (`proxy_reduced`, repeats off, shortlist split on, no prune) | `5.6178234645e-05` | 13 | 30 | 118 | 351 |
+| Best SPSA legacy-focused compatibility-search line | `pending` | live SPSA legacy search in progress | `--` | -- | -- | -- | -- |
+| Runner-up SPSA legacy-focused compatibility-search line | `pending` | live SPSA legacy search in progress | `--` | -- | -- | -- | -- |
+| Best SPSA current-code focused search line | `artifacts/agent_runs/20260415_hh_l2_powell_manifold_spsa_refine_v2/current/trial_0000` | focused `current_98` SPSA Optuna global lane (`powell_handoff_phase3_v1`, repeats on/base, split=phase3_v1_replay, prune=inherited) | `5.6178234645e-05` | 13 | 56 | 0 | 0 |
+| Runner-up SPSA current-code focused search line | `pending` | live SPSA current-route search in progress | `--` | -- | -- | -- | -- |
+<!-- AUTO_HH_TOP2_ROWS_END -->
 | Validated April 5 deployment anchor | `pareto_lean + phase3_v1 + SPSA` | `pareto_lean` | `1.0822209459e-04` | 20 | 52 | 218 | 633 |
 
 The final `218`-2Q row is the same raw HF-start scaffold family as the confirmed April 5 authority command; it is heavier than the scientific raw winner, but it is the currently validated deployment anchor on the public CLI surface.
 
-The current state of the repo is therefore not ambiguous: the frozen legacy path still dominates the cost-vs-energy frontier, while the best current-route replays remain substantially heavier at the same energy target.
+<!-- AUTO_HH_TOP2_STATUS_START -->
+The repo now tracks Powell and SPSA separately: Powell incumbents are `75` 2Q (legacy) and `98` 2Q (current), while SPSA incumbents are `pending` 2Q (legacy) and `0` 2Q (current).
+<!-- AUTO_HH_TOP2_STATUS_END -->
 
 The post-processed `31/37/57`-2Q prune/readapt artifacts are **not** the object a fresh real-QPU ADAPT run from HF would execute. They remain useful comparison context only.
 
@@ -72,22 +84,43 @@ $$
 
 with `13` logical operators, `36` runtime parameters, and `160` transpiled two-qubit gates at depth `408` on `FakeMarrakesh`.
 
-This is **not** the absolute historical raw HF-start winner; the March 22 `81`-2Q `full_meta` artifact remains lighter overall. What makes the April 9 branch important is different: it is the first current diagnostic line that re-enters the good native basin while simultaneously showing that disabling children and literal repeats helps native recovery.
+This is **not** the absolute best scaffold now available; the April 14 legacy-compat Optuna line at `75` 2Q and the March 22 / fresh-replayed `81`-2Q legacy lines are all lighter overall. What makes the April 9 branch important is different: it is the first current diagnostic line that re-enters the good native basin while simultaneously showing that disabling children and literal repeats helps native recovery.
 
-An April 14, 2026 search update strengthens that conclusion rather than replacing it: the first Optuna global-lane cost-vs-energy pilot pushed the same bridge family down further to `151` transpiled two-qubit gates at
+An April 14, 2026 search update strengthens that conclusion rather than replacing it: the focused bridge-only Optuna follow-up now has two fresh current-code in-band winners by transpiled two-qubit cost.
+
+The current best fresh current-code bridge line is
 
 $$
-|\Delta E|=5.6178252746\times 10^{-5},
+|\Delta E|=5.6178234645\times 10^{-5},\qquad \text{2Q}=98,
 $$
 
-with the fresh artifact saved at `artifacts/agent_runs/20260413_hh_l2_cost_energy_optuna_pilot_v3/global/eps_6.200em05/trial_0014/`. The selected prefix of that fresh line is
+from `artifacts/agent_runs/20260414_hh_l2_bridge_diag_focus_optuna_v1/global/eps_6.200em05/trial_0024/`, with selected prefix
 
 - `uccsd_ferm_lifted::uccsd_sing(alpha:0->1)`
 - `uccsd_ferm_lifted::uccsd_sing(beta:2->3)`
 - `paop_lf_full:paop_dbl_p(site=0->phonon=0)`
-- `paop_full:paop_hopdrag(0,1)`
+- `paop_lf_full:paop_dbl_p(site=1->phonon=1)`
+- `paop_full:paop_hopdrag(0,1)::child_set[1,3]`
+- `paop_lf_full:paop_dbl_p(site=0->phonon=1)`
+- `paop_full:paop_disp(site=1)::child_set[1]`
+- `paop_full:paop_disp(site=0)::child_set[1]`
+
+The current fresh runner-up is
+
+$$
+|\Delta E|=5.6178234645\times 10^{-5},\qquad \text{2Q}=118,
+$$
+
+from `artifacts/agent_runs/20260414_hh_l2_bridge_diag_focus_optuna_v1/global/eps_6.200em05/trial_0005/`, with selected prefix
+
+- `uccsd_ferm_lifted::uccsd_sing(alpha:0->1)`
+- `uccsd_ferm_lifted::uccsd_sing(beta:2->3)`
+- `paop_lf_full:paop_dbl_p(site=0->phonon=0)`
+- `paop_full:paop_hopdrag(0,1)::child_set[0,2]`
 - `paop_full:paop_disp(site=0)`
 - `paop_full:paop_disp(site=1)`
+
+In parallel, the compatibility-only legacy lane is currently tracking the same top two in-band legacy candidates by two-qubit cost as `81` 2Q (the reproduced oracle) and `114` 2Q (the present runner-up fresh legacy trial).
 
 It still does **not** recover the historical lean family exactly. Relative to the historical targets, it reaches `9/10` bridge overlap and `5/6` lean overlap, with the remaining extras concentrated in
 

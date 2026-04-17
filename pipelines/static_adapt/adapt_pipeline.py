@@ -517,6 +517,17 @@ def _apply_runtime_split_family_aggregation_override(
     return updated
 
 
+def _phase3_runtime_split_needs_proxy_child_set_scoring(
+    *,
+    selection_mode: str,
+    parent_collapse_debug_enabled: bool,
+) -> bool:
+    mode_key = str(selection_mode).strip().lower()
+    if bool(parent_collapse_debug_enabled):
+        return True
+    return bool(mode_key == "proxy_child_set_preselection")
+
+
 # ============================================================================
 # ADAPT-VQE core — standard algorithm, no meta-learner
 # ============================================================================
@@ -872,6 +883,7 @@ def _run_hardcoded_adapt_vqe(
     g_ep: float,
     n_ph_max: int,
     boson_encoding: str,
+    include_zero_point: bool = True,
     max_depth: int,
     eps_grad: float,
     eps_energy: float,
@@ -2136,6 +2148,7 @@ def _run_hardcoded_adapt_vqe(
             omega0=float(omega0),
             g_ep=float(g_ep),
             boundary=str(boundary),
+            include_zero_point=bool(include_zero_point),
             ai_log=_ai_log,
         )
         _ai_log(
@@ -4668,6 +4681,7 @@ def _run_hardcoded_adapt_vqe(
                 omega0=float(omega0),
                 g_ep=float(g_ep),
                 boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
             )
         else:
             exact_gs = float(exact_gs_override)
@@ -9251,12 +9265,6 @@ def _run_hardcoded_adapt_vqe(
                                 phase3_runtime_split_summary.get("admissible_child_set_count", 0)
                             ) + int(len(child_set_candidates))
                             if child_set_candidates and split_child_records:
-                                compat_oracle_split = CompatibilityPenaltyOracle(
-                                    cfg=phase2_score_cfg,
-                                    psi_state=np.asarray(psi_current, dtype=complex),
-                                    compiled_cache=phase2_compiled_term_cache,
-                                    pauli_action_cache=pauli_action_cache,
-                                )
                                 live_full_child_set_scoring_enabled = bool(
                                     str(phase3_runtime_split_selection_mode_key)
                                     in {
@@ -9268,7 +9276,21 @@ def _run_hardcoded_adapt_vqe(
                                     str(phase3_runtime_split_selection_mode_key)
                                     == "parent_family_sum_top2_scoring"
                                 )
-                                best_split_proxy = float("-inf")
+                                live_proxy_child_set_scoring_enabled = _phase3_runtime_split_needs_proxy_child_set_scoring(
+                                    selection_mode=str(phase3_runtime_split_selection_mode_key),
+                                    parent_collapse_debug_enabled=bool(parent_collapse_debug_enabled),
+                                )
+                                compat_oracle_split = (
+                                    CompatibilityPenaltyOracle(
+                                        cfg=phase2_score_cfg,
+                                        psi_state=np.asarray(psi_current, dtype=complex),
+                                        compiled_cache=phase2_compiled_term_cache,
+                                        pauli_action_cache=pauli_action_cache,
+                                    )
+                                    if live_proxy_child_set_scoring_enabled
+                                    else None
+                                )
+                                best_split_proxy: float | None = None
                                 best_split_payload: dict[str, Any] | None = None
                                 best_split_record: dict[str, Any] | None = None
                                 best_split_record_sort_key: tuple[float, float, int, int] | None = None
@@ -9284,22 +9306,27 @@ def _run_hardcoded_adapt_vqe(
                                     admissible_child_subsets.append(
                                         [str(x) for x in child_set.get("child_labels", [])]
                                     )
-                                    penalty_total = 0.0
-                                    for left_idx in range(len(child_set_records)):
-                                        for right_idx in range(left_idx + 1, len(child_set_records)):
-                                            penalty_total += float(
-                                                compat_oracle_split.penalty(
-                                                    child_set_records[left_idx],
-                                                    child_set_records[right_idx],
-                                                ).get("total", 0.0)
+                                    proxy_score: float | None = None
+                                    if (
+                                        live_proxy_child_set_scoring_enabled
+                                        and compat_oracle_split is not None
+                                    ):
+                                        penalty_total = 0.0
+                                        for left_idx in range(len(child_set_records)):
+                                            for right_idx in range(left_idx + 1, len(child_set_records)):
+                                                penalty_total += float(
+                                                    compat_oracle_split.penalty(
+                                                        child_set_records[left_idx],
+                                                        child_set_records[right_idx],
+                                                    ).get("total", 0.0)
+                                                )
+                                        proxy_score = float(
+                                            sum(
+                                                float(rec_child.get(_phase3_selector_score_key(), float("-inf")))
+                                                for rec_child in child_set_records
                                             )
-                                    proxy_score = float(
-                                        sum(
-                                            float(rec_child.get(_phase3_selector_score_key(), float("-inf")))
-                                            for rec_child in child_set_records
+                                            - penalty_total
                                         )
-                                        - penalty_total
-                                    )
                                     scored_child_set_record: dict[str, Any] | None = None
                                     if parent_collapse_debug_enabled or live_full_child_set_scoring_enabled:
                                         split_poly_dbg = child_set.get("candidate_polynomial")
@@ -9343,7 +9370,11 @@ def _run_hardcoded_adapt_vqe(
                                             "child_generator_ids": [
                                                 str(x) for x in child_set.get("child_generator_ids", [])
                                             ],
-                                            "proxy_score": float(proxy_score),
+                                            "proxy_score": (
+                                                float(proxy_score)
+                                                if proxy_score is not None
+                                                else None
+                                            ),
                                             "record": (
                                                 dict(scored_child_set_record)
                                                 if isinstance(scored_child_set_record, Mapping)
@@ -9363,10 +9394,16 @@ def _run_hardcoded_adapt_vqe(
                                             or scored_child_set_rank_key < best_split_record_sort_key
                                         ):
                                             best_split_record_sort_key = tuple(scored_child_set_rank_key)
-                                            best_split_proxy = float(proxy_score)
+                                            best_split_proxy = (
+                                                float(proxy_score)
+                                                if proxy_score is not None
+                                                else None
+                                            )
                                             best_split_payload = dict(child_set)
                                             best_split_record = dict(scored_child_set_record)
-                                    elif proxy_score > best_split_proxy:
+                                    elif proxy_score is not None and (
+                                        best_split_proxy is None or proxy_score > best_split_proxy
+                                    ):
                                         best_split_proxy = float(proxy_score)
                                         best_split_payload = dict(child_set)
                                 if best_split_payload is not None:
@@ -9480,7 +9517,11 @@ def _run_hardcoded_adapt_vqe(
                                                             for x in best_split_payload.get("child_labels", [])
                                                         ],
                                                         "child_generator_ids": list(best_split_child_ids),
-                                                        "proxy_score": float(best_split_proxy),
+                                                        "proxy_score": (
+                                                            float(best_split_proxy)
+                                                            if best_split_proxy is not None
+                                                            else None
+                                                        ),
                                                         "record": dict(split_candidate_record_actual),
                                                     }
                                                 )
@@ -9499,7 +9540,11 @@ def _run_hardcoded_adapt_vqe(
                                                 child_set_scored_entries=split_child_set_entries,
                                                 live_best_child_set_payload=dict(best_split_payload),
                                                 live_best_child_set_record=dict(split_candidate_record_actual),
-                                                live_best_child_set_proxy_score=float(best_split_proxy),
+                                                live_best_child_set_proxy_score=(
+                                                    float(best_split_proxy)
+                                                    if best_split_proxy is not None
+                                                    else None
+                                                ),
                                                 live_forwarded_representation=(
                                                     "child_set" if split_wins else "parent"
                                                 ),
@@ -13020,6 +13065,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         boson_encoding=str(args.boson_encoding),
         ordering=str(args.ordering),
         boundary=str(args.boundary),
+        include_zero_point=bool(args.include_zero_point),
     )
 
     native_order, coeff_map_exyz = _collect_hardcoded_terms_exyz(h_poly)
@@ -13130,6 +13176,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             omega0=float(args.omega0),
             g_ep=float(args.g_ep),
             boundary=str(args.boundary),
+            include_zero_point=bool(args.include_zero_point),
             ai_log=_ai_log,
         )
         gs_energy_source = "computed"

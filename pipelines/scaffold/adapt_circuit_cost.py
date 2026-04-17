@@ -307,13 +307,13 @@ def _build_hh_hamiltonian_from_settings(settings: Mapping[str, Any]) -> Any:
         g=float(settings.get("g_ep", 0.5)),
         n_ph_max=n_ph_max,
         boson_encoding=boson_encoding,
-        v_t=None,
-        v0=float(settings.get("dv", 0.0)),
+        v_t=float(settings.get("dv", 0.0)),
+        v0=None,
         t_eval=None,
         repr_mode="JW",
         indexing=str(settings.get("ordering", "blocked")),
         pbc=(str(settings.get("boundary", "open")) == "periodic"),
-        include_zero_point=True,
+        include_zero_point=bool(settings.get("include_zero_point", True)),
     )
 
 

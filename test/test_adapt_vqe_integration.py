@@ -562,6 +562,24 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert int(args.phase3_runtime_split_max_subset_size) == 4
 
+    def test_phase3_runtime_split_proxy_child_set_scoring_only_needed_for_proxy_mode(self) -> None:
+        assert _adapt_mod._phase3_runtime_split_needs_proxy_child_set_scoring(
+            selection_mode="proxy_child_set_preselection",
+            parent_collapse_debug_enabled=False,
+        ) is True
+        assert _adapt_mod._phase3_runtime_split_needs_proxy_child_set_scoring(
+            selection_mode="full_child_set_scoring",
+            parent_collapse_debug_enabled=False,
+        ) is False
+        assert _adapt_mod._phase3_runtime_split_needs_proxy_child_set_scoring(
+            selection_mode="parent_family_sum_top2_scoring",
+            parent_collapse_debug_enabled=False,
+        ) is False
+        assert _adapt_mod._phase3_runtime_split_needs_proxy_child_set_scoring(
+            selection_mode="full_child_set_scoring",
+            parent_collapse_debug_enabled=True,
+        ) is True
+
     def test_parse_defaults_phase3_oracle_gradient_mode_off(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
         args = _adapt_mod.parse_args()

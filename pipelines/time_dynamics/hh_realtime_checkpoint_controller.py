@@ -1393,6 +1393,73 @@ class RealtimeCheckpointController:
             "staggered": float(snapshot.staggered),
         }
 
+    """
+    snapshot_k = (S_k, theta_k, psi_exact(t_k), H(sample_k)) before any controller action at checkpoint k.
+    """
+    def exact_v1_pre_action_snapshot(self, *, checkpoint_index: int) -> dict[str, Any]:
+        if str(self.cfg.mode) != "exact_v1":
+            raise ValueError("exact_v1_pre_action_snapshot requires cfg.mode='exact_v1'")
+        idx = int(checkpoint_index)
+        if idx < 0 or idx >= int(len(self.times)):
+            raise ValueError(f"checkpoint_index {idx} out of range for {len(self.times)} checkpoints.")
+        time_value = float(self.times[idx])
+        time_stop = None if int(idx) + 1 >= int(len(self.times)) else float(self.times[int(idx) + 1])
+        physical_time = float(self._projection_sample_time(float(time_value), time_stop))
+        step_hamiltonian = self._step_hamiltonian_artifacts(float(physical_time))
+        psi_current = np.asarray(
+            self.current_executor.prepare_state(self.current_theta, self.replay_context.psi_ref),
+            dtype=complex,
+        ).reshape(-1)
+        psi_exact = np.asarray(self._exact_state_at(float(time_value)), dtype=complex).reshape(-1)
+        current_obs = self._observable_snapshot(psi_current)
+        exact_obs = self._observable_snapshot(psi_exact)
+        current_sites = np.asarray(current_obs["site_occupations"], dtype=float).reshape(-1)
+        exact_sites = np.asarray(exact_obs["site_occupations"], dtype=float).reshape(-1)
+        site_error = (
+            float(np.max(np.abs(current_sites - exact_sites)))
+            if current_sites.size == exact_sites.size and current_sites.size > 0
+            else float("nan")
+        )
+        primary_density_error = abs(
+            float(self._primary_density_value_from_snapshot(current_obs))
+            - float(self._primary_density_value_from_snapshot(exact_obs))
+        )
+        energy_current = float(
+            np.real(np.vdot(psi_current, np.asarray(step_hamiltonian.hmat, dtype=complex) @ psi_current))
+        )
+        energy_exact = float(
+            np.real(np.vdot(psi_exact, np.asarray(step_hamiltonian.hmat, dtype=complex) @ psi_exact))
+        )
+        return {
+            "checkpoint_index": int(idx),
+            "time": float(time_value),
+            "time_stop": (None if time_stop is None else float(time_stop)),
+            "physical_time": float(physical_time),
+            "h_poly_step": step_hamiltonian.h_poly,
+            "hmat_step": np.asarray(step_hamiltonian.hmat, dtype=complex),
+            "drive_term_count": int(step_hamiltonian.drive_term_count),
+            "terms": list(self.current_terms),
+            "layout": self.current_layout,
+            "executor": self.current_executor,
+            "theta_runtime": np.asarray(self.current_theta, dtype=float).reshape(-1).copy(),
+            "psi_ref": np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1).copy(),
+            "psi_current": np.asarray(psi_current, dtype=complex).reshape(-1),
+            "psi_exact": np.asarray(psi_exact, dtype=complex).reshape(-1),
+            "current_observables": dict(current_obs),
+            "exact_observables": dict(exact_obs),
+            "fidelity_exact": float(abs(np.vdot(psi_exact, psi_current)) ** 2),
+            "energy_current": float(energy_current),
+            "energy_exact": float(energy_exact),
+            "abs_energy_total_error": float(abs(energy_current - energy_exact)),
+            "site_occupations_abs_error_max": float(site_error),
+            "abs_primary_density_error": float(primary_density_error),
+            "scaffold_labels": self._current_scaffold_labels(),
+            "logical_block_count": int(self.current_layout.logical_parameter_count),
+            "runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
+            "num_sites": int(self._num_sites),
+            "ordering": str(self._ordering),
+        }
+
     def _exact_forecast_primary_density_target_mode(self) -> str:
         mode = str(getattr(self.cfg, "exact_forecast_primary_density_target_mode", "auto")).strip().lower()
         if mode == "auto":
@@ -1547,6 +1614,41 @@ class RealtimeCheckpointController:
             or self._exact_v1_fidelity_first_barrier_ranking_active()
         )
 
+    def _exact_v1_single_surface_commit_law_enabled(self) -> bool:
+        return bool(
+            str(getattr(self.cfg, "mode", "")) == "exact_v1"
+            and bool(getattr(self.cfg, "exact_v1_single_surface_commit_law", False))
+        )
+
+    def _exact_v1_guarded_commit_compare_score(
+        self,
+        *,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        curvature_anchor: Mapping[str, Any] | None = None,
+    ) -> float:
+        if self._exact_v1_single_surface_commit_law_enabled():
+            return float(
+                self._forecast_tracking_score(
+                    forecast=forecast,
+                    curvature_anchor=curvature_anchor,
+                )
+            )
+        return float(
+            self._exact_v1_guarded_turn_window_core_score(
+                forecast=forecast,
+                curvature_anchor=curvature_anchor,
+            )
+        )
+
+    def _exact_v1_guarded_commit_surface_mode(self) -> str:
+        if not self._exact_v1_guarded_turn_window_ranking_active():
+            return "unguarded"
+        return (
+            "forecast_tracking_total"
+            if self._exact_v1_single_surface_commit_law_enabled()
+            else "guarded_turn_window_core"
+        )
+
     def _exact_v1_guarded_protected_horizon_admission_reason(self) -> str:
         if self._exact_v1_fidelity_first_barrier_ranking_active():
             return "fidelity_first_barrier_protected_horizon"
@@ -1556,6 +1658,9 @@ class RealtimeCheckpointController:
         if self._exact_v1_fidelity_first_barrier_ranking_active():
             return "fidelity_first_barrier_pre_turn_shadow_bridge"
         return "d_shape_barrier_pre_turn_shadow_bridge"
+
+    def _exact_v1_fidelity_first_turn_local_target_win_reason(self) -> str:
+        return "fidelity_first_turn_local_target_win"
 
     def _exact_v1_d_shape_shadow_metrics_enabled(self) -> bool:
         return bool(
@@ -1806,6 +1911,17 @@ class RealtimeCheckpointController:
         return {
             "tracking_score_total": float(total),
             "tracking_score_ex_postcross": float(total - postcross_contribution),
+            "fidelity_exact_next": float(forecast.get("fidelity_exact_next", float("nan"))),
+            "abs_energy_total_error_next": float(forecast.get("abs_energy_total_error_next", float("nan"))),
+            "site_occupations_abs_error_max_next": float(
+                forecast.get("site_occupations_abs_error_max_next", float("nan"))
+            ),
+            "abs_primary_density_error_next": float(
+                forecast.get(
+                    "abs_primary_density_error_next",
+                    forecast.get("abs_staggered_error_next", float("nan")),
+                )
+            ),
             "postcross_active": bool(postcross_active),
             "postcross_error_mean": float(postcross_error_mean),
             "postcross_abs_error_mean": float(postcross_abs_error_mean),
@@ -1904,6 +2020,11 @@ class RealtimeCheckpointController:
         if raw_value is None:
             return None
         return max(0.0, float(raw_value))
+
+    def _exact_v1_fidelity_first_turn_local_onset_gain_floor(self) -> float:
+        sign_lag_floor = self._exact_v1_sign_lag_window_target_gain_floor()
+        density_floor = 0.5 * float(self._exact_v1_density_first_target_gain_floor())
+        return max(float(density_floor), float(sign_lag_floor or 0.0))
 
     def _exact_forecast_scale_floor(self, field_name: str, default: float = 1.0e-6) -> float:
         return max(float(default), float(getattr(self.cfg, field_name, default)))
@@ -4046,7 +4167,13 @@ class RealtimeCheckpointController:
         if not np.isfinite(stay_score) or not np.isfinite(selected_score):
             return False, None
         if float(selected_score) >= float(stay_score) - 1.0e-12:
-            return False, "no_tracking_win_vs_stay"
+            fidelity_first_turn_local_win, _ = self._exact_v1_fidelity_first_turn_local_target_win_result(
+                stay_forecast=stay_forecast,
+                selected_forecast=selected_forecast,
+                below_floor_probe=False,
+            )
+            if not fidelity_first_turn_local_win:
+                return False, "no_tracking_win_vs_stay"
         stay_shadow_total = self._exact_v1_d_shape_shadow_only_total(stay_forecast)
         selected_shadow_total = self._exact_v1_d_shape_shadow_only_total(selected_forecast)
         if stay_shadow_total is None or selected_shadow_total is None:
@@ -4073,6 +4200,69 @@ class RealtimeCheckpointController:
             stay_forecast=stay_forecast,
             selected_forecast=selected_forecast,
         )
+
+    def _exact_v1_fidelity_first_turn_local_target_win_result(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+        below_floor_probe: bool = False,
+    ) -> tuple[bool, str | None]:
+        if not self._exact_v1_fidelity_first_barrier_ranking_active():
+            return False, None
+        turn_window_active = self._exact_v1_d_shape_turn_window_active(stay_forecast=stay_forecast)
+        pre_turn_bridge_active = bool(
+            (not turn_window_active)
+            and self._exact_v1_d_shape_pre_turn_shadow_bridge_enabled()
+            and self._exact_v1_d_shape_exact_horizon_moving_toward_turn(
+                stay_forecast=stay_forecast
+            )
+        )
+        if not turn_window_active and not pre_turn_bridge_active:
+            return False, "outside_exact_turn_window"
+        target_gain_floor = self._exact_v1_target_gain_floor(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+            below_floor_probe=bool(below_floor_probe),
+        )
+        stay_shadow_total = self._exact_v1_d_shape_shadow_only_total(stay_forecast)
+        selected_shadow_total = self._exact_v1_d_shape_shadow_only_total(selected_forecast)
+        stay_site_turn_total = self._exact_v1_site_turn_error_total(stay_forecast)
+        selected_site_turn_total = self._exact_v1_site_turn_error_total(selected_forecast)
+        shadow_gain = (
+            None
+            if stay_shadow_total is None or selected_shadow_total is None
+            else float(stay_shadow_total) - float(selected_shadow_total)
+        )
+        site_turn_gain = (
+            None
+            if stay_site_turn_total is None or selected_site_turn_total is None
+            else float(stay_site_turn_total) - float(selected_site_turn_total)
+        )
+        shadow_win = bool(shadow_gain is not None and float(shadow_gain) > float(target_gain_floor))
+        site_turn_win = bool(site_turn_gain is not None and float(site_turn_gain) > float(target_gain_floor))
+        onset_combined_win = False
+        if not (shadow_win or site_turn_win) and not bool(below_floor_probe):
+            onset_gain_floor = self._exact_v1_fidelity_first_turn_local_onset_gain_floor()
+            onset_combined_win = bool(
+                shadow_gain is not None
+                and site_turn_gain is not None
+                and float(shadow_gain) > float(onset_gain_floor)
+                and float(site_turn_gain) > float(onset_gain_floor)
+                and not self._exact_v1_sign_lag_window_active(
+                    stay_forecast=stay_forecast,
+                    selected_forecast=selected_forecast,
+                )
+                and not self._exact_v1_postcross_wrong_sign_window_active(
+                    stay_forecast=stay_forecast,
+                    selected_forecast=selected_forecast,
+                )
+            )
+        if not (shadow_win or site_turn_win or onset_combined_win):
+            return False, "no_turn_local_target_win_vs_stay"
+        if bool(pre_turn_bridge_active):
+            return True, self._exact_v1_guarded_pre_turn_shadow_bridge_reason()
+        return True, None
 
     def _exact_v1_total_occupation_not_worse(
         self,
@@ -4194,16 +4384,23 @@ class RealtimeCheckpointController:
         below_floor_probe: bool = False,
     ) -> tuple[bool, str | None]:
         if self._exact_v1_guarded_turn_window_ranking_active():
-            stay_score = float(self._exact_v1_guarded_turn_window_core_score(forecast=stay_forecast))
+            stay_score = float(self._exact_v1_guarded_commit_compare_score(forecast=stay_forecast))
             selected_score = float(
-                self._exact_v1_guarded_turn_window_core_score(forecast=selected_forecast)
+                self._exact_v1_guarded_commit_compare_score(forecast=selected_forecast)
             )
-            if (
-                not np.isfinite(stay_score)
-                or not np.isfinite(selected_score)
-                or float(selected_score) >= float(stay_score) - 1.0e-12
-            ):
-                return False, "no_target_win_vs_stay"
+            guarded_target_win = bool(
+                np.isfinite(stay_score)
+                and np.isfinite(selected_score)
+                and float(selected_score) < float(stay_score) - 1.0e-12
+            )
+            if not guarded_target_win:
+                fidelity_first_turn_local_win, _ = self._exact_v1_fidelity_first_turn_local_target_win_result(
+                    stay_forecast=stay_forecast,
+                    selected_forecast=selected_forecast,
+                    below_floor_probe=bool(below_floor_probe),
+                )
+                if not fidelity_first_turn_local_win:
+                    return False, "no_target_win_vs_stay"
             if bool(below_floor_probe):
                 energy_window_ok, energy_window_reason = self._exact_v1_below_floor_energy_safe_window(
                     stay_forecast=stay_forecast,
@@ -4316,6 +4513,32 @@ class RealtimeCheckpointController:
         ):
             return False, "fails_dual_regression_without_slope_win"
         return True, None
+
+    def _exact_v1_fidelity_first_turn_local_target_admission_reason(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+        below_floor_probe: bool = False,
+    ) -> str | None:
+        if not self._exact_v1_fidelity_first_barrier_ranking_active():
+            return None
+        stay_score = float(self._forecast_tracking_score(forecast=stay_forecast))
+        selected_score = float(self._forecast_tracking_score(forecast=selected_forecast))
+        if (
+            not np.isfinite(stay_score)
+            or not np.isfinite(selected_score)
+            or float(selected_score) < float(stay_score) - 1.0e-12
+        ):
+            return None
+        fidelity_first_turn_local_win, _ = self._exact_v1_fidelity_first_turn_local_target_win_result(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+            below_floor_probe=bool(below_floor_probe),
+        )
+        if not fidelity_first_turn_local_win:
+            return None
+        return self._exact_v1_fidelity_first_turn_local_target_win_reason()
 
     def _exact_v1_nonimproving_score_allows_density_first_append(
         self,
@@ -4441,12 +4664,13 @@ class RealtimeCheckpointController:
             return None
         if self._stay_forecast_within_exact_v1_bounded_defect(forecast=stay_forecast):
             return "exact_forecast_stay_within_bounded_defect"
-        if (
-            self._exact_v1_guarded_turn_window_ranking_active()
-            and str(selected.get("exact_v1_admission_reason", ""))
-            == self._exact_v1_guarded_protected_horizon_admission_reason()
-        ):
-            return None
+        if self._exact_v1_guarded_turn_window_ranking_active():
+            admission_reason = str(selected.get("exact_v1_admission_reason", ""))
+            if admission_reason in {
+                self._exact_v1_guarded_protected_horizon_admission_reason(),
+                self._exact_v1_fidelity_first_turn_local_target_win_reason(),
+            }:
+                return None
         selected_score = self._forecast_tracking_score(forecast=selected_forecast)
         stay_score = self._forecast_tracking_score(forecast=stay_forecast)
         if float(selected_score) >= float(stay_score) - 1.0e-12:
@@ -7396,7 +7620,7 @@ class RealtimeCheckpointController:
         )
 
     def _exact_v1_preferred_site_index_at_time(self, *, time_stop: float | None) -> int | None:
-        if not self._exact_v1_d_shape_barrier_ranking_active() or time_stop is None:
+        if not self._exact_v1_guarded_turn_window_ranking_active() or time_stop is None:
             return None
         exact_obs = self._observable_snapshot(self._exact_state_at(float(time_stop)))
         primary_density_exact = float(self._primary_density_value_from_snapshot(exact_obs))
@@ -7490,7 +7714,7 @@ class RealtimeCheckpointController:
         shortlist_records_local[-1] = preferred
         return shortlist_records_local
 
-    def _scout_candidates(
+    def _scout_candidates_with_records(
         self,
         *,
         checkpoint_ctx: Any,
@@ -7499,7 +7723,7 @@ class RealtimeCheckpointController:
         baseline: Mapping[str, Any],
         predicted_displacement: float,
         shortlist_cfg: FullScoreConfig | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         records: list[dict[str, Any]] = []
         current_terms_window = self.current_terms[
             max(0, len(self.current_terms) - int(self.cfg.active_window_size)) :
@@ -7619,13 +7843,34 @@ class RealtimeCheckpointController:
             score_key="scout_score",
             tie_break_score_key="scout_score",
         )
-        return self._inject_preferred_site_shortlist_record(
+        shortlisted = self._inject_preferred_site_shortlist_record(
             records=records,
             shortlist=shortlist,
             preferred_site_index=self._exact_v1_shortlist_preferred_site_index(
                 checkpoint_ctx=checkpoint_ctx,
             ),
         )
+        return shortlisted, [dict(item) for item in records]
+
+    def _scout_candidates(
+        self,
+        *,
+        checkpoint_ctx: Any,
+        cache: ExactCheckpointValueCache,
+        geometry_memo: DerivedGeometryMemo,
+        baseline: Mapping[str, Any],
+        predicted_displacement: float,
+        shortlist_cfg: FullScoreConfig | None = None,
+    ) -> list[dict[str, Any]]:
+        shortlist, _records = self._scout_candidates_with_records(
+            checkpoint_ctx=checkpoint_ctx,
+            cache=cache,
+            geometry_memo=geometry_memo,
+            baseline=baseline,
+            predicted_displacement=float(predicted_displacement),
+            shortlist_cfg=shortlist_cfg,
+        )
+        return shortlist
 
     def _compressed_confirm_gain(
         self,
@@ -8332,9 +8577,16 @@ class RealtimeCheckpointController:
                     rejection_reason = str(aspiration_reason or "fails_componentwise_aspiration")
                 else:
                     admission_reason = (
-                        "near_miss_componentwise_aspiration"
-                        if near_miss_gate
-                        else "below_floor_componentwise_aspiration"
+                        self._exact_v1_fidelity_first_turn_local_target_admission_reason(
+                            stay_forecast=stay_forecast_payload,
+                            selected_forecast=forecast,
+                            below_floor_probe=bool(below_floor_probe),
+                        )
+                        or (
+                            "near_miss_componentwise_aspiration"
+                            if near_miss_gate
+                            else "below_floor_componentwise_aspiration"
+                        )
                     )
         admitted = rejection_reason is None
         candidate_diag_entry = (
@@ -8598,6 +8850,167 @@ class RealtimeCheckpointController:
                 return lhs_f == rhs_f
             return bool(abs(lhs_f - rhs_f) <= float(tol))
 
+        def _candidate_key(item: Mapping[str, Any] | None) -> tuple[str, int] | None:
+            if item is None:
+                return None
+            return (
+                str(item.get("candidate_identity", item.get("candidate_label", ""))),
+                int(item.get("position_id", -1)),
+            )
+
+        def _candidate_stage_of_death_rows(
+            *,
+            scout_records: Sequence[Mapping[str, Any]],
+            shortlist_records: Sequence[Mapping[str, Any]],
+            confirmed_records: Sequence[Mapping[str, Any]],
+            evaluated_candidate_entries: Sequence[Mapping[str, Any]],
+            proposed_selected_record: Mapping[str, Any] | None,
+            final_selected_record: Mapping[str, Any] | None,
+            final_action_kind: str,
+            decision_override_reason_local: str | None,
+            forced_stay_applied_local: bool,
+        ) -> list[dict[str, Any]]:
+            shortlist_keys = {
+                key for item in shortlist_records if (key := _candidate_key(item)) is not None
+            }
+            confirmed_keys = {
+                key for item in confirmed_records if (key := _candidate_key(item)) is not None
+            }
+            evaluated_by_key = {
+                key: dict(item)
+                for item in evaluated_candidate_entries
+                if (key := _candidate_key(item)) is not None
+            }
+            proposed_key = _candidate_key(proposed_selected_record)
+            final_key = _candidate_key(final_selected_record)
+            out: list[dict[str, Any]] = []
+            for raw in scout_records:
+                key = _candidate_key(raw)
+                if key is None:
+                    continue
+                evaluated = evaluated_by_key.get(key)
+                stage = "not_shortlisted"
+                stage_reason = None
+                if key == final_key and str(final_action_kind) == "append_candidate":
+                    stage = "committed"
+                elif forced_stay_applied_local and key == proposed_key:
+                    stage = "forced_stay_after_provisional_selection"
+                elif decision_override_reason_local is not None and key == proposed_key:
+                    stage = "overridden_after_provisional_selection"
+                    stage_reason = str(decision_override_reason_local)
+                elif key not in shortlist_keys:
+                    stage = "not_shortlisted"
+                elif key not in confirmed_keys:
+                    stage = "not_confirmed"
+                elif evaluated is None:
+                    stage = "confirmed_missing_evaluation"
+                elif not bool(evaluated.get("admitted")):
+                    stage = "rejected_after_confirm"
+                    stage_reason = (
+                        None
+                        if evaluated.get("rejection_reason") is None
+                        else str(evaluated.get("rejection_reason"))
+                    )
+                elif key == proposed_key:
+                    stage = "provisional_winner_not_committed"
+                else:
+                    stage = "admitted_not_selected"
+                out.append(
+                    {
+                        "candidate_label": str(raw.get("candidate_label")),
+                        "candidate_identity": str(
+                            raw.get("candidate_identity", raw.get("candidate_label", ""))
+                        ),
+                        "candidate_pool_index": int(raw.get("candidate_pool_index", -1)),
+                        "position_id": int(raw.get("position_id", -1)),
+                        "raw_pool": True,
+                        "shortlisted": bool(key in shortlist_keys),
+                        "confirmed": bool(key in confirmed_keys),
+                        "admitted": bool(False if evaluated is None else evaluated.get("admitted")),
+                        "provisional_winner": bool(key == proposed_key),
+                        "final_committed": bool(
+                            key == final_key and str(final_action_kind) == "append_candidate"
+                        ),
+                        "stage_of_death": str(stage),
+                        "stage_reason": stage_reason,
+                        "scout_score": float(raw.get("scout_score", float("-inf"))),
+                        "scout_gain_ratio": float(raw.get("scout_gain_ratio", 0.0)),
+                        "confirm_gain_ratio": (
+                            None
+                            if evaluated is None
+                            else float(evaluated.get("gain_ratio", raw.get("gain_ratio", 0.0)))
+                        ),
+                        "tracking_score_total": (
+                            None
+                            if evaluated is None
+                            else float(evaluated.get("tracking_score_total", float("nan")))
+                        ),
+                        "tracking_score_delta_vs_stay": (
+                            None
+                            if evaluated is None
+                            else (
+                                None
+                                if evaluated.get("tracking_score_delta_vs_stay") is None
+                                else float(evaluated.get("tracking_score_delta_vs_stay"))
+                            )
+                        ),
+                        "admission_reason": (
+                            None
+                            if evaluated is None or evaluated.get("admission_reason") is None
+                            else str(evaluated.get("admission_reason"))
+                        ),
+                        "rejection_reason": (
+                            None
+                            if evaluated is None or evaluated.get("rejection_reason") is None
+                            else str(evaluated.get("rejection_reason"))
+                        ),
+                    }
+                )
+            out.sort(
+                key=lambda item: (
+                    str(item.get("stage_of_death", "")),
+                    (
+                        float("inf")
+                        if item.get("tracking_score_total") in {None, ""}
+                        else float(item.get("tracking_score_total"))
+                    ),
+                    float(item.get("scout_score", float("-inf"))) * -1.0,
+                    str(item.get("candidate_identity", "")),
+                )
+            )
+            return out
+
+        def _reference_anchor_stage_rows(
+            *,
+            reference_row: Mapping[str, Any] | None,
+            candidate_stage_rows: Sequence[Mapping[str, Any]],
+        ) -> list[dict[str, Any]]:
+            if reference_row is None:
+                return []
+            anchor_labels: list[str] = []
+            for key in ("candidate_label", "proposed_candidate_label"):
+                raw_label = reference_row.get(key)
+                if raw_label in {None, ""}:
+                    continue
+                label = str(raw_label)
+                if label not in anchor_labels:
+                    anchor_labels.append(label)
+            out: list[dict[str, Any]] = []
+            for label in anchor_labels:
+                matches = [
+                    dict(item)
+                    for item in candidate_stage_rows
+                    if str(item.get("candidate_label", "")) == str(label)
+                ]
+                out.append(
+                    {
+                        "anchor_label": str(label),
+                        "present_in_raw_pool": bool(matches),
+                        "matching_candidates": matches,
+                    }
+                )
+            return out
+
         probe_results: list[dict[str, Any]] = []
         max_checkpoint = int(checkpoint_ids[-1])
         for checkpoint_index, time_value in enumerate(self.times):
@@ -8696,8 +9109,10 @@ class RealtimeCheckpointController:
                     prune_reason="exact_rho_miss_below_threshold",
                 )
 
-            shortlist = (
-                self._scout_candidates(
+            scout_records: list[dict[str, Any]] = []
+            shortlist: list[dict[str, Any]] = []
+            if time_stop is not None and str(controller_lane) == "append":
+                shortlist, scout_records = self._scout_candidates_with_records(
                     checkpoint_ctx=checkpoint_ctx,
                     cache=cache,
                     geometry_memo=geometry_memo,
@@ -8705,9 +9120,6 @@ class RealtimeCheckpointController:
                     predicted_displacement=float(predicted_displacement),
                     shortlist_cfg=self._shortlist_cfg_for_motion(motion_telemetry),
                 )
-                if (time_stop is not None and str(controller_lane) == "append")
-                else []
-            )
             confirmed = (
                 self._confirm_candidates(
                     checkpoint_ctx=checkpoint_ctx,
@@ -8797,11 +9209,10 @@ class RealtimeCheckpointController:
                     if forecast_stay is None
                     else self._forecast_postcross_compare_summary(forecast=forecast_stay)
                 )
+                evaluated_candidate_entries: list[dict[str, Any]] = []
                 candidate_entries: list[dict[str, Any]] = []
                 if time_stop is not None:
-                    for rank_index, record in enumerate(
-                        self._sorted_confirmed_by_gain(confirmed)[: max(0, int(candidate_rank_limit))]
-                    ):
+                    for rank_index, record in enumerate(self._sorted_confirmed_by_gain(confirmed)):
                         evaluation = self._exact_v1_evaluate_confirmed_candidate(
                             baseline_theta_dot=np.asarray(
                                 baseline_for_decision["theta_dot_step"], dtype=float
@@ -8827,7 +9238,9 @@ class RealtimeCheckpointController:
                         candidate_diag_entry = evaluation["candidate_diag_entry"]
                         if candidate_diag_entry is not None:
                             entry.update(candidate_diag_entry)
-                        candidate_entries.append(entry)
+                        evaluated_candidate_entries.append(dict(entry))
+                        if int(rank_index) < max(0, int(candidate_rank_limit)):
+                            candidate_entries.append(entry)
                 chosen_baseline_summary = (
                     None
                     if forecast_stay is None
@@ -8914,6 +9327,17 @@ class RealtimeCheckpointController:
                         "all_match": bool(all(item["matches"] for item in comparisons.values())),
                         "fields": comparisons,
                     }
+                candidate_stage_rows = _candidate_stage_of_death_rows(
+                    scout_records=scout_records,
+                    shortlist_records=shortlist,
+                    confirmed_records=confirmed,
+                    evaluated_candidate_entries=evaluated_candidate_entries,
+                    proposed_selected_record=proposed_selected,
+                    final_selected_record=selected,
+                    final_action_kind=str(action_kind),
+                    decision_override_reason_local=decision_override_reason,
+                    forced_stay_applied_local=bool(forced_stay_applied),
+                )
                 probe_results.append(
                     {
                         "checkpoint_index": int(checkpoint_index),
@@ -8924,6 +9348,8 @@ class RealtimeCheckpointController:
                         "rho_miss": float(baseline_for_decision["summary"].rho_miss),
                         "logical_block_count": int(self.current_layout.logical_parameter_count),
                         "runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
+                        "guarded_commit_surface_mode": self._exact_v1_guarded_commit_surface_mode(),
+                        "raw_candidate_count": int(len(scout_records)),
                         "shortlist_count": int(len(shortlist)),
                         "confirmed_count": int(len(confirmed)),
                         "selection_reason": getattr(self, "_last_exact_v1_selection_reason", None),
@@ -8936,6 +9362,11 @@ class RealtimeCheckpointController:
                         "baseline_chosen": chosen_baseline_summary,
                         "baseline_variants": baseline_variants_sorted,
                         "candidates": candidate_entries,
+                        "candidate_stage_of_death": candidate_stage_rows,
+                        "reference_anchor_stage_of_death": _reference_anchor_stage_rows(
+                            reference_row=reference_row,
+                            candidate_stage_rows=candidate_stage_rows,
+                        ),
                         "reference_parity": reference_parity,
                     }
                 )

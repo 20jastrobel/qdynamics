@@ -1,0 +1,15 @@
+{
+  "tmux_session_prefix": "hh_path_a",
+  "optuna_args": [
+    "--lanes",
+    "global",
+    "--epsilon-bands",
+    "6.2e-5",
+    "--n-trials",
+    "24",
+    "--n-startup-trials",
+    "8",
+    "--restrict-base-presets",
+    "resolved_default,public_anchor,raw_exact_compile_only,fullhorse_motif,bridge_diag,bridge_focus_98,bridge_focus_118"
+  ]
+}

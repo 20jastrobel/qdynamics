@@ -1,0 +1,1139 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
+    build_controller_config,
+    build_parser as build_realtime_parser,
+)
+import pipelines.time_dynamics.optimization.hh_realtime_optuna as realtime_optuna
+from pipelines.time_dynamics.optimization.hh_realtime_optuna import (
+    BaseRunConfig,
+    ObjectiveWeights,
+    TrialParams,
+    ValidityGates,
+    _baseline_trial_params,
+    _build_realtime_tokens,
+    _evaluate_trial,
+    _invalid_reasons,
+    _objective_value,
+    _profile_seed_trials,
+    _resolved_pair,
+    _search_space,
+    _trial_metrics_from_payload,
+    _write_json,
+)
+
+_PREFSITE_AUTOBASELINE_PROFILES = (
+    (
+        "high_amp_guarded_d_shape_site3_prefsite_autobaseline_v1",
+        "d_shape_barrier_v1",
+    ),
+    (
+        "high_amp_guarded_fidelity_first_site3_prefsite_autobaseline_v1",
+        "fidelity_first_barrier_v1",
+    ),
+)
+
+_FULL_SURFACE_PROFILE = "high_amp_guarded_site3_full_surface_v2"
+
+
+def _synthetic_payload() -> dict[str, object]:
+    trajectory = [
+        {
+            "time": 0.0,
+            "physical_time": 0.0,
+            "site_occupations": [1.0, 1.0],
+            "site_occupations_exact": [1.0, 1.0],
+            "staggered": 0.0,
+            "staggered_exact": 0.0,
+            "doublon": 0.1,
+            "doublon_exact": 0.1,
+            "energy_total": 0.0,
+            "energy_total_controller": 0.0,
+            "energy_total_exact": 0.0,
+            "abs_energy_total_error": 0.0,
+            "fidelity_exact": 1.0,
+            "site_occupations_abs_error_max": 0.0,
+            "runtime_parameter_count": 2,
+            "tracking_d_curvature_abs_error_mean": 0.0,
+            "tracking_d_excursion_under_response_mean": 0.0,
+            "tracking_d_excursion_over_response_mean": 0.0,
+            "tracking_total_occupation_abs_error_mean": 0.0,
+        },
+        {
+            "time": 1.0,
+            "physical_time": 1.0,
+            "site_occupations": [1.2, 0.8],
+            "site_occupations_exact": [1.1, 0.9],
+            "staggered": 0.2,
+            "staggered_exact": 0.1,
+            "doublon": 0.2,
+            "doublon_exact": 0.15,
+            "energy_total": 0.3,
+            "energy_total_controller": 0.3,
+            "energy_total_exact": 0.2,
+            "abs_energy_total_error": 0.1,
+            "fidelity_exact": 0.95,
+            "site_occupations_abs_error_max": 0.1,
+            "runtime_parameter_count": 3,
+            "tracking_d_curvature_abs_error_mean": 0.2,
+            "tracking_d_excursion_under_response_mean": 0.3,
+            "tracking_d_excursion_over_response_mean": 0.1,
+            "tracking_total_occupation_abs_error_mean": 0.0,
+        },
+        {
+            "time": 2.0,
+            "physical_time": 2.0,
+            "site_occupations": [0.7, 1.3],
+            "site_occupations_exact": [0.9, 1.1],
+            "staggered": -0.3,
+            "staggered_exact": -0.1,
+            "doublon": 0.3,
+            "doublon_exact": 0.2,
+            "energy_total": 0.4,
+            "energy_total_controller": 0.4,
+            "energy_total_exact": 0.25,
+            "abs_energy_total_error": 0.15,
+            "fidelity_exact": 0.9,
+            "site_occupations_abs_error_max": 0.2,
+            "runtime_parameter_count": 4,
+            "tracking_d_curvature_abs_error_mean": 0.4,
+            "tracking_d_excursion_under_response_mean": 0.6,
+            "tracking_d_excursion_over_response_mean": 0.2,
+            "tracking_total_occupation_abs_error_mean": 0.0,
+        },
+    ]
+    return {
+        "run_tag": "synthetic_trial",
+        "summary": {
+            "append_count": 1,
+            "final_runtime_parameter_count": 4,
+            "max_abs_energy_total_error": 0.15,
+            "max_abs_site_occupations_error": 0.2,
+        },
+        "trajectory": trajectory,
+        "reference": {
+            "drive_profile": {
+                "drive_omega": 1.0,
+                "drive_A": 0.5,
+            }
+        },
+    }
+
+
+def test_resolved_pair_auto_uses_l2_default() -> None:
+    assert _resolved_pair("auto", num_sites=2) == (0, 1)
+    assert _resolved_pair("none", num_sites=2) is None
+    assert _resolved_pair("1,2", num_sites=4) == (1, 2)
+
+
+def test_build_realtime_tokens_keeps_isolated_override_surface() -> None:
+    base = BaseRunConfig(artifact_json=Path("artifact.json"), disable_drive=True)
+    params = TrialParams(
+        horizon_mode="lead3",
+        step_scale_mode="wide",
+        blend_weight_mode="tight",
+        gain_scale_mode="mild",
+        baseline_step_refine_rounds=1,
+        miss_threshold=0.03,
+        gain_ratio_threshold=0.01,
+        trust_radius=1.25,
+        signed_energy_lead_limit=2.0,
+        primary_density_weight=4.0,
+        site_weight=2.0,
+        energy_weight=0.25,
+        density_slope_weight=2.0,
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=params,
+        output_json=Path("out.json"),
+        run_tag="trial_0000",
+        progress_json=Path("progress.json"),
+        partial_payload_json=Path("partial.json"),
+    )
+    assert "--artifact-json" in tokens
+    assert "--disable-drive" in tokens
+    assert "--checkpoint-controller-exact-forecast-horizon-steps" in tokens
+    assert tokens[tokens.index("--checkpoint-controller-exact-forecast-horizon-steps") + 1] == "3"
+    assert tokens[tokens.index("--checkpoint-controller-exact-forecast-tangent-secant-trust-radius") + 1] == "1.25"
+    assert tokens[tokens.index("--checkpoint-controller-exact-forecast-tracking-primary-density-error-weight") + 1] == "4.0"
+    assert tokens[tokens.index("--progress-json") + 1] == "progress.json"
+    assert tokens[tokens.index("--partial-payload-json") + 1] == "partial.json"
+
+
+def test_build_realtime_tokens_round_trip_through_current_realtime_parser() -> None:
+    base = BaseRunConfig(artifact_json=Path("artifact.json"), disable_drive=True)
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=TrialParams(blend_weight_mode="default", gain_scale_mode="mild"),
+        output_json=Path("out.json"),
+        run_tag="trial_0001",
+        progress_json=Path("progress.json"),
+        partial_payload_json=Path("partial.json"),
+    )
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_exact_forecast_baseline_blend_weights.startswith("-0.25")
+    assert args.checkpoint_controller_exact_forecast_baseline_gain_scales == "0.75,1.0,1.25"
+    assert args.progress_json == "progress.json"
+    assert args.partial_payload_json == "partial.json"
+
+
+def test_build_realtime_tokens_round_trip_preserves_blend_off() -> None:
+    base = BaseRunConfig(artifact_json=Path("artifact.json"), disable_drive=True)
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=TrialParams(blend_weight_mode="off", gain_scale_mode="off"),
+        output_json=Path("out.json"),
+        run_tag="trial_0002",
+    )
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_exact_forecast_baseline_blend_weights == ""
+
+
+def test_build_controller_config_maps_expanded_knobs_from_parser_args() -> None:
+    args = build_realtime_parser().parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--output-json",
+            "out.json",
+            "--checkpoint-controller-oracle-selection-policy",
+            "measured_topk_oracle_energy",
+            "--no-checkpoint-controller-exact-forecast-include-tangent-secant-proposal",
+            "--checkpoint-controller-exact-forecast-baseline-proposal-mode",
+            "anticipatory_drive_basis_v1",
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "pair_difference",
+            "--checkpoint-controller-append-margin-abs",
+            "1e-5",
+            "--checkpoint-controller-shortlist-size",
+            "6",
+            "--checkpoint-controller-shortlist-fraction",
+            "0.25",
+            "--checkpoint-controller-active-window-size",
+            "4",
+            "--checkpoint-controller-max-probe-positions",
+            "6",
+            "--checkpoint-controller-regularization-lambda",
+            "1e-6",
+            "--checkpoint-controller-candidate-regularization-lambda",
+            "1e-10",
+            "--checkpoint-controller-pinv-rcond",
+            "1e-8",
+            "--checkpoint-controller-compile-penalty-weight",
+            "0.0",
+            "--checkpoint-controller-measurement-penalty-weight",
+            "0.05",
+            "--checkpoint-controller-directional-penalty-weight",
+            "0.03",
+            "--checkpoint-controller-confirm-score-mode",
+            "exact_gain_ratio",
+            "--checkpoint-controller-confirm-compress-fraction",
+            "0.25",
+            "--checkpoint-controller-confirm-compress-min-modes",
+            "2",
+            "--checkpoint-controller-confirm-compress-max-modes",
+            "12",
+        ]
+    )
+    cfg = build_controller_config(args)
+    assert cfg.oracle_selection_policy == "measured_topk_oracle_energy"
+    assert cfg.exact_forecast_include_tangent_secant_proposal is False
+    assert cfg.exact_forecast_baseline_proposal_mode == "anticipatory_drive_basis_v1"
+    assert cfg.exact_forecast_primary_density_target_mode == "pair_difference"
+    assert cfg.append_margin_abs == pytest.approx(1.0e-5)
+    assert cfg.shortlist_size == 6
+    assert cfg.shortlist_fraction == pytest.approx(0.25)
+    assert cfg.active_window_size == 4
+    assert cfg.max_probe_positions == 6
+    assert cfg.regularization_lambda == pytest.approx(1.0e-6)
+    assert cfg.candidate_regularization_lambda == pytest.approx(1.0e-10)
+    assert cfg.pinv_rcond == pytest.approx(1.0e-8)
+    assert cfg.compile_penalty_weight == pytest.approx(0.0)
+    assert cfg.measurement_penalty_weight == pytest.approx(0.05)
+    assert cfg.directional_penalty_weight == pytest.approx(0.03)
+    assert cfg.confirm_score_mode == "exact_gain_ratio"
+    assert cfg.confirm_compress_fraction == pytest.approx(0.25)
+    assert cfg.confirm_compress_min_modes == 2
+    assert cfg.confirm_compress_max_modes == 12
+
+
+def test_trial_metrics_from_payload_computes_density_and_spectral_metrics(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    output_json = tmp_path / "result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    analysis, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            pair="auto",
+            spectra_detrend="linear",
+            spectra_window="hann",
+        ),
+    )
+    assert analysis["metadata"]["pair_difference"] == [0, 1]
+    assert metrics["append_count"] == 1
+    assert metrics["final_runtime_parameter_count"] == 4
+    assert metrics["min_fidelity_exact"] == pytest.approx(0.9)
+    assert metrics["pair_span_exact"] == pytest.approx(0.4)
+    assert metrics["pair_mae"] == pytest.approx(0.2)
+    assert metrics["pair_mae_over_exact_span"] == pytest.approx(0.5)
+    assert metrics["mean_abs_site_occupations_error"] == pytest.approx((0.0 + 0.1 + 0.2) / 3.0)
+    assert metrics["mean_abs_energy_total_error"] == pytest.approx((0.0 + 0.1 + 0.15) / 3.0)
+    assert metrics["final_abs_energy_total_error"] == pytest.approx(0.15)
+    assert metrics["mean_total_occupation_abs_error"] == pytest.approx(0.0)
+    assert metrics["mean_tracking_d_curvature_abs_error_mean"] == pytest.approx((0.0 + 0.2 + 0.4) / 3.0)
+    assert metrics["mean_tracking_d_excursion_under_response_mean"] == pytest.approx((0.0 + 0.3 + 0.6) / 3.0)
+    assert metrics["mean_tracking_d_excursion_over_response_mean"] == pytest.approx((0.0 + 0.1 + 0.2) / 3.0)
+    assert metrics["dominant_peak_abs_omega_error"] >= 0.0
+    assert "drive_line_ratio_defect" in metrics
+
+
+def test_trial_metrics_from_payload_supports_objective_window_overlay(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    output_json = tmp_path / "result_window.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            pair="auto",
+            objective_window_start=1.0,
+            objective_window_end=2.0,
+            spectra_detrend="linear",
+            spectra_window="hann",
+        ),
+    )
+    assert metrics["objective_window_num_samples"] == 2
+    assert metrics["pair_mae_over_exact_span"] == pytest.approx(0.5)
+    assert metrics["objective_pair_mae_over_exact_span"] == pytest.approx(0.75)
+    assert metrics["objective_mean_abs_site_occupations_error"] == pytest.approx((0.1 + 0.2) / 2.0)
+
+
+def test_objective_value_prefers_objective_window_metrics() -> None:
+    weights = ObjectiveWeights(
+        pair_mae_over_exact_span=1.0,
+        epsilon_osc_pair=0.0,
+        dominant_peak_abs_omega_error=0.0,
+        pair_corr_defect=0.0,
+        mean_abs_site_occupations_error=0.0,
+        mean_abs_energy_total_error=0.0,
+        fidelity_defect=0.0,
+        final_runtime_parameter_count=0.0,
+        append_count=0.0,
+    )
+    metrics = {
+        "pair_mae_over_exact_span": 0.5,
+        "objective_pair_mae_over_exact_span": 0.75,
+        "epsilon_osc_pair": 0.0,
+        "dominant_peak_abs_omega_error": 0.0,
+        "pair_corr": 1.0,
+        "mean_abs_site_occupations_error": 0.0,
+        "mean_abs_energy_total_error": 0.0,
+        "min_fidelity_exact": 1.0,
+        "final_runtime_parameter_count": 0.0,
+        "append_count": 0.0,
+    }
+    assert _objective_value(metrics, weights) == pytest.approx(0.75)
+
+
+def test_invalid_reasons_require_finite_quality_metrics() -> None:
+    reasons = _invalid_reasons(
+        {
+            "pair_mae_over_exact_span": float("nan"),
+            "epsilon_osc_pair": 0.2,
+            "dominant_peak_abs_omega_error": 0.1,
+            "mean_abs_site_occupations_error": 0.02,
+            "mean_abs_energy_total_error": 0.01,
+            "min_fidelity_exact": 0.95,
+            "final_runtime_parameter_count": 4,
+        }
+    )
+    assert "missing_or_nonfinite:pair_mae_over_exact_span" in reasons
+
+
+def test_invalid_reasons_respect_energy_gate() -> None:
+    reasons = _invalid_reasons(
+        {
+            "pair_mae_over_exact_span": 0.1,
+            "epsilon_osc_pair": 0.2,
+            "dominant_peak_abs_omega_error": 0.0,
+            "mean_abs_site_occupations_error": 0.05,
+            "mean_abs_energy_total_error": 0.3,
+            "min_fidelity_exact": 0.95,
+            "final_runtime_parameter_count": 4,
+        },
+        gates=ValidityGates(max_mean_abs_energy_total_error=0.2),
+    )
+    assert "above_gate:mean_abs_energy_total_error>0.2" in reasons
+
+
+def test_invalid_reasons_respect_final_energy_fidelity_and_total_occupation_gates() -> None:
+    reasons = _invalid_reasons(
+        {
+            "pair_mae_over_exact_span": 0.1,
+            "epsilon_osc_pair": 0.2,
+            "dominant_peak_abs_omega_error": 0.0,
+            "mean_abs_site_occupations_error": 0.05,
+            "mean_abs_energy_total_error": 0.2,
+            "final_abs_energy_total_error": 0.3,
+            "mean_total_occupation_abs_error": 0.06,
+            "min_fidelity_exact": 0.4,
+            "final_runtime_parameter_count": 4,
+        },
+        gates=ValidityGates(
+            max_mean_abs_energy_total_error=0.25,
+            max_final_abs_energy_total_error=0.25,
+            min_fidelity_exact=0.5,
+            max_mean_total_occupation_abs_error=0.05,
+        ),
+    )
+    assert "above_gate:final_abs_energy_total_error>0.25" in reasons
+    assert "below_gate:min_fidelity_exact<0.5" in reasons
+    assert "above_gate:mean_total_occupation_abs_error>0.05" in reasons
+
+
+def test_objective_value_penalizes_quality_and_cost() -> None:
+    weights = ObjectiveWeights(
+        pair_mae_over_exact_span=1.0,
+        epsilon_osc_pair=0.5,
+        dominant_peak_abs_omega_error=0.25,
+        pair_corr_defect=0.25,
+        mean_abs_site_occupations_error=0.25,
+        mean_abs_energy_total_error=0.1,
+        fidelity_defect=0.1,
+        final_runtime_parameter_count=0.01,
+        append_count=0.05,
+    )
+    baseline = {
+        "pair_mae_over_exact_span": 0.2,
+        "epsilon_osc_pair": 0.3,
+        "dominant_peak_abs_omega_error": 0.1,
+        "pair_corr": 0.9,
+        "mean_abs_site_occupations_error": 0.04,
+        "mean_abs_energy_total_error": 0.02,
+        "min_fidelity_exact": 0.97,
+        "final_runtime_parameter_count": 4,
+        "append_count": 1,
+    }
+    worse = dict(baseline)
+    worse["pair_mae_over_exact_span"] = 0.4
+    worse["append_count"] = 3
+    assert _objective_value(worse, weights) > _objective_value(baseline, weights)
+
+
+def test_baseline_trial_params_match_current_exact_v1_anchor() -> None:
+    params = _baseline_trial_params()
+    assert params.horizon_mode == "lead2"
+    assert params.trust_radius == pytest.approx(0.75)
+    assert params.signed_energy_lead_limit == pytest.approx(1.0)
+
+
+def test_high_amp_profile_exposes_d_shape_axes() -> None:
+    space = _search_space(profile="high_amp_d_shape_v1")
+    assert space["horizon_mode"] == ["high_amp_lead4"]
+    assert "d_shape_barrier_v1" in space["guardrail_mode"]
+    assert True in space["below_floor_energy_safe_d_shape_escape"]
+
+
+def test_expanded_suggest_trial_params_skips_dead_knobs() -> None:
+    class _FakeTrial:
+        def __init__(self, picks: dict[str, object]):
+            self.picks = picks
+            self.calls: list[str] = []
+
+        def suggest_categorical(self, name: str, choices: list[object]) -> object:
+            self.calls.append(name)
+            value = self.picks[name]
+            assert value in choices
+            return value
+
+    trial = _FakeTrial(
+        {
+            "horizon_mode": "high_amp_lead4",
+            "step_scale_mode": "high_amp_dense",
+            "blend_weight_mode": "high_amp",
+            "gain_scale_mode": "high_amp",
+            "baseline_step_refine_rounds": 2,
+            "include_tangent_secant_proposal": False,
+            "baseline_proposal_mode": "norm_locked_blend_v1",
+            "primary_density_target_mode": "auto",
+            "miss_threshold": 0.05,
+            "gain_ratio_threshold": 0.02,
+            "append_margin_abs": 1.0e-6,
+            "shortlist_size": 4,
+            "shortlist_fraction": 0.15,
+            "active_window_size": 3,
+            "max_probe_positions": 4,
+            "regularization_lambda": 1.0e-8,
+            "candidate_regularization_lambda": 1.0e-8,
+            "pinv_rcond": 1.0e-10,
+            "compile_penalty_weight": 0.05,
+            "measurement_penalty_weight": 0.02,
+            "directional_penalty_weight": 0.01,
+            "confirm_score_mode": "exact_gain_ratio",
+            "primary_density_weight": 2.0,
+            "site_weight": 0.0,
+            "energy_weight": 0.0,
+            "density_slope_weight": 2.0,
+            "density_sign_lag_weight": 0.25,
+            "drive_harmonic_weight": 0.0,
+            "density_first_target_gain_floor": 0.02,
+            "below_floor_probe_target_gain_floor": 0.03,
+            "fidelity_loss_tol": 0.01,
+            "abs_energy_error_increase_tol": 0.02,
+            "total_occupation_error_increase_tol": 0.01,
+            "guardrail_mode": "d_shape_barrier_v1",
+            "below_floor_energy_safe_d_shape_escape": False,
+            "below_floor_energy_safe_turn_escape": False,
+            "d_shape_turn_window_abs_activation": 0.04,
+            "d_shape_outside_turn_below_floor_probe_stall_threshold": 0,
+            "d_shape_pre_turn_shadow_bridge": False,
+        }
+    )
+    params = realtime_optuna._suggest_trial_params(
+        trial,
+        profile="high_amp_guarded_d_shape_expanded_v1",
+    )
+    assert params.include_tangent_secant_proposal is False
+    assert params.trust_radius == pytest.approx(1.0)
+    assert params.signed_energy_lead_limit == pytest.approx(3.5)
+    assert params.confirm_score_mode == "exact_gain_ratio"
+    assert params.confirm_compress_fraction == pytest.approx(0.5)
+    assert params.confirm_compress_min_modes == 1
+    assert params.confirm_compress_max_modes == 8
+    assert "trust_radius" not in trial.calls
+    assert "signed_energy_lead_limit" not in trial.calls
+    assert "confirm_compress_fraction" not in trial.calls
+    assert "confirm_compress_min_modes" not in trial.calls
+    assert "confirm_compress_max_modes" not in trial.calls
+
+
+def test_high_amp_baseline_round_trip_through_current_parser() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile="high_amp_d_shape_v1",
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        exact_steps_multiplier=10,
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=_baseline_trial_params(profile="high_amp_d_shape_v1"),
+        output_json=Path("out.json"),
+        run_tag="trial_high_amp",
+    )
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_prune_mode == "exact_local_v1"
+    assert args.checkpoint_controller_exact_forecast_guardrail_mode == "off"
+    assert args.checkpoint_controller_exact_v1_sign_lag_window_target_gain_floor == pytest.approx(0.005)
+    assert args.checkpoint_controller_exact_forecast_horizon_weights == "8.0,4.0,2.0,1.0"
+    assert args.checkpoint_controller_exact_forecast_baseline_gain_scales == "1.0,1.05,1.1,1.15,1.2,1.25,1.3,1.35,1.4"
+
+
+def test_guarded_profile_locks_guardrail_axes() -> None:
+    space = _search_space(profile="high_amp_guarded_d_shape_v1")
+    assert space["guardrail_mode"] == ["d_shape_barrier_v1"]
+    assert space["below_floor_energy_safe_d_shape_escape"] == [False]
+    assert space["density_first_target_gain_floor"] == [0.015, 0.02, 0.025]
+    assert space["postcross_wrong_sign_activation"] == [0.0, 0.05, 0.1]
+
+
+def test_live_guarded_profile_locks_current_lane_knobs() -> None:
+    space = _search_space(profile="high_amp_guarded_d_shape_live_v1")
+    assert space["guardrail_mode"] == ["d_shape_barrier_v1"]
+    assert space["below_floor_energy_safe_d_shape_escape"] == [False]
+    assert space["below_floor_energy_safe_turn_escape"] == [False]
+    assert space["d_shape_turn_window_abs_activation"] == [0.04]
+    assert space["d_shape_outside_turn_below_floor_probe_stall_threshold"] == [0]
+    assert space["d_shape_pre_turn_shadow_bridge"] == [False]
+    assert space["drive_harmonic_weight"] == [0.0, 0.1, 0.25]
+
+
+def test_turnwindow_profile_unlocks_window_geometry_knobs() -> None:
+    space = _search_space(profile="high_amp_guarded_d_shape_turnwindow_v1")
+    assert space["guardrail_mode"] == ["d_shape_barrier_v1"]
+    assert space["below_floor_energy_safe_d_shape_escape"] == [False]
+    assert space["below_floor_energy_safe_turn_escape"] == [False]
+    assert space["d_shape_turn_window_abs_activation"] == [0.02, 0.03, 0.04, 0.05, 0.06]
+    assert space["d_shape_outside_turn_below_floor_probe_stall_threshold"] == [0, 1, 2, 3]
+    assert space["d_shape_pre_turn_shadow_bridge"] == [False, True]
+    assert space["drive_harmonic_weight"] == [0.0, 0.1, 0.25]
+
+
+def test_expanded_profile_unlocks_structural_knobs() -> None:
+    space = _search_space(profile="high_amp_guarded_d_shape_expanded_v1")
+    assert space["baseline_proposal_mode"] == [
+        "norm_locked_blend_v1",
+        "anticipatory_drive_basis_v1",
+    ]
+    assert space["include_tangent_secant_proposal"] == [False, True]
+    assert space["primary_density_target_mode"] == ["auto", "pair_difference", "staggered"]
+    assert space["append_margin_abs"] == [1.0e-6, 1.0e-5, 5.0e-5]
+    assert space["shortlist_size"] == [4, 6, 8]
+    assert space["confirm_score_mode"] == ["compressed_whitened_v1", "exact_gain_ratio"]
+    assert space["confirm_compress_fraction"] == [0.25, 0.5, 0.75]
+    assert space["regularization_lambda"] == [1.0e-10, 1.0e-8, 1.0e-6]
+    assert space["compile_penalty_weight"] == [0.0, 0.05, 0.1]
+
+
+def test_full_surface_profile_exposes_explicit_controller_lists_and_new_algorithm_seams() -> None:
+    space = _search_space(profile=_FULL_SURFACE_PROFILE)
+    assert "oracle_selection_policy" in space
+    assert "candidate_step_scales" in space
+    assert "baseline_blend_weights" in space
+    assert "baseline_gain_scales" in space
+    assert "horizon_spec" in space
+    assert "tracking_staggered_weight" in space
+    assert "single_surface_commit_law" in space
+    assert "prune_miss_threshold" in space
+    assert "prune_loss_threshold" in space
+    assert space["guardrail_mode"] == ["d_shape_barrier_v1", "fidelity_first_barrier_v1"]
+
+
+@pytest.mark.parametrize(("profile", "guardrail_mode"), _PREFSITE_AUTOBASELINE_PROFILES)
+def test_prefsite_autobaseline_profile_locks_repaired_surface(
+    profile: str,
+    guardrail_mode: str,
+) -> None:
+    space = _search_space(profile=profile)
+    assert space["include_tangent_secant_proposal"] == [True]
+    assert space["baseline_proposal_mode"] == ["norm_locked_blend_v1"]
+    assert space["primary_density_target_mode"] == ["pair_difference"]
+    assert space["guardrail_mode"] == [guardrail_mode]
+    assert space["d_shape_turn_window_abs_activation"] == [0.04]
+    assert space["d_shape_outside_turn_below_floor_probe_stall_threshold"] == [7]
+    assert space["d_shape_pre_turn_shadow_bridge"] == [True]
+    assert space["append_margin_abs"] == [1.0e-6, 1.0e-5, 5.0e-5]
+    assert space["shortlist_size"] == [4, 6, 8]
+
+
+def test_guarded_high_amp_baseline_round_trip_through_current_parser() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile="high_amp_guarded_d_shape_v1",
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        exact_steps_multiplier=10,
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=_baseline_trial_params(profile="high_amp_guarded_d_shape_v1"),
+        output_json=Path("out.json"),
+        run_tag="trial_guarded",
+    )
+    assert "--checkpoint-controller-progress-observable-window" not in tokens
+    assert "--checkpoint-controller-progress-early-stop-min-checkpoint" not in tokens
+    assert "--checkpoint-controller-progress-early-stop-site-error-mean-max" not in tokens
+    assert "--checkpoint-controller-exact-v1-postcross-compare-diag" not in tokens
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_prune_mode == "exact_local_v1"
+    assert args.checkpoint_controller_exact_forecast_guardrail_mode == "d_shape_barrier_v1"
+    assert args.checkpoint_controller_exact_v1_density_first_target_gain_floor == pytest.approx(0.02)
+    assert args.checkpoint_controller_exact_v1_below_floor_probe_target_gain_floor == pytest.approx(0.03)
+    assert args.checkpoint_controller_exact_v1_sign_lag_window_target_gain_floor == pytest.approx(0.005)
+    assert args.checkpoint_controller_exact_v1_postcross_wrong_sign_activation == pytest.approx(0.0)
+
+
+def test_guarded_profile_seed_trials_round_trip_through_current_parser() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile="high_amp_guarded_d_shape_v1",
+        exact_steps_multiplier=10,
+    )
+    for idx, params in enumerate(_profile_seed_trials(profile="high_amp_guarded_d_shape_v1")):
+        tokens = _build_realtime_tokens(
+            base_cfg=base,
+            params=params,
+            output_json=Path(f"out_{idx}.json"),
+            run_tag=f"trial_guarded_seed_{idx}",
+        )
+        assert "--checkpoint-controller-progress-early-stop-site-error-mean-max" not in tokens
+        args = build_realtime_parser().parse_args(tokens)
+        assert args.checkpoint_controller_exact_forecast_guardrail_mode == "d_shape_barrier_v1"
+
+
+def test_realtime_parser_and_controller_config_accept_single_surface_commit_law_flag() -> None:
+    parser = build_realtime_parser()
+    args = parser.parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--output-json",
+            "out.json",
+            "--checkpoint-controller-exact-v1-single-surface-commit-law",
+        ]
+    )
+
+    cfg = build_controller_config(args)
+
+    assert args.checkpoint_controller_exact_v1_single_surface_commit_law is True
+    assert cfg.exact_v1_single_surface_commit_law is True
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "high_amp_guarded_d_shape_live_v1",
+        "high_amp_guarded_d_shape_turnwindow_v1",
+        "high_amp_guarded_d_shape_expanded_v1",
+        "high_amp_guarded_d_shape_site3_prefsite_autobaseline_v1",
+        "high_amp_guarded_fidelity_first_site3_prefsite_autobaseline_v1",
+        "high_amp_guarded_site3_full_surface_v2",
+    ],
+)
+def test_live_guarded_profile_defaults_use_density_first_feasible_ranking(profile: str) -> None:
+    args = realtime_optuna.build_parser().parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--study-profile",
+            profile,
+        ]
+    )
+    weights = realtime_optuna._build_objective_weights(args)
+    gates = realtime_optuna._build_validity_gates(args)
+    assert weights.pair_mae_over_exact_span == pytest.approx(1.0)
+    assert weights.epsilon_osc_pair == pytest.approx(0.75)
+    assert weights.dominant_peak_abs_omega_error == pytest.approx(0.5)
+    assert weights.mean_abs_energy_total_error == pytest.approx(0.0)
+    assert weights.fidelity_defect == pytest.approx(0.0)
+    assert weights.append_count == pytest.approx(0.02)
+    assert gates.max_mean_abs_energy_total_error == pytest.approx(0.25)
+    assert gates.max_final_abs_energy_total_error == pytest.approx(0.25)
+    assert gates.min_fidelity_exact == pytest.approx(0.90)
+    assert gates.max_mean_total_occupation_abs_error == pytest.approx(0.05)
+
+
+def test_live_guarded_high_amp_baseline_round_trip_through_current_parser() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile="high_amp_guarded_d_shape_live_v1",
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        exact_steps_multiplier=10,
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=_baseline_trial_params(profile="high_amp_guarded_d_shape_live_v1"),
+        output_json=Path("out.json"),
+        run_tag="trial_guarded_live",
+    )
+    assert "--checkpoint-controller-progress-observable-window" not in tokens
+    assert "--checkpoint-controller-exact-v1-below-floor-energy-safe-turn-escape" not in tokens
+    assert "--no-checkpoint-controller-exact-v1-d-shape-pre-turn-shadow-bridge" in tokens
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_prune_mode == "exact_local_v1"
+    assert args.checkpoint_controller_exact_forecast_guardrail_mode == "d_shape_barrier_v1"
+    assert args.checkpoint_controller_exact_forecast_drive_harmonic_weight == pytest.approx(0.0)
+    assert args.checkpoint_controller_exact_v1_repeat_reopen_mode == "sign_reversal_window"
+    assert args.checkpoint_controller_exact_v1_d_shape_turn_window_abs_activation == pytest.approx(0.04)
+    assert (
+        args.checkpoint_controller_exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold
+        == 0
+    )
+    assert args.checkpoint_controller_exact_v1_d_shape_pre_turn_shadow_bridge is False
+    assert args.checkpoint_controller_exact_v1_density_first_target_gain_floor == pytest.approx(0.02)
+    assert args.checkpoint_controller_exact_v1_below_floor_probe_target_gain_floor == pytest.approx(0.03)
+    assert args.checkpoint_controller_exact_v1_sign_lag_window_activation == pytest.approx(0.1)
+    assert args.checkpoint_controller_exact_v1_sign_lag_window_target_gain_floor == pytest.approx(0.005)
+
+
+def test_live_guarded_profile_seed_trials_cover_harmonic_seed() -> None:
+    seeds = _profile_seed_trials(profile="high_amp_guarded_d_shape_live_v1")
+    assert any(seed.drive_harmonic_weight == pytest.approx(0.25) for seed in seeds)
+
+
+def test_turnwindow_profile_seed_trials_cover_bridge_and_window_variants() -> None:
+    seeds = _profile_seed_trials(profile="high_amp_guarded_d_shape_turnwindow_v1")
+    assert any(seed.d_shape_pre_turn_shadow_bridge is True for seed in seeds)
+    assert any(seed.d_shape_turn_window_abs_activation == pytest.approx(0.02) for seed in seeds)
+    assert any(seed.d_shape_outside_turn_below_floor_probe_stall_threshold == 2 for seed in seeds)
+
+
+def test_expanded_profile_seed_trials_cover_structural_variants() -> None:
+    seeds = _profile_seed_trials(profile="high_amp_guarded_d_shape_expanded_v1")
+    assert any(seed.baseline_proposal_mode == "anticipatory_drive_basis_v1" for seed in seeds)
+    assert any(seed.primary_density_target_mode == "pair_difference" for seed in seeds)
+    assert any(seed.confirm_score_mode == "exact_gain_ratio" for seed in seeds)
+    assert any(seed.include_tangent_secant_proposal is False for seed in seeds)
+    assert any(seed.regularization_lambda == pytest.approx(1.0e-6) for seed in seeds)
+
+
+def test_full_surface_profile_seed_trials_cover_guardrail_and_commit_variants() -> None:
+    seeds = _profile_seed_trials(profile=_FULL_SURFACE_PROFILE)
+    assert any(seed.guardrail_mode == "d_shape_barrier_v1" for seed in seeds)
+    assert any(seed.guardrail_mode == "fidelity_first_barrier_v1" for seed in seeds)
+    assert any(seed.single_surface_commit_law is True for seed in seeds)
+    assert any(seed.include_tangent_secant_proposal is False for seed in seeds)
+
+
+@pytest.mark.parametrize(("profile", "guardrail_mode"), _PREFSITE_AUTOBASELINE_PROFILES)
+def test_prefsite_autobaseline_profile_seed_trials_cover_geometry_variants(
+    profile: str,
+    guardrail_mode: str,
+) -> None:
+    seeds = _profile_seed_trials(profile=profile)
+    assert all(seed.guardrail_mode == guardrail_mode for seed in seeds)
+    assert any(seed.confirm_score_mode == "exact_gain_ratio" for seed in seeds)
+    assert any(seed.shortlist_size == 6 for seed in seeds)
+    assert any(seed.regularization_lambda == pytest.approx(1.0e-6) for seed in seeds)
+    assert any(seed.trust_radius == pytest.approx(1.15) for seed in seeds)
+
+
+def test_turnwindow_baseline_round_trip_through_current_parser() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile="high_amp_guarded_d_shape_turnwindow_v1",
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        exact_steps_multiplier=10,
+    )
+    params = _baseline_trial_params(profile="high_amp_guarded_d_shape_turnwindow_v1")
+    params = TrialParams(
+        **{
+            **params.__dict__,
+            "d_shape_turn_window_abs_activation": 0.03,
+            "d_shape_outside_turn_below_floor_probe_stall_threshold": 2,
+            "d_shape_pre_turn_shadow_bridge": True,
+            "drive_harmonic_weight": 0.1,
+        }
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=params,
+        output_json=Path("out.json"),
+        run_tag="trial_guarded_turnwindow",
+    )
+    assert "--checkpoint-controller-exact-v1-d-shape-pre-turn-shadow-bridge" in tokens
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_exact_forecast_guardrail_mode == "d_shape_barrier_v1"
+    assert args.checkpoint_controller_exact_forecast_drive_harmonic_weight == pytest.approx(0.1)
+    assert args.checkpoint_controller_exact_v1_d_shape_turn_window_abs_activation == pytest.approx(0.03)
+    assert (
+        args.checkpoint_controller_exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold
+        == 2
+    )
+    assert args.checkpoint_controller_exact_v1_d_shape_pre_turn_shadow_bridge is True
+
+
+def test_expanded_baseline_round_trip_through_current_parser() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile="high_amp_guarded_d_shape_expanded_v1",
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        exact_steps_multiplier=10,
+    )
+    params = _baseline_trial_params(profile="high_amp_guarded_d_shape_expanded_v1")
+    params = TrialParams(
+        **{
+            **params.__dict__,
+            "include_tangent_secant_proposal": False,
+            "baseline_proposal_mode": "anticipatory_drive_basis_v1",
+            "primary_density_target_mode": "pair_difference",
+            "append_margin_abs": 1.0e-5,
+            "shortlist_size": 6,
+            "shortlist_fraction": 0.25,
+            "active_window_size": 4,
+            "max_probe_positions": 6,
+            "regularization_lambda": 1.0e-6,
+            "candidate_regularization_lambda": 1.0e-10,
+            "pinv_rcond": 1.0e-8,
+            "compile_penalty_weight": 0.0,
+            "measurement_penalty_weight": 0.05,
+            "directional_penalty_weight": 0.03,
+            "confirm_score_mode": "exact_gain_ratio",
+            "confirm_compress_fraction": 0.25,
+            "confirm_compress_min_modes": 2,
+            "confirm_compress_max_modes": 12,
+            "d_shape_turn_window_abs_activation": 0.02,
+            "d_shape_outside_turn_below_floor_probe_stall_threshold": 2,
+            "d_shape_pre_turn_shadow_bridge": True,
+        }
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=params,
+        output_json=Path("out.json"),
+        run_tag="trial_guarded_expanded",
+    )
+    assert "--no-checkpoint-controller-exact-forecast-include-tangent-secant-proposal" in tokens
+    assert "--checkpoint-controller-exact-v1-d-shape-pre-turn-shadow-bridge" in tokens
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_exact_forecast_baseline_proposal_mode == "anticipatory_drive_basis_v1"
+    assert args.checkpoint_controller_exact_forecast_primary_density_target_mode == "pair_difference"
+    assert args.checkpoint_controller_append_margin_abs == pytest.approx(1.0e-5)
+    assert args.checkpoint_controller_shortlist_size == 6
+    assert args.checkpoint_controller_shortlist_fraction == pytest.approx(0.25)
+    assert args.checkpoint_controller_active_window_size == 4
+    assert args.checkpoint_controller_max_probe_positions == 6
+    assert args.checkpoint_controller_regularization_lambda == pytest.approx(1.0e-6)
+    assert args.checkpoint_controller_candidate_regularization_lambda == pytest.approx(1.0e-10)
+    assert args.checkpoint_controller_pinv_rcond == pytest.approx(1.0e-8)
+    assert args.checkpoint_controller_compile_penalty_weight == pytest.approx(0.0)
+    assert args.checkpoint_controller_measurement_penalty_weight == pytest.approx(0.05)
+    assert args.checkpoint_controller_directional_penalty_weight == pytest.approx(0.03)
+    assert args.checkpoint_controller_confirm_score_mode == "exact_gain_ratio"
+    assert args.checkpoint_controller_confirm_compress_fraction == pytest.approx(0.25)
+    assert args.checkpoint_controller_confirm_compress_min_modes == 2
+    assert args.checkpoint_controller_confirm_compress_max_modes == 12
+    assert args.checkpoint_controller_exact_forecast_include_tangent_secant_proposal is False
+    assert args.checkpoint_controller_exact_v1_d_shape_turn_window_abs_activation == pytest.approx(0.02)
+    assert (
+        args.checkpoint_controller_exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold
+        == 2
+    )
+    assert args.checkpoint_controller_exact_v1_d_shape_pre_turn_shadow_bridge is True
+
+
+def test_full_surface_baseline_round_trip_through_current_parser() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile=_FULL_SURFACE_PROFILE,
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        exact_steps_multiplier=10,
+    )
+    params = _baseline_trial_params(profile=_FULL_SURFACE_PROFILE)
+    params = TrialParams(
+        **{
+            **params.__dict__,
+            "oracle_selection_policy": "measured_topk_oracle_energy",
+            "candidate_step_scales": "0.1,0.2,0.3,0.4,0.5",
+            "baseline_blend_weights": "-0.125,0.0,0.125,0.25",
+            "baseline_gain_scales": "0.5,0.75,1.0,1.25",
+            "horizon_spec": "4|4.0,2.0,1.0,1.0",
+            "tracking_staggered_weight": 2.0,
+            "guardrail_mode": "fidelity_first_barrier_v1",
+            "single_surface_commit_law": True,
+            "prune_mode": "exact_local_v1",
+            "prune_miss_threshold": 0.05,
+            "prune_loss_threshold": 0.02,
+            "prune_theta_block_tol": 0.1,
+            "prune_state_jump_l2_tol": 0.1,
+            "prune_safe_miss_increase_tol": 0.02,
+        }
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=params,
+        output_json=Path("out.json"),
+        run_tag="trial_full_surface",
+    )
+    assert "--checkpoint-controller-exact-v1-single-surface-commit-law" in tokens
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_oracle_selection_policy == "measured_topk_oracle_energy"
+    assert args.checkpoint_controller_candidate_step_scales == "0.1,0.2,0.3,0.4,0.5"
+    assert (
+        args.checkpoint_controller_exact_forecast_baseline_blend_weights
+        == "-0.125,0.0,0.125,0.25"
+    )
+    assert args.checkpoint_controller_exact_forecast_baseline_gain_scales == "0.5,0.75,1.0,1.25"
+    assert args.checkpoint_controller_exact_forecast_horizon_steps == 4
+    assert args.checkpoint_controller_exact_forecast_horizon_weights == "4.0,2.0,1.0,1.0"
+    assert args.checkpoint_controller_exact_forecast_tracking_staggered_error_weight == pytest.approx(2.0)
+    assert args.checkpoint_controller_exact_forecast_guardrail_mode == "fidelity_first_barrier_v1"
+    assert args.checkpoint_controller_exact_v1_single_surface_commit_law is True
+    assert args.checkpoint_controller_prune_miss_threshold == pytest.approx(0.05)
+    assert args.checkpoint_controller_prune_loss_threshold == pytest.approx(0.02)
+    assert args.checkpoint_controller_prune_theta_block_tol == pytest.approx(0.1)
+    assert args.checkpoint_controller_prune_state_jump_l2_tol == pytest.approx(0.1)
+    assert args.checkpoint_controller_prune_safe_miss_increase_tol == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize(("profile", "guardrail_mode"), _PREFSITE_AUTOBASELINE_PROFILES)
+def test_prefsite_autobaseline_baseline_round_trip_through_current_parser(
+    profile: str,
+    guardrail_mode: str,
+) -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        study_profile=profile,
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        exact_steps_multiplier=10,
+    )
+    params = _baseline_trial_params(profile=profile)
+    params = TrialParams(
+        **{
+            **params.__dict__,
+            "append_margin_abs": 1.0e-5,
+            "shortlist_size": 6,
+            "shortlist_fraction": 0.25,
+            "active_window_size": 4,
+            "max_probe_positions": 6,
+            "regularization_lambda": 1.0e-6,
+            "candidate_regularization_lambda": 1.0e-10,
+            "pinv_rcond": 1.0e-8,
+            "compile_penalty_weight": 0.0,
+            "measurement_penalty_weight": 0.05,
+            "directional_penalty_weight": 0.03,
+            "confirm_score_mode": "exact_gain_ratio",
+            "trust_radius": 1.15,
+            "signed_energy_lead_limit": 4.0,
+            "fidelity_loss_tol": 0.015,
+            "abs_energy_error_increase_tol": 0.03,
+            "total_occupation_error_increase_tol": 0.015,
+        }
+    )
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=params,
+        output_json=Path("out.json"),
+        run_tag="trial_prefsite_autobaseline",
+    )
+    assert "--checkpoint-controller-progress-observable-window" not in tokens
+    assert "--checkpoint-controller-progress-early-stop-min-checkpoint" not in tokens
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_exact_forecast_baseline_proposal_mode == "norm_locked_blend_v1"
+    assert args.checkpoint_controller_exact_forecast_primary_density_target_mode == "pair_difference"
+    assert args.checkpoint_controller_append_margin_abs == pytest.approx(1.0e-5)
+    assert args.checkpoint_controller_shortlist_size == 6
+    assert args.checkpoint_controller_shortlist_fraction == pytest.approx(0.25)
+    assert args.checkpoint_controller_active_window_size == 4
+    assert args.checkpoint_controller_max_probe_positions == 6
+    assert args.checkpoint_controller_regularization_lambda == pytest.approx(1.0e-6)
+    assert args.checkpoint_controller_candidate_regularization_lambda == pytest.approx(1.0e-10)
+    assert args.checkpoint_controller_pinv_rcond == pytest.approx(1.0e-8)
+    assert args.checkpoint_controller_compile_penalty_weight == pytest.approx(0.0)
+    assert args.checkpoint_controller_measurement_penalty_weight == pytest.approx(0.05)
+    assert args.checkpoint_controller_directional_penalty_weight == pytest.approx(0.03)
+    assert args.checkpoint_controller_confirm_score_mode == "exact_gain_ratio"
+    assert args.checkpoint_controller_exact_forecast_guardrail_mode == guardrail_mode
+    assert args.checkpoint_controller_exact_forecast_include_tangent_secant_proposal is True
+    assert args.checkpoint_controller_exact_v1_d_shape_turn_window_abs_activation == pytest.approx(0.04)
+    assert (
+        args.checkpoint_controller_exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold
+        == 7
+    )
+    assert args.checkpoint_controller_exact_v1_d_shape_pre_turn_shadow_bridge is True
+    assert args.checkpoint_controller_progress_early_stop_site_error_mean_max is None
+
+
+def test_full_surface_suggest_trial_params_skips_dead_dependency_knobs() -> None:
+    class _FakeTrial:
+        def __init__(self, picks: dict[str, object]):
+            self.picks = picks
+            self.calls: list[str] = []
+
+        def suggest_categorical(self, name: str, choices: list[object]) -> object:
+            self.calls.append(name)
+            value = self.picks[name]
+            assert value in choices
+            return value
+
+    space = _search_space(profile=_FULL_SURFACE_PROFILE)
+    picks = {key: list(values)[0] for key, values in space.items()}
+    picks["include_tangent_secant_proposal"] = False
+    picks["confirm_score_mode"] = "exact_gain_ratio"
+    picks["prune_mode"] = "off"
+    trial = _FakeTrial(picks)
+    params = realtime_optuna._suggest_trial_params(trial, profile=_FULL_SURFACE_PROFILE)
+    baseline = _baseline_trial_params(profile=_FULL_SURFACE_PROFILE)
+    assert params.include_tangent_secant_proposal is False
+    assert params.confirm_score_mode == "exact_gain_ratio"
+    assert params.prune_mode == "off"
+    assert params.trust_radius == pytest.approx(baseline.trust_radius)
+    assert params.signed_energy_lead_limit == pytest.approx(baseline.signed_energy_lead_limit)
+    assert params.confirm_compress_fraction == pytest.approx(baseline.confirm_compress_fraction)
+    assert params.prune_miss_threshold == pytest.approx(baseline.prune_miss_threshold)
+    assert "trust_radius" not in trial.calls
+    assert "signed_energy_lead_limit" not in trial.calls
+    assert "confirm_compress_fraction" not in trial.calls
+    assert "confirm_compress_min_modes" not in trial.calls
+    assert "confirm_compress_max_modes" not in trial.calls
+    assert "prune_miss_threshold" not in trial.calls
+    assert "prune_loss_threshold" not in trial.calls
+    assert "prune_theta_block_tol" not in trial.calls
+    assert "prune_state_jump_l2_tol" not in trial.calls
+    assert "prune_safe_miss_increase_tol" not in trial.calls
+
+
+def test_trial_metrics_from_payload_tracks_guarded_admissions(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    payload["summary"] = {
+        **dict(payload["summary"]),
+        "status": "completed",
+        "early_stop_reason": "none",
+        "exact_forecast_veto_count": 2,
+        "decision_override_count": 1,
+        "append_count": 1,
+    }
+    trajectory = list(payload["trajectory"])
+    trajectory[0]["exact_v1_selection_reason"] = "below_near_miss_floor"
+    trajectory[0]["proposed_action_kind"] = "stay"
+    trajectory[0]["decision_override_reason"] = None
+    trajectory[1]["exact_v1_selection_reason"] = "d_shape_barrier_protected_horizon"
+    trajectory[1]["proposed_action_kind"] = "append_candidate"
+    trajectory[1]["decision_override_reason"] = None
+    trajectory[2]["exact_v1_selection_reason"] = "no_tracking_win_vs_stay"
+    trajectory[2]["proposed_action_kind"] = "append_candidate"
+    trajectory[2]["decision_override_reason"] = "exact_forecast_d_shape_barrier_veto"
+    payload["trajectory"] = trajectory
+    output_json = tmp_path / "guarded_result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            pair="auto",
+        ),
+    )
+    assert metrics["summary_status"] == "completed"
+    assert metrics["early_stop_reason"] == "none"
+    assert metrics["exact_forecast_veto_count"] == 2
+    assert metrics["decision_override_count"] == 1
+    assert metrics["protected_horizon_selection_count"] == 1
+    assert metrics["proposed_append_count"] == 2
+    assert metrics["append_commit_rate"] == pytest.approx(0.5)
+    assert metrics["guardrail_d_shape_override_count"] == 1
+    assert metrics["selection_reason_counts"]["d_shape_barrier_protected_horizon"] == 1
+    assert metrics["decision_override_reason_counts"]["exact_forecast_d_shape_barrier_veto"] == 1
+
+
+def test_write_json_serializes_paths_and_nonfinite(tmp_path: Path) -> None:
+    path = tmp_path / "payload.json"
+    _write_json(path, {"artifact": Path("artifact.json"), "nan_metric": float("nan")})
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["artifact"] == "artifact.json"
+    assert payload["nan_metric"] is None
+
+
+def test_evaluate_trial_converts_system_exit_into_failed_observation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Parser:
+        def parse_args(self, _tokens: list[str]) -> object:
+            raise SystemExit(2)
+
+    monkeypatch.setattr(realtime_optuna, "build_realtime_parser", lambda: _Parser())
+    obs = _evaluate_trial(
+        trial_number=0,
+        params=TrialParams(),
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), disable_drive=True),
+        objective_weights=ObjectiveWeights(),
+        validity_gates=ValidityGates(),
+        output_dir=tmp_path,
+    )
+    assert obs.status == "failed"
+    assert obs.invalid_reasons == ["system_exit"]
+    assert obs.error is not None and "SystemExit" in obs.error

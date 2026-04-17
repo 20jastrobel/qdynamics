@@ -149,6 +149,80 @@ def test_build_replay_terms_reconstructs_runtime_split_children_from_payload() -
     assert complex(terms[0].p_coeff) == pytest.approx(1.0 + 0.0j)
 
 
+def test_build_replay_terms_reconstructs_selected_generators_from_adapt_vqe_continuation() -> None:
+    child_label = "paop_full:paop_hopdrag(0,1)::child_set[1,3]"
+    replay = _build_replay_terms_from_adapt_labels(
+        [],
+        [child_label],
+        payload={
+            "adapt_vqe": {
+                "continuation": {
+                    "selected_generator_metadata": [
+                        {
+                            "candidate_label": child_label,
+                            "compile_metadata": {
+                                "serialized_terms_exyz": [
+                                    {
+                                        "pauli_exyz": "yeyyee",
+                                        "coeff_re": -0.5,
+                                        "coeff_im": 0.0,
+                                        "nq": 6,
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            }
+        },
+    )
+    assert len(replay) == 1
+    assert str(replay[0].label) == child_label
+    terms = list(replay[0].polynomial.return_polynomial())
+    assert len(terms) == 1
+    assert str(terms[0].pw2strng()) == "yeyyee"
+    assert complex(terms[0].p_coeff) == pytest.approx(-0.5 + 0.0j)
+
+
+def test_build_replay_terms_reconstructs_history_rows_with_generator_metadata_compile_payload() -> None:
+    child_label = "paop_full:paop_disp(site=1)::child_set[1]"
+    replay = _build_replay_terms_from_adapt_labels(
+        [],
+        [child_label],
+        payload={
+            "adapt_vqe": {
+                "history": [
+                    {
+                        "selected_feature_rows": [
+                            {
+                                "candidate_label": child_label,
+                                "generator_metadata": {
+                                    "compile_metadata": {
+                                        "serialized_terms_exyz": [
+                                            {
+                                                "pauli_exyz": "eyezee",
+                                                "coeff_re": -0.5,
+                                                "coeff_im": 0.0,
+                                                "nq": 6,
+                                            }
+                                        ]
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+    )
+    assert len(replay) == 1
+    assert str(replay[0].label) == child_label
+    terms = list(replay[0].polynomial.return_polynomial())
+    assert len(terms) == 1
+    assert str(terms[0].pw2strng()) == "eyezee"
+    assert complex(terms[0].p_coeff) == pytest.approx(-0.5 + 0.0j)
+
+
 def test_sparse_full_meta_replay_terms_reconstruct_runtime_split_children_from_payload() -> None:
     child_label = "macro::split[0]::eeeeeexy"
     cfg = SimpleNamespace(

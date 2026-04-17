@@ -212,6 +212,7 @@ def _build_hva_pool(
     boson_encoding: str,
     ordering: str,
     boundary: str,
+    include_zero_point: bool = True,
 ) -> list[AnsatzTerm]:
     layerwise = HubbardHolsteinLayerwiseAnsatz(
         dims=int(num_sites),
@@ -229,7 +230,7 @@ def _build_hva_pool(
         repr_mode="JW",
         indexing=str(ordering),
         pbc=(str(boundary).strip().lower() == "periodic"),
-        include_zero_point=True,
+        include_zero_point=bool(include_zero_point),
     )
     pool: list[AnsatzTerm] = list(layerwise.base_terms)
     n_sites = int(num_sites)

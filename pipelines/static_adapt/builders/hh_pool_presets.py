@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -363,6 +364,7 @@ def _build_hh_full_meta_pool(
     paop_prune_eps: float,
     paop_normalization: str,
     num_particles: tuple[int, int],
+    ai_log: Callable[..., None] | None = None,
 ) -> tuple[list[AnsatzTerm], dict[str, int]]:
     uccsd_lifted_pool = _build_hh_uccsd_fermion_lifted_pool(
         int(num_sites),
@@ -390,6 +392,7 @@ def _build_hh_full_meta_pool(
             AnsatzTerm(label=f"hh_termwise_{term.label}", polynomial=term.polynomial)
             for term in _build_hh_termwise_augmented_pool(h_poly)
         ]
+    paop_full_t0 = time.perf_counter()
     paop_full_pool = _build_paop_pool(
         int(num_sites),
         int(n_ph_max),
@@ -403,6 +406,14 @@ def _build_hh_full_meta_pool(
         str(paop_normalization),
         num_particles,
     )
+    if callable(ai_log):
+        ai_log(
+            "hardcoded_adapt_full_meta_subpool_built",
+            subpool="paop_full",
+            size=int(len(paop_full_pool)),
+            elapsed_s=float(time.perf_counter() - paop_full_t0),
+        )
+    paop_lf_full_t0 = time.perf_counter()
     paop_lf_full_pool = _build_paop_pool(
         int(num_sites),
         int(n_ph_max),
@@ -416,6 +427,13 @@ def _build_hh_full_meta_pool(
         str(paop_normalization),
         num_particles,
     )
+    if callable(ai_log):
+        ai_log(
+            "hardcoded_adapt_full_meta_subpool_built",
+            subpool="paop_lf_full",
+            size=int(len(paop_lf_full_pool)),
+            elapsed_s=float(time.perf_counter() - paop_lf_full_t0),
+        )
     merged = (
         list(uccsd_lifted_pool)
         + list(hva_pool)
@@ -431,10 +449,18 @@ def _build_hh_full_meta_pool(
         "raw_paop_lf_full": int(len(paop_lf_full_pool)),
         "raw_total": int(len(merged)),
     }
+    dedup_t0 = time.perf_counter()
     if int(n_ph_max) >= 2:
         dedup_pool = _deduplicate_pool_terms_lightweight(merged)
     else:
         dedup_pool = _deduplicate_pool_terms(merged)
+    if callable(ai_log):
+        ai_log(
+            "hardcoded_adapt_full_meta_dedup_done",
+            raw_total=int(len(merged)),
+            dedup_total=int(len(dedup_pool)),
+            elapsed_s=float(time.perf_counter() - dedup_t0),
+        )
     return dedup_pool, meta
 
 
@@ -812,6 +838,7 @@ def build_hh_pool_by_key(
             paop_prune_eps=float(paop_prune_eps),
             paop_normalization=str(paop_normalization),
             num_particles=num_particles,
+            ai_log=ai_log,
         )
         if callable(ai_log):
             ai_log(

@@ -687,6 +687,19 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.add_argument("--boundary", choices=["periodic", "open"], default="open")
     p.add_argument("--ordering", choices=["blocked", "interleaved"], default="blocked")
     p.add_argument("--term-order", choices=["native", "sorted"], default="sorted")
+    p.set_defaults(include_zero_point=True)
+    p.add_argument(
+        "--include-zero-point",
+        dest="include_zero_point",
+        action="store_true",
+        help="Include the phonon zero-point identity contribution in HH Hamiltonians and exact anchors.",
+    )
+    p.add_argument(
+        "--no-include-zero-point",
+        dest="include_zero_point",
+        action="store_false",
+        help="Disable the phonon zero-point identity contribution in HH Hamiltonians and exact anchors.",
+    )
 
     # ADAPT-VQE controls
     p.add_argument(
@@ -1826,6 +1839,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "g_ep": float(args.g_ep),
         "n_ph_max": int(args.n_ph_max),
         "boson_encoding": str(args.boson_encoding),
+        "include_zero_point": bool(args.include_zero_point),
         "max_depth": int(args.adapt_max_depth),
         "eps_grad": float(args.adapt_eps_grad),
         "eps_energy": float(args.adapt_eps_energy),
@@ -2016,4 +2030,3 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "final_noise_audit_config": final_noise_audit_config,
         "phase3_oracle_inner_objective_mode": str(args.phase3_oracle_inner_objective_mode),
     }
-

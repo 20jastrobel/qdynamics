@@ -11,6 +11,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from pipelines.hardcoded.hh_continuation_scoring import (
+    CompatibilityPenaltyOracle,
     FullScoreConfig,
     MeasurementCacheAudit,
     Phase2CurvatureOracle,
@@ -974,6 +975,81 @@ def test_compatibility_penalty_uses_measurement_mismatch_signal() -> None:
 
     assert close_penalty["measurement_mismatch"] < far_penalty["measurement_mismatch"]
     assert close_penalty["total"] < far_penalty["total"]
+
+
+def test_compatibility_penalty_oracle_caches_tangents_and_pair_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = FullScoreConfig(
+        compat_overlap_weight=0.0,
+        compat_comm_weight=0.0,
+        compat_curv_weight=1.0,
+        compat_sched_weight=0.0,
+        compat_measure_weight=0.0,
+    )
+    oracle = Phase1CompileCostOracle()
+    meas = MeasurementCacheAudit()
+
+    def _feat_and_record(label: str, term: object) -> dict[str, object]:
+        feat = build_candidate_features(
+            stage_name="core",
+            candidate_label=str(label),
+            candidate_family="core",
+            candidate_pool_index=0,
+            position_id=0,
+            append_position=0,
+            positions_considered=[0],
+            gradient_signed=0.5,
+            metric_proxy=0.5,
+            sigma_hat=0.0,
+            refit_window_indices=[0],
+            compile_cost=oracle.estimate(
+                candidate_term_count=1,
+                position_id=0,
+                append_position=0,
+                refit_active_count=1,
+                candidate_term=term,
+            ),
+            measurement_stats=meas.estimate(measurement_group_keys_for_term(term)),
+            leakage_penalty=0.0,
+            stage_gate_open=True,
+            leakage_gate_open=True,
+            trough_probe_triggered=False,
+            trough_detected=False,
+            cfg=SimpleScoreConfig(lambda_compile=0.0, lambda_measure=0.0),
+        )
+        return {"feature": feat, "candidate_term": term}
+
+    call_labels: list[str] = []
+
+    def _fake_tangent_data(**kwargs):
+        label = str(kwargs.get("label"))
+        call_labels.append(label)
+        if label == "xz":
+            return np.asarray([1.0 + 0.0j, 0.0 + 0.0j]), 1.0
+        return np.asarray([0.5 + 0.0j, 0.0 + 0.0j]), 0.25
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_continuation_scoring._tangent_data",
+        _fake_tangent_data,
+    )
+
+    rec_xz = _feat_and_record("xz", _term("xz"))
+    rec_ez = _feat_and_record("ez", _term("ez"))
+    compat = CompatibilityPenaltyOracle(
+        cfg=cfg,
+        psi_state=np.asarray([1.0 + 0.0j, 0.0 + 0.0j]),
+        compiled_cache={},
+        pauli_action_cache={},
+    )
+
+    first = compat.penalty(rec_xz, rec_ez)
+    second = compat.penalty(rec_ez, rec_xz)
+    third = compat.penalty(rec_xz, rec_ez)
+
+    assert first == second == third
+    assert call_labels.count("xz") == 1
+    assert call_labels.count("ez") == 1
 
 
 def test_shortlist_only_expensive_scoring_calls_oracles_for_shortlist() -> None:

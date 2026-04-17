@@ -88,6 +88,7 @@ def build_problem_hamiltonian(
     boson_encoding: str,
     ordering: str,
     boundary: str,
+    include_zero_point: bool = True,
 ) -> Any:
     if str(problem_key).strip().lower() == "hh":
         return build_hubbard_holstein_hamiltonian(
@@ -104,7 +105,7 @@ def build_problem_hamiltonian(
             repr_mode="JW",
             indexing=str(ordering),
             pbc=(str(boundary) == "periodic"),
-            include_zero_point=True,
+            include_zero_point=bool(include_zero_point),
         )
     return build_hubbard_hamiltonian(
         dims=int(num_sites),
@@ -318,6 +319,7 @@ def _exact_gs_energy_for_problem(
     omega0: float | None = None,
     g_ep: float | None = None,
     boundary: str = "open",
+    include_zero_point: bool = True,
     ai_log: Callable[..., None] | None = None,
 ) -> float:
     """Dispatch to the correct sector-filtered exact ground energy."""
@@ -344,7 +346,7 @@ def _exact_gs_energy_for_problem(
                     boson_encoding=str(boson_encoding),
                     pbc=(str(boundary).strip().lower() == "periodic"),
                     delta_v=float(dv),
-                    include_zero_point=True,
+                    include_zero_point=bool(include_zero_point),
                     sparse=True,
                     return_basis=False,
                 )
@@ -407,6 +409,7 @@ def _exact_reference_state_for_hh(
     omega0: float,
     g_ep: float,
     boundary: str,
+    include_zero_point: bool = True,
     ai_log: Callable[..., None] | None = None,
 ) -> np.ndarray | None:
     try:
@@ -426,7 +429,7 @@ def _exact_reference_state_for_hh(
             boson_encoding=str(boson_encoding),
             pbc=(str(boundary).strip().lower() == "periodic"),
             delta_v=float(dv),
-            include_zero_point=True,
+            include_zero_point=bool(include_zero_point),
             sparse=True,
             return_basis=True,
         )

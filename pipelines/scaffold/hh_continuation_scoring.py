@@ -1644,16 +1644,106 @@ class CompatibilityPenaltyOracle:
         self.psi_state = None if psi_state is None else np.asarray(psi_state, dtype=complex)
         self.compiled_cache = compiled_cache
         self.pauli_action_cache = pauli_action_cache
+        self._tangent_cache: dict[str, tuple[np.ndarray, float]] = {}
 
-    def penalty(self, record_a: Mapping[str, Any], record_b: Mapping[str, Any]) -> dict[str, float]:
-        return compatibility_penalty(
-            record_a=record_a,
-            record_b=record_b,
-            cfg=self.cfg,
-            psi_state=self.psi_state,
+    @staticmethod
+    def _record_cache_key(record: Mapping[str, Any]) -> str:
+        feat = record.get("feature")
+        if isinstance(feat, CandidateFeatures):
+            try:
+                return f"feature:{str(feat.candidate_label)}"
+            except Exception:
+                pass
+        raw_label = record.get("candidate_label")
+        if raw_label is not None:
+            return f"record:{str(raw_label)}"
+        term = record.get("candidate_term")
+        label = getattr(term, "label", None)
+        if label is not None:
+            return f"term:{str(label)}"
+        return f"id:{id(record)}"
+
+    def _tangent_for_record(self, record: Mapping[str, Any]) -> tuple[np.ndarray, float]:
+        cache_key = self._record_cache_key(record)
+        cached = self._tangent_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        feat = record.get("feature")
+        term = record.get("candidate_term")
+        if self.psi_state is None or not isinstance(feat, CandidateFeatures) or term is None:
+            raise ValueError("tangent cache requires psi_state, feature, and candidate_term.")
+        tangent = _tangent_data(
+            psi_state=np.asarray(self.psi_state, dtype=complex),
+            label=str(feat.candidate_label),
+            polynomial=term.polynomial,
             compiled_cache=self.compiled_cache,
             pauli_action_cache=self.pauli_action_cache,
         )
+        self._tangent_cache[cache_key] = tangent
+        return tangent
+
+    def penalty(self, record_a: Mapping[str, Any], record_b: Mapping[str, Any]) -> dict[str, float]:
+        feat_a = record_a.get("feature")
+        feat_b = record_b.get("feature")
+        term_a = record_a.get("candidate_term")
+        term_b = record_b.get("candidate_term")
+        if not isinstance(feat_a, CandidateFeatures) or not isinstance(feat_b, CandidateFeatures):
+            return {
+                "support_overlap": 0.0,
+                "noncommutation": 0.0,
+                "cross_curvature": 0.0,
+                "schedule": 0.0,
+                "measurement_mismatch": 0.0,
+                "total": 0.0,
+            }
+
+        supp_a = _support_set(term_a)
+        supp_b = _support_set(term_b)
+        union = len(supp_a | supp_b)
+        support_overlap = 0.0 if union == 0 else float(len(supp_a & supp_b) / union)
+        noncomm = 0.0 if _polynomials_commute(term_a, term_b) else 1.0
+
+        cross_curv = 0.0
+        if self.psi_state is not None and term_a is not None and term_b is not None:
+            try:
+                tang_a, F_a = self._tangent_for_record(record_a)
+                tang_b, F_b = self._tangent_for_record(record_b)
+                denom = math.sqrt(max(F_a, 0.0) * max(F_b, 0.0))
+                if denom > 0.0:
+                    cross_curv = float(min(1.0, abs(float(np.real(np.vdot(tang_a, tang_b)))) / denom))
+            except Exception:
+                cross_curv = float(support_overlap)
+        elif feat_a.b_hat is not None and feat_b.b_hat is not None:
+            vec_a = np.asarray(feat_a.b_hat, dtype=float)
+            vec_b = np.asarray(feat_b.b_hat, dtype=float)
+            denom = float(np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
+            if denom > 0.0:
+                cross_curv = float(min(1.0, abs(float(vec_a @ vec_b)) / denom))
+
+        win_a = set(int(i) for i in feat_a.refit_window_indices)
+        win_b = set(int(i) for i in feat_b.refit_window_indices)
+        union_w = len(win_a | win_b)
+        schedule = 0.0 if union_w == 0 else float(len(win_a & win_b) / union_w)
+        measurement_overlap = _measurement_group_overlap_score(
+            measurement_group_keys_for_term(term_a),
+            measurement_group_keys_for_term(term_b),
+        )
+        measurement_mismatch = float(1.0 - measurement_overlap)
+        total = (
+            float(self.cfg.compat_overlap_weight) * float(support_overlap)
+            + float(self.cfg.compat_comm_weight) * float(noncomm)
+            + float(self.cfg.compat_curv_weight) * float(cross_curv)
+            + float(self.cfg.compat_sched_weight) * float(schedule)
+            + float(self.cfg.compat_measure_weight) * float(measurement_mismatch)
+        )
+        return {
+            "support_overlap": float(support_overlap),
+            "noncommutation": float(noncomm),
+            "cross_curvature": float(cross_curv),
+            "schedule": float(schedule),
+            "measurement_mismatch": float(measurement_mismatch),
+            "total": float(total),
+        }
 
 
 def _batch_sort_key(record: Mapping[str, Any], tie_break_score_key: str) -> tuple[float, float, int, int]:

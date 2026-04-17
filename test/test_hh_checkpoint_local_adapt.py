@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from pipelines.time_dynamics.hh_checkpoint_local_adapt import (
+    CheckpointLocalAdaptConfig,
+    _fidelity_gradient_components,
+    _objective_payload,
+    adapt_checkpoint_snapshot,
+    available_candidate_terms,
+    resolve_candidate_pool_terms,
+)
+from pipelines.time_dynamics.hh_fixed_scaffold_exact_fit import FrozenScaffoldExactFitConfig
+from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (
+    _build_candidate_carrier,
+    _layout_from_carriers,
+    _site_resolved_number_observables,
+)
+from src.quantum.ansatz_parameterization import build_parameter_layout
+from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
+from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial, PauliTerm, hamiltonian_matrix
+
+
+def _basis(idx: int) -> np.ndarray:
+    out = np.zeros(2, dtype=complex)
+    out[int(idx)] = 1.0
+    return out
+
+
+def _toy_terms() -> tuple[AnsatzTerm, AnsatzTerm]:
+    x_term = AnsatzTerm(
+        label="op_x",
+        polynomial=PauliPolynomial("JW", [PauliTerm(1, ps="x", pc=1.0)]),
+    )
+    y_term = AnsatzTerm(
+        label="op_y",
+        polynomial=PauliPolynomial("JW", [PauliTerm(1, ps="y", pc=1.0)]),
+    )
+    return x_term, y_term
+
+
+def _toy_snapshot_and_bundle() -> tuple[dict[str, object], dict[str, object]]:
+    x_term, y_term = _toy_terms()
+    h_poly = PauliPolynomial("JW", [PauliTerm(1, ps="z", pc=1.0)])
+    hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
+    psi_ref = _basis(0)
+
+    base_layout = build_parameter_layout([x_term], ignore_identity=True, coefficient_tolerance=1.0e-12, sort_terms=True)
+    x_carrier = _build_candidate_carrier(
+        x_term,
+        logical_index=0,
+        unique_label="op_x__r0",
+        template_layout=base_layout,
+        candidate_pool_index=0,
+    )
+    layout = _layout_from_carriers([x_carrier], template=base_layout)
+    executor = CompiledAnsatzExecutor(
+        [AnsatzTerm(label=str(x_carrier.label), polynomial=x_carrier.polynomial)],
+        coefficient_tolerance=float(layout.coefficient_tolerance),
+        ignore_identity=bool(layout.ignore_identity),
+        sort_terms=(str(layout.term_order).strip().lower() == "sorted"),
+        parameterization_mode="per_pauli_term",
+        parameterization_layout=layout,
+    )
+    theta_current = np.asarray([0.2], dtype=float)
+    psi_current = np.asarray(executor.prepare_state(theta_current, psi_ref), dtype=complex).reshape(-1)
+
+    xy_layout = build_parameter_layout([x_term, y_term], ignore_identity=True, coefficient_tolerance=1.0e-12, sort_terms=True)
+    xy_executor = CompiledAnsatzExecutor(
+        [x_term, y_term],
+        coefficient_tolerance=float(xy_layout.coefficient_tolerance),
+        ignore_identity=bool(xy_layout.ignore_identity),
+        sort_terms=(str(xy_layout.term_order).strip().lower() == "sorted"),
+        parameterization_mode="per_pauli_term",
+        parameterization_layout=xy_layout,
+    )
+    psi_exact = np.asarray(xy_executor.prepare_state(np.asarray([0.2, 0.35], dtype=float), psi_ref), dtype=complex).reshape(-1)
+    exact_raw = _site_resolved_number_observables(psi_exact, num_sites=1, ordering="blocked")
+    current_raw = _site_resolved_number_observables(psi_current, num_sites=1, ordering="blocked")
+
+    snapshot = {
+        "checkpoint_index": 7,
+        "time": 1.4,
+        "time_stop": 1.5,
+        "physical_time": 1.45,
+        "hmat_step": hmat,
+        "drive_term_count": 0,
+        "terms": [x_carrier],
+        "layout": layout,
+        "executor": executor,
+        "theta_runtime": theta_current,
+        "psi_ref": psi_ref,
+        "psi_current": psi_current,
+        "psi_exact": psi_exact,
+        "current_observables": {
+            "site_occupations": [float(x) for x in np.asarray(current_raw.n_site, dtype=float).tolist()],
+            "doublon": float(current_raw.doublon),
+            "staggered": float(current_raw.staggered),
+        },
+        "exact_observables": {
+            "site_occupations": [float(x) for x in np.asarray(exact_raw.n_site, dtype=float).tolist()],
+            "doublon": float(exact_raw.doublon),
+            "staggered": float(exact_raw.staggered),
+        },
+        "energy_exact": float(np.real(np.vdot(psi_exact, hmat @ psi_exact))),
+        "scaffold_labels": [str(x_carrier.label)],
+        "logical_block_count": 1,
+        "runtime_parameter_count": 1,
+        "num_sites": 1,
+        "ordering": "blocked",
+    }
+    replay_cfg = SimpleNamespace(
+        L=1,
+        t=1.0,
+        u=0.0,
+        dv=0.0,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=1.0e-12,
+        paop_normalization="none",
+        sector_n_up=1,
+        sector_n_dn=0,
+    )
+    replay_context = SimpleNamespace(
+        family_pool=(x_term, y_term),
+        pool_meta={"candidate_pool_complete": True},
+        family_info={"resolved": "toy_family"},
+        h_poly=h_poly,
+        cfg=replay_cfg,
+    )
+    bundle = {"loaded": SimpleNamespace(replay_context=replay_context)}
+    return snapshot, bundle
+
+
+def test_fidelity_gradient_components_detect_helpful_appended_direction() -> None:
+    x_term, y_term = _toy_terms()
+    psi_ref = _basis(0)
+    base_layout = build_parameter_layout([x_term], ignore_identity=True, coefficient_tolerance=1.0e-12, sort_terms=True)
+    executor = CompiledAnsatzExecutor(
+        [x_term, y_term],
+        coefficient_tolerance=float(base_layout.coefficient_tolerance),
+        ignore_identity=bool(base_layout.ignore_identity),
+        sort_terms=True,
+        parameterization_mode="per_pauli_term",
+        parameterization_layout=build_parameter_layout([x_term, y_term], ignore_identity=True, coefficient_tolerance=1.0e-12, sort_terms=True),
+    )
+    psi_exact = np.asarray(executor.prepare_state(np.asarray([0.2, 0.35], dtype=float), psi_ref), dtype=complex).reshape(-1)
+
+    grads = _fidelity_gradient_components(
+        aug_executor=executor,
+        theta_aug=np.asarray([0.2, 0.0], dtype=float),
+        psi_ref=psi_ref,
+        psi_exact=psi_exact,
+        runtime_indices=(1,),
+    )
+
+    assert len(grads) == 1
+    assert abs(float(grads[0])) > 1.0e-6
+
+
+def test_available_candidate_terms_drops_current_signature() -> None:
+    snapshot, bundle = _toy_snapshot_and_bundle()
+
+    pool_terms, _meta = resolve_candidate_pool_terms(bundle, pool_mode="family_pool")
+    available = available_candidate_terms(snapshot["terms"], pool_terms)
+
+    assert [term.label for _, term in available] == ["op_y"]
+
+
+def test_adapt_checkpoint_snapshot_adds_operator_and_recovers_high_fidelity() -> None:
+    snapshot, bundle = _toy_snapshot_and_bundle()
+    adapt_cfg = CheckpointLocalAdaptConfig(
+        objective="fidelity_first",
+        pool_mode="family_pool",
+        target_fidelity=0.999,
+        max_steps=2,
+        gradient_threshold=1.0e-8,
+        probe_scale=0.2,
+        min_fidelity_gain=1.0e-6,
+        plateau_patience=1,
+        candidate_rank_limit=4,
+    )
+    fit_cfg = FrozenScaffoldExactFitConfig(
+        objectives=("fidelity_first",),
+        method="Powell",
+        maxiter=120,
+        restarts=3,
+        seed=5,
+        initial_sigma=0.05,
+    )
+
+    payload = adapt_checkpoint_snapshot(snapshot, bundle=bundle, adapt_cfg=adapt_cfg, fit_cfg=fit_cfg)
+
+    assert payload["operators_added"] >= 1
+    assert payload["history"][0]["selected_label"] == "op_y"
+    assert float(payload["final_metrics"]["fidelity_exact"]) > 0.999
+    assert int(payload["final_logical_block_count"]) == 2
+
+
+def test_resolve_candidate_pool_terms_full_meta_uses_builder(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot, bundle = _toy_snapshot_and_bundle()
+    _ = snapshot
+    x_term, y_term = _toy_terms()
+
+    def _fake_builder(**_kwargs: object) -> tuple[list[AnsatzTerm], str, dict[str, object] | None, dict[str, object] | None]:
+        return [x_term, y_term], "fake_full_meta", {"classes": 2}, None
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_checkpoint_local_adapt.build_hh_pool_by_key",
+        _fake_builder,
+    )
+
+    pool_terms, meta = resolve_candidate_pool_terms(bundle, pool_mode="full_meta")
+
+    assert [term.label for term in pool_terms] == ["op_x", "op_y"]
+    assert meta["pool_method"] == "fake_full_meta"
