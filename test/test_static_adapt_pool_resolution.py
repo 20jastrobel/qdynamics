@@ -296,7 +296,7 @@ def test_resolve_hubbard_hamiltonian_blocks_pool_plan_is_grouped() -> None:
     assert all(str(term.label).startswith("ham_block::") for term in plan.pool)
 
 
-def test_resolve_ionic_default_pool_plan_matches_uccsd_family_default() -> None:
+def test_resolve_ionic_default_pool_plan_matches_quadrature_family_default() -> None:
     resolved = _resolved_ionic_context()
     plan = resolve_pool_plan(
         resolved_problem=resolved,
@@ -316,12 +316,13 @@ def test_resolve_ionic_default_pool_plan_matches_uccsd_family_default() -> None:
             adapt_pool_label_filter_json=None,
         ),
     )
-    assert plan.pool_key == "uccsd"
-    assert plan.method_name == "hardcoded_adapt_vqe_uccsd"
+    assert plan.pool_key == "hamiltonian_quadratures"
+    assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_quadratures"
     assert len(plan.pool) > 0
+    assert all(str(term.label).startswith("ham_quad::") for term in plan.pool)
 
 
-def test_resolve_spinless_default_pool_plan_matches_hamiltonian_blocks() -> None:
+def test_resolve_spinless_default_pool_plan_matches_hamiltonian_quadratures() -> None:
     resolved = _resolved_spinless_context()
     plan = resolve_pool_plan(
         resolved_problem=resolved,
@@ -341,10 +342,62 @@ def test_resolve_spinless_default_pool_plan_matches_hamiltonian_blocks() -> None
             adapt_pool_label_filter_json=None,
         ),
     )
-    assert plan.pool_key == "hamiltonian_blocks"
-    assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_blocks_spinless"
+    assert plan.pool_key == "hamiltonian_quadratures"
+    assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_quadratures_spinless"
     assert len(plan.pool) > 0
-    assert all(str(term.label).startswith("ham_block::") for term in plan.pool)
+    assert all(str(term.label).startswith("ham_quad::") for term in plan.pool)
+
+
+def test_resolve_ionic_hva_pool_plan_uses_family_specific_hva_terms() -> None:
+    resolved = _resolved_ionic_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="hva",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="ionic_hubbard",
+            num_sites=2,
+            n_ph_max=0,
+            adapt_pool="hva",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "hva"
+    assert plan.method_name == "hardcoded_adapt_vqe_hva_family"
+    assert len(plan.pool) > 0
+    assert all(str(term.label).startswith("hva_term::") for term in plan.pool)
+
+
+def test_resolve_spinless_hva_pool_plan_uses_family_specific_hva_terms() -> None:
+    resolved = _resolved_spinless_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="hva",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="spinless_tv",
+            num_sites=4,
+            n_ph_max=0,
+            adapt_pool="hva",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "hva"
+    assert plan.method_name == "hardcoded_adapt_vqe_hva_spinless"
+    assert len(plan.pool) > 0
+    assert all(str(term.label).startswith("hva_term::") for term in plan.pool)
 
 
 def test_resolve_hh_legacy_hamiltonian_blocks_pool_plan_is_grouped() -> None:

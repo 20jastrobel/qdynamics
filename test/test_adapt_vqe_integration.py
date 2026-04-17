@@ -42,6 +42,7 @@ from src.quantum.chemistry.molecular_hamiltonian import (
 from src.quantum.chemistry.psi4_adapter import (
     load_restricted_closed_shell_problem_from_json,
 )
+from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
 from src.quantum.vqe_latex_python_pairs import (
     AnsatzTerm,
     exact_ground_energy_sector,
@@ -54,6 +55,10 @@ import builtins
 import importlib.util
 from pipelines.hardcoded.hh_continuation_types import CompileCostEstimate
 from pipelines.static_adapt.builders.problem_registry import ProblemRequest, resolve_problem_context
+from pipelines.static_adapt.builders.pool_resolution import (
+    resolve_pool_plan,
+    resolve_requested_pool_filters,
+)
 
 _spec = importlib.util.spec_from_file_location(
     "hardcoded_adapt_pipeline",
@@ -152,6 +157,71 @@ def _fermion_sector_weights(
         n_dn = int(sum((idx >> int(q)) & 1 for q in beta))
         out[(n_up, n_dn)] = float(out.get((n_up, n_dn), 0.0) + prob)
     return out
+
+
+def _spinless_sector_weights(
+    psi: np.ndarray,
+    *,
+    num_sites: int,
+) -> dict[int, float]:
+    out: dict[int, float] = {}
+    for idx, amp in enumerate(np.asarray(psi, dtype=complex).reshape(-1)):
+        prob = float(abs(amp) ** 2)
+        if prob <= 1e-14:
+            continue
+        n_fermions = int(sum((idx >> int(q)) & 1 for q in range(int(num_sites))))
+        out[n_fermions] = float(out.get(n_fermions, 0.0) + prob)
+    return out
+
+
+def _selected_ops_from_payload(
+    *,
+    resolved_problem,
+    payload: dict[str, Any],
+    continuation_mode: str,
+) -> list[AnsatzTerm]:
+    adapt_pool = payload.get("pool_type")
+    plan = resolve_pool_plan(
+        resolved_problem=resolved_problem,
+        continuation_mode=str(continuation_mode),
+        adapt_pool=adapt_pool,
+        paop_r=0,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key=str(resolved_problem.family_key),
+            num_sites=int(resolved_problem.request.num_sites),
+            n_ph_max=int(resolved_problem.request.n_ph_max),
+            adapt_pool=(None if adapt_pool in {None, ""} else str(adapt_pool)),
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    label_to_term = {str(term.label): term for term in plan.pool}
+    return [label_to_term[str(label)] for label in payload["operators"]]
+
+
+def _runtime_theta_matches_logical_blocks(payload: dict[str, Any], tol: float = 1e-10) -> bool:
+    theta_runtime = np.asarray(payload.get("optimal_point", []), dtype=float).reshape(-1)
+    theta_logical = np.asarray(payload.get("logical_optimal_point", []), dtype=float).reshape(-1)
+    blocks = list(payload.get("parameterization", {}).get("blocks", []))
+    if int(theta_runtime.size) == 0:
+        return True
+    if int(theta_logical.size) != int(len(blocks)):
+        return False
+    for logical_idx, block in enumerate(blocks):
+        start = int(block.get("runtime_start", 0))
+        count = int(block.get("runtime_count", 0))
+        if count <= 0:
+            continue
+        vals = theta_runtime[start:start + count]
+        if int(vals.size) != int(count):
+            return False
+        if np.max(np.abs(vals - float(theta_logical[logical_idx]))) > float(tol):
+            return False
+    return True
 
 
 class TestCompiledPauliCache:
@@ -601,6 +671,213 @@ class TestAdaptResolvedProblemContext:
         assert str(payload["pool_type"]) == "uccsd"
         assert math.isfinite(float(payload["energy"]))
 
+    def test_ttprime_quadrature_pool_stays_in_target_spin_sector(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="ttprime_hubbard",
+                num_sites=4,
+                t=1.0,
+                u=4.0,
+                dv=0.25,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+                t_prime=0.4,
+            )
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=resolved.hamiltonian,
+            resolved_problem_context=resolved,
+            num_sites=4,
+            ordering="blocked",
+            problem="ttprime_hubbard",
+            adapt_pool="hamiltonian_quadratures",
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            boundary="open",
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            adapt_continuation_mode="legacy",
+            max_depth=2,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=80,
+            seed=17,
+            t_prime=0.4,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_inner_optimizer="POWELL",
+        )
+        assert payload["parameterization_mode"] == "logical_shared"
+        assert int(payload["ansatz_depth"]) > 0
+        assert _runtime_theta_matches_logical_blocks(payload)
+        selected_ops = _selected_ops_from_payload(
+            resolved_problem=resolved,
+            payload=payload,
+            continuation_mode="legacy",
+        )
+        executor = CompiledAnsatzExecutor(
+            selected_ops,
+            parameterization_mode=str(payload["parameterization_mode"]),
+        )
+        theta_use = np.asarray(
+            payload.get("logical_optimal_point", payload["optimal_point"]),
+            dtype=float,
+        )
+        psi = executor.prepare_state(
+            theta_use,
+            resolved.reference_state.build_state(),
+        )
+        weights = _fermion_sector_weights(psi, num_sites=4, ordering="blocked")
+        assert float(weights.get((2, 2), 0.0)) > 0.999999
+
+    def test_spinless_quadrature_pool_stays_in_fixed_count_sector(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="spinless_tv",
+                num_sites=4,
+                t=1.0,
+                u=0.0,
+                dv=0.1,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+                v_nn=1.5,
+                n_fermions=2,
+            )
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=resolved.hamiltonian,
+            resolved_problem_context=resolved,
+            num_sites=4,
+            ordering="blocked",
+            problem="spinless_tv",
+            adapt_pool="hamiltonian_quadratures",
+            t=1.0,
+            u=0.0,
+            dv=0.1,
+            boundary="open",
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            adapt_continuation_mode="legacy",
+            max_depth=2,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=80,
+            seed=17,
+            v_nn=1.5,
+            n_fermions=2,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_inner_optimizer="POWELL",
+        )
+        assert payload["parameterization_mode"] == "logical_shared"
+        assert int(payload["ansatz_depth"]) > 0
+        assert _runtime_theta_matches_logical_blocks(payload)
+        selected_ops = _selected_ops_from_payload(
+            resolved_problem=resolved,
+            payload=payload,
+            continuation_mode="legacy",
+        )
+        executor = CompiledAnsatzExecutor(
+            selected_ops,
+            parameterization_mode=str(payload["parameterization_mode"]),
+        )
+        theta_use = np.asarray(
+            payload.get("logical_optimal_point", payload["optimal_point"]),
+            dtype=float,
+        )
+        psi = executor.prepare_state(
+            theta_use,
+            resolved.reference_state.build_state(),
+        )
+        weights = _spinless_sector_weights(psi, num_sites=4)
+        assert float(weights.get(2, 0.0)) > 0.999999
+
+    def test_ionic_hva_pool_uses_logical_shared_parameterization(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="ionic_hubbard",
+                num_sites=2,
+                t=1.0,
+                u=4.0,
+                dv=0.25,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+            )
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=resolved.hamiltonian,
+            resolved_problem_context=resolved,
+            num_sites=2,
+            ordering="blocked",
+            problem="ionic_hubbard",
+            adapt_pool="hva",
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            boundary="open",
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            adapt_continuation_mode="legacy",
+            max_depth=2,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=80,
+            seed=17,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_inner_optimizer="POWELL",
+        )
+        assert payload["parameterization_mode"] == "logical_shared"
+        assert int(payload["ansatz_depth"]) > 0
+        assert _runtime_theta_matches_logical_blocks(payload)
+        selected_ops = _selected_ops_from_payload(
+            resolved_problem=resolved,
+            payload=payload,
+            continuation_mode="legacy",
+        )
+        executor = CompiledAnsatzExecutor(
+            selected_ops,
+            parameterization_mode=str(payload["parameterization_mode"]),
+        )
+        theta_use = np.asarray(
+            payload.get("logical_optimal_point", payload["optimal_point"]),
+            dtype=float,
+        )
+        psi = executor.prepare_state(
+            theta_use,
+            resolved.reference_state.build_state(),
+        )
+        weights = _fermion_sector_weights(psi, num_sites=2, ordering="blocked")
+        assert float(weights.get((1, 1), 0.0)) > 0.999999
+
 
 class TestAdaptCLIParsing:
     """CLI parsing includes newly supported ADAPT pool options."""
@@ -631,6 +908,15 @@ class TestAdaptCLIParsing:
         )
         args = _adapt_mod.parse_args()
         assert str(args.adapt_pool) == "hamiltonian_blocks"
+
+    def test_parse_accepts_hamiltonian_quadratures_pool(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--adapt-pool", "hamiltonian_quadratures"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.adapt_pool) == "hamiltonian_quadratures"
 
     def test_parse_accepts_molecular_problem_json(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         json_path = _write_molecular_problem_json(tmp_path)

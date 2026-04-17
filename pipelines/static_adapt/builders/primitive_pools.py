@@ -27,9 +27,17 @@ from src.quantum.chemistry.molecular_hamiltonian import (
 from src.quantum.chemistry.molecular_uccsd import build_molecular_uccsd_pool
 from .lattice_hamiltonians import (
     build_extended_hubbard_blocks,
+    build_extended_hubbard_hva_terms,
+    build_extended_hubbard_quadratures,
     build_ionic_hubbard_blocks,
+    build_ionic_hubbard_hva_terms,
+    build_ionic_hubbard_quadratures,
     build_spinless_tv_blocks,
+    build_spinless_tv_hva_terms,
+    build_spinless_tv_quadratures,
     build_ttprime_hubbard_blocks,
+    build_ttprime_hubbard_hva_terms,
+    build_ttprime_hubbard_quadratures,
 )
 
 try:
@@ -329,6 +337,110 @@ def _build_hamiltonian_blocks_pool(
         )
         for term in base_terms
     ]
+
+
+def _build_family_hva_pool(
+    *,
+    problem_key: str,
+    num_sites: int,
+    t: float,
+    u: float,
+    dv: float,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
+    ordering: str,
+    boundary: str,
+    molecular_problem: Any | None = None,
+) -> list[AnsatzTerm]:
+    """Build family-specific HVA primitives from physical Hamiltonian terms."""
+    key = str(problem_key).strip().lower()
+    if key == "molecular_restricted_closed_shell":
+        return _build_hamiltonian_blocks_pool(
+            problem_key=str(problem_key),
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            v_nn=float(v_nn),
+            t_prime=float(t_prime),
+            ordering=str(ordering),
+            boundary=str(boundary),
+            molecular_problem=molecular_problem,
+        )
+    builders: dict[str, Any] = {
+        "ionic_hubbard": build_ionic_hubbard_hva_terms,
+        "extended_hubbard": build_extended_hubbard_hva_terms,
+        "ttprime_hubbard": build_ttprime_hubbard_hva_terms,
+        "spinless_tv": build_spinless_tv_hva_terms,
+    }
+    builder = builders.get(key)
+    if builder is None:
+        raise ValueError(f"Unsupported problem for family-specific hva pool: {problem_key!r}")
+    kwargs: dict[str, Any] = {
+        "num_sites": int(num_sites),
+        "t": float(t),
+        "dv": float(dv),
+        "boundary": str(boundary),
+    }
+    if key != "spinless_tv":
+        kwargs["u"] = float(u)
+        kwargs["ordering"] = str(ordering)
+    if key in {"extended_hubbard", "spinless_tv"}:
+        kwargs["v_nn"] = float(v_nn)
+    if key == "ttprime_hubbard":
+        kwargs["t_prime"] = float(t_prime)
+    pool: list[AnsatzTerm] = []
+    for label, poly in builder(**kwargs):
+        cleaned = _clean_real_pool_polynomial(poly)
+        if len(cleaned.return_polynomial()) == 0:
+            continue
+        pool.append(AnsatzTerm(label=f"hva_term::{label}", polynomial=cleaned))
+    return pool
+
+
+def _build_hamiltonian_quadratures_pool(
+    *,
+    problem_key: str,
+    num_sites: int,
+    t: float,
+    u: float,
+    dv: float,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
+    ordering: str,
+    boundary: str,
+) -> list[AnsatzTerm]:
+    """Build family-specific physical primitives plus quadrature partners."""
+    key = str(problem_key).strip().lower()
+    builders: dict[str, Any] = {
+        "ionic_hubbard": build_ionic_hubbard_quadratures,
+        "extended_hubbard": build_extended_hubbard_quadratures,
+        "ttprime_hubbard": build_ttprime_hubbard_quadratures,
+        "spinless_tv": build_spinless_tv_quadratures,
+    }
+    builder = builders.get(key)
+    if builder is None:
+        raise ValueError(f"Unsupported problem for hamiltonian_quadratures pool: {problem_key!r}")
+    kwargs: dict[str, Any] = {
+        "num_sites": int(num_sites),
+        "t": float(t),
+        "dv": float(dv),
+        "boundary": str(boundary),
+    }
+    if key != "spinless_tv":
+        kwargs["u"] = float(u)
+        kwargs["ordering"] = str(ordering)
+    if key in {"extended_hubbard", "spinless_tv"}:
+        kwargs["v_nn"] = float(v_nn)
+    if key == "ttprime_hubbard":
+        kwargs["t_prime"] = float(t_prime)
+    pool: list[AnsatzTerm] = []
+    for label, poly in builder(**kwargs):
+        cleaned = _clean_real_pool_polynomial(poly)
+        if len(cleaned.return_polynomial()) == 0:
+            continue
+        pool.append(AnsatzTerm(label=f"ham_quad::{label}", polynomial=cleaned))
+    return pool
 
 
 def _polynomial_signature(poly: Any, tol: float = 1e-12) -> tuple[tuple[str, float], ...]:
@@ -815,8 +927,10 @@ def _deduplicate_pool_terms_lightweight(pool: list[AnsatzTerm]) -> list[AnsatzTe
 __all__ = [
     "_HH_UCCSD_PAOP_PRODUCT_SPECS",
     "_build_cse_pool",
+    "_build_family_hva_pool",
     "_build_full_hamiltonian_pool",
     "_build_hamiltonian_blocks_pool",
+    "_build_hamiltonian_quadratures_pool",
     "_build_molecular_uccsd_pool",
     "_build_hh_termwise_augmented_pool",
     "_build_hh_uccsd_fermion_lifted_pool",

@@ -121,6 +121,7 @@ def test_available_adapt_pool_keys_include_current_hubbard_and_hh_pools() -> Non
         "vlf_sq",
         "sq_dens_only",
         "vlf_sq_dens",
+        "hamiltonian_quadratures",
     )
 
 
@@ -284,7 +285,7 @@ def test_resolve_ionic_hubbard_problem_context_matches_builder_and_defaults() ->
     _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
     _assert_coeff_maps_match(resolved_map, wrapped_map)
     assert resolved.layout.total_qubits == 4
-    assert resolved.default_pool_key == "uccsd"
+    assert resolved.default_pool_key == "hamiltonian_quadratures"
     assert resolved.sector.label == "half_filled_spin_sector"
     assert resolved.reference_state.kind == "hartree_fock"
     assert resolved.exact_target.kind == "exact_ground_energy_sector"
@@ -328,7 +329,7 @@ def test_resolve_spinless_problem_context_matches_builder_and_defaults() -> None
     _assert_coeff_maps_match(resolved_map, wrapped_map)
     assert resolved.layout.total_qubits == 4
     assert resolved.layout.fermion_qubits == 4
-    assert resolved.default_pool_key == "hamiltonian_blocks"
+    assert resolved.default_pool_key == "hamiltonian_quadratures"
     assert resolved.sector.label == "fixed_spinless_sector"
     assert resolved.sector.comparison_space_label == "spinless_fermion_register"
     assert [c.kind for c in resolved.sector.constraints] == ["fixed_count"]
@@ -628,14 +629,14 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             resolved_ionic,
             continuation_mode="legacy",
         )
-        == "uccsd"
+        == "hamiltonian_quadratures"
     )
     assert (
         problem_registry.resolve_runtime_default_pool_key(
             resolved_spinless,
             continuation_mode="legacy",
         )
-        == "hamiltonian_blocks"
+        == "hamiltonian_quadratures"
     )
 
 

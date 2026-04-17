@@ -724,6 +724,8 @@ _HUBBARD_POOL_KEYS = (
 )
 
 _SPINFUL_LATTICE_POOL_KEYS = (
+    "hamiltonian_quadratures",
+    "hva",
     "uccsd",
     "full_hamiltonian",
     "hamiltonian_blocks",
@@ -733,9 +735,12 @@ _MOLECULAR_POOL_KEYS = (
     "uccsd",
     "full_hamiltonian",
     "hamiltonian_blocks",
+    "hva",
 )
 
 _SPINLESS_POOL_KEYS = (
+    "hamiltonian_quadratures",
+    "hva",
     "full_hamiltonian",
     "hamiltonian_blocks",
 )
@@ -827,7 +832,7 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         default_controller_profile="legacy",
         default_continuation_mode="legacy",
         admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
-        default_pool_key="uccsd",
+        default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
         supported_boson_encodings=(),
         default_sector_label="half_filled_spin_sector",
@@ -841,7 +846,7 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         default_controller_profile="legacy",
         default_continuation_mode="legacy",
         admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
-        default_pool_key="uccsd",
+        default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
         supported_boson_encodings=(),
         default_sector_label="half_filled_spin_sector",
@@ -855,7 +860,7 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         default_controller_profile="legacy",
         default_continuation_mode="legacy",
         admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
-        default_pool_key="uccsd",
+        default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
         supported_boson_encodings=(),
         default_sector_label="half_filled_spin_sector",
@@ -869,7 +874,7 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         default_controller_profile="legacy",
         default_continuation_mode="legacy",
         admissible_pool_keys=_SPINLESS_POOL_KEYS,
-        default_pool_key="hamiltonian_blocks",
+        default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
         supported_boson_encodings=(),
         default_sector_label="fixed_spinless_sector",

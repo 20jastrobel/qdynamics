@@ -66,6 +66,7 @@ from src.quantum.hartree_fock_reference_state import hartree_fock_statevector
 from src.quantum.ansatz_parameterization import (
     AnsatzParameterLayout,
     build_parameter_layout,
+    expand_legacy_logical_theta,
     project_runtime_theta_block_mean,
     runtime_indices_for_logical_indices,
     runtime_insert_position,
@@ -2016,11 +2017,37 @@ def _run_hardcoded_adapt_vqe(
         compile_elapsed_s=compile_cache_elapsed_s,
     )
 
-    # Preserve backend parity: the ADAPT optimizer currently works in the
-    # runtime-expanded theta space, so the compiled executor must honor the
-    # same per-Pauli-term parameterization rather than collapsing blocks to a
-    # logical shared mean for a subset of problems.
-    selected_parameterization_mode = "per_pauli_term"
+    def _resolve_selected_parameterization_mode(
+        *,
+        problem_key_value: str,
+        pool_key_value: str,
+    ) -> str:
+        key = str(problem_key_value).strip().lower()
+        pool_key_norm = str(pool_key_value).strip().lower()
+        if key in {
+            "ionic_hubbard",
+            "extended_hubbard",
+            "ttprime_hubbard",
+            "spinless_tv",
+        } and pool_key_norm in {"hva", "hamiltonian_blocks", "hamiltonian_quadratures"}:
+            return "logical_shared"
+        if key == "molecular_restricted_closed_shell" and pool_key_norm in {
+            "hva",
+            "hamiltonian_blocks",
+        }:
+            return "logical_shared"
+        return "per_pauli_term"
+
+    selected_parameterization_mode = _resolve_selected_parameterization_mode(
+        problem_key_value=str(problem),
+        pool_key_value=str(pool_key),
+    )
+    _ai_log(
+        "hardcoded_adapt_parameterization_mode_resolved",
+        problem=str(problem),
+        pool_type=str(pool_key),
+        parameterization_mode=str(selected_parameterization_mode),
+    )
 
     def _build_compiled_executor(ops: list[AnsatzTerm]) -> CompiledAnsatzExecutor:
         return CompiledAnsatzExecutor(
@@ -2044,6 +2071,22 @@ def _run_hardcoded_adapt_vqe(
         if mode == "logical_shared":
             return np.asarray(_logical_theta_alias(theta_arr, layout_now), dtype=float)
         return theta_arr
+
+    def _canonicalize_runtime_theta_for_selected_layout(
+        theta_now: np.ndarray,
+        layout_now: AnsatzParameterLayout,
+    ) -> np.ndarray:
+        theta_arr = np.asarray(theta_now, dtype=float).reshape(-1)
+        if str(selected_parameterization_mode).strip().lower() != "logical_shared":
+            return np.asarray(theta_arr, dtype=float)
+        if int(theta_arr.size) == 0:
+            return np.asarray(theta_arr, dtype=float)
+        if int(theta_arr.size) == int(layout_now.logical_parameter_count):
+            return np.asarray(expand_legacy_logical_theta(theta_arr, layout_now), dtype=float)
+        if int(theta_arr.size) != int(layout_now.runtime_parameter_count):
+            return np.asarray(theta_arr, dtype=float)
+        theta_logical = np.asarray(project_runtime_theta_block_mean(theta_arr, layout_now), dtype=float)
+        return np.asarray(expand_legacy_logical_theta(theta_logical, layout_now), dtype=float)
 
     def _prepare_selected_state(
         *,
@@ -6825,14 +6868,29 @@ def _run_hardcoded_adapt_vqe(
                         batch_summary_local.get("additivity_defect", 0.0)
                     )
                     phase2_last_batch_selected_local = bool(len(retained_records_local) > 1)
-                phase2_last_admitted_records_local = _candidate_feature_rows(retained_records_local)
                 eligible_records_local = [
                     dict(rec)
                     for rec in retained_records_local
                     if float(rec.get(_phase3_selector_score_key(), float("-inf"))) > 0.0
                 ]
-                if eligible_records_local:
-                    top_record = dict(eligible_records_local[0])
+                beam_selected_records_local = list(
+                    eligible_records_local[: int(max(1, int(children_cap)))]
+                )
+                if len(eligible_records_local) > len(beam_selected_records_local):
+                    _ai_log(
+                        "hardcoded_adapt_beam_children_cap_applied",
+                        depth=int(depth + 1),
+                        eligible_count=int(len(eligible_records_local)),
+                        kept_count=int(len(beam_selected_records_local)),
+                        children_cap=int(max(1, int(children_cap))),
+                        tie_beam_active=bool(phase3_tie_selection_meta_local.get("active", False)),
+                        batch_selected=bool(phase2_last_batch_selected_local),
+                    )
+                phase2_last_admitted_records_local = _candidate_feature_rows(
+                    beam_selected_records_local
+                )
+                if beam_selected_records_local:
+                    top_record = dict(beam_selected_records_local[0])
                     top_feat = top_record.get("feature")
                     if isinstance(top_feat, CandidateFeatures):
                         phase1_feature_selected_local = dict(top_feat.__dict__)
@@ -6865,7 +6923,7 @@ def _run_hardcoded_adapt_vqe(
                             else ""
                         )
                     )
-                    for rec in eligible_records_local:
+                    for rec in beam_selected_records_local:
                         feat_obj = rec.get("feature")
                         feat_row = (
                             dict(feat_obj.__dict__)
@@ -8016,6 +8074,14 @@ def _run_hardcoded_adapt_vqe(
                 stop_children_count = 0
                 frontier_input_count = int(len(frontier))
                 round_live_cap = int(beam_policy.live_branches_effective)
+                _ai_log(
+                    "hardcoded_adapt_beam_round_start",
+                    depth=int(depth + 1),
+                    frontier_input_count=int(frontier_input_count),
+                    live_branch_cap=int(beam_policy.live_branches_effective),
+                    children_per_parent_cap=int(beam_policy.children_per_parent_effective),
+                    terminated_keep_cap=int(beam_policy.terminated_keep_effective),
+                )
                 for parent in frontier:
                     parents_expanded_count += 1
                     scratch = _evaluate_beam_branch(
@@ -8159,6 +8225,18 @@ def _run_hardcoded_adapt_vqe(
                         "prune_permission_reason_counts": dict(round_prune_reason_counts),
                         "prune_audits": [dict(audit) for audit in round_prune_audits],
                     }
+                )
+                _ai_log(
+                    "hardcoded_adapt_beam_round_done",
+                    depth=int(depth + 1),
+                    frontier_input_count=int(frontier_input_count),
+                    parents_expanded_count=int(parents_expanded_count),
+                    proposals_selected_count=int(proposals_selected_count),
+                    proposal_family_count=int(proposal_family_count),
+                    stop_children_count=int(stop_children_count),
+                    frontier_kept_count=int(len(frontier)),
+                    frontier_cap_effective=int(max(1, int(round_live_cap))),
+                    terminal_kept_count=int(len(terminals)),
                 )
             finalists = _beam_dedup([*frontier, *terminals])
             if not finalists:
@@ -10208,6 +10286,7 @@ def _run_hardcoded_adapt_vqe(
                     result_x = np.asarray(result.x, dtype=float).ravel()
                     for k, idx in enumerate(reopt_runtime_active_indices):
                         theta[idx] = float(result_x[k])
+                theta = _canonicalize_runtime_theta_for_selected_layout(theta, selected_layout)
                 energy_current = float(result.fun)
                 nfev_opt = int(result.nfev)
                 nit_opt = int(result.nit)
@@ -10243,6 +10322,7 @@ def _run_hardcoded_adapt_vqe(
                     result_x = np.asarray(result.x, dtype=float).ravel()
                     for k, idx in enumerate(reopt_runtime_active_indices):
                         theta[idx] = float(result_x[k])
+                theta = _canonicalize_runtime_theta_for_selected_layout(theta, selected_layout)
                 energy_current = float(result.fun)
                 nfev_opt = int(getattr(result, "nfev", 0))
                 nit_opt = int(getattr(result, "nit", 0))
@@ -11719,6 +11799,7 @@ def _run_hardcoded_adapt_vqe(
             )
 
         selected_layout = _build_selected_layout(selected_ops)
+        theta = _canonicalize_runtime_theta_for_selected_layout(theta, selected_layout)
         theta_logical_final = _logical_theta_alias(theta, selected_layout)
 
         # Build final state
@@ -12560,6 +12641,7 @@ def _run_hardcoded_adapt_vqe(
             "logical_num_parameters": int(len(selected_ops)),
             "optimal_point": [float(x) for x in theta.tolist()],
             "logical_optimal_point": [float(x) for x in theta_logical_final.tolist()],
+            "parameterization_mode": str(selected_parameterization_mode),
             "parameterization": serialize_layout(selected_layout),
             "operators": [str(op.label) for op in selected_ops],
             "pool_size": int(len(pool)),

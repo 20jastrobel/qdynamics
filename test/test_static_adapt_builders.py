@@ -16,13 +16,21 @@ import pipelines.static_adapt.adapt_pipeline_legacy_20260322 as legacy_adapt
 from pipelines.static_adapt.builders import hh_pool_presets, primitive_pools, problem_setup
 from pipelines.static_adapt.builders.lattice_hamiltonians import (
     build_extended_hubbard_blocks,
+    build_extended_hubbard_hva_terms,
     build_extended_hubbard_hamiltonian,
+    build_extended_hubbard_quadratures,
     build_ionic_hubbard_blocks,
+    build_ionic_hubbard_hva_terms,
     build_ionic_hubbard_hamiltonian,
+    build_ionic_hubbard_quadratures,
     build_spinless_tv_blocks,
+    build_spinless_tv_hva_terms,
     build_spinless_tv_hamiltonian,
+    build_spinless_tv_quadratures,
     build_ttprime_hubbard_blocks,
+    build_ttprime_hubbard_hva_terms,
     build_ttprime_hubbard_hamiltonian,
+    build_ttprime_hubbard_quadratures,
 )
 from src.quantum.chemistry.molecular_hamiltonian import (
     build_one_body_jw_polynomial,
@@ -578,6 +586,223 @@ def test_build_hamiltonian_blocks_pool_matches_spinless_grouped_builders() -> No
     direct = [
         type(pool[0])(label=f"ham_block::{label}", polynomial=poly)
         for label, poly in build_spinless_tv_blocks(
+            num_sites=4,
+            t=1.0,
+            v_nn=1.5,
+            dv=0.1,
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_family_hva_pool_matches_ionic_physical_primitives() -> None:
+    pool = primitive_pools._build_family_hva_pool(
+        problem_key="ionic_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"hva_term::{label}", polynomial=poly)
+        for label, poly in build_ionic_hubbard_hva_terms(
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_family_hva_pool_matches_extended_physical_primitives() -> None:
+    pool = primitive_pools._build_family_hva_pool(
+        problem_key="extended_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"hva_term::{label}", polynomial=poly)
+        for label, poly in build_extended_hubbard_hva_terms(
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            v_nn=1.5,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_family_hva_pool_matches_ttprime_physical_primitives() -> None:
+    pool = primitive_pools._build_family_hva_pool(
+        problem_key="ttprime_hubbard",
+        num_sites=4,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        t_prime=0.4,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"hva_term::{label}", polynomial=poly)
+        for label, poly in build_ttprime_hubbard_hva_terms(
+            num_sites=4,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            t_prime=0.4,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_family_hva_pool_matches_spinless_physical_primitives() -> None:
+    pool = primitive_pools._build_family_hva_pool(
+        problem_key="spinless_tv",
+        num_sites=4,
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"hva_term::{label}", polynomial=poly)
+        for label, poly in build_spinless_tv_hva_terms(
+            num_sites=4,
+            t=1.0,
+            v_nn=1.5,
+            dv=0.1,
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_hamiltonian_quadratures_pool_matches_ionic_quadratures() -> None:
+    pool = primitive_pools._build_hamiltonian_quadratures_pool(
+        problem_key="ionic_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_quad::{label}", polynomial=poly)
+        for label, poly in build_ionic_hubbard_quadratures(
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+    assert any("quadrature" in str(term.label) for term in pool)
+
+
+def test_build_hamiltonian_quadratures_pool_matches_extended_quadratures() -> None:
+    pool = primitive_pools._build_hamiltonian_quadratures_pool(
+        problem_key="extended_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_quad::{label}", polynomial=poly)
+        for label, poly in build_extended_hubbard_quadratures(
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            v_nn=1.5,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_hamiltonian_quadratures_pool_matches_ttprime_quadratures() -> None:
+    pool = primitive_pools._build_hamiltonian_quadratures_pool(
+        problem_key="ttprime_hubbard",
+        num_sites=4,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        t_prime=0.4,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_quad::{label}", polynomial=poly)
+        for label, poly in build_ttprime_hubbard_quadratures(
+            num_sites=4,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            t_prime=0.4,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_hamiltonian_quadratures_pool_matches_spinless_quadratures() -> None:
+    pool = primitive_pools._build_hamiltonian_quadratures_pool(
+        problem_key="spinless_tv",
+        num_sites=4,
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_quad::{label}", polynomial=poly)
+        for label, poly in build_spinless_tv_quadratures(
             num_sites=4,
             t=1.0,
             v_nn=1.5,

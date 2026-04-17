@@ -21,8 +21,10 @@ from .hh_pool_presets import (
 )
 from .primitive_pools import (
     _build_cse_pool,
+    _build_family_hva_pool,
     _build_full_hamiltonian_pool,
     _build_hamiltonian_blocks_pool,
+    _build_hamiltonian_quadratures_pool,
     _build_molecular_uccsd_pool,
     _build_uccsd_pool,
     _polynomial_signature,
@@ -327,15 +329,42 @@ def resolve_pool_plan(
                         molecular_problem=molecular_problem,
                     )
                     method_name = "hardcoded_adapt_vqe_hamiltonian_blocks_molecular"
+                elif pool_key == "hva":
+                    pool = _build_family_hva_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        molecular_problem=molecular_problem,
+                    )
+                    method_name = "hardcoded_adapt_vqe_hva_molecular"
                 else:
                     raise ValueError(
                         "For problem='molecular_restricted_closed_shell', valid pools are "
-                        "uccsd, full_hamiltonian, and hamiltonian_blocks."
+                        "uccsd, full_hamiltonian, hamiltonian_blocks, and hva."
                     )
             elif problem_key == "spinless_tv":
                 if pool_key == "full_hamiltonian":
                     pool = _build_full_hamiltonian_pool(resolved_problem.hamiltonian)
                     method_name = "hardcoded_adapt_vqe_full_hamiltonian"
+                elif pool_key == "hamiltonian_quadratures":
+                    pool = _build_hamiltonian_quadratures_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                    )
+                    method_name = "hardcoded_adapt_vqe_hamiltonian_quadratures_spinless"
                 elif pool_key == "hamiltonian_blocks":
                     pool = _build_hamiltonian_blocks_pool(
                         problem_key=str(problem_key),
@@ -354,9 +383,23 @@ def resolve_pool_plan(
                         include_zero_point=bool(request.include_zero_point),
                     )
                     method_name = "hardcoded_adapt_vqe_hamiltonian_blocks_spinless"
+                elif pool_key == "hva":
+                    pool = _build_family_hva_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                    )
+                    method_name = "hardcoded_adapt_vqe_hva_spinless"
                 else:
                     raise ValueError(
-                        "For problem='spinless_tv', valid pools are full_hamiltonian and hamiltonian_blocks."
+                        "For problem='spinless_tv', valid pools are full_hamiltonian, "
+                        "hamiltonian_quadratures, hamiltonian_blocks, and hva."
                     )
             else:
                 if pool_key == "uccsd":
@@ -377,6 +420,19 @@ def resolve_pool_plan(
                 elif pool_key == "full_hamiltonian":
                     pool = _build_full_hamiltonian_pool(resolved_problem.hamiltonian)
                     method_name = "hardcoded_adapt_vqe_full_hamiltonian"
+                elif pool_key == "hamiltonian_quadratures":
+                    pool = _build_hamiltonian_quadratures_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                    )
+                    method_name = "hardcoded_adapt_vqe_hamiltonian_quadratures"
                 elif pool_key == "hamiltonian_blocks":
                     pool = _build_hamiltonian_blocks_pool(
                         problem_key=str(problem_key),
@@ -396,10 +452,23 @@ def resolve_pool_plan(
                     )
                     method_name = "hardcoded_adapt_vqe_hamiltonian_blocks"
                 elif pool_key == "hva":
-                    raise ValueError(
-                        "For problem='hubbard', pool='hva' is not valid. "
-                        "Use uccsd, cse, full_hamiltonian, or hamiltonian_blocks."
+                    if problem_key == "hubbard":
+                        raise ValueError(
+                            "For problem='hubbard', pool='hva' is not valid. "
+                            "Use uccsd, cse, full_hamiltonian, or hamiltonian_blocks."
+                        )
+                    pool = _build_family_hva_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
                     )
+                    method_name = "hardcoded_adapt_vqe_hva_family"
                 elif pool_key == "full_meta":
                     raise ValueError("Pool 'full_meta' is only valid for problem='hh'.")
                 elif pool_key == "uccsd_paop_lf_full":
