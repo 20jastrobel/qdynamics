@@ -676,7 +676,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p = argparse.ArgumentParser(
         description=(
             "Hardcoded ADAPT-VQE static pipeline across registered problem families. "
-            "Direct HH CLI runs default to phase3_v1 continuation; the molecular closed-shell pilot is legacy-only."
+            "Direct HH CLI runs default to phase3_v1 continuation; molecular and new lattice pilots stay on the legacy controller path."
         )
     )
     p.add_argument("--L", type=int, default=2)
@@ -693,6 +693,24 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         ),
     )
     p.add_argument("--dv", type=float, default=0.0)
+    p.add_argument(
+        "--v-nn",
+        type=float,
+        default=0.0,
+        help="Nearest-neighbor density interaction V for extended_hubbard and spinless_tv.",
+    )
+    p.add_argument(
+        "--t-prime",
+        type=float,
+        default=0.0,
+        help="Next-nearest-neighbor hopping amplitude t' for ttprime_hubbard.",
+    )
+    p.add_argument(
+        "--n-fermions",
+        type=int,
+        default=None,
+        help="Fixed fermion count for spinless_tv. Omit to use floor(L/2).",
+    )
     p.add_argument("--omega0", type=float, default=0.0)
     p.add_argument("--g-ep", type=float, default=0.0, help="Holstein electron-phonon coupling g.")
     p.add_argument("--n-ph-max", type=int, default=1)
@@ -722,6 +740,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         help=(
             "ADAPT pool family. If omitted, runtime resolves problem-aware defaults: "
             "hubbard->uccsd; molecular_restricted_closed_shell->uccsd; "
+            "ionic_hubbard/extended_hubbard/ttprime_hubbard->uccsd; spinless_tv->hamiltonian_blocks; "
             "hh+phase3_v1 (direct canonical path)->paop_lf_std core + residual full_meta; "
             "hh+legacy->full_meta compatibility path; hh+phase1_v1/phase2_v1->older compatibility paths with the same narrow core + residual full_meta curriculum. "
             "Use hamiltonian_blocks for the grouped symmetry-preserving Hamiltonian bootstrap; HH also supports opt-in scaffold-derived presets pareto_lean, pareto_lean_l3, and pareto_lean_l2."
@@ -1818,6 +1837,11 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "t": float(args.t),
         "u": float(args.u),
         "dv": float(args.dv),
+        "v_nn": float(args.v_nn),
+        "t_prime": float(args.t_prime),
+        "n_fermions": (
+            None if args.n_fermions is None else int(args.n_fermions)
+        ),
         "boundary": str(args.boundary),
         "omega0": float(args.omega0),
         "g_ep": float(args.g_ep),

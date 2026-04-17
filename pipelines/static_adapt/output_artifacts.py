@@ -33,6 +33,14 @@ def _model_name_for_problem(problem: str) -> str:
         return "Hubbard-Holstein"
     if problem_key == "molecular_restricted_closed_shell":
         return "Restricted closed-shell molecular"
+    if problem_key == "ionic_hubbard":
+        return "Ionic Hubbard"
+    if problem_key == "extended_hubbard":
+        return "Extended Hubbard"
+    if problem_key == "ttprime_hubbard":
+        return "t-t'-U Hubbard"
+    if problem_key == "spinless_tv":
+        return "Spinless t-V"
     return "Hubbard"
 
 
@@ -61,6 +69,9 @@ def _write_pipeline_pdf(pdf_path: Path, payload: dict[str, Any], run_command: st
                 ("t", settings.get("t")),
                 ("U", settings.get("u")),
                 ("dv", settings.get("dv")),
+                ("V_nn", settings.get("v_nn")),
+                ("t_prime", settings.get("t_prime")),
+                ("n_fermions", settings.get("n_fermions")),
             ],
         ),
         (
@@ -290,6 +301,13 @@ def build_output_payload(
                 None
                 if getattr(args, "molecular_problem_json", None) is None
                 else str(args.molecular_problem_json)
+            ),
+            "v_nn": float(getattr(args, "v_nn", 0.0)),
+            "t_prime": float(getattr(args, "t_prime", 0.0)),
+            "n_fermions": (
+                None
+                if getattr(args, "n_fermions", None) is None
+                else int(args.n_fermions)
             ),
             "omega0": float(args.omega0),
             "g_ep": float(args.g_ep),

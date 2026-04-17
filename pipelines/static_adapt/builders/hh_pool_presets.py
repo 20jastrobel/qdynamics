@@ -1196,6 +1196,8 @@ def build_hh_pool_by_key(
                 t=float(t),
                 u=float(u),
                 dv=float(dv),
+                v_nn=0.0,
+                t_prime=0.0,
                 omega0=float(omega0),
                 g_ep=float(g_ep),
                 n_ph_max=int(n_ph_max),

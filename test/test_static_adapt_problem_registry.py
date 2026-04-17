@@ -75,6 +75,10 @@ def test_available_problem_keys_match_current_surface() -> None:
         "hubbard",
         "hh",
         "molecular_restricted_closed_shell",
+        "ionic_hubbard",
+        "extended_hubbard",
+        "ttprime_hubbard",
+        "spinless_tv",
     )
 
 
@@ -246,6 +250,97 @@ def test_resolve_hh_problem_context_matches_existing_builder_and_layout() -> Non
     assert abs(float((anchor_state.conj() @ anchor_state).real) - 1.0) < 1e-10
 
 
+def test_resolve_ionic_hubbard_problem_context_matches_builder_and_defaults() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="ionic_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="ionic_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    _, resolved_map = problem_setup._collect_hardcoded_terms_exyz(resolved.hamiltonian)
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _assert_coeff_maps_match(resolved_map, wrapped_map)
+    assert resolved.layout.total_qubits == 4
+    assert resolved.default_pool_key == "uccsd"
+    assert resolved.sector.label == "half_filled_spin_sector"
+    assert resolved.reference_state.kind == "hartree_fock"
+    assert resolved.exact_target.kind == "exact_ground_energy_sector"
+
+
+def test_resolve_spinless_problem_context_matches_builder_and_defaults() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="spinless_tv",
+        num_sites=4,
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+        v_nn=1.5,
+        n_fermions=2,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="spinless_tv",
+        num_sites=4,
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+        v_nn=1.5,
+    )
+    _, resolved_map = problem_setup._collect_hardcoded_terms_exyz(resolved.hamiltonian)
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _assert_coeff_maps_match(resolved_map, wrapped_map)
+    assert resolved.layout.total_qubits == 4
+    assert resolved.layout.fermion_qubits == 4
+    assert resolved.default_pool_key == "hamiltonian_blocks"
+    assert resolved.sector.label == "fixed_spinless_sector"
+    assert resolved.sector.comparison_space_label == "spinless_fermion_register"
+    assert [c.kind for c in resolved.sector.constraints] == ["fixed_count"]
+    assert resolved.reference_state.kind == "spinless_fermion_filling"
+    assert resolved.exact_target.kind == "exact_ground_energy_spinless_fixed_count"
+    ref_state = resolved.reference_state.build_state()
+    anchor_state = resolved.exact_target.build_fallback_anchor_state()
+    assert ref_state.shape == anchor_state.shape
+    assert abs(float((ref_state.conj() @ ref_state).real) - 1.0) < 1e-10
+    assert abs(float((anchor_state.conj() @ anchor_state).real) - 1.0) < 1e-10
+
+
 def test_resolve_problem_context_from_namespace_uses_existing_cli_fields() -> None:
     args = SimpleNamespace(
         problem="hh",
@@ -403,9 +498,15 @@ def test_problem_registry_continuation_defaults_match_current_runtime_behavior()
         problem_registry.default_continuation_mode_for_problem("molecular_restricted_closed_shell")
         == "legacy"
     )
+    assert problem_registry.default_continuation_mode_for_problem("ionic_hubbard") == "legacy"
+    assert problem_registry.default_continuation_mode_for_problem("extended_hubbard") == "legacy"
+    assert problem_registry.default_continuation_mode_for_problem("ttprime_hubbard") == "legacy"
+    assert problem_registry.default_continuation_mode_for_problem("spinless_tv") == "legacy"
     assert problem_registry.supported_continuation_modes_for_problem(
         "molecular_restricted_closed_shell"
     ) == ("legacy",)
+    assert problem_registry.supported_continuation_modes_for_problem("ionic_hubbard") == ("legacy",)
+    assert problem_registry.supported_continuation_modes_for_problem("spinless_tv") == ("legacy",)
 
 
 def test_problem_registry_runtime_default_pool_resolution_matches_current_behavior(
@@ -460,6 +561,40 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             molecular_problem_json=str(_write_molecular_problem_json(tmp_path)),
         )
     )
+    resolved_ionic = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="ionic_hubbard",
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+    resolved_spinless = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="spinless_tv",
+            num_sites=4,
+            t=1.0,
+            u=0.0,
+            dv=0.0,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+            v_nn=1.5,
+            n_fermions=2,
+        )
+    )
     assert (
         problem_registry.resolve_runtime_default_pool_key(
             resolved_hubbard,
@@ -487,6 +622,20 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             continuation_mode="legacy",
         )
         == "uccsd"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_ionic,
+            continuation_mode="legacy",
+        )
+        == "uccsd"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_spinless,
+            continuation_mode="legacy",
+        )
+        == "hamiltonian_blocks"
     )
 
 

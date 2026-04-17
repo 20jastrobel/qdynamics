@@ -315,6 +315,8 @@ def resolve_pool_plan(
                         t=float(request.t),
                         u=float(request.u),
                         dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
                         omega0=float(request.omega0),
                         g_ep=float(request.g_ep),
                         n_ph_max=int(request.n_ph_max),
@@ -330,11 +332,39 @@ def resolve_pool_plan(
                         "For problem='molecular_restricted_closed_shell', valid pools are "
                         "uccsd, full_hamiltonian, and hamiltonian_blocks."
                     )
+            elif problem_key == "spinless_tv":
+                if pool_key == "full_hamiltonian":
+                    pool = _build_full_hamiltonian_pool(resolved_problem.hamiltonian)
+                    method_name = "hardcoded_adapt_vqe_full_hamiltonian"
+                elif pool_key == "hamiltonian_blocks":
+                    pool = _build_hamiltonian_blocks_pool(
+                        problem_key=str(problem_key),
+                        num_sites=int(request.num_sites),
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
+                    )
+                    method_name = "hardcoded_adapt_vqe_hamiltonian_blocks_spinless"
+                else:
+                    raise ValueError(
+                        "For problem='spinless_tv', valid pools are full_hamiltonian and hamiltonian_blocks."
+                    )
             else:
                 if pool_key == "uccsd":
                     pool = _build_uccsd_pool(int(request.num_sites), num_particles, str(request.ordering))
                     method_name = "hardcoded_adapt_vqe_uccsd"
                 elif pool_key == "cse":
+                    if problem_key != "hubbard":
+                        raise ValueError("Pool 'cse' is currently only valid for problem='hubbard'.")
                     pool = _build_cse_pool(
                         int(request.num_sites),
                         str(request.ordering),
@@ -354,6 +384,8 @@ def resolve_pool_plan(
                         t=float(request.t),
                         u=float(request.u),
                         dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
                         omega0=float(request.omega0),
                         g_ep=float(request.g_ep),
                         n_ph_max=int(request.n_ph_max),

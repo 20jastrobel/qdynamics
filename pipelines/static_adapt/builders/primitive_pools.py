@@ -25,6 +25,12 @@ from src.quantum.chemistry.molecular_hamiltonian import (
     build_two_body_jw_polynomial,
 )
 from src.quantum.chemistry.molecular_uccsd import build_molecular_uccsd_pool
+from .lattice_hamiltonians import (
+    build_extended_hubbard_blocks,
+    build_ionic_hubbard_blocks,
+    build_spinless_tv_blocks,
+    build_ttprime_hubbard_blocks,
+)
 
 try:
     from src.quantum.operator_pools import make_pool as make_paop_pool
@@ -176,10 +182,12 @@ def _build_hamiltonian_blocks_pool(
     t: float,
     u: float,
     dv: float,
-    omega0: float,
-    g_ep: float,
-    n_ph_max: int,
-    boson_encoding: str,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
+    omega0: float = 0.0,
+    g_ep: float = 0.0,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
     ordering: str,
     boundary: str,
     include_zero_point: bool = True,
@@ -250,6 +258,67 @@ def _build_hamiltonian_blocks_pool(
                     polynomial=two_body,
                 )
             )
+        return pool
+    elif key == "ionic_hubbard":
+        pool: list[AnsatzTerm] = []
+        for label, poly in build_ionic_hubbard_blocks(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            ordering=str(ordering),
+            boundary=str(boundary),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
+        return pool
+    elif key == "extended_hubbard":
+        pool = []
+        for label, poly in build_extended_hubbard_blocks(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            v_nn=float(v_nn),
+            ordering=str(ordering),
+            boundary=str(boundary),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
+        return pool
+    elif key == "ttprime_hubbard":
+        pool = []
+        for label, poly in build_ttprime_hubbard_blocks(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            t_prime=float(t_prime),
+            ordering=str(ordering),
+            boundary=str(boundary),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
+        return pool
+    elif key == "spinless_tv":
+        pool = []
+        for label, poly in build_spinless_tv_blocks(
+            num_sites=int(num_sites),
+            t=float(t),
+            v_nn=float(v_nn),
+            dv=float(dv),
+            boundary=str(boundary),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
         return pool
     else:
         raise ValueError(f"Unsupported problem for hamiltonian_blocks pool: {problem_key!r}")

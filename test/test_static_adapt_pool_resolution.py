@@ -119,6 +119,46 @@ def _resolved_molecular_context(tmp_path: Path):
     )
 
 
+def _resolved_ionic_context():
+    return resolve_problem_context(
+        ProblemRequest(
+            problem_key="ionic_hubbard",
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+
+
+def _resolved_spinless_context():
+    return resolve_problem_context(
+        ProblemRequest(
+            problem_key="spinless_tv",
+            num_sites=4,
+            t=1.0,
+            u=0.0,
+            dv=0.1,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+            v_nn=1.5,
+            n_fermions=2,
+        )
+    )
+
+
 def test_resolve_requested_pool_filters_defaults_cleanly() -> None:
     filters = resolve_requested_pool_filters(
         problem_key="hubbard",
@@ -253,6 +293,57 @@ def test_resolve_hubbard_hamiltonian_blocks_pool_plan_is_grouped() -> None:
     assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_blocks"
     assert len(plan.pool) > 0
     assert any(len(term.polynomial.return_polynomial()) > 1 for term in plan.pool)
+    assert all(str(term.label).startswith("ham_block::") for term in plan.pool)
+
+
+def test_resolve_ionic_default_pool_plan_matches_uccsd_family_default() -> None:
+    resolved = _resolved_ionic_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool=None,
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="ionic_hubbard",
+            num_sites=2,
+            n_ph_max=0,
+            adapt_pool=None,
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "uccsd"
+    assert plan.method_name == "hardcoded_adapt_vqe_uccsd"
+    assert len(plan.pool) > 0
+
+
+def test_resolve_spinless_default_pool_plan_matches_hamiltonian_blocks() -> None:
+    resolved = _resolved_spinless_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool=None,
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="spinless_tv",
+            num_sites=4,
+            n_ph_max=0,
+            adapt_pool=None,
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "hamiltonian_blocks"
+    assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_blocks_spinless"
+    assert len(plan.pool) > 0
     assert all(str(term.label).startswith("ham_block::") for term in plan.pool)
 
 

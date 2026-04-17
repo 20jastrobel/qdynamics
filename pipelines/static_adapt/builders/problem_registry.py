@@ -18,6 +18,7 @@ from src.quantum.hartree_fock_reference_state import hartree_fock_statevector
 from src.quantum.hubbard_latex_python_pairs import boson_qubits_per_site
 from src.quantum.vqe_latex_python_pairs import half_filled_num_particles
 
+from .lattice_hamiltonians import spinless_reference_statevector
 from .problem_setup import (
     _default_adapt_input_state,
     _exact_gs_energy_for_problem,
@@ -44,6 +45,9 @@ class ProblemRequest:
     boundary: str
     include_zero_point: bool = True
     molecular_problem_json: str | None = None
+    v_nn: float = 0.0
+    t_prime: float = 0.0
+    n_fermions: int | None = None
 
     @classmethod
     def from_namespace(cls, args: Any) -> "ProblemRequest":
@@ -72,6 +76,13 @@ class ProblemRequest:
             boundary=str(getattr(args, "boundary")),
             include_zero_point=bool(getattr(args, "include_zero_point", True)),
             molecular_problem_json=molecular_problem_json,
+            v_nn=float(getattr(args, "v_nn", 0.0)),
+            t_prime=float(getattr(args, "t_prime", 0.0)),
+            n_fermions=(
+                None
+                if getattr(args, "n_fermions", None) is None
+                else int(getattr(args, "n_fermions"))
+            ),
         )
 
 
@@ -251,8 +262,13 @@ class ProblemFamilySpec:
                 ordering=str(request.ordering),
                 boundary=str(request.boundary),
                 include_zero_point=bool(request.include_zero_point),
+                v_nn=float(request.v_nn),
+                t_prime=float(request.t_prime),
             )
-        default_num_particles = tuple(half_filled_num_particles(int(request.num_sites)))
+        if str(self.family_key) == "spinless_tv":
+            default_num_particles = (int(_default_spinless_fermion_count(request)), 0)
+        else:
+            default_num_particles = tuple(half_filled_num_particles(int(request.num_sites)))
         sector = _build_sector_selection(
             family_key=str(self.family_key),
             request=request,
@@ -311,6 +327,25 @@ def _build_hubbard_layout(request: ProblemRequest) -> RegisterLayoutSpec:
     )
 
 
+def _build_spinless_layout(request: ProblemRequest) -> RegisterLayoutSpec:
+    fermion_qubits = int(request.num_sites)
+    return RegisterLayoutSpec(
+        total_qubits=int(fermion_qubits),
+        fermion_qubits=int(fermion_qubits),
+        boson_qubits=0,
+        ordering=str(request.ordering),
+        boson_encoding=None,
+        blocks=(
+            RegisterBlockSpec(
+                name="fermion",
+                kind="fermion",
+                start_qubit=0,
+                stop_qubit=int(fermion_qubits),
+            ),
+        ),
+    )
+
+
 def _build_hh_layout(request: ProblemRequest) -> RegisterLayoutSpec:
     fermion_qubits = 2 * int(request.num_sites)
     boson_bits_per_site = int(
@@ -344,12 +379,34 @@ def _build_hh_layout(request: ProblemRequest) -> RegisterLayoutSpec:
     )
 
 
+def _default_spinless_fermion_count(request: ProblemRequest) -> int:
+    n_fermions = int(request.n_fermions) if request.n_fermions is not None else (int(request.num_sites) // 2)
+    if n_fermions < 0 or n_fermions > int(request.num_sites):
+        raise ValueError(
+            f"spinless_tv requires 0 <= n_fermions <= num_sites; got n_fermions={n_fermions}, num_sites={request.num_sites}."
+        )
+    return int(n_fermions)
+
+
 def _build_sector_selection(
     *,
     family_key: str,
     request: ProblemRequest,
     default_num_particles: tuple[int, int],
 ) -> SectorSelection:
+    if str(family_key) == "spinless_tv":
+        return SectorSelection(
+            label="fixed_spinless_sector",
+            comparison_space_label="spinless_fermion_register",
+            constraints=(
+                FixedCountConstraint(
+                    quantity="n_f",
+                    value=int(default_num_particles[0]),
+                    scope="full_register",
+                ),
+            ),
+            num_particles=tuple(default_num_particles),
+        )
     if str(family_key) == "hh":
         return SectorSelection(
             label="half_filled_fermion_sector",
@@ -397,6 +454,25 @@ def _build_reference_state_spec(
     family_key: str,
     request: ProblemRequest,
 ) -> ReferenceStateSpec:
+    if str(family_key) == "spinless_tv":
+        n_fermions = _default_spinless_fermion_count(request)
+
+        def _build_state_spinless() -> np.ndarray:
+            return np.asarray(
+                spinless_reference_statevector(
+                    num_sites=int(request.num_sites),
+                    n_fermions=int(n_fermions),
+                ),
+                dtype=complex,
+            ).reshape(-1)
+
+        return ReferenceStateSpec(
+            kind="spinless_fermion_filling",
+            source_label="filling",
+            state_kind="reference_state",
+            build_state=_build_state_spinless,
+        )
+
     def _build_state() -> np.ndarray:
         psi_ref, _source, _kind = _default_adapt_input_state(
             problem=str(family_key),
@@ -452,6 +528,8 @@ def _build_exact_target_spec(
                 t=float(request.t),
                 u=float(request.u),
                 dv=float(request.dv),
+                v_nn=float(request.v_nn),
+                t_prime=float(request.t_prime),
                 omega0=float(request.omega0),
                 g_ep=float(request.g_ep),
                 boundary=str(request.boundary),
@@ -464,6 +542,8 @@ def _build_exact_target_spec(
         kind=(
             "exact_ground_energy_sector_hh"
             if str(family_key) == "hh"
+            else "exact_ground_energy_spinless_fixed_count"
+            if str(family_key) == "spinless_tv"
             else "exact_ground_energy_sector"
         ),
         comparison_space_label=str(sector.comparison_space_label),
@@ -643,8 +723,19 @@ _HUBBARD_POOL_KEYS = (
     "hamiltonian_blocks",
 )
 
+_SPINFUL_LATTICE_POOL_KEYS = (
+    "uccsd",
+    "full_hamiltonian",
+    "hamiltonian_blocks",
+)
+
 _MOLECULAR_POOL_KEYS = (
     "uccsd",
+    "full_hamiltonian",
+    "hamiltonian_blocks",
+)
+
+_SPINLESS_POOL_KEYS = (
     "full_hamiltonian",
     "hamiltonian_blocks",
 )
@@ -731,6 +822,62 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         _layout_builder=_build_hubbard_layout,
         _context_resolver=_resolve_molecular_problem_context,
     ),
+    "ionic_hubbard": ProblemFamilySpec(
+        family_key="ionic_hubbard",
+        default_controller_profile="legacy",
+        default_continuation_mode="legacy",
+        admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
+        default_pool_key="uccsd",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=(),
+        default_sector_label="half_filled_spin_sector",
+        default_reference_label="hartree_fock",
+        exact_target_label="exact_ground_energy_sector",
+        exact_comparison_space_label="full_register",
+        _layout_builder=_build_hubbard_layout,
+    ),
+    "extended_hubbard": ProblemFamilySpec(
+        family_key="extended_hubbard",
+        default_controller_profile="legacy",
+        default_continuation_mode="legacy",
+        admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
+        default_pool_key="uccsd",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=(),
+        default_sector_label="half_filled_spin_sector",
+        default_reference_label="hartree_fock",
+        exact_target_label="exact_ground_energy_sector",
+        exact_comparison_space_label="full_register",
+        _layout_builder=_build_hubbard_layout,
+    ),
+    "ttprime_hubbard": ProblemFamilySpec(
+        family_key="ttprime_hubbard",
+        default_controller_profile="legacy",
+        default_continuation_mode="legacy",
+        admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
+        default_pool_key="uccsd",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=(),
+        default_sector_label="half_filled_spin_sector",
+        default_reference_label="hartree_fock",
+        exact_target_label="exact_ground_energy_sector",
+        exact_comparison_space_label="full_register",
+        _layout_builder=_build_hubbard_layout,
+    ),
+    "spinless_tv": ProblemFamilySpec(
+        family_key="spinless_tv",
+        default_controller_profile="legacy",
+        default_continuation_mode="legacy",
+        admissible_pool_keys=_SPINLESS_POOL_KEYS,
+        default_pool_key="hamiltonian_blocks",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=(),
+        default_sector_label="fixed_spinless_sector",
+        default_reference_label="spinless_fermion_filling",
+        exact_target_label="exact_ground_energy_spinless_fixed_count",
+        exact_comparison_space_label="spinless_fermion_register",
+        _layout_builder=_build_spinless_layout,
+    ),
 }
 
 
@@ -788,7 +935,13 @@ def resolve_runtime_default_pool_key(
 def supported_continuation_modes_for_problem(problem_key: str) -> tuple[str, ...]:
     """Return phase-1 compatibility tokens accepted for this family."""
     key = canonical_problem_key(problem_key)
-    if key == "molecular_restricted_closed_shell":
+    if key in {
+        "molecular_restricted_closed_shell",
+        "ionic_hubbard",
+        "extended_hubbard",
+        "ttprime_hubbard",
+        "spinless_tv",
+    }:
         return ("legacy",)
     if key == "hh":
         return ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")

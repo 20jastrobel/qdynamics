@@ -21,6 +21,12 @@ from src.quantum.vqe_latex_python_pairs import (
     half_filled_num_particles,
     hubbard_holstein_reference_state,
 )
+from .lattice_hamiltonians import (
+    build_extended_hubbard_hamiltonian,
+    build_ionic_hubbard_hamiltonian,
+    build_spinless_tv_hamiltonian,
+    build_ttprime_hubbard_hamiltonian,
+)
 
 _HH_STAGED_CONTINUATION_MODES = frozenset({"phase1_v1", "phase2_v1", "phase3_v1"})
 
@@ -89,6 +95,8 @@ def build_problem_hamiltonian(
     ordering: str,
     boundary: str,
     include_zero_point: bool = True,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
 ) -> Any:
     problem_key_norm = str(problem_key).strip().lower()
     if problem_key_norm == "hh":
@@ -117,6 +125,43 @@ def build_problem_hamiltonian(
             repr_mode="JW",
             indexing=str(ordering),
             pbc=(str(boundary) == "periodic"),
+        )
+    if problem_key_norm == "ionic_hubbard":
+        return build_ionic_hubbard_hamiltonian(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            ordering=str(ordering),
+            boundary=str(boundary),
+        )
+    if problem_key_norm == "extended_hubbard":
+        return build_extended_hubbard_hamiltonian(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            v_nn=float(v_nn),
+            ordering=str(ordering),
+            boundary=str(boundary),
+        )
+    if problem_key_norm == "ttprime_hubbard":
+        return build_ttprime_hubbard_hamiltonian(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            t_prime=float(t_prime),
+            ordering=str(ordering),
+            boundary=str(boundary),
+        )
+    if problem_key_norm == "spinless_tv":
+        return build_spinless_tv_hamiltonian(
+            num_sites=int(num_sites),
+            t=float(t),
+            v_nn=float(v_nn),
+            dv=float(dv),
+            boundary=str(boundary),
         )
     raise ValueError(f"Unsupported problem family for build_problem_hamiltonian: {problem_key!r}")
 
@@ -307,6 +352,30 @@ def _resolve_exact_energy_override_from_adapt_ref(
     return float(exact_energy), "adapt_ref_json", []
 
 
+def _exact_ground_energy_spinless_fixed_count(
+    h_poly: Any,
+    *,
+    num_sites: int,
+    n_fermions: int,
+    tol: float = 1e-12,
+) -> float:
+    _, coeff_map = _collect_hardcoded_terms_exyz(h_poly, tol=float(tol))
+    hmat = _build_hamiltonian_matrix(coeff_map)
+    nq = int(round(math.log2(hmat.shape[0])))
+    if nq != int(num_sites):
+        raise ValueError(
+            f"spinless_tv exact-energy helper expected nq={int(num_sites)}, got nq={nq}."
+        )
+    basis = [idx for idx in range(1 << nq) if int(idx).bit_count() == int(n_fermions)]
+    if len(basis) == 0:
+        raise ValueError(
+            f"No spinless basis states found for num_sites={num_sites}, n_fermions={n_fermions}."
+        )
+    sub = hmat[np.ix_(basis, basis)]
+    evals = np.linalg.eigvalsh(sub)
+    return float(np.min(np.real(evals)))
+
+
 def _exact_gs_energy_for_problem(
     h_poly: Any,
     *,
@@ -319,6 +388,8 @@ def _exact_gs_energy_for_problem(
     t: float | None = None,
     u: float | None = None,
     dv: float | None = None,
+    v_nn: float | None = None,
+    t_prime: float | None = None,
     omega0: float | None = None,
     g_ep: float | None = None,
     boundary: str = "open",
@@ -398,6 +469,12 @@ def _exact_gs_energy_for_problem(
             num_sites=int(num_sites),
             num_particles=num_particles,
             indexing=str(indexing),
+        )
+    if problem_key == "spinless_tv":
+        return _exact_ground_energy_spinless_fixed_count(
+            h_poly,
+            num_sites=int(num_sites),
+            n_fermions=int(num_particles[0]),
         )
     return exact_ground_energy_sector(
         h_poly,

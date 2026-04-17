@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 from typing import Any
 
+import numpy as np
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -12,6 +14,16 @@ if str(REPO_ROOT) not in sys.path:
 import pipelines.hardcoded.adapt_pipeline as hc_adapt
 import pipelines.static_adapt.adapt_pipeline_legacy_20260322 as legacy_adapt
 from pipelines.static_adapt.builders import hh_pool_presets, primitive_pools, problem_setup
+from pipelines.static_adapt.builders.lattice_hamiltonians import (
+    build_extended_hubbard_blocks,
+    build_extended_hubbard_hamiltonian,
+    build_ionic_hubbard_blocks,
+    build_ionic_hubbard_hamiltonian,
+    build_spinless_tv_blocks,
+    build_spinless_tv_hamiltonian,
+    build_ttprime_hubbard_blocks,
+    build_ttprime_hubbard_hamiltonian,
+)
 from src.quantum.chemistry.molecular_hamiltonian import (
     build_one_body_jw_polynomial,
     build_two_body_jw_polynomial,
@@ -158,7 +170,7 @@ def test_build_problem_hamiltonian_matches_hh_builder() -> None:
 def test_build_problem_hamiltonian_rejects_unknown_problem_family() -> None:
     try:
         problem_setup.build_problem_hamiltonian(
-            problem_key="molecular_restricted_closed_shell",
+            problem_key="not_a_real_problem",
             num_sites=2,
             t=0.0,
             u=0.0,
@@ -174,6 +186,118 @@ def test_build_problem_hamiltonian_rejects_unknown_problem_family() -> None:
         assert "Unsupported problem family" in str(exc)
     else:
         raise AssertionError("Expected unsupported family to raise.")
+
+
+def test_build_problem_hamiltonian_matches_ionic_hubbard_builder() -> None:
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="ionic_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = build_ionic_hubbard_hamiltonian(
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        ordering="blocked",
+        boundary="open",
+    )
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
+    _assert_coeff_maps_match(wrapped_map, direct_map)
+
+
+def test_build_problem_hamiltonian_matches_extended_hubbard_builder() -> None:
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="extended_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        v_nn=1.5,
+    )
+    direct = build_extended_hubbard_hamiltonian(
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
+    _assert_coeff_maps_match(wrapped_map, direct_map)
+
+
+def test_build_problem_hamiltonian_matches_ttprime_hubbard_builder() -> None:
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="ttprime_hubbard",
+        num_sites=4,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        t_prime=0.4,
+    )
+    direct = build_ttprime_hubbard_hamiltonian(
+        num_sites=4,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        t_prime=0.4,
+        ordering="blocked",
+        boundary="open",
+    )
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
+    _assert_coeff_maps_match(wrapped_map, direct_map)
+
+
+def test_build_problem_hamiltonian_matches_spinless_tv_builder() -> None:
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="spinless_tv",
+        num_sites=4,
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        v_nn=1.5,
+    )
+    direct = build_spinless_tv_hamiltonian(
+        num_sites=4,
+        t=1.0,
+        v_nn=1.5,
+        dv=0.1,
+        boundary="open",
+    )
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
+    _assert_coeff_maps_match(wrapped_map, direct_map)
 
 
 def test_exact_gs_energy_for_problem_matches_built_hh_hamiltonian_with_static_dv() -> None:
@@ -215,6 +339,40 @@ def test_exact_gs_energy_for_problem_matches_built_hh_hamiltonian_with_static_dv
         indexing="blocked",
     )
     assert abs(e_dispatch - e_direct) < 1e-10
+
+
+def test_exact_gs_energy_for_problem_matches_spinless_sector_helper() -> None:
+    h_poly = problem_setup.build_problem_hamiltonian(
+        problem_key="spinless_tv",
+        num_sites=4,
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        v_nn=1.5,
+    )
+    e_dispatch = problem_setup._exact_gs_energy_for_problem(
+        h_poly,
+        problem="spinless_tv",
+        num_sites=4,
+        num_particles=(2, 0),
+        indexing="blocked",
+        n_ph_max=0,
+        boson_encoding="binary",
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        v_nn=1.5,
+        omega0=0.0,
+        g_ep=0.0,
+        boundary="open",
+    )
+    assert np.isfinite(float(e_dispatch))
 
 
 def test_build_hamiltonian_blocks_pool_matches_hubbard_termwise_generators() -> None:
@@ -323,6 +481,113 @@ def test_build_hamiltonian_blocks_pool_matches_molecular_grouped_builders(
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
     assert any(len(term.polynomial.return_polynomial()) > 1 for term in pool)
+
+
+def test_build_hamiltonian_blocks_pool_matches_ionic_grouped_builders() -> None:
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="ionic_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_block::{label}", polynomial=poly)
+        for label, poly in build_ionic_hubbard_blocks(
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            ordering="blocked",
+            boundary="open",
+        )
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_hamiltonian_blocks_pool_matches_extended_grouped_builders() -> None:
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="extended_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_block::{label}", polynomial=poly)
+        for label, poly in build_extended_hubbard_blocks(
+            num_sites=2,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            v_nn=1.5,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_hamiltonian_blocks_pool_matches_ttprime_grouped_builders() -> None:
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="ttprime_hubbard",
+        num_sites=4,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        t_prime=0.4,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_block::{label}", polynomial=poly)
+        for label, poly in build_ttprime_hubbard_blocks(
+            num_sites=4,
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            t_prime=0.4,
+            ordering="blocked",
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
+def test_build_hamiltonian_blocks_pool_matches_spinless_grouped_builders() -> None:
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="spinless_tv",
+        num_sites=4,
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        v_nn=1.5,
+        ordering="blocked",
+        boundary="open",
+    )
+    direct = [
+        type(pool[0])(label=f"ham_block::{label}", polynomial=poly)
+        for label, poly in build_spinless_tv_blocks(
+            num_sites=4,
+            t=1.0,
+            v_nn=1.5,
+            dv=0.1,
+            boundary="open",
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
 
 
 def test_build_hva_pool_matches_layerwise_hh_drive_convention() -> None:

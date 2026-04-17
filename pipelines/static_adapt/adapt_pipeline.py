@@ -217,6 +217,7 @@ from pipelines.static_adapt.builders.problem_registry import (
     resolve_problem_context,
     resolve_problem_context_from_namespace,
 )
+from pipelines.static_adapt.builders.lattice_hamiltonians import spinless_reference_bitstring
 
 from pipelines.static_adapt.cli_config import (
     FinalNoiseAuditConfig,
@@ -898,6 +899,9 @@ def _run_hardcoded_adapt_vqe(
     eps_energy: float,
     maxiter: int,
     seed: int,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
+    n_fermions: int | None = None,
     adapt_inner_optimizer: str = "SPSA",
     adapt_spsa_a: float = 0.2,
     adapt_spsa_c: float = 0.1,
@@ -1466,6 +1470,8 @@ def _run_hardcoded_adapt_vqe(
         t=float(t),
         u=float(u),
         dv=float(dv),
+        v_nn=float(v_nn),
+        t_prime=float(t_prime),
         omega0=float(omega0),
         g_ep=float(g_ep),
         n_ph_max=int(n_ph_max),
@@ -1478,6 +1484,7 @@ def _run_hardcoded_adapt_vqe(
             if molecular_problem_json in {None, ""}
             else str(Path(molecular_problem_json))
         ),
+        n_fermions=(None if n_fermions is None else int(n_fermions)),
     )
     if resolved_problem_context is not None:
         resolved_problem = resolved_problem_context
@@ -1645,7 +1652,14 @@ def _run_hardcoded_adapt_vqe(
         else tuple(resolved_problem.default_num_particles)
     )
     psi_ref = resolved_problem.reference_state.build_state()
-    if problem_key != "hh":
+    if problem_key == "spinless_tv":
+        hf_bits = str(
+            spinless_reference_bitstring(
+                num_sites=int(num_sites),
+                n_fermions=int(num_particles[0]),
+            )
+        )
+    elif problem_key != "hh":
         hf_bits = str(
             hartree_fock_bitstring(
                 n_sites=int(num_sites),
