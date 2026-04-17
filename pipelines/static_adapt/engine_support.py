@@ -12,6 +12,10 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from pipelines.static_adapt.builders.problem_registry import (
+    default_continuation_mode_for_problem,
+    supported_continuation_modes_for_problem,
+)
 from src.quantum.ansatz_parameterization import (
     AnsatzParameterLayout,
     build_parameter_layout,
@@ -643,12 +647,18 @@ def _make_reduced_objective(
 
 def _resolve_adapt_continuation_mode(*, problem: str, requested_mode: str | None) -> str:
     problem_key = str(problem).strip().lower()
+    try:
+        default_mode = str(default_continuation_mode_for_problem(problem_key))
+        allowed_modes = set(supported_continuation_modes_for_problem(problem_key))
+    except ValueError:
+        default_mode = "phase3_v1" if problem_key == "hh" else "legacy"
+        allowed_modes = {"legacy", "phase1_v1", "phase2_v1", "phase3_v1"}
     if requested_mode is None:
-        return "phase3_v1" if problem_key == "hh" else "legacy"
+        return str(default_mode)
     mode_raw = str(requested_mode).strip().lower()
     if mode_raw == "":
-        return "phase3_v1" if problem_key == "hh" else "legacy"
-    if mode_raw not in {"legacy", "phase1_v1", "phase2_v1", "phase3_v1"}:
+        return str(default_mode)
+    if mode_raw not in allowed_modes:
         raise ValueError("adapt_continuation_mode must be one of {'legacy','phase1_v1','phase2_v1','phase3_v1'}.")
     return str(mode_raw)
 

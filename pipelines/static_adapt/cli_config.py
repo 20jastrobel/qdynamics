@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from pipelines.static_adapt.builders.problem_registry import (
+    available_adapt_pool_keys,
+    available_problem_keys,
+)
 from pipelines.static_adapt.builders.problem_setup import _HH_STAGED_CONTINUATION_MODES
 from pipelines.static_adapt.engine_support import _resolve_cli_adapt_continuation_mode
 
@@ -678,7 +682,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.add_argument("--L", type=int, default=2)
     p.add_argument("--t", type=float, default=1.0)
     p.add_argument("--u", type=float, default=4.0)
-    p.add_argument("--problem", choices=["hubbard", "hh"], default="hubbard")
+    p.add_argument("--problem", choices=list(available_problem_keys()), default="hubbard")
     p.add_argument("--dv", type=float, default=0.0)
     p.add_argument("--omega0", type=float, default=0.0)
     p.add_argument("--g-ep", type=float, default=0.0, help="Holstein electron-phonon coupling g.")
@@ -704,44 +708,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     # ADAPT-VQE controls
     p.add_argument(
         "--adapt-pool",
-        choices=[
-            "uccsd",
-            "cse",
-            "full_hamiltonian",
-            "hva",
-            "full_meta",
-            "pareto_lean",
-            "pareto_lean_l3",
-            "pareto_lean_l2",
-            "pareto_lean_gate_pruned",
-            "uccsd_paop_lf_full",
-            "uccsd_otimes_paop_lf_std",
-            "uccsd_otimes_paop_lf2_std",
-            "uccsd_otimes_paop_bond_disp_std",
-            "uccsd_otimes_paop_lf_std_seq2p",
-            "uccsd_otimes_paop_lf2_std_seq2p",
-            "uccsd_otimes_paop_bond_disp_std_seq2p",
-            "paop",
-            "paop_min",
-            "paop_std",
-            "paop_full",
-            "paop_lf",
-            "paop_lf_std",
-            "paop_lf2_std",
-            "paop_lf3_std",
-            "paop_lf4_std",
-            "paop_lf_full",
-            "paop_sq_std",
-            "paop_sq_full",
-            "paop_bond_disp_std",
-            "paop_hop_sq_std",
-            "paop_pair_sq_std",
-            "vlf_only",
-            "sq_only",
-            "vlf_sq",
-            "sq_dens_only",
-            "vlf_sq_dens",
-        ],
+        choices=list(available_adapt_pool_keys()),
         default=None,
         help=(
             "ADAPT pool family. If omitted, runtime resolves problem-aware defaults: "

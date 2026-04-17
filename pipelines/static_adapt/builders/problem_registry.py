@@ -1,0 +1,365 @@
+"""Problem family registry and resolved runtime context for static ADAPT."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from src.quantum.hubbard_latex_python_pairs import boson_qubits_per_site
+from src.quantum.vqe_latex_python_pairs import half_filled_num_particles
+
+from .problem_setup import build_problem_hamiltonian
+
+
+def canonical_problem_key(problem_key: str) -> str:
+    return str(problem_key).strip().lower()
+
+
+@dataclass(frozen=True)
+class ProblemRequest:
+    problem_key: str
+    num_sites: int
+    t: float
+    u: float
+    dv: float
+    omega0: float
+    g_ep: float
+    n_ph_max: int
+    boson_encoding: str
+    ordering: str
+    boundary: str
+    include_zero_point: bool = True
+
+    @classmethod
+    def from_namespace(cls, args: Any) -> "ProblemRequest":
+        return cls(
+            problem_key=canonical_problem_key(getattr(args, "problem", "hubbard")),
+            num_sites=int(getattr(args, "L")),
+            t=float(getattr(args, "t")),
+            u=float(getattr(args, "u")),
+            dv=float(getattr(args, "dv")),
+            omega0=float(getattr(args, "omega0")),
+            g_ep=float(getattr(args, "g_ep")),
+            n_ph_max=int(getattr(args, "n_ph_max")),
+            boson_encoding=str(getattr(args, "boson_encoding")),
+            ordering=str(getattr(args, "ordering")),
+            boundary=str(getattr(args, "boundary")),
+            include_zero_point=bool(getattr(args, "include_zero_point", True)),
+        )
+
+
+@dataclass(frozen=True)
+class RegisterBlockSpec:
+    name: str
+    kind: str
+    start_qubit: int
+    stop_qubit: int
+
+    @property
+    def size(self) -> int:
+        return max(0, int(self.stop_qubit) - int(self.start_qubit))
+
+
+@dataclass(frozen=True)
+class RegisterLayoutSpec:
+    total_qubits: int
+    fermion_qubits: int
+    boson_qubits: int
+    ordering: str
+    boson_encoding: str | None
+    blocks: tuple[RegisterBlockSpec, ...]
+    qubit_order_label: str = "left-to-right = q_(n-1)...q_0"
+
+    def block(self, name: str) -> RegisterBlockSpec | None:
+        target = str(name)
+        for blk in self.blocks:
+            if blk.name == target:
+                return blk
+        return None
+
+
+@dataclass(frozen=True)
+class ResolvedProblemContext:
+    family_key: str
+    request: ProblemRequest
+    layout: RegisterLayoutSpec
+    hamiltonian: Any
+    default_controller_profile: str
+    default_continuation_mode: str
+    admissible_pool_keys: tuple[str, ...]
+    default_pool_key: str | None
+    default_pool_resolution_scope: str
+    default_sector_label: str
+    default_reference_label: str
+    exact_target_label: str
+    exact_comparison_space_label: str
+    default_num_particles: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class ProblemFamilySpec:
+    family_key: str
+    default_controller_profile: str
+    default_continuation_mode: str
+    admissible_pool_keys: tuple[str, ...]
+    default_pool_key: str | None
+    default_pool_resolution_scope: str
+    supported_boson_encodings: tuple[str, ...]
+    default_sector_label: str
+    default_reference_label: str
+    exact_target_label: str
+    exact_comparison_space_label: str
+    _layout_builder: Callable[[ProblemRequest], RegisterLayoutSpec]
+
+    def resolve(
+        self,
+        request: ProblemRequest,
+        *,
+        hamiltonian: Any | None = None,
+    ) -> ResolvedProblemContext:
+        if canonical_problem_key(request.problem_key) != self.family_key:
+            raise ValueError(
+                f"Problem request key {request.problem_key!r} does not match family {self.family_key!r}."
+            )
+        if (
+            len(self.supported_boson_encodings) > 0
+            and str(request.boson_encoding) not in self.supported_boson_encodings
+        ):
+            raise ValueError(
+                f"Unsupported boson encoding {request.boson_encoding!r} for family {self.family_key!r}."
+            )
+        layout = self._layout_builder(request)
+        h_poly = hamiltonian
+        if h_poly is None:
+            h_poly = build_problem_hamiltonian(
+                problem_key=str(request.problem_key),
+                num_sites=int(request.num_sites),
+                t=float(request.t),
+                u=float(request.u),
+                dv=float(request.dv),
+                omega0=float(request.omega0),
+                g_ep=float(request.g_ep),
+                n_ph_max=int(request.n_ph_max),
+                boson_encoding=str(request.boson_encoding),
+                ordering=str(request.ordering),
+                boundary=str(request.boundary),
+                include_zero_point=bool(request.include_zero_point),
+            )
+        return ResolvedProblemContext(
+            family_key=str(self.family_key),
+            request=request,
+            layout=layout,
+            hamiltonian=h_poly,
+            default_controller_profile=str(self.default_controller_profile),
+            default_continuation_mode=str(self.default_continuation_mode),
+            admissible_pool_keys=tuple(self.admissible_pool_keys),
+            default_pool_key=(None if self.default_pool_key is None else str(self.default_pool_key)),
+            default_pool_resolution_scope=str(self.default_pool_resolution_scope),
+            default_sector_label=str(self.default_sector_label),
+            default_reference_label=str(self.default_reference_label),
+            exact_target_label=str(self.exact_target_label),
+            exact_comparison_space_label=str(self.exact_comparison_space_label),
+            default_num_particles=tuple(half_filled_num_particles(int(request.num_sites))),
+        )
+
+
+def _build_hubbard_layout(request: ProblemRequest) -> RegisterLayoutSpec:
+    fermion_qubits = 2 * int(request.num_sites)
+    return RegisterLayoutSpec(
+        total_qubits=int(fermion_qubits),
+        fermion_qubits=int(fermion_qubits),
+        boson_qubits=0,
+        ordering=str(request.ordering),
+        boson_encoding=None,
+        blocks=(
+            RegisterBlockSpec(
+                name="fermion",
+                kind="fermion",
+                start_qubit=0,
+                stop_qubit=int(fermion_qubits),
+            ),
+        ),
+    )
+
+
+def _build_hh_layout(request: ProblemRequest) -> RegisterLayoutSpec:
+    fermion_qubits = 2 * int(request.num_sites)
+    boson_bits_per_site = int(
+        boson_qubits_per_site(
+            int(request.n_ph_max),
+            str(request.boson_encoding),
+        )
+    )
+    boson_qubits = int(request.num_sites) * int(boson_bits_per_site)
+    total_qubits = int(fermion_qubits + boson_qubits)
+    return RegisterLayoutSpec(
+        total_qubits=int(total_qubits),
+        fermion_qubits=int(fermion_qubits),
+        boson_qubits=int(boson_qubits),
+        ordering=str(request.ordering),
+        boson_encoding=str(request.boson_encoding),
+        blocks=(
+            RegisterBlockSpec(
+                name="fermion",
+                kind="fermion",
+                start_qubit=0,
+                stop_qubit=int(fermion_qubits),
+            ),
+            RegisterBlockSpec(
+                name="boson",
+                kind="boson",
+                start_qubit=int(fermion_qubits),
+                stop_qubit=int(total_qubits),
+            ),
+        ),
+    )
+
+
+_HUBBARD_POOL_KEYS = (
+    "uccsd",
+    "cse",
+    "full_hamiltonian",
+)
+
+_HH_POOL_KEYS = (
+    "full_hamiltonian",
+    "hva",
+    "full_meta",
+    "pareto_lean",
+    "pareto_lean_l3",
+    "pareto_lean_l2",
+    "pareto_lean_gate_pruned",
+    "uccsd_paop_lf_full",
+    "uccsd_otimes_paop_lf_std",
+    "uccsd_otimes_paop_lf2_std",
+    "uccsd_otimes_paop_bond_disp_std",
+    "uccsd_otimes_paop_lf_std_seq2p",
+    "uccsd_otimes_paop_lf2_std_seq2p",
+    "uccsd_otimes_paop_bond_disp_std_seq2p",
+    "paop",
+    "paop_min",
+    "paop_std",
+    "paop_full",
+    "paop_lf",
+    "paop_lf_std",
+    "paop_lf2_std",
+    "paop_lf3_std",
+    "paop_lf4_std",
+    "paop_lf_full",
+    "paop_sq_std",
+    "paop_sq_full",
+    "paop_bond_disp_std",
+    "paop_hop_sq_std",
+    "paop_pair_sq_std",
+    "vlf_only",
+    "sq_only",
+    "vlf_sq",
+    "sq_dens_only",
+    "vlf_sq_dens",
+)
+
+_PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
+    "hubbard": ProblemFamilySpec(
+        family_key="hubbard",
+        default_controller_profile="legacy",
+        default_continuation_mode="legacy",
+        admissible_pool_keys=_HUBBARD_POOL_KEYS,
+        default_pool_key="uccsd",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=("binary",),
+        default_sector_label="half_filled_spin_sector",
+        default_reference_label="hartree_fock",
+        exact_target_label="exact_ground_energy_sector",
+        exact_comparison_space_label="full_register",
+        _layout_builder=_build_hubbard_layout,
+    ),
+    "hh": ProblemFamilySpec(
+        family_key="hh",
+        default_controller_profile="hh_phase3_v1",
+        default_continuation_mode="phase3_v1",
+        admissible_pool_keys=_HH_POOL_KEYS,
+        default_pool_key=None,
+        default_pool_resolution_scope="controller_resolved",
+        supported_boson_encodings=("binary",),
+        default_sector_label="half_filled_fermion_sector",
+        default_reference_label="hubbard_holstein_reference_state",
+        exact_target_label="exact_ground_energy_sector_hh",
+        exact_comparison_space_label="fermion_register_with_truncated_bosons",
+        _layout_builder=_build_hh_layout,
+    ),
+}
+
+
+def available_problem_keys() -> tuple[str, ...]:
+    return tuple(_PROBLEM_REGISTRY.keys())
+
+
+def available_adapt_pool_keys() -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for family_key in available_problem_keys():
+        for pool_key in _PROBLEM_REGISTRY[family_key].admissible_pool_keys:
+            if pool_key in seen:
+                continue
+            seen.add(pool_key)
+            ordered.append(str(pool_key))
+    return tuple(ordered)
+
+
+def get_problem_family_spec(problem_key: str) -> ProblemFamilySpec:
+    key = canonical_problem_key(problem_key)
+    try:
+        return _PROBLEM_REGISTRY[key]
+    except KeyError as exc:
+        raise ValueError(
+            f"Unsupported problem family {problem_key!r}. Known problems: {available_problem_keys()}."
+        ) from exc
+
+
+def default_continuation_mode_for_problem(problem_key: str) -> str:
+    return str(get_problem_family_spec(problem_key).default_continuation_mode)
+
+
+def supported_continuation_modes_for_problem(problem_key: str) -> tuple[str, ...]:
+    """Return phase-1 compatibility tokens accepted for this family."""
+    key = canonical_problem_key(problem_key)
+    if key == "hh":
+        return ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")
+    return ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")
+
+
+def resolve_problem_context(
+    request: ProblemRequest,
+    *,
+    hamiltonian: Any | None = None,
+) -> ResolvedProblemContext:
+    return get_problem_family_spec(request.problem_key).resolve(
+        request,
+        hamiltonian=hamiltonian,
+    )
+
+
+def resolve_problem_context_from_namespace(
+    args: Any,
+    *,
+    hamiltonian: Any | None = None,
+) -> ResolvedProblemContext:
+    request = ProblemRequest.from_namespace(args)
+    return resolve_problem_context(request, hamiltonian=hamiltonian)
+
+
+__all__ = [
+    "ProblemRequest",
+    "ProblemFamilySpec",
+    "RegisterBlockSpec",
+    "RegisterLayoutSpec",
+    "ResolvedProblemContext",
+    "available_adapt_pool_keys",
+    "available_problem_keys",
+    "canonical_problem_key",
+    "default_continuation_mode_for_problem",
+    "get_problem_family_spec",
+    "resolve_problem_context",
+    "resolve_problem_context_from_namespace",
+    "supported_continuation_modes_for_problem",
+]

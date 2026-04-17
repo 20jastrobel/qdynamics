@@ -208,8 +208,8 @@ from pipelines.static_adapt.builders.problem_setup import (
     _resolve_exact_energy_from_payload,
     _resolve_exact_energy_override_from_adapt_ref,
     _validate_adapt_ref_metadata_for_exact_reuse,
-    build_problem_hamiltonian,
 )
+from pipelines.static_adapt.builders.problem_registry import resolve_problem_context_from_namespace
 
 from pipelines.static_adapt.cli_config import (
     FinalNoiseAuditConfig,
@@ -13047,26 +13047,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     json_dir.mkdir(parents=True, exist_ok=True)
     pdf_dir.mkdir(parents=True, exist_ok=True)
 
-    prob = "hh" if str(args.problem).strip().lower() == "hh" else "hubbard"
+    resolved_problem = resolve_problem_context_from_namespace(args)
+    prob = str(resolved_problem.family_key)
     output_json = args.output_json or (json_dir / f"adapt_{prob}_L{args.L}.json")
     output_pdf = args.output_pdf or (pdf_dir / f"adapt_{prob}_L{args.L}.pdf")
 
     # 1) Build Hamiltonian
-    problem_key = str(args.problem).strip().lower()
-    h_poly = build_problem_hamiltonian(
-        problem_key=problem_key,
-        num_sites=int(args.L),
-        t=float(args.t),
-        u=float(args.u),
-        dv=float(args.dv),
-        omega0=float(args.omega0),
-        g_ep=float(args.g_ep),
-        n_ph_max=int(args.n_ph_max),
-        boson_encoding=str(args.boson_encoding),
-        ordering=str(args.ordering),
-        boundary=str(args.boundary),
-        include_zero_point=bool(args.include_zero_point),
-    )
+    problem_key = str(resolved_problem.family_key)
+    h_poly = resolved_problem.hamiltonian
 
     native_order, coeff_map_exyz = _collect_hardcoded_terms_exyz(h_poly)
     _ai_log("hardcoded_adapt_hamiltonian_built", L=int(args.L), num_terms=int(len(coeff_map_exyz)))
@@ -13154,7 +13142,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # Sector-filtered exact ground state: ADAPT-VQE preserves particle number,
     # so compare against the GS within the same (n_alpha, n_beta) sector.
     # For HH: use fermion-only sector filtering (phonon qubits free).
-    num_particles_main = half_filled_num_particles(int(args.L))
+    num_particles_main = tuple(resolved_problem.default_num_particles)
     gs_energy_exact, gs_energy_source, exact_energy_reuse_mismatches = _resolve_exact_energy_override_from_adapt_ref(
         adapt_ref_meta=adapt_ref_meta,
         args=args,
