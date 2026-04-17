@@ -12852,7 +12852,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     json_dir.mkdir(parents=True, exist_ok=True)
     pdf_dir.mkdir(parents=True, exist_ok=True)
 
-    resolved_problem = resolve_problem_context_from_namespace(args)
+    resolved_problem = resolve_problem_context_from_namespace(
+        args,
+        exact_energy_impl=_exact_gs_energy_for_problem,
+    )
     prob = str(resolved_problem.family_key)
     output_json = args.output_json or (json_dir / f"adapt_{prob}_L{args.L}.json")
     output_pdf = args.output_pdf or (pdf_dir / f"adapt_{prob}_L{args.L}.pdf")

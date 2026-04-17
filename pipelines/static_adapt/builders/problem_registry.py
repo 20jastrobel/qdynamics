@@ -192,6 +192,7 @@ class ProblemFamilySpec:
         request: ProblemRequest,
         *,
         hamiltonian: Any | None = None,
+        exact_energy_impl: Callable[..., float] | None = None,
     ) -> ResolvedProblemContext:
         if canonical_problem_key(request.problem_key) != self.family_key:
             raise ValueError(
@@ -237,6 +238,7 @@ class ProblemFamilySpec:
             h_poly=h_poly,
             sector=sector,
             reference_state=reference_state,
+            exact_energy_impl=exact_energy_impl,
         )
         return ResolvedProblemContext(
             family_key=str(self.family_key),
@@ -393,7 +395,14 @@ def _build_exact_target_spec(
     h_poly: Any,
     sector: SectorSelection,
     reference_state: ReferenceStateSpec,
+    exact_energy_impl: Callable[..., float] | None = None,
 ) -> ExactTargetSpec:
+    exact_energy_callable = (
+        _exact_gs_energy_for_problem
+        if exact_energy_impl is None
+        else exact_energy_impl
+    )
+
     def _resolve_energy(*, ai_log: Callable[..., None] | None = None) -> float:
         num_particles = (
             tuple(sector.num_particles)
@@ -401,7 +410,7 @@ def _build_exact_target_spec(
             else tuple(half_filled_num_particles(int(request.num_sites)))
         )
         return float(
-            _exact_gs_energy_for_problem(
+            exact_energy_callable(
                 h_poly,
                 problem=str(family_key),
                 num_sites=int(request.num_sites),
@@ -574,10 +583,12 @@ def resolve_problem_context(
     request: ProblemRequest,
     *,
     hamiltonian: Any | None = None,
+    exact_energy_impl: Callable[..., float] | None = None,
 ) -> ResolvedProblemContext:
     return get_problem_family_spec(request.problem_key).resolve(
         request,
         hamiltonian=hamiltonian,
+        exact_energy_impl=exact_energy_impl,
     )
 
 
@@ -585,9 +596,14 @@ def resolve_problem_context_from_namespace(
     args: Any,
     *,
     hamiltonian: Any | None = None,
+    exact_energy_impl: Callable[..., float] | None = None,
 ) -> ResolvedProblemContext:
     request = ProblemRequest.from_namespace(args)
-    return resolve_problem_context(request, hamiltonian=hamiltonian)
+    return resolve_problem_context(
+        request,
+        hamiltonian=hamiltonian,
+        exact_energy_impl=exact_energy_impl,
+    )
 
 
 __all__ = [

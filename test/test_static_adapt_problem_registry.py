@@ -272,6 +272,38 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
     )
 
 
+def test_problem_registry_exact_target_can_use_injected_exact_energy_impl() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.0,
+        omega0=1.0,
+        g_ep=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    sentinel = 1.2345
+    captured: dict[str, object] = {}
+
+    def _fake_exact_energy(*args, **kwargs):
+        captured["problem"] = kwargs.get("problem")
+        captured["num_sites"] = kwargs.get("num_sites")
+        return float(sentinel)
+
+    resolved = problem_registry.resolve_problem_context(
+        request,
+        exact_energy_impl=_fake_exact_energy,
+    )
+    assert resolved.exact_target.resolve_energy() == sentinel
+    assert captured["problem"] == "hh"
+    assert captured["num_sites"] == 2
+
+
 def test_problem_registry_exact_target_energy_matches_existing_dispatch_for_hh() -> None:
     request = problem_registry.ProblemRequest(
         problem_key="hh",
