@@ -49,6 +49,22 @@ So every candidate below reduces, after truncation, to sums of:
 3. boson number / boson displacement operators,
 4. products of fermion operators with encoded boson operators.
 
+### Default register / index guidance for this note
+
+Unless a section says otherwise, use a **blocked** default layout
+
+$$
+[\\text{all fermion modes first}\\;|\\;\\text{all encoded boson blocks after them}],
+$$
+
+with fermion-mode labels flattened to `p,q,...` before JW and boson-mode labels kept as site/mode-local symbols such as `q^{(b)}_{i,n}` until the final Pauli word is flattened. All representative Pauli words below therefore assume this blocked default and are printed in the repo order
+
+$$
+q_{N_q-1}\\cdots q_0,
+$$
+
+with **qubit `q_0` rightmost**.
+
 ---
 
 ## 1. Bose-Fermi Hubbard (BFH)
@@ -120,8 +136,12 @@ $$
 ### Structural JW + boson map
 - The new ingredient is the local conversion term:
   `boson ladder × fermion pair annihilation/creation`.
-- In JW form this becomes a sum of bosonic `x/y` pieces times two-fermion products, e.g. representative terms of the form
-  `x_m x_p z... x_q`, `x_m y_p z... y_q`, `y_m x_p z... y_q`, `y_m y_p z... x_q`.
+- In JW form this becomes a sum of **encoded boson-register pieces** times two-fermion products. For a cutoff-`N_m` unary molecular mode on site `i`, representative terms are of the form
+  `x_{q^{(b)}_{i,n}}x_{q^{(b)}_{i,n+1}} x_p z... x_q`,
+  `x_{q^{(b)}_{i,n}}x_{q^{(b)}_{i,n+1}} y_p z... y_q`,
+  `y_{q^{(b)}_{i,n}}y_{q^{(b)}_{i,n+1}} x_p z... x_q`, and
+  `y_{q^{(b)}_{i,n}}y_{q^{(b)}_{i,n+1}} y_p z... y_q`,
+  while the binary case uses the Pauli decomposition of the truncated local boson ladder on the binary block for mode `m_i` rather than a bare single-qubit boson `x/y`.
 - Because the fermion pair is local, blocked/interleaved ordering can keep the JW string short.
 - Separate `N_f` and `N_m` are not conserved, but
   $$
