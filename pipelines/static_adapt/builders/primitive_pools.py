@@ -41,22 +41,15 @@ from .lattice_hamiltonians import (
 )
 
 try:
-    from src.quantum.operator_pools import make_pool as make_paop_pool
+    from .hh_operator_pools import make_pool as make_paop_pool
 except Exception as exc:  # pragma: no cover - defensive fallback
     make_paop_pool = None
     _PAOP_IMPORT_ERROR = str(exc)
 else:
     _PAOP_IMPORT_ERROR = ""
 
-try:
-    from src.quantum.operator_pools.polaron_paop import make_phonon_motifs
-except Exception:  # pragma: no cover - optional legacy product-family seam
-    make_phonon_motifs = None
-
-try:
-    from src.quantum.operator_pools.vlf_sq import build_vlf_sq_pool as build_vlf_sq_family
-except Exception:  # pragma: no cover - optional VLF/SQ family seam
-    build_vlf_sq_family = None
+make_phonon_motifs = None
+build_vlf_sq_family = None
 
 _HH_UCCSD_PAOP_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
     "uccsd_otimes_paop_lf_std": {
@@ -772,7 +765,7 @@ def _build_paop_pool(
     num_particles: tuple[int, int],
 ) -> list[AnsatzTerm]:
     if make_paop_pool is None:
-        raise RuntimeError(f"PAOP pool requested but operator_pools module unavailable: {_PAOP_IMPORT_ERROR}")
+        raise RuntimeError(f"PAOP pool requested but HH operator-pool builder unavailable: {_PAOP_IMPORT_ERROR}")
 
     pool_specs = make_paop_pool(
         pool_key,
@@ -804,7 +797,7 @@ def _build_vlf_sq_pool(
     num_particles: tuple[int, int],
 ) -> tuple[list[AnsatzTerm], dict[str, Any]]:
     if build_vlf_sq_family is None:
-        raise RuntimeError(f"VLF/SQ pool requested but operator_pools module unavailable: {_PAOP_IMPORT_ERROR}")
+        raise RuntimeError(f"VLF/SQ pool requested but HH operator-pool builder unavailable: {_PAOP_IMPORT_ERROR}")
     if bool(paop_split_paulis):
         raise ValueError("VLF/SQ macro families do not support --paop-split-paulis; keep grouped macro generators intact.")
     pool_specs, meta = build_vlf_sq_family(
@@ -934,7 +927,7 @@ def _build_hh_uccsd_paop_product_pool(
 ) -> tuple[list[AnsatzTerm], dict[str, Any]]:
     del paop_r
     if make_phonon_motifs is None:
-        raise RuntimeError(f"PAOP product pool requested but operator_pools module unavailable: {_PAOP_IMPORT_ERROR}")
+        raise RuntimeError(f"PAOP product pool requested but HH operator-pool builder unavailable: {_PAOP_IMPORT_ERROR}")
 
     family_key_norm = str(family_key).strip().lower()
     spec = _HH_UCCSD_PAOP_PRODUCT_SPECS.get(family_key_norm)

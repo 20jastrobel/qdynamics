@@ -1611,9 +1611,9 @@ class TestPAOPPoolBuilder:
                 for term in op.polynomial.return_polynomial():
                     assert abs(complex(term.p_coeff).imag) <= 1e-10
 
-    def test_paop_module_importable(self):
-        """Verify the operator_pools module can be imported directly."""
-        from src.quantum.operator_pools import make_pool
+    def test_hh_operator_pool_builder_importable(self):
+        """Verify the HH PAOP builder module can be imported directly."""
+        from pipelines.static_adapt.builders.hh_operator_pools import make_pool
         assert callable(make_pool)
 
 

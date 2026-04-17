@@ -52,7 +52,7 @@ from src.quantum.ansatz_parameterization import (
     expand_legacy_logical_theta,
     project_runtime_theta_block_mean,
 )
-from src.quantum.operator_pools.polaron_paop import _make_paop_core
+from pipelines.static_adapt.builders.hh_operator_pools import _make_paop_core
 from src.quantum.hubbard_latex_python_pairs import (
     boson_qubits_per_site,
     build_hubbard_holstein_hamiltonian,

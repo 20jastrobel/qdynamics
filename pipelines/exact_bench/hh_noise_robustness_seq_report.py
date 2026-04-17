@@ -71,7 +71,7 @@ from src.quantum.hubbard_latex_python_pairs import (
     build_hubbard_holstein_hamiltonian,
     mode_index,
 )
-from src.quantum.operator_pools import make_pool as make_paop_pool
+from pipelines.static_adapt.builders.hh_operator_pools import make_pool as make_paop_pool
 from src.quantum.pauli_polynomial_class import PauliPolynomial
 from src.quantum.qubitization_module import PauliTerm
 from src.quantum.spsa_optimizer import spsa_minimize
