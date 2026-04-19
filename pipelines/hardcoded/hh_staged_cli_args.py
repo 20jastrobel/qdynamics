@@ -281,12 +281,21 @@ def add_staged_hh_base_args(p: argparse.ArgumentParser) -> argparse.ArgumentPars
     # Post-replay adaptive realtime checkpoint controller (exact/noiseless v1)
     p.add_argument(
         "--checkpoint-controller-mode",
-        choices=["off", "exact_v1", "oracle_v1"],
+        choices=["off", "exact_v1", "oracle_v1", "live_v1", "oracle_live_v1"],
         default="off",
         help=(
             "Opt-in post-replay HH adaptive realtime checkpoint controller. "
             "exact_v1 is exact/noiseless, including the driven fixed-scaffold path; "
             "oracle_v1 is the fresh-stage noisy/oracle scoring slice."
+        ),
+    )
+    p.add_argument(
+        "--checkpoint-controller-reference-mode",
+        choices=["off", "benchmark_exact", "benchmark", "exact", "disabled"],
+        default="off",
+        help=(
+            "Optional exact-reference benchmark surface for the checkpoint controller. "
+            "off keeps live decisions exact-free; benchmark_exact re-enables exact reference columns/debug."
         ),
     )
     p.add_argument(
@@ -442,7 +451,7 @@ def add_staged_hh_base_args(p: argparse.ArgumentParser) -> argparse.ArgumentPars
     )
     p.add_argument(
         "--checkpoint-controller-exact-forecast-guardrail-mode",
-        choices=["off", "dual_metric_v1"],
+        choices=["off", "dual_metric_v1", "d_shape_barrier_v1", "fidelity_first_barrier_v1"],
         default="off",
         help=(
             "Optional oracle_v1 calibration guardrail that uses the controller's exact next-step reference "

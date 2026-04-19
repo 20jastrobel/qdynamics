@@ -23,7 +23,15 @@ class MeasurementTierConfig:
 @dataclass(frozen=True)
 class RealtimeCheckpointConfig:
     mode: str = "off"
+    reference_mode: str = "benchmark_exact"
     oracle_selection_policy: str = "measured_gain_commit_veto"
+    forecast_score_gain_weight: float = 1.0
+    forecast_score_rho_miss_weight: float = 1.0
+    forecast_score_step_residual_weight: float = 0.5
+    forecast_score_condition_weight: float = 0.1
+    forecast_score_theta_velocity_weight: float = 0.1
+    forecast_score_displacement_weight: float = 0.1
+    forecast_accept_margin: float = 0.0
     candidate_step_scales: tuple[float, ...] = (1.0,)
     exact_forecast_baseline_step_refine_rounds: int = 0
     exact_forecast_baseline_proposal_mode: str = "norm_locked_blend_v1"
@@ -241,6 +249,8 @@ class BaselineGeometrySummary:
     epsilon_proj_sq: float
     epsilon_step_sq: float
     rho_miss: float
+    step_objective_value: float
+    step_gain_ratio: float
     theta_dot_l2: float
     matrix_rank: int
     condition_number: float
@@ -329,7 +339,19 @@ class CheckpointLedgerEntry:
     oracle_estimate_kind: str | None = None
     selection_metric: str | None = None
     decision_override_reason: str | None = None
+    selection_reason: str | None = None
+    forecast_mode: str | None = None
+    forecast_error: str | None = None
     exact_forecast_error: str | None = None
+    forecast_stay_score_total: float | None = None
+    forecast_selected_score_total: float | None = None
+    forecast_score_delta_vs_stay: float | None = None
+    forecast_stay_rho_miss_next: float | None = None
+    forecast_selected_rho_miss_next: float | None = None
+    forecast_stay_step_gain_ratio_next: float | None = None
+    forecast_selected_step_gain_ratio_next: float | None = None
+    forecast_stay_condition_number_next: float | None = None
+    forecast_selected_condition_number_next: float | None = None
     baseline_step_scale: float | None = None
     baseline_blend_weight: float | None = None
     baseline_gain_scale: float | None = None
@@ -476,6 +498,31 @@ def make_checkpoint_context(
     )
 
 
+def normalize_realtime_controller_mode(raw: str | None) -> str:
+    text = "off" if raw is None else str(raw).strip().lower()
+    aliases = {
+        "live_v1": "exact_v1",
+        "oracle_live_v1": "oracle_v1",
+    }
+    normalized = aliases.get(text, text)
+    if normalized not in {"off", "exact_v1", "oracle_v1"}:
+        raise ValueError(f"Unsupported realtime checkpoint controller mode {raw!r}.")
+    return str(normalized)
+
+
+def normalize_reference_mode(raw: str | None) -> str:
+    text = "off" if raw is None else str(raw).strip().lower()
+    aliases = {
+        "disabled": "off",
+        "benchmark": "benchmark_exact",
+        "exact": "benchmark_exact",
+    }
+    normalized = aliases.get(text, text)
+    if normalized not in {"off", "benchmark_exact"}:
+        raise ValueError(f"Unsupported realtime checkpoint controller reference mode {raw!r}.")
+    return str(normalized)
+
+
 def validate_scaffold_acceptance(payload: Mapping[str, Any] | None) -> ScaffoldAcceptanceResult:
     adapt = payload.get("adapt_vqe", {}) if isinstance(payload, Mapping) else {}
     if not isinstance(adapt, Mapping):
@@ -528,6 +575,8 @@ __all__ = [
     "SharedRawGroupKey",
     "MeasurementTierConfig",
     "RealtimeCheckpointConfig",
+    "normalize_reference_mode",
+    "normalize_realtime_controller_mode",
     "ScaffoldAcceptanceResult",
     "TemporalPriorKey",
     "TemporalPriorRecord",

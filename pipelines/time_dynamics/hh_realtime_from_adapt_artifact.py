@@ -21,7 +21,15 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (
     ControllerDriveConfig,
     RealtimeCheckpointController,
 )
-from pipelines.time_dynamics.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
+from pipelines.time_dynamics.hh_realtime_exact_audit import (
+    build_exact_audit_helper_for_controller,
+    run_controller_with_exact_audit,
+)
+from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
+    RealtimeCheckpointConfig,
+    normalize_reference_mode,
+    normalize_realtime_controller_mode,
+)
 from pipelines.time_dynamics.hh_realtime_measurement import (
     validate_controller_oracle_base_config,
 )
@@ -109,7 +117,9 @@ def _build_oracle_mitigation_config(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_oracle_config(args: argparse.Namespace) -> OracleConfig | None:
-    if str(args.checkpoint_controller_mode) != "oracle_v1":
+    if normalize_realtime_controller_mode(
+        getattr(args, "checkpoint_controller_mode", "off")
+    ) != "oracle_v1":
         return None
     noise_mode = _oracle_noise_mode_from_args(args)
     requested_backend = getattr(args, "backend_name", None)
@@ -165,6 +175,12 @@ def build_oracle_config(args: argparse.Namespace) -> OracleConfig | None:
 
 
 def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfig:
+    mode = normalize_realtime_controller_mode(
+        getattr(args, "checkpoint_controller_mode", "off")
+    )
+    reference_mode = normalize_reference_mode(
+        getattr(args, "checkpoint_controller_reference_mode", "off")
+    )
     primary_density_weight = getattr(
         args,
         "checkpoint_controller_exact_forecast_tracking_primary_density_error_weight",
@@ -173,7 +189,8 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
     if primary_density_weight is None:
         primary_density_weight = args.checkpoint_controller_exact_forecast_tracking_staggered_error_weight
     return RealtimeCheckpointConfig(
-        mode=str(args.checkpoint_controller_mode),
+        mode=str(mode),
+        reference_mode=str(reference_mode),
         oracle_selection_policy=str(args.checkpoint_controller_oracle_selection_policy),
         miss_threshold=float(args.checkpoint_controller_miss_threshold),
         gain_ratio_threshold=float(args.checkpoint_controller_gain_ratio_threshold),
@@ -443,12 +460,21 @@ def build_controller_bundle_from_args(
         exact_reference_cache=exact_reference_cache,
     )
     resolved_drive_config = getattr(controller, "_drive_config", drive_config)
+    exact_helper = (
+        None
+        if str(cfg.reference_mode) != "benchmark_exact"
+        else build_exact_audit_helper_for_controller(
+            controller,
+            exact_reference_cache=exact_reference_cache,
+        )
+    )
     return {
         "loaded": loaded,
         "cfg": cfg,
         "oracle_config": oracle_config,
         "drive_config": resolved_drive_config,
         "controller": controller,
+        "exact_helper": exact_helper,
     }
 
 
@@ -512,7 +538,12 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
     oracle_config = bundle["oracle_config"]
     resolved_drive_config = bundle["drive_config"]
     controller = bundle["controller"]
-    result = controller.run()
+    exact_helper = bundle.get("exact_helper")
+    result = (
+        controller.run()
+        if exact_helper is None
+        else run_controller_with_exact_audit(controller, exact_helper)
+    )
     payload = build_output_payload(
         args=args,
         loaded=loaded,
@@ -554,6 +585,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--drive-t0", type=float, default=0.0)
     parser.add_argument("--exact-steps-multiplier", type=int, default=4)
     parser.add_argument("--checkpoint-controller-mode", default="exact_v1")
+    parser.add_argument(
+        "--checkpoint-controller-reference-mode",
+        choices=("off", "benchmark_exact", "benchmark", "exact", "disabled"),
+        default="off",
+    )
     parser.add_argument(
         "--checkpoint-controller-oracle-selection-policy",
         choices=["measured_gain_commit_veto", "measured_topk_oracle_energy"],

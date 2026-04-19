@@ -50,10 +50,16 @@ from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
     ControllerDriveConfig,
     RealtimeCheckpointController,
 )
+from pipelines.hardcoded.hh_realtime_exact_audit import (
+    build_exact_audit_helper_for_controller,
+    run_controller_with_exact_audit,
+)
 from pipelines.hardcoded.hh_realtime_checkpoint_types import (
     MeasurementTierConfig,
     RealtimeCheckpointConfig,
     dataclass_to_payload,
+    normalize_reference_mode,
+    normalize_realtime_controller_mode,
     validate_scaffold_acceptance,
 )
 from pipelines.hardcoded.handoff_state_bundle import (
@@ -1033,7 +1039,12 @@ def resolve_staged_hh_config(args: Any) -> StagedHHConfig:
         max_harmonic=int(getattr(args, "spectral_max_harmonic", 3)),
     )
     realtime_checkpoint = RealtimeCheckpointConfig(
-        mode=str(getattr(args, "checkpoint_controller_mode", "off")),
+        mode=normalize_realtime_controller_mode(
+            getattr(args, "checkpoint_controller_mode", "off")
+        ),
+        reference_mode=normalize_reference_mode(
+            getattr(args, "checkpoint_controller_reference_mode", "off")
+        ),
         oracle_selection_policy=str(
             getattr(
                 args,
@@ -1907,7 +1918,14 @@ def run_adaptive_realtime_checkpoint_profile(
         num_times=int(cfg.dynamics.num_times),
         drive_config=_controller_drive_config_from_cfg(cfg),
     )
-    artifacts = controller.run()
+    artifacts = (
+        controller.run()
+        if str(cfg.realtime_checkpoint.reference_mode) != "benchmark_exact"
+        else run_controller_with_exact_audit(
+            controller,
+            build_exact_audit_helper_for_controller(controller),
+        )
+    )
     return {
         "mode": str(cfg.realtime_checkpoint.mode),
         "status": "completed",

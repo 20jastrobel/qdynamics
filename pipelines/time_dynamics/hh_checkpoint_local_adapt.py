@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from pipelines.scaffold.hh_continuation_rescue import rank_candidates_by_gain
 from pipelines.scaffold.hh_continuation_generators import _polynomial_signature
 from pipelines.static_adapt.builders.hh_pool_presets import build_hh_pool_by_key
 from pipelines.time_dynamics.hh_fixed_scaffold_exact_fit import (
@@ -39,6 +40,7 @@ from src.quantum.vqe_latex_python_pairs import AnsatzTerm
 
 @dataclass(frozen=True)
 class CheckpointLocalAdaptConfig:
+    strategy: str = "gradient_local_v1"
     objective: str = "fidelity_first"
     pool_mode: str = "family_pool"
     target_fidelity: float = 0.99
@@ -48,6 +50,11 @@ class CheckpointLocalAdaptConfig:
     min_fidelity_gain: float = 1.0e-4
     plateau_patience: int = 2
     candidate_rank_limit: int = 8
+    joint_site_weight: float = 1.0
+    joint_energy_weight: float = 1.0
+    joint_energy_norm_floor: float = 1.0e-8
+    joint_min_gain: float = 1.0e-6
+    joint_opt_mode: str = "fidelity_fit_joint_rank"
 
 
 def _parse_int_tuple(raw: str | None) -> tuple[int, ...]:
@@ -333,40 +340,212 @@ def _score_candidates(
     current_theta: np.ndarray | Sequence[float],
     available_terms: Sequence[tuple[int, AnsatzTerm]],
     rank_limit: int,
+    position_ids: Sequence[int] | None = None,
 ) -> list[dict[str, Any]]:
     psi_ref = np.asarray(base_snapshot["psi_ref"], dtype=complex).reshape(-1)
     psi_exact = np.asarray(base_snapshot["psi_exact"], dtype=complex).reshape(-1)
+    if position_ids is None:
+        positions = (int(len(current_terms)),)
+    else:
+        positions = tuple(int(x) for x in position_ids)
     rows: list[dict[str, Any]] = []
     for pool_index, candidate_term in available_terms:
-        aug_payload = _append_candidate_to_scaffold(
-            current_terms,
-            current_layout=current_layout,
-            current_theta=current_theta,
-            candidate_term=candidate_term,
-            candidate_pool_index=int(pool_index),
-        )
-        gradients = _fidelity_gradient_components(
-            aug_executor=aug_payload["aug_executor"],
-            theta_aug=aug_payload["theta_aug"],
-            psi_ref=psi_ref,
-            psi_exact=psi_exact,
-            runtime_indices=aug_payload["new_runtime_indices"],
-        )
-        grad_arr = np.asarray(gradients, dtype=float).reshape(-1)
-        rows.append(
-            {
-                "candidate_pool_index": int(pool_index),
-                "label": str(candidate_term.label),
-                "gradient_components": [float(x) for x in grad_arr.tolist()],
-                "gradient_l2": float(np.linalg.norm(grad_arr)),
-                "gradient_max_abs": float(np.max(np.abs(grad_arr))) if grad_arr.size > 0 else 0.0,
-                "candidate_term": candidate_term,
-                "aug_payload": aug_payload,
-            }
-        )
+        for position_id in positions:
+            aug_payload = _append_candidate_to_scaffold(
+                current_terms,
+                current_layout=current_layout,
+                current_theta=current_theta,
+                candidate_term=candidate_term,
+                candidate_pool_index=int(pool_index),
+                position_id=int(position_id),
+            )
+            gradients = _fidelity_gradient_components(
+                aug_executor=aug_payload["aug_executor"],
+                theta_aug=aug_payload["theta_aug"],
+                psi_ref=psi_ref,
+                psi_exact=psi_exact,
+                runtime_indices=aug_payload["new_runtime_indices"],
+            )
+            grad_arr = np.asarray(gradients, dtype=float).reshape(-1)
+            rows.append(
+                {
+                    "candidate_pool_index": int(pool_index),
+                    "position_id": int(position_id),
+                    "label": str(candidate_term.label),
+                    "gradient_components": [float(x) for x in grad_arr.tolist()],
+                    "gradient_l2": float(np.linalg.norm(grad_arr)),
+                    "gradient_max_abs": float(np.max(np.abs(grad_arr))) if grad_arr.size > 0 else 0.0,
+                    "simple_score": float(np.linalg.norm(grad_arr)),
+                    "selector_score": float(np.linalg.norm(grad_arr)),
+                    "candidate_term": candidate_term,
+                    "aug_payload": aug_payload,
+                }
+            )
     rows.sort(key=lambda row: (float(row["gradient_l2"]), float(row["gradient_max_abs"])), reverse=True)
     rank_cap = max(1, int(rank_limit))
     return rows[:rank_cap] + rows[rank_cap:]
+
+
+def _strategy_fit_cfg(
+    *,
+    adapt_cfg: CheckpointLocalAdaptConfig,
+    fit_cfg: FrozenScaffoldExactFitConfig,
+    base_snapshot: Mapping[str, Any] | None = None,
+) -> FrozenScaffoldExactFitConfig:
+    if str(adapt_cfg.strategy).strip().lower() != "phase3_joint_rescue_v1":
+        return fit_cfg
+    if str(adapt_cfg.joint_opt_mode).strip().lower() != "joint_fit_joint_rank":
+        return fit_cfg
+    energy_weight = float(adapt_cfg.joint_energy_weight)
+    if base_snapshot is not None:
+        energy_weight = float(
+            float(adapt_cfg.joint_energy_weight)
+            / float(_joint_energy_denominator(base_snapshot=base_snapshot, adapt_cfg=adapt_cfg))
+        )
+    return replace(
+        fit_cfg,
+        objectives=("balanced",),
+        balanced_energy_weight=float(energy_weight),
+        balanced_site_weight=float(adapt_cfg.joint_site_weight),
+    )
+
+
+def _strategy_fit_objective(*, adapt_cfg: CheckpointLocalAdaptConfig) -> str:
+    if (
+        str(adapt_cfg.strategy).strip().lower() == "phase3_joint_rescue_v1"
+        and str(adapt_cfg.joint_opt_mode).strip().lower() == "joint_fit_joint_rank"
+    ):
+        return "balanced"
+    return str(adapt_cfg.objective)
+
+
+def _joint_energy_denominator(
+    *,
+    base_snapshot: Mapping[str, Any],
+    adapt_cfg: CheckpointLocalAdaptConfig,
+) -> float:
+    raw = float(base_snapshot.get("reference_energy_total_span_full_run", 0.0))
+    if not np.isfinite(raw):
+        raw = 0.0
+    return float(max(abs(raw), float(adapt_cfg.joint_energy_norm_floor)))
+
+
+def _joint_gain_payload(
+    *,
+    current_metrics: Mapping[str, Any],
+    next_metrics: Mapping[str, Any],
+    energy_denominator: float,
+    adapt_cfg: CheckpointLocalAdaptConfig,
+) -> dict[str, Any]:
+    fidelity_gain = float(next_metrics["fidelity_exact"] - current_metrics["fidelity_exact"])
+    site_error_gain = float(
+        current_metrics["site_occupations_abs_error_max"] - next_metrics["site_occupations_abs_error_max"]
+    )
+    abs_energy_gain = float(
+        current_metrics["abs_energy_total_error"] - next_metrics["abs_energy_total_error"]
+    )
+    normalized_energy_gain = float(abs_energy_gain / float(energy_denominator))
+    joint_metric_gain = float(
+        fidelity_gain
+        + float(adapt_cfg.joint_site_weight) * site_error_gain
+        + float(adapt_cfg.joint_energy_weight) * normalized_energy_gain
+    )
+    return {
+        "fidelity_exact": float(fidelity_gain),
+        "site_occupations_abs_error_max": float(site_error_gain),
+        "abs_energy_total_error": float(abs_energy_gain),
+        "normalized_energy_gain": float(normalized_energy_gain),
+        "joint_metric_gain": float(joint_metric_gain),
+    }
+
+
+def _candidate_ranking_summary(rows: Sequence[Mapping[str, Any]], *, limit: int) -> list[dict[str, Any]]:
+    cap = max(1, int(limit))
+    return [
+        {
+            "label": str(row["label"]),
+            "candidate_pool_index": int(row["candidate_pool_index"]),
+            "position_id": int(row.get("position_id", -1)),
+            "gradient_l2": float(row["gradient_l2"]),
+            "gradient_max_abs": float(row["gradient_max_abs"]),
+        }
+        for row in list(rows)[:cap]
+    ]
+
+
+def _joint_ranking_summary(rows: Sequence[Mapping[str, Any]], *, limit: int) -> list[dict[str, Any]]:
+    cap = max(1, int(limit))
+    return [
+        {
+            "label": str(row["label"]),
+            "candidate_pool_index": int(row["candidate_pool_index"]),
+            "position_id": int(row.get("position_id", -1)),
+            "joint_metric_gain": float(row["joint_metric_gain"]),
+            "fidelity_gain": float(row["joint_gain_components"]["fidelity_exact"]),
+            "site_gain": float(row["joint_gain_components"]["site_occupations_abs_error_max"]),
+            "normalized_energy_gain": float(row["joint_gain_components"]["normalized_energy_gain"]),
+            "fit_objective": str(row["fit_objective"]),
+        }
+        for row in list(rows)[:cap]
+    ]
+
+
+def _phase3_joint_candidate_records(
+    *,
+    base_snapshot: Mapping[str, Any],
+    current_metrics: Mapping[str, Any],
+    ranked_candidates: Sequence[Mapping[str, Any]],
+    strategy_fit_cfg: FrozenScaffoldExactFitConfig,
+    fit_objective: str,
+    adapt_cfg: CheckpointLocalAdaptConfig,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    energy_denominator = _joint_energy_denominator(base_snapshot=base_snapshot, adapt_cfg=adapt_cfg)
+    records: list[dict[str, Any]] = []
+    rejected_nonpositive_fidelity = 0
+    for selected in list(ranked_candidates)[: max(1, int(adapt_cfg.candidate_rank_limit))]:
+        aug_payload = dict(selected["aug_payload"])
+        theta_start = np.asarray(aug_payload["theta_aug"], dtype=float).reshape(-1)
+        grad_arr = np.asarray(selected["gradient_components"], dtype=float).reshape(-1)
+        grad_norm = float(np.linalg.norm(grad_arr))
+        if grad_arr.size > 0 and grad_norm > 0.0 and float(adapt_cfg.probe_scale) > 0.0:
+            theta_start[np.asarray(aug_payload["new_runtime_indices"], dtype=int)] = (
+                float(adapt_cfg.probe_scale) * (grad_arr / grad_norm)
+            )
+        aug_snapshot = _build_snapshot_with_scaffold(
+            base_snapshot,
+            terms=aug_payload["aug_terms"],
+            layout=aug_payload["aug_layout"],
+            executor=aug_payload["aug_executor"],
+            theta_runtime=theta_start,
+        )
+        fit_payload = fit_checkpoint_snapshot(aug_snapshot, cfg=strategy_fit_cfg)
+        fit_row = _objective_payload(fit_payload, objective=str(fit_objective))
+        next_metrics = dict(fit_row["best_metrics"])
+        joint_gain_components = _joint_gain_payload(
+            current_metrics=current_metrics,
+            next_metrics=next_metrics,
+            energy_denominator=float(energy_denominator),
+            adapt_cfg=adapt_cfg,
+        )
+        if float(joint_gain_components["fidelity_exact"]) <= 0.0:
+            rejected_nonpositive_fidelity += 1
+            continue
+        records.append(
+            {
+                **dict(selected),
+                "fit_objective": str(fit_objective),
+                "fit_payload": fit_payload,
+                "next_metrics": dict(next_metrics),
+                "joint_gain_components": dict(joint_gain_components),
+                "joint_metric_gain": float(joint_gain_components["joint_metric_gain"]),
+            }
+        )
+    return records, {
+        "energy_denominator_mode": "full_run_exact_span",
+        "energy_denominator_value": float(energy_denominator),
+        "smoothness_applied": False,
+        "rejected_nonpositive_fidelity": int(rejected_nonpositive_fidelity),
+    }
 
 
 def adapt_checkpoint_snapshot(
@@ -376,10 +555,15 @@ def adapt_checkpoint_snapshot(
     adapt_cfg: CheckpointLocalAdaptConfig,
     fit_cfg: FrozenScaffoldExactFitConfig,
 ) -> dict[str, Any]:
+    strategy_key = str(adapt_cfg.strategy).strip().lower()
+    if strategy_key not in {"gradient_local_v1", "phase3_joint_rescue_v1"}:
+        raise ValueError(f"Unknown checkpoint-local ADAPT strategy {adapt_cfg.strategy!r}.")
     current_terms = list(base_snapshot["terms"])
     current_layout = base_snapshot["layout"]
     current_executor = base_snapshot["executor"]
     current_theta = np.asarray(base_snapshot["theta_runtime"], dtype=float).reshape(-1)
+    strategy_fit_cfg = _strategy_fit_cfg(adapt_cfg=adapt_cfg, fit_cfg=fit_cfg, base_snapshot=base_snapshot)
+    fit_objective = _strategy_fit_objective(adapt_cfg=adapt_cfg)
     initial_live_snapshot = _build_snapshot_with_scaffold(
         base_snapshot,
         terms=current_terms,
@@ -387,8 +571,8 @@ def adapt_checkpoint_snapshot(
         executor=current_executor,
         theta_runtime=current_theta,
     )
-    initial_live_fit = fit_checkpoint_snapshot(initial_live_snapshot, cfg=fit_cfg)
-    objective_row = _objective_payload(initial_live_fit, objective=str(adapt_cfg.objective))
+    initial_live_fit = fit_checkpoint_snapshot(initial_live_snapshot, cfg=strategy_fit_cfg)
+    objective_row = _objective_payload(initial_live_fit, objective=str(fit_objective))
     current_theta = np.asarray(objective_row["best_metrics"]["theta_runtime"], dtype=float).reshape(-1)
     working_snapshot = _build_snapshot_with_scaffold(
         base_snapshot,
@@ -403,6 +587,14 @@ def adapt_checkpoint_snapshot(
     plateau_hits = 0
     pool_terms, pool_meta = resolve_candidate_pool_terms(bundle, pool_mode=str(adapt_cfg.pool_mode))
     available_initial = available_candidate_terms(current_terms, pool_terms)
+    joint_rescue_meta: dict[str, Any] = {
+        "enabled": bool(strategy_key == "phase3_joint_rescue_v1"),
+        "joint_opt_mode": str(adapt_cfg.joint_opt_mode),
+        "energy_denominator_mode": "full_run_exact_span",
+        "energy_denominator_value": float(_joint_energy_denominator(base_snapshot=base_snapshot, adapt_cfg=adapt_cfg)),
+        "smoothness_applied": False,
+        "positions_considered": ("all_insertions" if strategy_key == "phase3_joint_rescue_v1" else "append_only"),
+    }
 
     if float(current_metrics["fidelity_exact"]) >= float(adapt_cfg.target_fidelity):
         stop_reason = "target_fidelity_reached_initial_refit"
@@ -419,11 +611,115 @@ def adapt_checkpoint_snapshot(
                 current_theta=current_theta,
                 available_terms=available_terms,
                 rank_limit=int(adapt_cfg.candidate_rank_limit),
+                position_ids=(
+                    tuple(range(int(len(current_terms)) + 1))
+                    if strategy_key == "phase3_joint_rescue_v1"
+                    else None
+                ),
             )
-            selected = ranked[0]
-            if float(selected["gradient_l2"]) < float(adapt_cfg.gradient_threshold):
+            if not ranked:
+                stop_reason = "candidate_pool_exhausted"
+                break
+            if float(ranked[0]["gradient_l2"]) < float(adapt_cfg.gradient_threshold):
                 stop_reason = "gradient_below_threshold"
                 break
+            if strategy_key == "phase3_joint_rescue_v1":
+                evaluated_rows, evaluated_meta = _phase3_joint_candidate_records(
+                    base_snapshot=base_snapshot,
+                    current_metrics=current_metrics,
+                    ranked_candidates=ranked,
+                    strategy_fit_cfg=strategy_fit_cfg,
+                    fit_objective=str(fit_objective),
+                    adapt_cfg=adapt_cfg,
+                )
+                selected, ranking_meta = rank_candidates_by_gain(
+                    records=evaluated_rows,
+                    gain_key="joint_metric_gain",
+                    max_candidates=int(adapt_cfg.candidate_rank_limit),
+                    min_gain=float(adapt_cfg.joint_min_gain),
+                )
+                joint_rescue_meta.update(dict(evaluated_meta))
+                if selected is None:
+                    stop_reason = "joint_gain_below_threshold"
+                    history.append(
+                        {
+                            "step_index": int(step_index),
+                            "candidate_ranking_top": _candidate_ranking_summary(
+                                ranked, limit=int(adapt_cfg.candidate_rank_limit)
+                            ),
+                            "joint_ranking_top": _joint_ranking_summary(
+                                ranking_meta.get("ranked", ()),
+                                limit=int(adapt_cfg.candidate_rank_limit),
+                            ),
+                            "ranking_reason": str(ranking_meta.get("reason", "insufficient_gain")),
+                            "pre_metrics": dict(current_metrics),
+                        }
+                    )
+                    break
+                aug_payload = dict(selected["aug_payload"])
+                next_metrics = dict(selected["next_metrics"])
+                history.append(
+                    {
+                        "step_index": int(step_index),
+                        "selected_label": str(selected["label"]),
+                        "selected_pool_index": int(selected["candidate_pool_index"]),
+                        "selected_position_id": int(selected.get("position_id", -1)),
+                        "selected_gradient_l2": float(selected["gradient_l2"]),
+                        "selected_gradient_max_abs": float(selected["gradient_max_abs"]),
+                        "selected_gradient_components": [float(x) for x in selected["gradient_components"]],
+                        "selected_fit_objective": str(selected["fit_objective"]),
+                        "selected_joint_metric_gain": float(selected["joint_metric_gain"]),
+                        "selected_joint_gain_components": dict(selected["joint_gain_components"]),
+                        "candidate_ranking_top": _candidate_ranking_summary(
+                            ranked, limit=int(adapt_cfg.candidate_rank_limit)
+                        ),
+                        "joint_ranking_top": _joint_ranking_summary(
+                            ranking_meta.get("ranked", ()),
+                            limit=int(adapt_cfg.candidate_rank_limit),
+                        ),
+                        "logical_block_count_before": int(current_layout.logical_parameter_count),
+                        "logical_block_count_after": int(aug_payload["aug_layout"].logical_parameter_count),
+                        "runtime_parameter_count_before": int(current_layout.runtime_parameter_count),
+                        "runtime_parameter_count_after": int(aug_payload["aug_layout"].runtime_parameter_count),
+                        "pre_metrics": dict(current_metrics),
+                        "post_metrics": dict(next_metrics),
+                        "delta_vs_previous": {
+                            "fidelity_exact": float(
+                                selected["joint_gain_components"]["fidelity_exact"]
+                            ),
+                            "abs_energy_total_error": float(
+                                selected["joint_gain_components"]["abs_energy_total_error"]
+                            ),
+                            "site_occupations_abs_error_max": float(
+                                selected["joint_gain_components"]["site_occupations_abs_error_max"]
+                            ),
+                            "normalized_energy_gain": float(
+                                selected["joint_gain_components"]["normalized_energy_gain"]
+                            ),
+                            "joint_metric_gain": float(
+                                selected["joint_gain_components"]["joint_metric_gain"]
+                            ),
+                        },
+                    }
+                )
+                current_terms = list(aug_payload["aug_terms"])
+                current_layout = aug_payload["aug_layout"]
+                current_executor = aug_payload["aug_executor"]
+                current_theta = np.asarray(next_metrics["theta_runtime"], dtype=float).reshape(-1)
+                working_snapshot = _build_snapshot_with_scaffold(
+                    base_snapshot,
+                    terms=current_terms,
+                    layout=current_layout,
+                    executor=current_executor,
+                    theta_runtime=current_theta,
+                )
+                current_metrics = dict(next_metrics)
+                if float(current_metrics["fidelity_exact"]) >= float(adapt_cfg.target_fidelity):
+                    stop_reason = "target_fidelity_reached"
+                    break
+                continue
+
+            selected = ranked[0]
             aug_payload = dict(selected["aug_payload"])
             theta_start = np.asarray(aug_payload["theta_aug"], dtype=float).reshape(-1)
             grad_arr = np.asarray(selected["gradient_components"], dtype=float).reshape(-1)
@@ -439,8 +735,8 @@ def adapt_checkpoint_snapshot(
                 executor=aug_payload["aug_executor"],
                 theta_runtime=theta_start,
             )
-            fit_payload = fit_checkpoint_snapshot(aug_snapshot, cfg=fit_cfg)
-            fit_row = _objective_payload(fit_payload, objective=str(adapt_cfg.objective))
+            fit_payload = fit_checkpoint_snapshot(aug_snapshot, cfg=strategy_fit_cfg)
+            fit_row = _objective_payload(fit_payload, objective=str(fit_objective))
             next_metrics = dict(fit_row["best_metrics"])
             fidelity_gain = float(next_metrics["fidelity_exact"] - current_metrics["fidelity_exact"])
             history.append(
@@ -448,6 +744,7 @@ def adapt_checkpoint_snapshot(
                     "step_index": int(step_index),
                     "selected_label": str(selected["label"]),
                     "selected_pool_index": int(selected["candidate_pool_index"]),
+                    "selected_position_id": int(selected.get("position_id", -1)),
                     "selected_gradient_l2": float(selected["gradient_l2"]),
                     "selected_gradient_max_abs": float(selected["gradient_max_abs"]),
                     "selected_gradient_components": [float(x) for x in selected["gradient_components"]],
@@ -455,6 +752,7 @@ def adapt_checkpoint_snapshot(
                         {
                             "label": str(row["label"]),
                             "candidate_pool_index": int(row["candidate_pool_index"]),
+                            "position_id": int(row.get("position_id", -1)),
                             "gradient_l2": float(row["gradient_l2"]),
                             "gradient_max_abs": float(row["gradient_max_abs"]),
                         }
@@ -512,6 +810,10 @@ def adapt_checkpoint_snapshot(
         "initial_available_candidate_count": int(len(available_initial)),
         "initial_live_metrics": dict(initial_live_fit["current_metrics"]),
         "initial_refit_metrics": dict(objective_row["best_metrics"]),
+        "strategy": str(adapt_cfg.strategy),
+        "fit_objective_used": str(fit_objective),
+        "effective_fit_config": _to_jsonable(asdict(strategy_fit_cfg)),
+        "joint_rescue": _to_jsonable(joint_rescue_meta),
         "initial_logical_block_count": int(base_snapshot["logical_block_count"]),
         "initial_runtime_parameter_count": int(base_snapshot["runtime_parameter_count"]),
         "stop_reason": str(stop_reason),
@@ -538,6 +840,7 @@ def run_checkpoint_local_adapt_from_args(args: argparse.Namespace) -> dict[str, 
         int(x) for x in _parse_int_tuple(getattr(args, "force_stay_checkpoints", None))
     )
     adapt_cfg = CheckpointLocalAdaptConfig(
+        strategy=str(getattr(args, "checkpoint_adapt_strategy", "gradient_local_v1")),
         objective=str(getattr(args, "checkpoint_adapt_objective", "fidelity_first")),
         pool_mode=str(getattr(args, "checkpoint_adapt_pool_mode", "family_pool")),
         target_fidelity=float(getattr(args, "checkpoint_adapt_target_fidelity", 0.99)),
@@ -547,6 +850,11 @@ def run_checkpoint_local_adapt_from_args(args: argparse.Namespace) -> dict[str, 
         min_fidelity_gain=float(getattr(args, "checkpoint_adapt_min_fidelity_gain", 1.0e-4)),
         plateau_patience=int(getattr(args, "checkpoint_adapt_plateau_patience", 2)),
         candidate_rank_limit=int(getattr(args, "checkpoint_adapt_candidate_rank_limit", 8)),
+        joint_site_weight=float(getattr(args, "checkpoint_adapt_joint_site_weight", 1.0)),
+        joint_energy_weight=float(getattr(args, "checkpoint_adapt_joint_energy_weight", 1.0)),
+        joint_energy_norm_floor=float(getattr(args, "checkpoint_adapt_joint_energy_norm_floor", 1.0e-8)),
+        joint_min_gain=float(getattr(args, "checkpoint_adapt_joint_min_gain", 1.0e-6)),
+        joint_opt_mode=str(getattr(args, "checkpoint_adapt_joint_opt_mode", "fidelity_fit_joint_rank")),
     )
     fit_cfg = FrozenScaffoldExactFitConfig(
         objectives=(str(adapt_cfg.objective),),
@@ -590,6 +898,8 @@ def run_checkpoint_local_adapt_from_args(args: argparse.Namespace) -> dict[str, 
         "requested_force_stay_checkpoints": [int(x) for x in force_stay_checkpoints],
         "checkpoint_adapt_config": _to_jsonable(asdict(adapt_cfg)),
         "fit_config": _to_jsonable(asdict(fit_cfg)),
+        "strategy_fit_config_template": _to_jsonable(asdict(_strategy_fit_cfg(adapt_cfg=adapt_cfg, fit_cfg=fit_cfg))),
+        "effective_strategy_fit_objective": str(_strategy_fit_objective(adapt_cfg=adapt_cfg)),
         "controller_config": _to_jsonable(bootstrap_bundle["cfg"]),
         "drive_config": _to_jsonable(bootstrap_bundle["drive_config"]),
         "oracle_config": _to_jsonable(bootstrap_bundle["oracle_config"]),
@@ -606,6 +916,12 @@ def build_parser() -> argparse.ArgumentParser:
         "Checkpoint-local ADAPT-style scaffold growth against the exact HH target state."
     )
     parser.add_argument("--checkpoint-adapt-checkpoints", required=True)
+    parser.add_argument(
+        "--checkpoint-adapt-strategy",
+        choices=["gradient_local_v1", "phase3_joint_rescue_v1"],
+        default="gradient_local_v1",
+        help="gradient_local_v1 keeps the current append/refit path; phase3_joint_rescue_v1 widens to insertion-aware shortlist + joint ranking.",
+    )
     parser.add_argument(
         "--checkpoint-adapt-objective",
         default="fidelity_first",
@@ -624,6 +940,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-adapt-min-fidelity-gain", type=float, default=1.0e-4)
     parser.add_argument("--checkpoint-adapt-plateau-patience", type=int, default=2)
     parser.add_argument("--checkpoint-adapt-candidate-rank-limit", type=int, default=8)
+    parser.add_argument("--checkpoint-adapt-joint-site-weight", type=float, default=1.0)
+    parser.add_argument("--checkpoint-adapt-joint-energy-weight", type=float, default=1.0)
+    parser.add_argument("--checkpoint-adapt-joint-energy-norm-floor", type=float, default=1.0e-8)
+    parser.add_argument("--checkpoint-adapt-joint-min-gain", type=float, default=1.0e-6)
+    parser.add_argument(
+        "--checkpoint-adapt-joint-opt-mode",
+        choices=["fidelity_fit_joint_rank", "joint_fit_joint_rank"],
+        default="fidelity_fit_joint_rank",
+        help="Use fidelity/objective-local reopt then joint ranking, or balanced joint reopt then joint ranking.",
+    )
     parser.add_argument("--fit-method", type=str, default="Powell")
     parser.add_argument("--fit-maxiter", type=int, default=400)
     parser.add_argument("--fit-restarts", type=int, default=4)

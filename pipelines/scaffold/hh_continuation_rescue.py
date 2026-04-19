@@ -77,19 +77,45 @@ def rank_rescue_candidates(
     overlap_gain_fn: Callable[[Mapping[str, Any]], float],
     cfg: RescueConfig,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    ranked: list[dict[str, Any]] = []
+    enriched: list[dict[str, Any]] = []
     for rec in list(records)[: int(max(1, cfg.max_candidates))]:
-        gain = float(overlap_gain_fn(rec))
-        ranked.append(
+        enriched.append(
             {
                 **dict(rec),
-                "overlap_gain": float(gain),
+                "overlap_gain": float(overlap_gain_fn(rec)),
             }
         )
+    selected, meta = rank_candidates_by_gain(
+        records=enriched,
+        gain_key="overlap_gain",
+        max_candidates=int(cfg.max_candidates),
+        min_gain=float(cfg.min_overlap_gain),
+    )
+    if selected is None and str(meta.get("reason")) == "insufficient_gain":
+        meta = {
+            **dict(meta),
+            "reason": "insufficient_overlap_gain",
+        }
+    return selected, meta
+
+
+def rank_candidates_by_gain(
+    *,
+    records: Sequence[Mapping[str, Any]],
+    gain_key: str,
+    max_candidates: int,
+    min_gain: float,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    ranked: list[dict[str, Any]] = []
+    gain_field = str(gain_key).strip()
+    for rec in list(records)[: int(max(1, max_candidates))]:
+        row = dict(rec)
+        row[gain_field] = float(row.get(gain_field, 0.0))
+        ranked.append(row)
     ranked = sorted(
         ranked,
         key=lambda rec: (
-            -float(rec.get("overlap_gain", 0.0)),
+            -float(rec.get(gain_field, 0.0)),
             -_phase_rescue_score_value(rec),
             -_simple_score_value(rec),
             int(rec.get("candidate_pool_index", -1)),
@@ -97,16 +123,23 @@ def rank_rescue_candidates(
         ),
     )
     if not ranked:
-        return None, {"executed": False, "reason": "no_candidates", "ranked": []}
+        return None, {
+            "executed": False,
+            "reason": "no_candidates",
+            "gain_key": gain_field,
+            "ranked": [],
+        }
     best = dict(ranked[0])
-    if float(best.get("overlap_gain", 0.0)) <= float(cfg.min_overlap_gain):
+    if float(best.get(gain_field, 0.0)) <= float(min_gain):
         return None, {
             "executed": True,
-            "reason": "insufficient_overlap_gain",
+            "reason": "insufficient_gain",
+            "gain_key": gain_field,
             "ranked": [dict(x) for x in ranked],
         }
     return best, {
         "executed": True,
         "reason": "selected",
+        "gain_key": gain_field,
         "ranked": [dict(x) for x in ranked],
     }

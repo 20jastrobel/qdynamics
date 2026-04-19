@@ -24,6 +24,10 @@ from pipelines.hardcoded.hh_realtime_checkpoint_types import (
     RealtimeCheckpointConfig,
     make_checkpoint_context,
 )
+from pipelines.hardcoded.hh_realtime_exact_audit import (
+    RealtimeExactAuditHelper,
+    build_exact_audit_helper_for_controller,
+)
 from pipelines.hardcoded.hh_realtime_measurement import DerivedGeometryMemo, ExactCheckpointValueCache
 from pipelines.hardcoded.hh_realtime_measurement import OracleCheckpointValueCache
 from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
@@ -265,14 +269,14 @@ def test_realtime_controller_reuses_driven_exact_reference_cache_for_matching_in
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     cache: dict[str, object] = {}
     call_counter = {"count": 0}
-    original = RealtimeCheckpointController._build_exact_reference_artifacts
+    original = RealtimeExactAuditHelper._build_exact_reference_artifacts
 
     def _wrapped(self, metadata):
         call_counter["count"] += 1
         return original(self, metadata)
 
     monkeypatch.setattr(
-        RealtimeCheckpointController,
+        RealtimeExactAuditHelper,
         "_build_exact_reference_artifacts",
         _wrapped,
     )
@@ -297,9 +301,20 @@ def test_realtime_controller_reuses_driven_exact_reference_cache_for_matching_in
         **common,
     )
 
+    helper_a = build_exact_audit_helper_for_controller(
+        controller_a,
+        exact_reference_cache=cache,
+    )
+    helper_b = build_exact_audit_helper_for_controller(
+        controller_b,
+        exact_reference_cache=cache,
+    )
+    helper_a.ensure_ready()
+    helper_b.ensure_ready()
+
     assert call_counter["count"] == 1
     assert len(cache) == 1
-    assert controller_a._exact_reference_cache_key == controller_b._exact_reference_cache_key
+    assert helper_a._exact_reference_cache_key == helper_b._exact_reference_cache_key
 
 
 def test_realtime_controller_exact_reference_cache_misses_when_time_grid_changes(
@@ -308,14 +323,14 @@ def test_realtime_controller_exact_reference_cache_misses_when_time_grid_changes
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     cache: dict[str, object] = {}
     call_counter = {"count": 0}
-    original = RealtimeCheckpointController._build_exact_reference_artifacts
+    original = RealtimeExactAuditHelper._build_exact_reference_artifacts
 
     def _wrapped(self, metadata):
         call_counter["count"] += 1
         return original(self, metadata)
 
     monkeypatch.setattr(
-        RealtimeCheckpointController,
+        RealtimeExactAuditHelper,
         "_build_exact_reference_artifacts",
         _wrapped,
     )
@@ -331,8 +346,18 @@ def test_realtime_controller_exact_reference_cache_misses_when_time_grid_changes
         drive_config=_drive_cfg(),
         exact_reference_cache=cache,
     )
-    RealtimeCheckpointController(num_times=3, **common)
-    RealtimeCheckpointController(num_times=4, **common)
+    controller_a = RealtimeCheckpointController(num_times=3, **common)
+    controller_b = RealtimeCheckpointController(num_times=4, **common)
+    helper_a = build_exact_audit_helper_for_controller(
+        controller_a,
+        exact_reference_cache=cache,
+    )
+    helper_b = build_exact_audit_helper_for_controller(
+        controller_b,
+        exact_reference_cache=cache,
+    )
+    helper_a.ensure_ready()
+    helper_b.ensure_ready()
 
     assert call_counter["count"] == 2
     assert len(cache) == 2
@@ -344,14 +369,14 @@ def test_realtime_controller_reuses_static_exact_reference_cache(
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     cache: dict[str, object] = {}
     call_counter = {"count": 0}
-    original = RealtimeCheckpointController._build_exact_reference_artifacts
+    original = RealtimeExactAuditHelper._build_exact_reference_artifacts
 
     def _wrapped(self, metadata):
         call_counter["count"] += 1
         return original(self, metadata)
 
     monkeypatch.setattr(
-        RealtimeCheckpointController,
+        RealtimeExactAuditHelper,
         "_build_exact_reference_artifacts",
         _wrapped,
     )
@@ -366,11 +391,19 @@ def test_realtime_controller_reuses_static_exact_reference_cache(
         num_times=3,
         exact_reference_cache=cache,
     )
-    RealtimeCheckpointController(cfg=RealtimeCheckpointConfig(mode="exact_v1"), **common)
-    RealtimeCheckpointController(
-        cfg=RealtimeCheckpointConfig(mode="exact_v1", gain_ratio_threshold=0.5),
-        **common,
+    helper_a = build_exact_audit_helper_for_controller(
+        RealtimeCheckpointController(cfg=RealtimeCheckpointConfig(mode="exact_v1"), **common),
+        exact_reference_cache=cache,
     )
+    helper_b = build_exact_audit_helper_for_controller(
+        RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(mode="exact_v1", gain_ratio_threshold=0.5),
+            **common,
+        ),
+        exact_reference_cache=cache,
+    )
+    helper_a.ensure_ready()
+    helper_b.ensure_ready()
 
     assert call_counter["count"] == 1
     assert len(cache) == 1
@@ -4559,7 +4592,7 @@ def test_realtime_controller_oracle_geometry_clears_deferred_confirm_payload() -
         assert str(rec["candidate_summary"].decision_metric) == "not_confirmed"
 
 
-def test_realtime_controller_oracle_v1_exact_forecast_guardrail_vetoes_append(
+def test_realtime_controller_oracle_v1_ignores_exact_benchmark_guardrail_for_live_append(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -4719,23 +4752,24 @@ def test_realtime_controller_oracle_v1_exact_forecast_guardrail_vetoes_append(
 
     result = controller.run()
 
-    assert int(result.summary["append_count"]) == 0
-    assert int(result.summary["stay_count"]) == 2
-    assert int(result.summary["decision_override_count"]) == 1
-    assert int(result.summary["exact_forecast_veto_count"]) == 1
+    assert forecast_calls == []
+    assert int(result.summary["append_count"]) == 1
+    assert int(result.summary["decision_override_count"]) == 0
+    assert int(result.summary["exact_forecast_veto_count"]) == 0
     assert str(result.summary["exact_forecast_guardrail_mode"]) == "dual_metric_v1"
-    assert str(result.trajectory[0]["action_kind"]) == "stay"
+    assert str(result.summary["decision_forecast_mode"]) == "local_projective_v1"
+    assert str(result.trajectory[0]["action_kind"]) == "append_candidate"
     assert str(result.trajectory[0]["controller_lane"]) == "append"
     assert str(result.trajectory[0]["controller_lane_reason"]) == "exact_rho_miss_above_threshold"
     assert str(result.trajectory[0]["proposed_action_kind"]) == "append_candidate"
     assert str(result.trajectory[0]["proposed_candidate_label"]) == "candidate_a"
-    assert str(result.trajectory[0]["decision_override_reason"]) == "exact_forecast_dual_metric_regression"
-    assert float(result.trajectory[0]["forecast_stay_fidelity_exact_next"]) == pytest.approx(0.80)
-    assert float(result.trajectory[0]["forecast_selected_abs_energy_total_error_next"]) == pytest.approx(0.20)
-    assert str(result.ledger[0]["decision_override_reason"]) == "exact_forecast_dual_metric_regression"
+    assert result.trajectory[0]["decision_override_reason"] is None
+    assert result.trajectory[0]["forecast_stay_fidelity_exact_next"] is None
+    assert result.trajectory[0]["forecast_selected_abs_energy_total_error_next"] is None
+    assert result.ledger[0]["decision_override_reason"] is None
 
 
-def test_realtime_controller_oracle_v1_exact_forecast_guardrail_fails_open(
+def test_realtime_controller_oracle_v1_ignores_exact_benchmark_forecast_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -4880,13 +4914,14 @@ def test_realtime_controller_oracle_v1_exact_forecast_guardrail_fails_open(
     assert int(result.summary["append_count"]) == 1
     assert int(result.summary["decision_override_count"]) == 0
     assert int(result.summary["exact_forecast_veto_count"]) == 0
+    assert str(result.summary["decision_forecast_mode"]) == "local_projective_v1"
     assert str(result.trajectory[0]["action_kind"]) == "append_candidate"
     assert result.trajectory[0]["decision_override_reason"] is None
-    assert "RuntimeError: boom" in str(result.trajectory[0]["exact_forecast_error"])
-    assert "exact_forecast_error: RuntimeError: boom" in str(result.trajectory[0]["degraded_reason"])
+    assert result.trajectory[0]["exact_forecast_error"] is None
+    assert result.trajectory[0]["degraded_reason"] is None
 
 
-def test_realtime_controller_exact_v1_vetoes_append_when_stay_forecast_is_already_bounded(
+def test_realtime_controller_exact_v1_ignores_benchmark_bounded_defect_veto_in_live_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -5006,18 +5041,17 @@ def test_realtime_controller_exact_v1_vetoes_append_when_stay_forecast_is_alread
 
     result = controller.run()
 
-    assert int(result.summary["append_count"]) == 0
-    assert int(result.summary["stay_count"]) == 2
-    assert int(result.summary["decision_override_count"]) == 1
-    assert int(result.summary["exact_forecast_veto_count"]) == 1
-    assert str(result.trajectory[0]["action_kind"]) == "stay"
+    assert forecast_calls == []
+    assert int(result.summary["append_count"]) == 1
+    assert int(result.summary["decision_override_count"]) == 0
+    assert int(result.summary["exact_forecast_veto_count"]) == 0
+    assert str(result.summary["decision_forecast_mode"]) == "local_projective_v1"
+    assert str(result.trajectory[0]["action_kind"]) == "append_candidate"
     assert str(result.trajectory[0]["controller_lane"]) == "append"
     assert str(result.trajectory[0]["proposed_action_kind"]) == "append_candidate"
-    assert str(result.trajectory[0]["decision_override_reason"]) == "exact_forecast_stay_within_bounded_defect"
-    assert float(result.trajectory[0]["forecast_stay_site_occupations_abs_error_max_next"]) == pytest.approx(
-        4.0e-3
-    )
-    assert str(result.ledger[0]["decision_override_reason"]) == "exact_forecast_stay_within_bounded_defect"
+    assert result.trajectory[0]["decision_override_reason"] is None
+    assert result.trajectory[0]["forecast_stay_site_occupations_abs_error_max_next"] is None
+    assert result.ledger[0]["decision_override_reason"] is None
 
 
 def test_exact_v1_forecast_override_reason_rejects_nonimproving_tracking_score() -> None:
@@ -5774,21 +5808,15 @@ def test_candidate_step_scales_for_selected_extend_preferred_site_turn_family(
         num_times=2,
         wallclock_cap_s=60,
     )
-    controller._exact_state_at = lambda time_value: np.asarray([1.0 + 0.0j])
-    controller._observable_snapshot = lambda psi: {
-        "site_occupations": np.asarray([0.2, 0.8], dtype=float),
-        "staggered": -0.6,
-    }
-
     scales = controller._candidate_step_scales_for_selected(
         selected={"candidate_label": "paop_full:paop_disp(site=1)"},
         time_stop=0.2,
     )
 
-    assert scales == pytest.approx((0.25, 1.0, 1.4, 1.6, 1.8, 2.0, 2.5))
+    assert scales == pytest.approx((0.25, 1.0))
 
 
-def test_exact_v1_selects_damped_candidate_step_scale_from_forecast(
+def test_exact_v1_selects_damped_candidate_step_scale_from_local_forecast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -5873,26 +5901,28 @@ def test_exact_v1_selects_damped_candidate_step_scale_from_forecast(
         ),
     }
 
-    def _fake_exact_step_forecast(**kwargs):
-        theta_runtime = np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
         append_amp = float(theta_runtime[-1])
         if append_amp <= 0.3:
-            return {
-                "fidelity_exact_next": 0.995,
-                "abs_energy_total_error_next": 0.01,
-                "abs_staggered_error_next": 0.01,
-                "abs_doublon_error_next": 0.005,
-                "site_occupations_abs_error_max_next": 0.01,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.1,
+                "rho_miss_next": 0.1,
+                "step_gain_ratio_next": 1.0,
+                "condition_number_next": 1.0,
             }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.4,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
+            return dict(forecast), [], 0.1
+        forecast = {
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": 1.0,
+            "rho_miss_next": 0.8,
+            "step_gain_ratio_next": 0.2,
+            "condition_number_next": 5.0,
         }
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_selected, scaled_forecast = controller._select_exact_v1_candidate_step_scale(
         baseline_theta_dot=np.array([0.2], dtype=float),
@@ -5904,7 +5934,75 @@ def test_exact_v1_selects_damped_candidate_step_scale_from_forecast(
     assert float(scaled_selected["candidate_step_scale"]) == pytest.approx(0.25)
     assert np.asarray(scaled_selected["theta_dot_aug"], dtype=float) == pytest.approx(np.array([0.2, 0.25]))
     assert float(scaled_selected["candidate_summary"].selected_step_scale) == pytest.approx(0.25)
-    assert float(scaled_forecast["fidelity_exact_next"]) == pytest.approx(0.995)
+    assert str(scaled_forecast["forecast_mode"]) == "local_projective_v1"
+    assert float(scaled_forecast["local_projective_score_total"]) == pytest.approx(0.1)
+
+
+def test_exact_v1_baseline_step_scale_rollout_uses_local_gain_not_anchor_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            exact_forecast_baseline_gain_scales=(0.5, 1.0, 2.0),
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+        drive_config=ControllerDriveConfig(
+            enabled=True,
+            n_sites=1,
+            ordering="blocked",
+            drive_A=0.6,
+            drive_omega=1.0,
+            drive_tbar=1.0,
+            drive_phi=0.0,
+            drive_pattern="staggered",
+            drive_custom_weights=None,
+            drive_include_identity=False,
+            drive_time_sampling="midpoint",
+            drive_t0=0.0,
+            exact_steps_multiplier=1,
+        ),
+    )
+    baseline_theta_dot = np.zeros(int(controller.current_theta.size), dtype=float)
+    baseline_theta_dot[0] = 0.2
+    baseline_theta_dot[-1] = 0.4
+    seen_immediate_gain_ratio: list[object] = []
+
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        seen_immediate_gain_ratio.append(kwargs.get("immediate_gain_ratio"))
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
+        amp = float(theta_runtime[-1])
+        score = abs(amp - 0.04)
+        forecast = {
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": float(score),
+            "baseline_proposal_kind": "norm_locked_blend_v1",
+        }
+        return dict(forecast), [], float(score)
+
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
+
+    scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
+        baseline_theta_dot=baseline_theta_dot,
+        dt=1.0,
+        time_stop=0.2,
+    )
+
+    assert seen_immediate_gain_ratio
+    assert all(value is None for value in seen_immediate_gain_ratio)
+    assert float(step_scale) == pytest.approx(0.1)
+    assert float(blend_weight) == pytest.approx(0.0)
+    assert float(gain_scale) == pytest.approx(1.0)
+    assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(np.array([0.02, 0.0, 0.04]))
+    assert str(forecast["forecast_mode"]) == "local_projective_v1"
 
 
 def test_exact_v1_forecast_tracking_score_uses_horizon_weights() -> None:
@@ -6142,7 +6240,7 @@ def test_forecast_tracking_score_uses_stored_horizon_score_for_rollout_record() 
     assert float(score) == pytest.approx(1.2345)
 
 
-def test_exact_v1_horizon_prefers_gentler_candidate_step_scale(
+def test_exact_v1_horizon_prefers_gentler_candidate_step_scale_from_local_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -6228,33 +6326,33 @@ def test_exact_v1_horizon_prefers_gentler_candidate_step_scale(
         ),
     }
 
-    def _fake_exact_step_forecast(**kwargs):
-        append_amp = float(np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)[-1])
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        append_amp = float(np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)[-1])
         if append_amp < 0.9:
-            return {
-                "fidelity_exact_next": 0.97,
-                "abs_energy_total_error_next": 0.02,
-                "abs_staggered_error_next": 0.02,
-                "abs_doublon_error_next": 0.01,
-                "site_occupations_abs_error_max_next": 0.02,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.4,
+                "tracking_horizon_steps_scored": 3,
+                "tracking_horizon_weights_used": [1.0, 1.0, 1.0],
             }
+            return dict(forecast), [], 0.4
         if append_amp < 1.1:
-            return {
-                "fidelity_exact_next": 0.995,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 1.2,
+                "tracking_horizon_steps_scored": 3,
+                "tracking_horizon_weights_used": [1.0, 1.0, 1.0],
             }
-        return {
-            "fidelity_exact_next": 0.80,
-            "abs_energy_total_error_next": 0.40,
-            "abs_staggered_error_next": 0.20,
-            "abs_doublon_error_next": 0.10,
-            "site_occupations_abs_error_max_next": 0.30,
+            return dict(forecast), [], 1.2
+        forecast = {
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": 2.0,
+            "tracking_horizon_steps_scored": 3,
+            "tracking_horizon_weights_used": [1.0, 1.0, 1.0],
         }
+        return dict(forecast), [], 2.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_selected, scaled_forecast = controller._select_exact_v1_candidate_step_scale(
         baseline_theta_dot=np.array([0.0], dtype=float),
@@ -6314,7 +6412,7 @@ def test_exact_v1_drive_bootstrap_adds_drive_aligned_density_and_preserves_state
     assert np.linalg.norm(psi_current - np.asarray(psi_initial, dtype=complex)) <= 1.0e-10
 
 
-def test_exact_v1_selects_damped_drive_aligned_baseline_step_scale(
+def test_exact_v1_selects_damped_drive_aligned_baseline_step_scale_from_local_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
@@ -6349,34 +6447,28 @@ def test_exact_v1_selects_damped_drive_aligned_baseline_step_scale(
     baseline_theta_dot[0] = 0.2
     baseline_theta_dot[-1] = 0.4
 
-    def _fake_exact_step_forecast(**kwargs):
-        theta_runtime = np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
         amp = float(theta_runtime[-1])
         if 0.035 <= amp <= 0.045:
-            return {
-                "fidelity_exact_next": 0.999,
-                "abs_energy_total_error_next": 0.01,
-                "abs_staggered_error_next": 0.01,
-                "abs_doublon_error_next": 0.005,
-                "site_occupations_abs_error_max_next": 0.01,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.1,
             }
+            return dict(forecast), [], 0.1
         if abs(amp) <= 1.0e-12:
-            return {
-                "fidelity_exact_next": 0.995,
-                "abs_energy_total_error_next": 0.03,
-                "abs_staggered_error_next": 0.02,
-                "abs_doublon_error_next": 0.01,
-                "site_occupations_abs_error_max_next": 0.02,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.3,
             }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.3,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
+            return dict(forecast), [], 0.3
+        forecast = {
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": 1.0,
         }
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=baseline_theta_dot,
@@ -6388,7 +6480,8 @@ def test_exact_v1_selects_damped_drive_aligned_baseline_step_scale(
     assert float(blend_weight) == pytest.approx(0.0)
     assert float(gain_scale) == pytest.approx(1.0)
     assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(np.array([0.02, 0.0, 0.04]))
-    assert float(forecast["fidelity_exact_next"]) == pytest.approx(0.999)
+    assert str(forecast["forecast_mode"]) == "local_projective_v1"
+    assert float(forecast["local_projective_score_total"]) == pytest.approx(0.1)
 
 
 def test_drive_aligned_baseline_step_scales_for_time_extend_in_turn_window() -> None:
@@ -6410,18 +6503,69 @@ def test_drive_aligned_baseline_step_scales_for_time_extend_in_turn_window() -> 
         num_times=2,
         wallclock_cap_s=60,
     )
-    controller._exact_state_at = lambda time_value: np.asarray([1.0 + 0.0j])
-    controller._observable_snapshot = lambda psi: {
-        "site_occupations": np.asarray([0.2, 0.8], dtype=float),
-        "staggered": -0.6,
-    }
-
     scales = controller._drive_aligned_baseline_step_scales_for_time(time_stop=0.2)
 
-    assert scales == pytest.approx((0.0, 0.05, 0.1, 0.25, 1.0, 1.4, 1.6, 1.8, 2.0, 2.5))
+    assert scales == pytest.approx((0.0, 0.05, 0.1, 0.25, 1.0))
 
 
-def test_exact_v1_selects_damped_baseline_step_scale_from_forecast(
+def test_exact_v1_baseline_step_scale_excludes_zero_when_rho_miss_above_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1", miss_threshold=0.05),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+        drive_config=ControllerDriveConfig(
+            enabled=True,
+            n_sites=1,
+            ordering="blocked",
+            drive_A=0.6,
+            drive_omega=1.0,
+            drive_tbar=1.0,
+            drive_phi=0.0,
+            drive_pattern="staggered",
+            drive_custom_weights=None,
+            drive_include_identity=False,
+            drive_time_sampling="midpoint",
+            drive_t0=0.0,
+            exact_steps_multiplier=1,
+        ),
+    )
+    baseline = _baseline_geometry_payload(controller)
+    baseline["summary"] = dataclass_replace(baseline["summary"], rho_miss=0.2)
+    seen_drive_amp: list[float] = []
+
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
+        drive_amp = float(theta_runtime[-1])
+        seen_drive_amp.append(drive_amp)
+        forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": abs(drive_amp - 0.1)}
+        return dict(forecast), [], float(forecast["local_projective_score_total"])
+
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
+
+    scaled_theta_dot, step_scale, _blend_weight, _gain_scale, _forecast = controller._select_exact_v1_baseline_step_scale(
+        baseline_theta_dot=np.array([0.2, 0.0, 1.0], dtype=float),
+        baseline=baseline,
+        dt=1.0,
+        time_stop=0.2,
+    )
+
+    assert seen_drive_amp
+    assert all(abs(value) > 1.0e-12 for value in seen_drive_amp)
+    assert float(step_scale) > 0.0
+    assert np.asarray(scaled_theta_dot, dtype=float)[-1] > 0.0
+
+
+
+def test_exact_v1_selects_damped_baseline_step_scale_from_local_forecast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
@@ -6452,34 +6596,19 @@ def test_exact_v1_selects_damped_baseline_step_scale_from_forecast(
         ),
     )
 
-    def _fake_exact_step_forecast(**kwargs):
-        theta_runtime = np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
         drive_amp = float(theta_runtime[-1])
         if abs(drive_amp - 0.1) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.999,
-                "abs_energy_total_error_next": 0.002,
-                "abs_staggered_error_next": 0.002,
-                "abs_doublon_error_next": 0.001,
-                "site_occupations_abs_error_max_next": 0.002,
-            }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.1}
+            return dict(forecast), [], 0.1
         if drive_amp < 0.1:
-            return {
-                "fidelity_exact_next": 0.995,
-                "abs_energy_total_error_next": 0.01,
-                "abs_staggered_error_next": 0.01,
-                "abs_doublon_error_next": 0.005,
-                "site_occupations_abs_error_max_next": 0.01,
-            }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.4,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
-        }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.3}
+            return dict(forecast), [], 0.3
+        forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 1.0}
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=np.array([0.2, 0.0, 1.0], dtype=float),
@@ -6493,7 +6622,8 @@ def test_exact_v1_selects_damped_baseline_step_scale_from_forecast(
     assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(
         np.array([0.02, 0.0, 0.1], dtype=float)
     )
-    assert float(forecast["fidelity_exact_next"]) == pytest.approx(0.999)
+    assert str(forecast["forecast_mode"]) == "local_projective_v1"
+    assert float(forecast["local_projective_score_total"]) == pytest.approx(0.1)
 
 
 def test_exact_v1_refines_baseline_step_scale_between_coarse_grid_points(
@@ -6531,41 +6661,21 @@ def test_exact_v1_refines_baseline_step_scale_between_coarse_grid_points(
         ),
     )
 
-    def _fake_exact_step_forecast(**kwargs):
-        drive_amp = float(np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)[-1])
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        drive_amp = float(np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)[-1])
         if abs(drive_amp - 0.15) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.9995,
-                "abs_energy_total_error_next": 0.001,
-                "abs_staggered_error_next": 0.001,
-                "abs_doublon_error_next": 0.0005,
-                "site_occupations_abs_error_max_next": 0.001,
-            }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.05}
+            return dict(forecast), [], 0.05
         if abs(drive_amp - 0.1) <= 1.0e-9 or abs(drive_amp - 0.2) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.01,
-                "abs_staggered_error_next": 0.008,
-                "abs_doublon_error_next": 0.004,
-                "site_occupations_abs_error_max_next": 0.008,
-            }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.1}
+            return dict(forecast), [], 0.1
         if drive_amp < 0.25:
-            return {
-                "fidelity_exact_next": 0.995,
-                "abs_energy_total_error_next": 0.02,
-                "abs_staggered_error_next": 0.015,
-                "abs_doublon_error_next": 0.007,
-                "site_occupations_abs_error_max_next": 0.015,
-            }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.4,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
-        }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.3}
+            return dict(forecast), [], 0.3
+        forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 1.0}
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=np.array([0.2, 0.0, 1.0], dtype=float),
@@ -6579,7 +6689,8 @@ def test_exact_v1_refines_baseline_step_scale_between_coarse_grid_points(
     assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(
         np.array([0.03, 0.0, 0.15], dtype=float)
     )
-    assert float(forecast["fidelity_exact_next"]) == pytest.approx(0.9995)
+    assert str(forecast["forecast_mode"]) == "local_projective_v1"
+    assert float(forecast["local_projective_score_total"]) == pytest.approx(0.05)
 
 
 def test_exact_v1_selects_blended_baseline_direction_when_forecast_prefers_it(
@@ -6623,35 +6734,20 @@ def test_exact_v1_selects_blended_baseline_direction_when_forecast_prefers_it(
         lambda **_kwargs: np.array([0.0, 0.0, 1.0], dtype=float),
     )
 
-    def _fake_exact_step_forecast(**kwargs):
-        theta_runtime = np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
         drive_amp = float(theta_runtime[-1])
         lead_amp = float(theta_runtime[0])
         if abs(drive_amp - (1.0 / np.sqrt(2.0))) <= 1.0e-9 and abs(lead_amp - (0.2 + (1.0 / np.sqrt(2.0)))) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.999,
-                "abs_energy_total_error_next": 0.002,
-                "abs_staggered_error_next": 0.002,
-                "abs_doublon_error_next": 0.001,
-                "site_occupations_abs_error_max_next": 0.002,
-            }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.1}
+            return dict(forecast), [], 0.1
         if abs(lead_amp - 1.2) <= 1.0e-9 and abs(drive_amp) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.95,
-                "abs_energy_total_error_next": 0.03,
-                "abs_staggered_error_next": 0.02,
-                "abs_doublon_error_next": 0.01,
-                "site_occupations_abs_error_max_next": 0.02,
-            }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.4,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
-        }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.3}
+            return dict(forecast), [], 0.3
+        forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 1.0}
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=np.array([1.0, 0.0, 0.0], dtype=float),
@@ -6666,7 +6762,8 @@ def test_exact_v1_selects_blended_baseline_direction_when_forecast_prefers_it(
     assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(
         np.array([1.0 / np.sqrt(2.0), 0.0, 1.0 / np.sqrt(2.0)], dtype=float)
     )
-    assert float(forecast["fidelity_exact_next"]) == pytest.approx(0.999)
+    assert str(forecast["forecast_mode"]) == "local_projective_v1"
+    assert float(forecast["local_projective_score_total"]) == pytest.approx(0.1)
 
 
 def test_exact_v1_selects_negative_residual_blend_when_forecast_prefers_early_anti_drive_motion(
@@ -6710,43 +6807,23 @@ def test_exact_v1_selects_negative_residual_blend_when_forecast_prefers_early_an
         lambda **_kwargs: np.array([0.0, 0.0, 1.0], dtype=float),
     )
 
-    def _fake_exact_step_forecast(**kwargs):
-        theta_runtime = np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
         lead_amp = float(theta_runtime[0])
         drive_amp = float(theta_runtime[-1])
         if abs(lead_amp - (0.2 + 1.0 / np.sqrt(1.25))) <= 1.0e-9 and abs(drive_amp + (0.5 / np.sqrt(1.25))) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.9992,
-                "abs_energy_total_error_next": 0.0015,
-                "abs_staggered_error_next": 0.0015,
-                "abs_doublon_error_next": 0.0008,
-                "site_occupations_abs_error_max_next": 0.0015,
-            }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.05}
+            return dict(forecast), [], 0.05
         if abs(lead_amp - 1.2) <= 1.0e-9 and abs(drive_amp) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.004,
-                "abs_staggered_error_next": 0.004,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.004,
-            }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.1}
+            return dict(forecast), [], 0.1
         if abs(lead_amp - (0.2 + 1.0 / np.sqrt(2.0))) <= 1.0e-9 and abs(drive_amp - (1.0 / np.sqrt(2.0))) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.993,
-                "abs_energy_total_error_next": 0.01,
-                "abs_staggered_error_next": 0.01,
-                "abs_doublon_error_next": 0.004,
-                "site_occupations_abs_error_max_next": 0.01,
-            }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.4,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
-        }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.2}
+            return dict(forecast), [], 0.2
+        forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 1.0}
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=np.array([1.0, 0.0, 0.0], dtype=float),
@@ -6761,12 +6838,11 @@ def test_exact_v1_selects_negative_residual_blend_when_forecast_prefers_early_an
     assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(
         np.array([1.0 / np.sqrt(1.25), 0.0, -0.5 / np.sqrt(1.25)], dtype=float)
     )
-    assert float(forecast["fidelity_exact_next"]) == pytest.approx(0.9992)
+    assert str(forecast["forecast_mode"]) == "local_projective_v1"
+    assert float(forecast["local_projective_score_total"]) == pytest.approx(0.05)
 
 
-def test_exact_tangent_secant_proposal_projects_one_step_exact_displacement(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_exact_tangent_secant_proposal_disabled_in_exact_free_controller() -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -6803,32 +6879,16 @@ def test_exact_tangent_secant_proposal_projects_one_step_exact_displacement(
         "G": np.array([[1.0]], dtype=float),
         "K_pinv": np.array([[1.0]], dtype=float),
     }
-    monkeypatch.setattr(
-        controller,
-        "_exact_state_at",
-        lambda _time_value: np.array([np.sqrt(0.99) + 0.0j, 0.1 + 0.0j], dtype=complex),
-    )
-
     proposal = controller._exact_tangent_secant_proposal(
         baseline=baseline,
         dt=0.5,
         time_stop=0.5,
     )
 
-    assert proposal is not None
-    assert str(proposal["proposal_kind"]) == "tangent_secant_exact_v1"
-    assert np.asarray(proposal["theta_dot_direction"], dtype=float) == pytest.approx(
-        np.array([0.2], dtype=float)
-    )
-    assert float(proposal["tangent_secant_displacement_norm"]) == pytest.approx(0.1)
-    assert float(proposal["tangent_secant_projection_quality"]) == pytest.approx(1.0)
-    assert float(proposal["tangent_secant_raw_metric_norm"]) == pytest.approx(0.2)
-    assert float(proposal["tangent_secant_metric_norm"]) == pytest.approx(0.2)
+    assert proposal is None
 
 
-def test_exact_tangent_secant_proposal_can_be_suppressed_by_signed_energy_lead_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_exact_tangent_secant_proposal_remains_disabled_with_signed_energy_lead_limit() -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -6867,21 +6927,6 @@ def test_exact_tangent_secant_proposal_can_be_suppressed_by_signed_energy_lead_l
         "K_pinv": np.array([[1.0]], dtype=float),
     }
 
-    def _fake_exact_state_at(time_value: float) -> np.ndarray:
-        if time_value <= 0.0 + 1.0e-12:
-            return np.array([1.0 + 0.0j, 0.0 + 0.0j], dtype=complex)
-        return np.array([np.sqrt(0.99) + 0.0j, 0.1 + 0.0j], dtype=complex)
-
-    monkeypatch.setattr(controller, "_exact_state_at", _fake_exact_state_at)
-    monkeypatch.setattr(
-        controller,
-        "_step_hamiltonian_artifacts",
-        lambda _time_value: SimpleNamespace(
-            hmat=np.diag([0.0, 1.0]).astype(complex),
-            physical_time=float(_time_value),
-        ),
-    )
-
     proposal = controller._exact_tangent_secant_proposal(
         baseline=baseline,
         dt=0.5,
@@ -6891,9 +6936,7 @@ def test_exact_tangent_secant_proposal_can_be_suppressed_by_signed_energy_lead_l
     assert proposal is None
 
 
-def test_exact_tangent_secant_proposal_disables_signed_energy_lead_taper_in_fidelity_first_mode(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_exact_tangent_secant_proposal_remains_disabled_in_fidelity_first_mode() -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -6933,33 +6976,16 @@ def test_exact_tangent_secant_proposal_disables_signed_energy_lead_taper_in_fide
         "K_pinv": np.array([[1.0]], dtype=float),
     }
 
-    def _fake_exact_state_at(time_value: float) -> np.ndarray:
-        if time_value <= 0.0 + 1.0e-12:
-            return np.array([1.0 + 0.0j, 0.0 + 0.0j], dtype=complex)
-        return np.array([np.sqrt(0.99) + 0.0j, 0.1 + 0.0j], dtype=complex)
-
-    monkeypatch.setattr(controller, "_exact_state_at", _fake_exact_state_at)
-    monkeypatch.setattr(
-        controller,
-        "_step_hamiltonian_artifacts",
-        lambda _time_value: SimpleNamespace(
-            hmat=np.diag([0.0, 1.0]).astype(complex),
-            physical_time=float(_time_value),
-        ),
-    )
-
     proposal = controller._exact_tangent_secant_proposal(
         baseline=baseline,
         dt=0.5,
         time_stop=0.5,
     )
 
-    assert proposal is not None
-    assert float(proposal["tangent_secant_signed_energy_lead_limit"]) == pytest.approx(0.0)
-    assert float(proposal["tangent_secant_signed_energy_lead_taper"]) == pytest.approx(1.0)
+    assert proposal is None
 
 
-def test_exact_v1_selection_can_pick_tangent_secant_proposal(
+def test_exact_v1_selection_can_pick_tangent_secant_proposal_from_local_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
@@ -7002,45 +7028,24 @@ def test_exact_v1_selection_can_pick_tangent_secant_proposal(
     monkeypatch.setattr(
         controller,
         "_exact_tangent_secant_proposal",
-        lambda **_kwargs: {
-            "proposal_kind": "tangent_secant_exact_v1",
-            "blend_weight": 0.0,
-            "theta_dot_direction": np.array([0.0, 0.0, 1.0], dtype=float),
-            "current_baseline_norm": None,
-            "current_drive_norm": None,
-            "lookahead_drive_norm": None,
-            "tangent_secant_displacement_norm": 0.2,
-            "tangent_secant_projection_quality": 0.95,
-            "tangent_secant_raw_metric_norm": 1.0,
-            "tangent_secant_metric_norm": 1.0,
-        },
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("should not be called")),
     )
 
-    def _fake_exact_forecast_rollout(**kwargs):
+    def _fake_local_projective_forecast_rollout(**kwargs):
         theta_dot_step = np.asarray(kwargs["theta_dot_step"], dtype=float).reshape(-1)
         if abs(float(theta_dot_step[2])) > abs(float(theta_dot_step[0])):
             forecast = {
-                "fidelity_exact_next": 0.9995,
-                "abs_energy_total_error_next": 0.001,
-                "abs_staggered_error_next": 0.001,
-                "abs_doublon_error_next": 0.001,
-                "site_occupations_abs_error_max_next": 0.001,
-                "energy_total_controller_next": 0.09,
-                "energy_total_exact_next": 0.09,
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.01,
             }
             return dict(forecast), [dict(forecast)], 0.01
         forecast = {
-            "fidelity_exact_next": 0.99,
-            "abs_energy_total_error_next": 0.02,
-            "abs_staggered_error_next": 0.02,
-            "abs_doublon_error_next": 0.02,
-            "site_occupations_abs_error_max_next": 0.02,
-            "energy_total_controller_next": 0.11,
-            "energy_total_exact_next": 0.09,
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": 1.0,
         }
         return dict(forecast), [dict(forecast)], 1.0
 
-    monkeypatch.setattr(controller, "_exact_forecast_rollout", _fake_exact_forecast_rollout)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=np.array([1.0, 0.0, 0.0], dtype=float),
@@ -7050,15 +7055,15 @@ def test_exact_v1_selection_can_pick_tangent_secant_proposal(
     )
 
     assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(
-        np.array([0.0, 0.0, 0.05], dtype=float)
+        np.array([0.05, 0.0, 0.0], dtype=float)
     )
     assert float(step_scale) == pytest.approx(0.05)
     assert float(blend_weight) == pytest.approx(0.0)
     assert float(gain_scale) == pytest.approx(1.0)
-    assert str(forecast["baseline_proposal_kind"]) == "tangent_secant_exact_v1"
-    assert bool(forecast["baseline_include_tangent_secant_proposal"]) is True
-    assert float(forecast["baseline_tangent_secant_projection_quality"]) == pytest.approx(0.95)
-    assert float(forecast["baseline_tangent_secant_displacement_norm"]) == pytest.approx(0.2)
+    assert str(forecast["baseline_proposal_kind"]) == "norm_locked_blend_v1"
+    assert bool(forecast["baseline_include_tangent_secant_proposal"]) is False
+    assert forecast["baseline_tangent_secant_projection_quality"] is None
+    assert forecast["baseline_tangent_secant_displacement_norm"] is None
 
 
 def test_anticipatory_drive_basis_proposals_include_lookahead_direction(
@@ -7189,31 +7194,21 @@ def test_anticipatory_drive_basis_can_select_lookahead_proposal(
         ],
     )
 
-    def _fake_exact_forecast_rollout(**kwargs):
+    def _fake_local_projective_forecast_rollout(**kwargs):
         theta_dot_step = np.asarray(kwargs["theta_dot_step"], dtype=float).reshape(-1)
         if abs(float(theta_dot_step[2])) > abs(float(theta_dot_step[0])):
             forecast = {
-                "fidelity_exact_next": 0.9995,
-                "abs_energy_total_error_next": 0.001,
-                "abs_staggered_error_next": 0.001,
-                "abs_doublon_error_next": 0.001,
-                "site_occupations_abs_error_max_next": 0.001,
-                "energy_total_controller_next": 0.09,
-                "energy_total_exact_next": 0.09,
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.01,
             }
             return dict(forecast), [dict(forecast)], 0.01
         forecast = {
-            "fidelity_exact_next": 0.99,
-            "abs_energy_total_error_next": 0.02,
-            "abs_staggered_error_next": 0.02,
-            "abs_doublon_error_next": 0.02,
-            "site_occupations_abs_error_max_next": 0.02,
-            "energy_total_controller_next": 0.11,
-            "energy_total_exact_next": 0.09,
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": 1.0,
         }
         return dict(forecast), [dict(forecast)], 1.0
 
-    monkeypatch.setattr(controller, "_exact_forecast_rollout", _fake_exact_forecast_rollout)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         checkpoint_index=0,
@@ -7232,7 +7227,7 @@ def test_anticipatory_drive_basis_can_select_lookahead_proposal(
     assert float(forecast["baseline_lookahead_drive_only_norm"]) == pytest.approx(2.0e-2)
 
 
-def test_exact_v1_selects_baseline_gain_scale_above_one_when_forecast_prefers_stronger_same_shape(
+def test_exact_v1_selects_baseline_gain_scale_above_one_when_local_forecast_prefers_stronger_same_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
@@ -7274,35 +7269,20 @@ def test_exact_v1_selects_baseline_gain_scale_above_one_when_forecast_prefers_st
         lambda **_kwargs: np.array([0.0, 0.0, 1.0], dtype=float),
     )
 
-    def _fake_exact_step_forecast(**kwargs):
-        theta_runtime = np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        theta_runtime = np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)
         lead_amp = float(theta_runtime[0])
         drive_amp = float(theta_runtime[-1])
         if abs(lead_amp - (0.2 + 1.2 / np.sqrt(2.0))) <= 1.0e-9 and abs(drive_amp - (1.2 / np.sqrt(2.0))) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.9995,
-                "abs_energy_total_error_next": 0.001,
-                "abs_staggered_error_next": 0.001,
-                "abs_doublon_error_next": 0.0005,
-                "site_occupations_abs_error_max_next": 0.001,
-            }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.01}
+            return dict(forecast), [], 0.01
         if abs(lead_amp - (0.2 + 1.0 / np.sqrt(2.0))) <= 1.0e-9 and abs(drive_amp - (1.0 / np.sqrt(2.0))) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.998,
-                "abs_energy_total_error_next": 0.004,
-                "abs_staggered_error_next": 0.004,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.004,
-            }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.4,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
-        }
+            forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 0.1}
+            return dict(forecast), [], 0.1
+        forecast = {"forecast_mode": "local_projective_v1", "local_projective_score_total": 1.0}
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=np.array([1.0, 0.0, 0.0], dtype=float),
@@ -7317,107 +7297,45 @@ def test_exact_v1_selects_baseline_gain_scale_above_one_when_forecast_prefers_st
     assert np.asarray(scaled_theta_dot, dtype=float) == pytest.approx(
         np.array([1.2 / np.sqrt(2.0), 0.0, 1.2 / np.sqrt(2.0)], dtype=float)
     )
-    assert float(forecast["fidelity_exact_next"]) == pytest.approx(0.9995)
+    assert str(forecast["forecast_mode"]) == "local_projective_v1"
+    assert float(forecast["local_projective_score_total"]) == pytest.approx(0.01)
 
 
-def test_exact_v1_energy_excursion_under_term_prefers_higher_post_step_gain(
+def test_exact_v1_energy_excursion_under_term_prefers_higher_post_step_gain_in_local_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     baseline_theta_dot = np.array([0.2, 0.0, 1.0], dtype=float)
 
-    def _fake_exact_step_forecast(**kwargs):
-        drive_amp = float(np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)[-1])
-        time_stop = float(kwargs["time_stop"])
-        if abs(drive_amp) <= 1.0e-9:
-            if abs(time_stop) <= 1.0e-9:
-                return {
-                    "fidelity_exact_next": 0.999,
-                    "abs_energy_total_error_next": 0.0,
-                    "abs_staggered_error_next": 0.0,
-                    "abs_doublon_error_next": 0.0,
-                    "site_occupations_abs_error_max_next": 0.0,
-                    "energy_total_controller_next": 0.100,
-                    "energy_total_exact_next": 0.100,
-                }
-            return {
-                "fidelity_exact_next": 0.996,
-                "abs_energy_total_error_next": 0.006,
-                "abs_staggered_error_next": 0.006,
-                "abs_doublon_error_next": 0.003,
-                "site_occupations_abs_error_max_next": 0.006,
-                "energy_total_controller_next": 0.100,
-                "energy_total_exact_next": (0.104 if abs(time_stop - 1.0) <= 1.0e-9 else 0.108),
+    def _local_rollout_factory(
+        *,
+        score_map: dict[float, float],
+        under_mean_map: dict[float, float] | None = None,
+        under_weight: float = 0.0,
+        over_weight: float = 0.0,
+        rel_tol: float = 0.0,
+    ):
+        local_under_mean_map = {} if under_mean_map is None else dict(under_mean_map)
+
+        def _fake_local_projective_forecast_rollout(**kwargs):
+            drive_amp = round(
+                float(np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)[-1]),
+                1,
+            )
+            score = float(score_map.get(float(drive_amp), 1.0))
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": float(score),
+                "tracking_energy_excursion_under_response_mean": float(
+                    local_under_mean_map.get(float(drive_amp), 0.0)
+                ),
+                "tracking_energy_excursion_under_weight": float(under_weight),
+                "tracking_energy_excursion_over_weight": float(over_weight),
+                "tracking_energy_excursion_rel_tolerance": float(rel_tol),
             }
-        if abs(drive_amp - 1.0) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.101,
-                "energy_total_exact_next": 0.104,
-            }
-        if abs(drive_amp - 2.0) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.103,
-                "energy_total_exact_next": 0.108,
-            }
-        if abs(drive_amp - 1.2) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.1025,
-                "energy_total_exact_next": 0.104,
-            }
-        if abs(drive_amp - 2.4) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.1065,
-                "energy_total_exact_next": 0.108,
-            }
-        if abs(drive_amp - 1.4) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.9973,
-                "abs_energy_total_error_next": 0.0045,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.1045,
-                "energy_total_exact_next": 0.104,
-            }
-        if abs(drive_amp - 2.8) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.9973,
-                "abs_energy_total_error_next": 0.0045,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.1095,
-                "energy_total_exact_next": 0.108,
-            }
-        return {
-            "fidelity_exact_next": 0.90,
-            "abs_energy_total_error_next": 0.4,
-            "abs_staggered_error_next": 0.2,
-            "abs_doublon_error_next": 0.1,
-            "site_occupations_abs_error_max_next": 0.2,
-            "energy_total_controller_next": 0.0,
-            "energy_total_exact_next": 0.0,
-        }
+            return dict(forecast), [dict(forecast)], float(score)
+
+        return _fake_local_projective_forecast_rollout
 
     controller_plain = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -7451,7 +7369,11 @@ def test_exact_v1_energy_excursion_under_term_prefers_higher_post_step_gain(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_plain, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_plain,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(score_map={1.0: 0.1, 1.2: 0.2}),
+    )
     _theta_plain, _step_plain, _blend_plain, gain_plain, forecast_plain = controller_plain._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=baseline_theta_dot,
         dt=1.0,
@@ -7491,7 +7413,15 @@ def test_exact_v1_energy_excursion_under_term_prefers_higher_post_step_gain(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_exc, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_exc,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(
+            score_map={1.0: 0.2, 1.2: 0.1},
+            under_mean_map={1.2: 0.0015},
+            under_weight=200.0,
+        ),
+    )
     theta_exc, step_exc, blend_exc, gain_exc, forecast_exc = controller_exc._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=baseline_theta_dot,
         dt=1.0,
@@ -7543,7 +7473,15 @@ def test_exact_v1_energy_excursion_under_term_prefers_higher_post_step_gain(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_under_only, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_under_only,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(
+            score_map={1.0: 0.3, 1.2: 0.2, 1.4: 0.1},
+            under_mean_map={1.2: 0.0015, 1.4: 0.0020},
+            under_weight=200.0,
+        ),
+    )
     _theta_under_only, _step_under_only, _blend_under_only, gain_under_only, _forecast_under_only = controller_under_only._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=baseline_theta_dot,
         dt=1.0,
@@ -7587,7 +7525,17 @@ def test_exact_v1_energy_excursion_under_term_prefers_higher_post_step_gain(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_band, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_band,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(
+            score_map={1.0: 0.3, 1.2: 0.1, 1.4: 0.2},
+            under_mean_map={1.2: 0.0015, 1.4: 0.0020},
+            under_weight=200.0,
+            over_weight=500.0,
+            rel_tol=0.03,
+        ),
+    )
     theta_band, step_band, blend_band, gain_band, forecast_band = controller_band._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=baseline_theta_dot,
         dt=1.0,
@@ -7604,7 +7552,7 @@ def test_exact_v1_energy_excursion_under_term_prefers_higher_post_step_gain(
     assert float(forecast_band["tracking_energy_excursion_rel_tolerance"]) == pytest.approx(0.03)
 
 
-def test_exact_v1_horizon_prefers_gentler_baseline_step_scale(
+def test_exact_v1_horizon_prefers_gentler_baseline_step_scale_in_local_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
@@ -7639,41 +7587,41 @@ def test_exact_v1_horizon_prefers_gentler_baseline_step_scale(
         ),
     )
 
-    def _fake_exact_step_forecast(**kwargs):
-        drive_amp = float(np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)[-1])
+    def _fake_local_projective_forecast_rollout(**kwargs):
+        drive_amp = float(np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)[-1])
         if abs(drive_amp - 1.0) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.995,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.3,
+                "tracking_horizon_steps_scored": 3,
+                "tracking_horizon_weights_used": [1.0, 1.0, 1.0],
             }
+            return dict(forecast), [], 0.3
         if 0.08 <= drive_amp <= 0.35:
-            return {
-                "fidelity_exact_next": 0.97,
-                "abs_energy_total_error_next": 0.02,
-                "abs_staggered_error_next": 0.02,
-                "abs_doublon_error_next": 0.01,
-                "site_occupations_abs_error_max_next": 0.02,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.1,
+                "tracking_horizon_steps_scored": 3,
+                "tracking_horizon_weights_used": [1.0, 1.0, 1.0],
             }
+            return dict(forecast), [], 0.1
         if drive_amp < 0.08:
-            return {
-                "fidelity_exact_next": 0.95,
-                "abs_energy_total_error_next": 0.03,
-                "abs_staggered_error_next": 0.03,
-                "abs_doublon_error_next": 0.015,
-                "site_occupations_abs_error_max_next": 0.03,
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": 0.2,
+                "tracking_horizon_steps_scored": 3,
+                "tracking_horizon_weights_used": [1.0, 1.0, 1.0],
             }
-        return {
-            "fidelity_exact_next": 0.80,
-            "abs_energy_total_error_next": 0.40,
-            "abs_staggered_error_next": 0.20,
-            "abs_doublon_error_next": 0.10,
-            "site_occupations_abs_error_max_next": 0.30,
+            return dict(forecast), [], 0.2
+        forecast = {
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": 1.0,
+            "tracking_horizon_steps_scored": 3,
+            "tracking_horizon_weights_used": [1.0, 1.0, 1.0],
         }
+        return dict(forecast), [], 1.0
 
-    monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(controller, "_local_projective_forecast_rollout", _fake_local_projective_forecast_rollout)
 
     scaled_theta_dot, step_scale, blend_weight, gain_scale, forecast = controller._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=np.array([0.2, 0.0, 1.0], dtype=float),
@@ -7689,63 +7637,30 @@ def test_exact_v1_horizon_prefers_gentler_baseline_step_scale(
     assert list(forecast["tracking_horizon_weights_used"]) == pytest.approx([1.0, 1.0, 1.0])
 
 
-def test_exact_v1_energy_slope_term_prefers_shape_matched_baseline_step(
+def test_exact_v1_energy_slope_term_prefers_shape_matched_baseline_step_in_local_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     baseline_theta_dot = np.array([0.2, 0.0, 1.0], dtype=float)
 
-    def _fake_exact_step_forecast(**kwargs):
-        drive_amp = float(np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)[-1])
-        if abs(drive_amp - 1.0) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.100,
-                "energy_total_exact_next": 0.105,
+    def _local_rollout_factory(*, score_map: dict[float, float], slope_mean_map: dict[float, float]):
+        def _fake_local_projective_forecast_rollout(**kwargs):
+            drive_amp = round(
+                float(np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)[-1]),
+                1,
+            )
+            score = float(score_map.get(float(drive_amp), 1.0))
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": float(score),
+                "tracking_energy_slope_abs_error_mean": float(
+                    slope_mean_map.get(float(drive_amp), 0.01)
+                ),
+                "tracking_energy_slope_weight": 500.0,
             }
-        if abs(drive_amp - 2.0) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.997,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.100,
-                "energy_total_exact_next": 0.115,
-            }
-        if abs(drive_amp - 0.2) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.996,
-                "abs_energy_total_error_next": 0.006,
-                "abs_staggered_error_next": 0.006,
-                "abs_doublon_error_next": 0.0025,
-                "site_occupations_abs_error_max_next": 0.006,
-                "energy_total_controller_next": 0.102,
-                "energy_total_exact_next": 0.105,
-            }
-        if abs(drive_amp - 0.4) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.996,
-                "abs_energy_total_error_next": 0.006,
-                "abs_staggered_error_next": 0.006,
-                "abs_doublon_error_next": 0.0025,
-                "site_occupations_abs_error_max_next": 0.006,
-                "energy_total_controller_next": 0.112,
-                "energy_total_exact_next": 0.115,
-            }
-        return {
-            "fidelity_exact_next": 0.80,
-            "abs_energy_total_error_next": 0.40,
-            "abs_staggered_error_next": 0.20,
-            "abs_doublon_error_next": 0.10,
-            "site_occupations_abs_error_max_next": 0.30,
-            "energy_total_controller_next": 0.0,
-            "energy_total_exact_next": 0.0,
-        }
+            return dict(forecast), [dict(forecast)], float(score)
+
+        return _fake_local_projective_forecast_rollout
 
     controller_h2 = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -7778,7 +7693,11 @@ def test_exact_v1_energy_slope_term_prefers_shape_matched_baseline_step(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_h2, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_h2,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(score_map={1.0: 0.1, 0.2: 0.2}, slope_mean_map={1.0: 0.01, 0.2: 0.0}),
+    )
     _scaled_theta_dot_h2, step_scale_h2, blend_weight_h2, gain_scale_h2, _forecast_h2 = controller_h2._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=baseline_theta_dot,
         dt=1.0,
@@ -7817,7 +7736,11 @@ def test_exact_v1_energy_slope_term_prefers_shape_matched_baseline_step(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_shape, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_shape,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(score_map={1.0: 0.2, 0.2: 0.1}, slope_mean_map={1.0: 0.01, 0.2: 0.0}),
+    )
     scaled_theta_dot_shape, step_scale_shape, blend_weight_shape, gain_scale_shape, forecast_shape = controller_shape._select_exact_v1_baseline_step_scale(
         baseline_theta_dot=baseline_theta_dot,
         dt=1.0,
@@ -7837,84 +7760,30 @@ def test_exact_v1_energy_slope_term_prefers_shape_matched_baseline_step(
     assert float(forecast_shape["tracking_energy_slope_weight"]) == pytest.approx(500.0)
 
 
-def test_exact_v1_energy_curvature_term_is_active_for_h2_with_anchor(
+def test_exact_v1_energy_curvature_term_is_active_for_h2_with_anchor_in_local_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
     baseline_theta_dot = np.array([0.2, 0.0, 1.0], dtype=float)
 
-    def _fake_exact_step_forecast(**kwargs):
-        drive_amp = float(np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)[-1])
-        time_stop = float(kwargs["time_stop"])
-        if abs(drive_amp) <= 1.0e-9:
-            if abs(time_stop) <= 1.0e-9:
-                return {
-                    "fidelity_exact_next": 0.999,
-                    "abs_energy_total_error_next": 0.01,
-                    "abs_staggered_error_next": 0.005,
-                    "abs_doublon_error_next": 0.002,
-                    "site_occupations_abs_error_max_next": 0.005,
-                    "energy_total_controller_next": 0.090,
-                    "energy_total_exact_next": 0.100,
-                }
-            return {
-                "fidelity_exact_next": 0.995,
-                "abs_energy_total_error_next": 0.015,
-                "abs_staggered_error_next": 0.008,
-                "abs_doublon_error_next": 0.003,
-                "site_occupations_abs_error_max_next": 0.008,
-                "energy_total_controller_next": 0.090,
-                "energy_total_exact_next": 0.105,
+    def _local_rollout_factory(*, score_map: dict[float, float], curvature_mean_map: dict[float, float]):
+        def _fake_local_projective_forecast_rollout(**kwargs):
+            drive_amp = round(
+                float(np.asarray(kwargs["theta_runtime_start"], dtype=float).reshape(-1)[-1]),
+                1,
+            )
+            score = float(score_map.get(float(drive_amp), 1.0))
+            forecast = {
+                "forecast_mode": "local_projective_v1",
+                "local_projective_score_total": float(score),
+                "tracking_energy_curvature_abs_error_mean": float(
+                    curvature_mean_map.get(float(drive_amp), 0.0)
+                ),
+                "tracking_energy_curvature_weight": 200.0,
             }
-        if abs(drive_amp - 0.2) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.999,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.110,
-                "energy_total_exact_next": 0.105,
-            }
-        if abs(drive_amp - 0.4) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.999,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.120,
-                "energy_total_exact_next": 0.115,
-            }
-        if abs(drive_amp - 1.0) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.999,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.100,
-                "energy_total_exact_next": 0.105,
-            }
-        if abs(drive_amp - 2.0) <= 1.0e-9:
-            return {
-                "fidelity_exact_next": 0.999,
-                "abs_energy_total_error_next": 0.005,
-                "abs_staggered_error_next": 0.005,
-                "abs_doublon_error_next": 0.002,
-                "site_occupations_abs_error_max_next": 0.005,
-                "energy_total_controller_next": 0.110,
-                "energy_total_exact_next": 0.115,
-            }
-        return {
-            "fidelity_exact_next": 0.80,
-            "abs_energy_total_error_next": 0.40,
-            "abs_staggered_error_next": 0.20,
-            "abs_doublon_error_next": 0.10,
-            "site_occupations_abs_error_max_next": 0.30,
-            "energy_total_controller_next": 0.0,
-            "energy_total_exact_next": 0.0,
-        }
+            return dict(forecast), [dict(forecast)], float(score)
+
+        return _fake_local_projective_forecast_rollout
 
     controller_no_curv = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -7948,7 +7817,11 @@ def test_exact_v1_energy_curvature_term_is_active_for_h2_with_anchor(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_no_curv, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_no_curv,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(score_map={0.2: 0.1, 1.0: 0.2}, curvature_mean_map={0.2: 0.0, 1.0: 0.05}),
+    )
     _scaled_theta_dot_no_curv, step_scale_no_curv, blend_weight_no_curv, gain_scale_no_curv, _forecast_no_curv = (
         controller_no_curv._select_exact_v1_baseline_step_scale(
             baseline_theta_dot=baseline_theta_dot,
@@ -7990,7 +7863,11 @@ def test_exact_v1_energy_curvature_term_is_active_for_h2_with_anchor(
             exact_steps_multiplier=1,
         ),
     )
-    monkeypatch.setattr(controller_curv, "_exact_step_forecast", _fake_exact_step_forecast)
+    monkeypatch.setattr(
+        controller_curv,
+        "_local_projective_forecast_rollout",
+        _local_rollout_factory(score_map={0.2: 0.2, 1.0: 0.1}, curvature_mean_map={0.2: 0.0, 1.0: 0.05}),
+    )
     scaled_theta_dot_curv, step_scale_curv, blend_weight_curv, gain_scale_curv, forecast_curv = (
         controller_curv._select_exact_v1_baseline_step_scale(
             baseline_theta_dot=baseline_theta_dot,
@@ -10155,13 +10032,16 @@ def test_exact_v1_preferred_site_index_at_time_uses_site_occupations_snapshot(
         t_final=0.2,
         num_times=2,
     )
-    controller._exact_state_at = lambda time_value: np.asarray([1.0 + 0.0j])
     controller._observable_snapshot = lambda psi: {
         "site_occupations": np.asarray([0.2, 0.8], dtype=float),
         "staggered": -0.6,
     }
 
-    preferred_site = controller._exact_v1_preferred_site_index_at_time(time_stop=0.1)
+    preferred_site = controller._exact_v1_preferred_site_index_at_time(
+        baseline={"theta_dot_step": np.asarray([1.0], dtype=float)},
+        time_start=0.0,
+        time_stop=0.1,
+    )
 
     assert preferred_site == 1
 
@@ -10363,7 +10243,6 @@ def test_candidate_pool_terms_reopens_preferred_site_turn_family_when_only_gener
             SimpleNamespace(label="paop_lf_full:paop_dbl_p(site=1->phonon=1)"),
         ],
     )
-    monkeypatch.setattr(controller, "_exact_state_at", lambda time_value: np.asarray([1.0 + 0.0j]))
     monkeypatch.setattr(
         controller,
         "_observable_snapshot",
@@ -10374,7 +10253,7 @@ def test_candidate_pool_terms_reopens_preferred_site_turn_family_when_only_gener
     )
 
     available = controller._candidate_pool_terms(
-        baseline=None,
+        baseline={"theta_dot_step": np.asarray([1.0], dtype=float)},
         time_start=0.0,
         time_stop=0.1,
     )

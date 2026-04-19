@@ -7,12 +7,16 @@ import argparse
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
 from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (
     _site_resolved_number_observables,
+)
+from pipelines.time_dynamics.hh_realtime_exact_audit import (
+    exact_v1_pre_action_snapshot,
 )
 from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
     _to_jsonable,
@@ -277,6 +281,26 @@ def fit_checkpoint_snapshot(
     }
 
 
+def _reference_energy_total_span_full_run(controller: Any, exact_helper: Any) -> float:
+    times = np.asarray(getattr(controller, "times", ()), dtype=float).reshape(-1)
+    if times.size == 0:
+        return 0.0
+    energies: list[float] = []
+    for idx, time_value in enumerate(times.tolist()):
+        time_stop = None if int(idx) + 1 >= int(times.size) else float(times[int(idx) + 1])
+        physical_time = float(controller._projection_sample_time(float(time_value), time_stop))
+        step_hamiltonian = controller._step_hamiltonian_artifacts(float(physical_time))
+        psi_exact = np.asarray(exact_helper.state_at(float(time_value)), dtype=complex).reshape(-1)
+        energy_exact = float(
+            np.real(np.vdot(psi_exact, np.asarray(step_hamiltonian.hmat, dtype=complex) @ psi_exact))
+        )
+        energies.append(float(energy_exact))
+    energy_arr = np.asarray(energies, dtype=float).reshape(-1)
+    if energy_arr.size == 0:
+        return 0.0
+    return float(np.max(energy_arr) - np.min(energy_arr))
+
+
 """
 snapshot(k) = replay_prefix_to(k-1) followed by frozen pre-action capture at checkpoint k
 """
@@ -289,6 +313,14 @@ def capture_checkpoint_snapshot_from_args(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     bundle = build_controller_bundle_from_args(args, exact_reference_cache=exact_reference_cache)
     controller = bundle["controller"]
+    exact_helper = bundle.get("exact_helper")
+    if exact_helper is None:
+        if hasattr(controller, "_exact_state_at"):
+            exact_helper = SimpleNamespace(
+                state_at=lambda time_value: controller._exact_state_at(float(time_value))
+            )
+        else:
+            raise ValueError("Frozen scaffold exact fit requires benchmark exact helper routing.")
     prefix_force_stay = tuple(int(x) for x in force_stay_checkpoints if int(x) < int(checkpoint_index))
     if int(checkpoint_index) > 0:
         controller.debug_probe_exact_v1(
@@ -298,8 +330,20 @@ def capture_checkpoint_snapshot_from_args(
             baseline_variant_limit=1,
             reference_payload=None,
         )
-    snapshot = controller.exact_v1_pre_action_snapshot(checkpoint_index=int(checkpoint_index))
+    if hasattr(controller, "exact_v1_pre_action_snapshot") and not hasattr(controller, "cfg"):
+        snapshot = controller.exact_v1_pre_action_snapshot(
+            checkpoint_index=int(checkpoint_index)
+        )
+    else:
+        snapshot = exact_v1_pre_action_snapshot(
+            controller,
+            exact_helper,
+            checkpoint_index=int(checkpoint_index),
+        )
     snapshot["prefix_force_stay_checkpoints"] = [int(x) for x in prefix_force_stay]
+    snapshot["reference_energy_total_span_full_run"] = float(
+        _reference_energy_total_span_full_run(controller, exact_helper)
+    )
     return snapshot, bundle
 
 
@@ -362,6 +406,10 @@ def run_exact_fit_from_args(args: argparse.Namespace) -> dict[str, Any]:
 def build_parser() -> argparse.ArgumentParser:
     parser = build_realtime_parser()
     parser.description = "Freeze the live HH checkpoint scaffold, then fit theta-only against the exact target state."
+    parser.set_defaults(
+        checkpoint_controller_mode="exact_v1",
+        checkpoint_controller_reference_mode="benchmark_exact",
+    )
     parser.add_argument("--fit-checkpoints", required=True)
     parser.add_argument("--force-stay-checkpoints", default="")
     parser.add_argument(

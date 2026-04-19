@@ -13,6 +13,7 @@ SCAFFOLD_REPLAY = REPO_ROOT / "pipelines" / "scaffold" / "hh_vqe_from_adapt_fami
 STATIC_ADAPT_PIPELINE = REPO_ROOT / "pipelines" / "static_adapt" / "adapt_pipeline.py"
 SCAFFOLD_COMPILE_SCOUT = REPO_ROOT / "pipelines" / "scaffold" / "adapt_circuit_cost.py"
 SCAFFOLD_PROMOTE_LOCKED = REPO_ROOT / "pipelines" / "scaffold" / "promote_locked_imported_scaffold.py"
+STATIC_ADAPT_OPTUNA = REPO_ROOT / "pipelines" / "static_adapt" / "optimization" / "staged_adapt_optuna.py"
 
 
 def _import_targets(path: Path) -> list[str]:
@@ -61,6 +62,7 @@ def test_guarded_pipeline_files_use_absolute_imports_only() -> None:
         STATIC_ADAPT_PIPELINE,
         SCAFFOLD_COMPILE_SCOUT,
         SCAFFOLD_PROMOTE_LOCKED,
+        STATIC_ADAPT_OPTUNA,
     ]
     for path in guarded_paths:
         offenders = _relative_import_offenders(path)
@@ -129,4 +131,19 @@ def test_scaffold_promote_locked_avoids_hardcoded_compile_scout_wrapper() -> Non
     rel_path = SCAFFOLD_PROMOTE_LOCKED.relative_to(REPO_ROOT)
     assert offenders == [], (
         f"{rel_path} must not import hardcoded compile-scout facade modules; found {offenders!r}"
+    )
+
+
+def test_static_adapt_optuna_harness_avoids_hardcoded_facade_imports() -> None:
+    offenders = _exact_offenders(
+        STATIC_ADAPT_OPTUNA,
+        forbidden={
+            "pipelines.hardcoded",
+            "pipelines.hardcoded.adapt_pipeline",
+            "pipelines.hardcoded.adapt_circuit_cost",
+        },
+    )
+    rel_path = STATIC_ADAPT_OPTUNA.relative_to(REPO_ROOT)
+    assert offenders == [], (
+        f"{rel_path} must not import hardcoded ADAPT facade modules; found {offenders!r}"
     )

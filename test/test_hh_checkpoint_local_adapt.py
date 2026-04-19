@@ -118,6 +118,7 @@ def _toy_snapshot_and_bundle() -> tuple[dict[str, object], dict[str, object]]:
         "runtime_parameter_count": 1,
         "num_sites": 1,
         "ordering": "blocked",
+        "reference_energy_total_span_full_run": 0.5,
     }
     replay_cfg = SimpleNamespace(
         L=1,
@@ -230,6 +231,140 @@ def test_resolve_candidate_pool_terms_full_meta_uses_builder(monkeypatch: pytest
 
     assert [term.label for term in pool_terms] == ["op_x", "op_y"]
     assert meta["pool_method"] == "fake_full_meta"
+
+
+def test_adapt_checkpoint_snapshot_phase3_joint_rescue_prefers_best_joint_gain_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot, bundle = _toy_snapshot_and_bundle()
+
+    def _fake_fit_checkpoint_snapshot(snapshot_in, *, cfg):
+        labels = [str(x) for x in snapshot_in.get("scaffold_labels", [])]
+        theta_runtime = [0.0] * int(snapshot_in.get("runtime_parameter_count", 1))
+        if len(labels) == 1:
+            metrics = {
+                "theta_runtime": theta_runtime,
+                "fidelity_exact": 0.70,
+                "abs_energy_total_error": 0.20,
+                "site_occupations_abs_error_max": 0.10,
+            }
+        elif labels and str(labels[0]).startswith("op_y"):
+            metrics = {
+                "theta_runtime": theta_runtime,
+                "fidelity_exact": 0.74,
+                "abs_energy_total_error": 0.08,
+                "site_occupations_abs_error_max": 0.01,
+            }
+        else:
+            metrics = {
+                "theta_runtime": theta_runtime,
+                "fidelity_exact": 0.81,
+                "abs_energy_total_error": 0.19,
+                "site_occupations_abs_error_max": 0.09,
+            }
+        return {
+            "current_metrics": dict(metrics),
+            "objectives": [
+                {
+                    "objective": str(cfg.objectives[0]),
+                    "best_metrics": dict(metrics),
+                }
+            ],
+        }
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_checkpoint_local_adapt.fit_checkpoint_snapshot",
+        _fake_fit_checkpoint_snapshot,
+    )
+
+    adapt_cfg = CheckpointLocalAdaptConfig(
+        strategy="phase3_joint_rescue_v1",
+        objective="fidelity_first",
+        pool_mode="family_pool",
+        target_fidelity=0.99,
+        max_steps=1,
+        gradient_threshold=1.0e-8,
+        probe_scale=0.0,
+        candidate_rank_limit=8,
+        joint_site_weight=2.0,
+        joint_energy_weight=3.0,
+        joint_min_gain=0.0,
+        joint_opt_mode="fidelity_fit_joint_rank",
+    )
+    fit_cfg = FrozenScaffoldExactFitConfig(
+        objectives=("fidelity_first",),
+        method="Powell",
+        maxiter=20,
+        restarts=1,
+        seed=5,
+        initial_sigma=0.05,
+    )
+
+    payload = adapt_checkpoint_snapshot(snapshot, bundle=bundle, adapt_cfg=adapt_cfg, fit_cfg=fit_cfg)
+
+    assert payload["strategy"] == "phase3_joint_rescue_v1"
+    assert payload["history"][0]["selected_position_id"] == 0
+    assert payload["history"][0]["selected_fit_objective"] == "fidelity_first"
+    assert payload["history"][0]["joint_ranking_top"][0]["position_id"] == 0
+    assert payload["joint_rescue"]["positions_considered"] == "all_insertions"
+
+
+def test_adapt_checkpoint_snapshot_phase3_joint_rescue_joint_fit_mode_uses_balanced_cfg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot, bundle = _toy_snapshot_and_bundle()
+    seen_cfgs: list[FrozenScaffoldExactFitConfig] = []
+
+    def _fake_fit_checkpoint_snapshot(snapshot_in, *, cfg):
+        del snapshot_in
+        seen_cfgs.append(cfg)
+        metrics = {
+            "theta_runtime": [0.0],
+            "fidelity_exact": 0.75,
+            "abs_energy_total_error": 0.15,
+            "site_occupations_abs_error_max": 0.05,
+        }
+        return {
+            "current_metrics": dict(metrics),
+            "objectives": [
+                {
+                    "objective": str(cfg.objectives[0]),
+                    "best_metrics": dict(metrics),
+                }
+            ],
+        }
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_checkpoint_local_adapt.fit_checkpoint_snapshot",
+        _fake_fit_checkpoint_snapshot,
+    )
+
+    adapt_cfg = CheckpointLocalAdaptConfig(
+        strategy="phase3_joint_rescue_v1",
+        objective="fidelity_first",
+        pool_mode="family_pool",
+        target_fidelity=0.5,
+        max_steps=1,
+        joint_site_weight=2.5,
+        joint_energy_weight=3.5,
+        joint_opt_mode="joint_fit_joint_rank",
+    )
+    fit_cfg = FrozenScaffoldExactFitConfig(
+        objectives=("fidelity_first",),
+        method="Powell",
+        maxiter=20,
+        restarts=1,
+        seed=5,
+        initial_sigma=0.05,
+    )
+
+    payload = adapt_checkpoint_snapshot(snapshot, bundle=bundle, adapt_cfg=adapt_cfg, fit_cfg=fit_cfg)
+
+    assert seen_cfgs
+    assert seen_cfgs[0].objectives == ("balanced",)
+    assert seen_cfgs[0].balanced_energy_weight == pytest.approx(7.0)
+    assert seen_cfgs[0].balanced_site_weight == pytest.approx(2.5)
+    assert payload["fit_objective_used"] == "balanced"
 
 
 def test_run_checkpoint_local_adapt_from_args_reuses_one_exact_reference_cache(

@@ -4,6 +4,7 @@ import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
@@ -25,6 +26,37 @@ from pipelines.scaffold.handoff_state_bundle import build_statevector_manifest
 
 plt = get_plt() if HAS_MATPLOTLIB else None  # type: ignore[assignment]
 PdfPages = get_PdfPages() if HAS_MATPLOTLIB else type("PdfPages", (), {})  # type: ignore[misc]
+
+
+@dataclass(frozen=True)
+class AdaptEnergyMetrics:
+    energy: float | None
+    exact_gs_energy: float | None
+    abs_delta_e: float | None
+
+
+def _finite_float_or_none(raw: Any) -> float | None:
+    try:
+        value = float(raw)
+    except Exception:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def extract_adapt_energy_metrics(payload: Mapping[str, Any]) -> AdaptEnergyMetrics:
+    adapt_payload = payload.get("adapt_vqe", payload) if isinstance(payload, Mapping) else {}
+    if not isinstance(adapt_payload, Mapping):
+        return AdaptEnergyMetrics(energy=None, exact_gs_energy=None, abs_delta_e=None)
+    energy = _finite_float_or_none(adapt_payload.get("energy"))
+    exact_gs_energy = _finite_float_or_none(adapt_payload.get("exact_gs_energy"))
+    abs_delta_e = _finite_float_or_none(adapt_payload.get("abs_delta_e"))
+    if abs_delta_e is None and energy is not None and exact_gs_energy is not None:
+        abs_delta_e = abs(float(energy) - float(exact_gs_energy))
+    return AdaptEnergyMetrics(
+        energy=energy,
+        exact_gs_energy=exact_gs_energy,
+        abs_delta_e=abs_delta_e,
+    )
 
 
 def _model_name_for_problem(problem: str) -> str:

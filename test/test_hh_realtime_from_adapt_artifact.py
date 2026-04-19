@@ -108,6 +108,7 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
             mode="exact_v1",
+            reference_mode="off",
             miss_threshold=0.05,
             gain_ratio_threshold=0.02,
             append_margin_abs=1e-6,

@@ -32,6 +32,8 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     dataclass_to_payload,
     hash_measurement_state,
     make_checkpoint_context,
+    normalize_reference_mode,
+    normalize_realtime_controller_mode,
 )
 from pipelines.time_dynamics.hh_realtime_measurement import (
     BackendScheduledRawGroupPool,
@@ -113,33 +115,6 @@ class ControllerDriveConfig:
     exact_steps_multiplier: int = 1
 
 
-@dataclass(frozen=True)
-class _ExactReferenceMetadata:
-    kind: str
-    reference_method: str | None
-    reference_steps_multiplier: int
-    projection_time_sampling: str
-    geometry_sample_time_policy: str
-
-    def to_payload(self) -> dict[str, Any]:
-        return {
-            "kind": str(self.kind),
-            "reference_method": (None if self.reference_method is None else str(self.reference_method)),
-            "reference_steps_multiplier": int(self.reference_steps_multiplier),
-            "projection_time_sampling": str(self.projection_time_sampling),
-            "geometry_sample_time_policy": str(self.geometry_sample_time_policy),
-        }
-
-
-@dataclass(frozen=True)
-class _ExactReferenceArtifacts:
-    metadata: _ExactReferenceMetadata
-    reference_states: tuple[np.ndarray, ...] | None = None
-    exact_evals: np.ndarray | None = None
-    exact_evecs: np.ndarray | None = None
-    exact_coeffs0: np.ndarray | None = None
-
-
 def _resolve_drive_config_for_register(
     drive_config: ControllerDriveConfig | None,
     *,
@@ -161,46 +136,6 @@ def _resolve_drive_config_for_register(
     # exercising the driven-time bookkeeping path. Clamp the drive footprint to
     # the available spin-orbital register instead of failing during startup.
     return replace(drive_config, n_sites=int(max_sites))
-
-
-def _freeze_array(arr: np.ndarray | Sequence[Any], *, dtype: Any | None = None) -> np.ndarray:
-    frozen = np.ascontiguousarray(np.asarray(arr, dtype=dtype)).copy()
-    frozen.setflags(write=False)
-    return frozen
-
-
-def _exact_array_fingerprint(arr: np.ndarray | Sequence[Any], *, dtype: Any | None = None) -> dict[str, Any]:
-    frozen = np.ascontiguousarray(np.asarray(arr, dtype=dtype))
-    digest = hashlib.sha1(frozen.view(np.uint8).tobytes()).hexdigest()
-    return {
-        "shape": [int(x) for x in frozen.shape],
-        "dtype": str(frozen.dtype),
-        "sha1": str(digest),
-    }
-
-
-def _drive_config_payload(drive_config: ControllerDriveConfig | None) -> dict[str, Any] | None:
-    if drive_config is None:
-        return None
-    return {
-        "enabled": bool(drive_config.enabled),
-        "n_sites": int(drive_config.n_sites),
-        "ordering": str(drive_config.ordering),
-        "drive_A": float(drive_config.drive_A),
-        "drive_omega": float(drive_config.drive_omega),
-        "drive_tbar": float(drive_config.drive_tbar),
-        "drive_phi": float(drive_config.drive_phi),
-        "drive_pattern": str(drive_config.drive_pattern),
-        "drive_custom_weights": (
-            None
-            if drive_config.drive_custom_weights is None
-            else [float(x) for x in drive_config.drive_custom_weights]
-        ),
-        "drive_include_identity": bool(drive_config.drive_include_identity),
-        "drive_time_sampling": str(drive_config.drive_time_sampling),
-        "drive_t0": float(drive_config.drive_t0),
-        "exact_steps_multiplier": int(drive_config.exact_steps_multiplier),
-    }
 
 
 @dataclass(frozen=True)
@@ -549,6 +484,13 @@ class RealtimeCheckpointController:
         progress_every_s: float = 5.0,
         exact_reference_cache: MutableMapping[str, object] | None = None,
     ) -> None:
+        cfg = replace(
+            cfg,
+            mode=normalize_realtime_controller_mode(getattr(cfg, "mode", "off")),
+            reference_mode=normalize_reference_mode(
+                getattr(cfg, "reference_mode", "off")
+            ),
+        )
         validate_controller_tiers_mean_only(cfg.tiers)
         self.cfg = cfg
         self.h_poly = h_poly
@@ -588,12 +530,6 @@ class RealtimeCheckpointController:
         )
         self._drive_coeff_provider_exyz = None
         self._drive_profile: dict[str, Any] | None = None
-        self._reference_states: tuple[np.ndarray, ...] | None = None
-        self._exact_evals: np.ndarray | None = None
-        self._exact_evecs: np.ndarray | None = None
-        self._exact_coeffs0: np.ndarray | None = None
-        self._exact_reference_metadata: _ExactReferenceMetadata | None = None
-        self._exact_reference_cache_key: str | None = None
         replay_context_local = replay_context
         best_theta_arr = np.asarray(best_theta, dtype=float).reshape(-1)
         self._drive_aligned_density_active = False
@@ -1034,24 +970,6 @@ class RealtimeCheckpointController:
             self._planning_audit.commit(planning_group_keys_for_term(_carrier_to_term(carrier)))
         self._initialize_prune_state()
         self._initialize_drive_runtime()
-        metadata = self._build_exact_reference_metadata()
-        self._exact_reference_metadata = metadata
-        cache_key = self._build_exact_reference_cache_key(metadata)
-        self._exact_reference_cache_key = str(cache_key)
-        artifacts: _ExactReferenceArtifacts
-        if exact_reference_cache is None:
-            artifacts = self._build_exact_reference_artifacts(metadata)
-        else:
-            cached = exact_reference_cache.get(cache_key)
-            if cached is None:
-                artifacts = self._build_exact_reference_artifacts(metadata)
-            else:
-                if not isinstance(cached, _ExactReferenceArtifacts):
-                    raise ValueError("Exact reference cache entry has invalid type.")
-                artifacts = cached
-        self._install_exact_reference_artifacts(artifacts, expected_metadata=metadata)
-        if exact_reference_cache is not None and exact_reference_cache.get(cache_key) is None:
-            exact_reference_cache[cache_key] = artifacts
 
     def _initialize_drive_runtime(self) -> None:
         if self._drive_config is None:
@@ -1092,125 +1010,11 @@ class RealtimeCheckpointController:
             "t0": float(self._drive_config.drive_t0),
         }
 
-    def _build_exact_reference_metadata(self) -> _ExactReferenceMetadata:
-        if self._drive_config is None:
-            return _ExactReferenceMetadata(
-                kind="static_exact_reference_from_replay_seed",
-                reference_method=None,
-                reference_steps_multiplier=1,
-                projection_time_sampling="left",
-                geometry_sample_time_policy="checkpoint_time",
-            )
-        time_sampling = str(self._drive_config.drive_time_sampling)
-        return _ExactReferenceMetadata(
-            kind="driven_piecewise_constant_reference_from_replay_seed",
-            reference_method=str(reference_method_name(time_sampling)),
-            reference_steps_multiplier=int(self._drive_config.exact_steps_multiplier),
-            projection_time_sampling=str(time_sampling),
-            geometry_sample_time_policy=(
-                f"interval_{str(time_sampling).strip().lower()}_plus_t0_with_final_endpoint_fallback"
-            ),
-        )
+    def _reference_mode(self) -> str:
+        return str(getattr(self.cfg, "reference_mode", "off"))
 
-    def _build_exact_reference_cache_key(self, metadata: _ExactReferenceMetadata) -> str:
-        payload = {
-            "metadata": metadata.to_payload(),
-            "hmat": _exact_array_fingerprint(self.hmat, dtype=complex),
-            "psi_initial": _exact_array_fingerprint(self.psi_initial, dtype=complex),
-            "times": _exact_array_fingerprint(self.times, dtype=float),
-            "drive_config": _drive_config_payload(self._drive_config),
-        }
-        text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return str(hashlib.sha1(text.encode("utf-8")).hexdigest())
-
-    def _build_exact_reference_artifacts(self, metadata: _ExactReferenceMetadata) -> _ExactReferenceArtifacts:
-        if self._drive_config is not None:
-            from pipelines.hardcoded.hh_fixed_manifold_measured import (
-                FixedManifoldDriveConfig,
-                FixedManifoldMeasuredConfig,
-                _build_driven_reference_states,
-            )
-
-            reference_states = _build_driven_reference_states(
-                psi_initial=np.asarray(self.psi_initial, dtype=complex),
-                times=self.times,
-                hmat_static=np.asarray(self.hmat, dtype=complex),
-                h_poly_static=self.h_poly,
-                drive_coeff_provider_exyz=self._drive_coeff_provider_exyz,
-                drive_cfg=FixedManifoldDriveConfig(
-                    enable_drive=True,
-                    drive_A=float(self._drive_config.drive_A),
-                    drive_omega=float(self._drive_config.drive_omega),
-                    drive_tbar=float(self._drive_config.drive_tbar),
-                    drive_phi=float(self._drive_config.drive_phi),
-                    drive_pattern=str(self._drive_config.drive_pattern),
-                    drive_custom_s=None,
-                    drive_include_identity=bool(self._drive_config.drive_include_identity),
-                    drive_time_sampling=str(self._drive_config.drive_time_sampling),
-                    drive_t0=float(self._drive_config.drive_t0),
-                    exact_steps_multiplier=int(self._drive_config.exact_steps_multiplier),
-                ),
-                geom_cfg=FixedManifoldMeasuredConfig(),
-            )
-            return _ExactReferenceArtifacts(
-                metadata=metadata,
-                reference_states=tuple(
-                    _freeze_array(np.asarray(state, dtype=complex).reshape(-1), dtype=complex)
-                    for state in reference_states
-                ),
-            )
-
-        exact_evals, exact_evecs = np.linalg.eigh(self.hmat)
-        exact_evals_arr = _freeze_array(np.asarray(exact_evals, dtype=float).reshape(-1), dtype=float)
-        exact_evecs_arr = _freeze_array(np.asarray(exact_evecs, dtype=complex), dtype=complex)
-        exact_coeffs0_arr = _freeze_array(
-            np.asarray(exact_evecs_arr.conj().T @ self.psi_initial, dtype=complex).reshape(-1),
-            dtype=complex,
-        )
-        return _ExactReferenceArtifacts(
-            metadata=metadata,
-            exact_evals=exact_evals_arr,
-            exact_evecs=exact_evecs_arr,
-            exact_coeffs0=exact_coeffs0_arr,
-        )
-
-    def _install_exact_reference_artifacts(
-        self,
-        artifacts: _ExactReferenceArtifacts,
-        *,
-        expected_metadata: _ExactReferenceMetadata,
-    ) -> None:
-        if artifacts.metadata != expected_metadata:
-            raise ValueError("Exact reference cache metadata mismatch.")
-        dim = int(self.psi_initial.size)
-        self._exact_reference_metadata = expected_metadata
-        if expected_metadata.kind == "driven_piecewise_constant_reference_from_replay_seed":
-            if artifacts.reference_states is None:
-                raise ValueError("Driven exact reference cache entry is missing states.")
-            if len(artifacts.reference_states) != len(self.times):
-                raise ValueError("Driven exact reference cache length mismatch.")
-            for state in artifacts.reference_states:
-                arr = np.asarray(state, dtype=complex).reshape(-1)
-                if arr.shape != (dim,):
-                    raise ValueError("Driven exact reference cache state shape mismatch.")
-            self._reference_states = tuple(artifacts.reference_states)
-            self._exact_evals = None
-            self._exact_evecs = None
-            self._exact_coeffs0 = None
-            return
-
-        if artifacts.exact_evals is None or artifacts.exact_evecs is None or artifacts.exact_coeffs0 is None:
-            raise ValueError("Static exact reference cache entry is incomplete.")
-        if np.asarray(artifacts.exact_evals).shape != (dim,):
-            raise ValueError("Static exact reference eigenvalue shape mismatch.")
-        if np.asarray(artifacts.exact_evecs).shape != (dim, dim):
-            raise ValueError("Static exact reference eigenvector shape mismatch.")
-        if np.asarray(artifacts.exact_coeffs0).shape != (dim,):
-            raise ValueError("Static exact reference coefficient shape mismatch.")
-        self._reference_states = None
-        self._exact_evals = artifacts.exact_evals
-        self._exact_evecs = artifacts.exact_evecs
-        self._exact_coeffs0 = artifacts.exact_coeffs0
+    def _reference_enabled(self) -> bool:
+        return False
 
     def _progress_observable_window(self) -> int:
         return max(1, int(getattr(self.cfg, "progress_observable_window", 16)))
@@ -1552,15 +1356,6 @@ class RealtimeCheckpointController:
             parameterization_layout=layout,
         )
 
-    def _exact_state_at(self, time_value: float) -> np.ndarray:
-        if self._reference_states is not None:
-            if len(self._reference_states) == 0:
-                return np.asarray(self.psi_initial, dtype=complex).reshape(-1)
-            idx = int(np.argmin(np.abs(self.times - float(time_value))))
-            return np.asarray(self._reference_states[int(idx)], dtype=complex).reshape(-1)
-        phases = np.exp(-1.0j * np.asarray(self._exact_evals, dtype=float) * float(time_value))
-        return np.asarray(self._exact_evecs @ (phases * self._exact_coeffs0), dtype=complex)
-
     def _observable_snapshot(self, psi: np.ndarray) -> dict[str, Any]:
         snapshot = _site_resolved_number_observables(
             np.asarray(psi, dtype=complex).reshape(-1),
@@ -1576,71 +1371,19 @@ class RealtimeCheckpointController:
         }
 
     """
-    snapshot_k = (S_k, theta_k, psi_exact(t_k), H(sample_k)) before any controller action at checkpoint k.
+    snapshot_k = benchmark pre-action capture at checkpoint k, owned by the exact-audit helper.
     """
     def exact_v1_pre_action_snapshot(self, *, checkpoint_index: int) -> dict[str, Any]:
-        if str(self.cfg.mode) != "exact_v1":
-            raise ValueError("exact_v1_pre_action_snapshot requires cfg.mode='exact_v1'")
-        idx = int(checkpoint_index)
-        if idx < 0 or idx >= int(len(self.times)):
-            raise ValueError(f"checkpoint_index {idx} out of range for {len(self.times)} checkpoints.")
-        time_value = float(self.times[idx])
-        time_stop = None if int(idx) + 1 >= int(len(self.times)) else float(self.times[int(idx) + 1])
-        physical_time = float(self._projection_sample_time(float(time_value), time_stop))
-        step_hamiltonian = self._step_hamiltonian_artifacts(float(physical_time))
-        psi_current = np.asarray(
-            self.current_executor.prepare_state(self.current_theta, self.replay_context.psi_ref),
-            dtype=complex,
-        ).reshape(-1)
-        psi_exact = np.asarray(self._exact_state_at(float(time_value)), dtype=complex).reshape(-1)
-        current_obs = self._observable_snapshot(psi_current)
-        exact_obs = self._observable_snapshot(psi_exact)
-        current_sites = np.asarray(current_obs["site_occupations"], dtype=float).reshape(-1)
-        exact_sites = np.asarray(exact_obs["site_occupations"], dtype=float).reshape(-1)
-        site_error = (
-            float(np.max(np.abs(current_sites - exact_sites)))
-            if current_sites.size == exact_sites.size and current_sites.size > 0
-            else float("nan")
+        from pipelines.time_dynamics.hh_realtime_exact_audit import (
+            build_exact_audit_helper_for_controller,
+            exact_v1_pre_action_snapshot as _exact_snapshot,
         )
-        primary_density_error = abs(
-            float(self._primary_density_value_from_snapshot(current_obs))
-            - float(self._primary_density_value_from_snapshot(exact_obs))
+
+        return _exact_snapshot(
+            self,
+            build_exact_audit_helper_for_controller(self),
+            checkpoint_index=int(checkpoint_index),
         )
-        energy_current = float(
-            np.real(np.vdot(psi_current, np.asarray(step_hamiltonian.hmat, dtype=complex) @ psi_current))
-        )
-        energy_exact = float(
-            np.real(np.vdot(psi_exact, np.asarray(step_hamiltonian.hmat, dtype=complex) @ psi_exact))
-        )
-        return {
-            "checkpoint_index": int(idx),
-            "time": float(time_value),
-            "time_stop": (None if time_stop is None else float(time_stop)),
-            "physical_time": float(physical_time),
-            "h_poly_step": step_hamiltonian.h_poly,
-            "hmat_step": np.asarray(step_hamiltonian.hmat, dtype=complex),
-            "drive_term_count": int(step_hamiltonian.drive_term_count),
-            "terms": list(self.current_terms),
-            "layout": self.current_layout,
-            "executor": self.current_executor,
-            "theta_runtime": np.asarray(self.current_theta, dtype=float).reshape(-1).copy(),
-            "psi_ref": np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1).copy(),
-            "psi_current": np.asarray(psi_current, dtype=complex).reshape(-1),
-                "psi_exact": np.asarray(psi_exact, dtype=complex).reshape(-1).copy(),
-            "current_observables": dict(current_obs),
-            "exact_observables": dict(exact_obs),
-            "fidelity_exact": float(abs(np.vdot(psi_exact, psi_current)) ** 2),
-            "energy_current": float(energy_current),
-            "energy_exact": float(energy_exact),
-            "abs_energy_total_error": float(abs(energy_current - energy_exact)),
-            "site_occupations_abs_error_max": float(site_error),
-            "abs_primary_density_error": float(primary_density_error),
-            "scaffold_labels": self._current_scaffold_labels(),
-            "logical_block_count": int(self.current_layout.logical_parameter_count),
-            "runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
-            "num_sites": int(self._num_sites),
-            "ordering": str(self._ordering),
-        }
 
     def _exact_forecast_primary_density_target_mode(self) -> str:
         mode = str(getattr(self.cfg, "exact_forecast_primary_density_target_mode", "auto")).strip().lower()
@@ -1664,58 +1407,243 @@ class RealtimeCheckpointController:
         executor: CompiledAnsatzExecutor,
         theta_runtime: np.ndarray | Sequence[float],
     ) -> dict[str, Any]:
-        psi_pred = np.asarray(
-            executor.prepare_state(
-                np.asarray(theta_runtime, dtype=float).reshape(-1),
-                self.replay_context.psi_ref,
-            ),
-            dtype=complex,
-        ).reshape(-1)
-        psi_exact = np.asarray(self._exact_state_at(float(time_stop)), dtype=complex).reshape(-1)
-        step_hamiltonian = self._step_hamiltonian_artifacts(float(time_stop))
-        energy_total_controller_next = float(
-            np.real(np.vdot(psi_pred, step_hamiltonian.hmat @ psi_pred))
+        from pipelines.time_dynamics.hh_realtime_exact_audit import (
+            build_exact_audit_helper_for_controller,
+            exact_step_forecast as _exact_step_forecast,
         )
-        energy_total_exact_next = float(
-            np.real(np.vdot(psi_exact, step_hamiltonian.hmat @ psi_exact))
+
+        return _exact_step_forecast(
+            self,
+            build_exact_audit_helper_for_controller(self),
+            time_stop=float(time_stop),
+            executor=executor,
+            theta_runtime=theta_runtime,
         )
-        pred_obs = self._observable_snapshot(psi_pred)
-        exact_obs = self._observable_snapshot(psi_exact)
-        pred_site = np.asarray(pred_obs["site_occupations"], dtype=float)
-        exact_site = np.asarray(exact_obs["site_occupations"], dtype=float)
-        site_occ_abs_error_max = float(
-            np.max(np.abs(pred_site - exact_site)) if pred_site.size > 0 else float("nan")
+
+    def _forecast_score_total(
+        self,
+        forecast: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    ) -> float:
+        if isinstance(forecast, Mapping) and forecast.get("local_projective_score_total") is not None:
+            return float(forecast["local_projective_score_total"])
+        return float(self._forecast_tracking_score(forecast=forecast))
+
+    def _forecast_has_exact_supervision_signals(
+        self,
+        forecast: Mapping[str, Any] | None,
+    ) -> bool:
+        if not isinstance(forecast, Mapping):
+            return False
+        required_scalar_keys = (
+            "fidelity_exact_next",
+            "abs_energy_total_error_next",
+            "abs_primary_density_error_next",
+            "site_occupations_abs_error_max_next",
         )
-        primary_density_controller_next = float(self._primary_density_value_from_snapshot(pred_obs))
-        primary_density_exact_next = float(self._primary_density_value_from_snapshot(exact_obs))
-        return {
-            "time_stop_next": float(time_stop),
-            "fidelity_exact_next": float(abs(np.vdot(psi_exact, psi_pred)) ** 2),
-            "primary_density_mode": str(self._exact_forecast_primary_density_target_mode()),
-            "primary_density_controller_next": float(primary_density_controller_next),
-            "primary_density_exact_next": float(primary_density_exact_next),
-            "site_occupations_controller_next": [float(x) for x in pred_site.tolist()],
-            "site_occupations_exact_next": [float(x) for x in exact_site.tolist()],
-            "doublon_controller_next": float(pred_obs["doublon"]),
-            "doublon_exact_next": float(exact_obs["doublon"]),
-            "staggered_controller_next": float(pred_obs["staggered"]),
-            "staggered_exact_next": float(exact_obs["staggered"]),
-            "energy_total_controller_next": float(energy_total_controller_next),
-            "energy_total_exact_next": float(energy_total_exact_next),
-            "abs_energy_total_error_next": float(
-                abs(float(energy_total_controller_next) - float(energy_total_exact_next))
-            ),
-            "abs_primary_density_error_next": float(
-                abs(float(primary_density_controller_next) - float(primary_density_exact_next))
-            ),
-            "abs_staggered_error_next": float(
-                abs(float(pred_obs["staggered"]) - float(exact_obs["staggered"]))
-            ),
-            "abs_doublon_error_next": float(
-                abs(float(pred_obs["doublon"]) - float(exact_obs["doublon"]))
-            ),
-            "site_occupations_abs_error_max_next": float(site_occ_abs_error_max),
+        for key in required_scalar_keys:
+            value = forecast.get(key)
+            if value is None:
+                return False
+            try:
+                value_f = float(value)
+            except (TypeError, ValueError):
+                return False
+            if not np.isfinite(value_f):
+                return False
+        return True
+
+    def _local_projective_forecast_rollout(
+        self,
+        *,
+        checkpoint_index: int | None,
+        time_stop: float,
+        executor: CompiledAnsatzExecutor,
+        layout: AnsatzParameterLayout,
+        theta_runtime_start: np.ndarray | Sequence[float],
+        theta_dot_step: np.ndarray | Sequence[float],
+        planning_audit: MeasurementCacheAudit,
+        scaffold_labels: Sequence[str],
+        immediate_gain_ratio: float | None = None,
+        anchor_summary: BaselineGeometrySummary | None = None,
+        anchor_predicted_displacement: float | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
+        next_index = (
+            max(0, int(checkpoint_index) + 1)
+            if checkpoint_index is not None
+            else int(np.argmin(np.abs(self.times - float(time_stop))))
+        )
+        if next_index >= int(len(self.times)):
+            raise RuntimeError("local forecast requires a future checkpoint on the controller grid")
+        horizon_steps = min(
+            self._exact_forecast_tracking_horizon_steps(),
+            int(len(self.times) - next_index),
+        )
+        weights = self._exact_forecast_tracking_horizon_weights(steps=horizon_steps)
+        theta_now = np.asarray(theta_runtime_start, dtype=float).reshape(-1)
+        theta_dot_now = np.asarray(theta_dot_step, dtype=float).reshape(-1)
+        rows: list[dict[str, Any]] = []
+        for offset in range(int(horizon_steps)):
+            row_index = int(next_index + offset)
+            row_time = float(self.times[row_index])
+            row_time_stop = (
+                None
+                if int(row_index) + 1 >= int(len(self.times))
+                else float(self.times[int(row_index) + 1])
+            )
+            step_sample_time = self._projection_sample_time(float(row_time), row_time_stop)
+            step_hamiltonian = self._step_hamiltonian_artifacts(float(step_sample_time))
+            psi_row = executor.prepare_state(theta_now, self.replay_context.psi_ref)
+            checkpoint_ctx = make_checkpoint_context(
+                checkpoint_index=int(row_index),
+                time_start=float(row_time),
+                time_stop=(None if row_time_stop is None else float(row_time_stop)),
+                scaffold_labels=[str(label) for label in scaffold_labels],
+                theta=theta_now,
+                psi=psi_row,
+                logical_count=int(layout.logical_parameter_count),
+                runtime_count=int(layout.runtime_parameter_count),
+                resolved_family=str(self.replay_context.family_info.get("resolved", "unknown")),
+                grouping_mode=str(self.cfg.grouping_mode),
+                structure_locked=False,
+            )
+            cache = ExactCheckpointValueCache(
+                checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+                grouping_mode=str(self.cfg.grouping_mode),
+            )
+            payload = self._compute_baseline_geometry_for_runtime_state(
+                checkpoint_ctx=checkpoint_ctx,
+                cache=cache,
+                executor=executor,
+                layout=layout,
+                theta_runtime=theta_now,
+                planning_audit=planning_audit,
+                step_hamiltonian=step_hamiltonian,
+            )
+            summary = payload["summary"]
+            obs = self._observable_snapshot(np.asarray(payload["psi"], dtype=complex).reshape(-1))
+            dt_local = 0.0 if row_time_stop is None else float(row_time_stop - row_time)
+            predicted_displacement = self._predicted_displacement(
+                dt=float(dt_local),
+                baseline=payload,
+            )
+            variance_anchor = max(float(summary.variance), 1.0e-14)
+            rows.append(
+                {
+                    "forecast_offset": int(offset + 1),
+                    "checkpoint_index": int(row_index),
+                    "time": float(row_time),
+                    "time_stop": (None if row_time_stop is None else float(row_time_stop)),
+                    "rho_miss": float(summary.rho_miss),
+                    "epsilon_proj_sq": float(summary.epsilon_proj_sq),
+                    "epsilon_step_sq": float(summary.epsilon_step_sq),
+                    "epsilon_step_ratio": float(summary.epsilon_step_sq / variance_anchor),
+                    "condition_number": float(summary.condition_number),
+                    "theta_dot_l2": float(summary.theta_dot_l2),
+                    "predicted_displacement": float(predicted_displacement),
+                    "step_objective_value": float(summary.step_objective_value),
+                    "step_gain_ratio": float(summary.step_gain_ratio),
+                    "energy_total": float(summary.energy),
+                    "primary_density": float(self._primary_density_value_from_snapshot(obs)),
+                    "site_occupations": [float(x) for x in obs["site_occupations"]],
+                }
+            )
+            if row_time_stop is None:
+                break
+            theta_now = np.asarray(
+                theta_now + float(dt_local) * np.asarray(payload["theta_dot_step"], dtype=float),
+                dtype=float,
+            ).reshape(-1)
+            theta_dot_now = np.asarray(payload["theta_dot_step"], dtype=float).reshape(-1)
+            del theta_dot_now
+        if not rows:
+            raise RuntimeError("local forecast produced no rows")
+        anchor = anchor_summary or rows[0]
+
+        def _anchor_field(name: str, default: float = 0.0) -> float:
+            if isinstance(anchor, BaselineGeometrySummary):
+                return float(getattr(anchor, name, default))
+            if isinstance(anchor, Mapping):
+                value = anchor.get(name, default)
+            else:
+                value = getattr(anchor, name, default)
+            return float(default if value is None else value)
+
+        gain_anchor = max(abs(_anchor_field("step_gain_ratio", 0.0)), 1.0e-6)
+        rho_anchor = max(_anchor_field("rho_miss", 0.0), 1.0e-6)
+        step_ratio_default = _anchor_field("epsilon_step_ratio", 0.0)
+        if isinstance(anchor, BaselineGeometrySummary):
+            step_ratio_default = float(anchor.epsilon_step_sq / max(anchor.variance, 1.0e-14))
+        else:
+            epsilon_step_sq = _anchor_field("epsilon_step_sq", step_ratio_default)
+            variance_value = max(_anchor_field("variance", 0.0), 1.0e-14)
+            if epsilon_step_sq > 0.0 and variance_value > 0.0:
+                step_ratio_default = float(epsilon_step_sq / variance_value)
+        step_anchor = max(step_ratio_default, 1.0e-6)
+        cond_anchor = max(float(np.log1p(_anchor_field("condition_number", 1.0))), 1.0)
+        theta_anchor = max(_anchor_field("theta_dot_l2", 0.0), 1.0e-6)
+        disp_anchor = max(
+            float(anchor_predicted_displacement if anchor_predicted_displacement is not None else rows[0]["predicted_displacement"]),
+            1.0e-6,
+        )
+        score_breakdown = {
+            "gain_reward": 0.0,
+            "rho_miss_penalty": 0.0,
+            "step_residual_penalty": 0.0,
+            "condition_penalty": 0.0,
+            "theta_velocity_penalty": 0.0,
+            "displacement_penalty": 0.0,
         }
+        weight_total = max(float(sum(weights)), 1.0e-12)
+        for weight, row in zip(weights, rows):
+            w = float(weight) / weight_total
+            score_breakdown["rho_miss_penalty"] += w * float(row["rho_miss"]) / rho_anchor
+            score_breakdown["step_residual_penalty"] += w * float(row["epsilon_step_ratio"]) / step_anchor
+            score_breakdown["condition_penalty"] += w * float(np.log1p(float(row["condition_number"]))) / cond_anchor
+            score_breakdown["theta_velocity_penalty"] += w * float(row["theta_dot_l2"]) / theta_anchor
+            score_breakdown["displacement_penalty"] += w * float(row["predicted_displacement"]) / disp_anchor
+        gain_value = float(rows[0]["step_gain_ratio"] if immediate_gain_ratio is None else immediate_gain_ratio)
+        score_breakdown["gain_reward"] = float(gain_value / gain_anchor)
+        score_total = (
+            -float(getattr(self.cfg, "forecast_score_gain_weight", 1.0)) * score_breakdown["gain_reward"]
+            + float(getattr(self.cfg, "forecast_score_rho_miss_weight", 1.0)) * score_breakdown["rho_miss_penalty"]
+            + float(getattr(self.cfg, "forecast_score_step_residual_weight", 0.5)) * score_breakdown["step_residual_penalty"]
+            + float(getattr(self.cfg, "forecast_score_condition_weight", 0.1)) * score_breakdown["condition_penalty"]
+            + float(getattr(self.cfg, "forecast_score_theta_velocity_weight", 0.1)) * score_breakdown["theta_velocity_penalty"]
+            + float(getattr(self.cfg, "forecast_score_displacement_weight", 0.1)) * score_breakdown["displacement_penalty"]
+        )
+        forecast = {
+            "forecast_mode": "local_projective_v1",
+            "local_projective_score_total": float(score_total),
+            "tracking_score_horizon": float(score_total),
+            "tracking_score_step1": float(score_total),
+            "score_breakdown": dict(score_breakdown),
+            "horizon_steps_scored": int(len(rows)),
+            "horizon_weights_used": [float(x) for x in weights[: len(rows)]],
+            "tracking_horizon_steps_scored": int(len(rows)),
+            "tracking_horizon_weights_used": [float(x) for x in weights[: len(rows)]],
+            "rows": [dict(row) for row in rows],
+            "rho_miss_next": float(rows[0]["rho_miss"]),
+            "step_gain_ratio_next": float(rows[0]["step_gain_ratio"]),
+            "condition_number_next": float(rows[0]["condition_number"]),
+            "theta_dot_l2_next": float(rows[0]["theta_dot_l2"]),
+            "predicted_displacement_next": float(rows[0]["predicted_displacement"]),
+        }
+        return forecast, rows, float(score_total)
+
+    def _local_forecast_override_reason(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any],
+        selected_forecast: Mapping[str, Any],
+    ) -> str | None:
+        stay_score = float(self._forecast_score_total(stay_forecast))
+        selected_score = float(self._forecast_score_total(selected_forecast))
+        if not np.isfinite(stay_score) or not np.isfinite(selected_score):
+            return "local_forecast_nonfinite"
+        margin = float(getattr(self.cfg, "forecast_accept_margin", 0.0))
+        if selected_score >= stay_score - margin:
+            return "local_forecast_no_advantage"
+        return None
 
     def _exact_forecast_tracking_horizon_steps(self) -> int:
         return max(1, int(getattr(self.cfg, "exact_forecast_tracking_horizon_steps", 1)))
@@ -1771,7 +1699,10 @@ class RealtimeCheckpointController:
         )
 
     def _exact_v1_postcross_compare_diag_enabled(self) -> bool:
-        return bool(getattr(self.cfg, "exact_v1_postcross_compare_diag", False))
+        return bool(
+            str(self.cfg.mode) == "exact_v1"
+            and getattr(self.cfg, "exact_v1_postcross_compare_diag", False)
+        )
 
     def _exact_v1_below_floor_energy_safe_d_shape_escape_enabled(self) -> bool:
         return bool(getattr(self.cfg, "exact_v1_below_floor_energy_safe_d_shape_escape", False))
@@ -4867,10 +4798,13 @@ class RealtimeCheckpointController:
     def _select_exact_v1_candidate_step_scale(
         self,
         *,
+        checkpoint_index: int | None = None,
         baseline_theta_dot: np.ndarray | Sequence[float],
         selected: Mapping[str, Any],
         dt: float,
         time_stop: float,
+        anchor_summary: BaselineGeometrySummary | None = None,
+        anchor_predicted_displacement: float | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         candidate_data = dict(selected["candidate_data"])
         best_selected: dict[str, Any] | None = None
@@ -4891,12 +4825,18 @@ class RealtimeCheckpointController:
                 candidate_data["theta_aug"] + float(dt) * np.asarray(scaled_theta_dot_aug, dtype=float),
                 dtype=float,
             ).reshape(-1)
-            forecast, _forecast_rollout, score = self._exact_forecast_rollout(
+            forecast, _forecast_rollout, score = self._local_projective_forecast_rollout(
+                checkpoint_index=checkpoint_index,
                 time_stop=float(time_stop),
-                dt=float(dt),
                 executor=candidate_data["aug_executor"],
+                layout=candidate_data["aug_layout"],
                 theta_runtime_start=theta_runtime,
                 theta_dot_step=np.asarray(scaled_theta_dot_aug, dtype=float).reshape(-1),
+                planning_audit=self._build_planning_audit_for_terms(candidate_data["aug_terms"]),
+                scaffold_labels=[str(carrier.label) for carrier in candidate_data["aug_terms"]],
+                immediate_gain_ratio=float(selected.get("gain_ratio", 0.0)),
+                anchor_summary=anchor_summary,
+                anchor_predicted_displacement=anchor_predicted_displacement,
             )
             choose = False
             if best_selected is None or best_forecast is None or best_score is None or best_scale is None:
@@ -5419,23 +5359,8 @@ class RealtimeCheckpointController:
         selected: Mapping[str, Any],
         time_stop: float | None,
     ) -> tuple[float, ...]:
-        scales = list(self._candidate_step_scales())
-        candidate_label = selected.get("candidate_label")
-        preferred_site_index = self._exact_v1_preferred_site_index_at_time(time_stop=time_stop)
-        if (
-            preferred_site_index is None
-            or self._candidate_primary_site_index(candidate_label) != int(preferred_site_index)
-            or not self._candidate_is_site_turn_family(candidate_label)
-        ):
-            return tuple(scales)
-        for extra in (1.4, 1.6, 1.8, 2.0, 2.5):
-            value = float(extra)
-            rounded = round(value, 12)
-            if any(round(float(existing), 12) == rounded for existing in scales):
-                continue
-            scales.append(value)
-        scales.sort()
-        return tuple(scales)
+        del selected, time_stop
+        return tuple(self._candidate_step_scales())
 
     def _drive_aligned_baseline_step_scales(self) -> tuple[float, ...]:
         raw_values = (0.0, 0.05, 0.1) + tuple(self._candidate_step_scales())
@@ -5453,17 +5378,8 @@ class RealtimeCheckpointController:
         return tuple(out) if out else (0.0, 1.0)
 
     def _drive_aligned_baseline_step_scales_for_time(self, *, time_stop: float | None) -> tuple[float, ...]:
-        scales = list(self._drive_aligned_baseline_step_scales())
-        if self._exact_v1_preferred_site_index_at_time(time_stop=time_stop) is None:
-            return tuple(scales)
-        for extra in (1.4, 1.6, 1.8, 2.0, 2.5):
-            value = float(extra)
-            rounded = round(value, 12)
-            if any(round(float(existing), 12) == rounded for existing in scales):
-                continue
-            scales.append(value)
-        scales.sort()
-        return tuple(scales)
+        del time_stop
+        return tuple(self._drive_aligned_baseline_step_scales())
 
     def _candidate_scale_tag(self, scale: float) -> str:
         text = f"{float(scale):.6f}".rstrip("0").rstrip(".")
@@ -5512,9 +5428,7 @@ class RealtimeCheckpointController:
         return tuple(out) if out else (1.0,)
 
     def _exact_forecast_include_tangent_secant_proposal(self) -> bool:
-        return bool(
-            getattr(self.cfg, "exact_forecast_include_tangent_secant_proposal", False)
-        )
+        return False
 
     def _exact_forecast_tangent_secant_trust_radius(self) -> float:
         return max(
@@ -5629,145 +5543,8 @@ class RealtimeCheckpointController:
         dt: float,
         time_stop: float,
     ) -> dict[str, Any] | None:
-        if baseline is None or float(dt) <= 0.0:
-            return None
-        psi_current = np.asarray(baseline.get("psi", np.zeros(0, dtype=complex)), dtype=complex).reshape(-1)
-        tangents = np.asarray(
-            baseline.get("T", np.zeros((psi_current.size, 0), dtype=complex)),
-            dtype=complex,
-        )
-        K_pinv = np.asarray(
-            baseline.get("K_pinv", np.zeros((0, 0), dtype=float)),
-            dtype=float,
-        )
-        if (
-            psi_current.size <= 0
-            or tangents.ndim != 2
-            or tangents.shape[0] != psi_current.size
-            or tangents.shape[1] <= 0
-            or K_pinv.ndim != 2
-            or K_pinv.shape != (tangents.shape[1], tangents.shape[1])
-        ):
-            return None
-        psi_exact_next = np.asarray(
-            self._exact_state_at(float(time_stop)),
-            dtype=complex,
-        ).reshape(-1)
-        if psi_exact_next.shape != psi_current.shape:
-            return None
-        overlap = complex(np.vdot(psi_current, psi_exact_next))
-        if abs(overlap) > 1.0e-15:
-            psi_exact_next = np.asarray(
-                np.exp(-1.0j * float(np.angle(overlap))) * psi_exact_next,
-                dtype=complex,
-            ).reshape(-1)
-        delta_sec = np.asarray(psi_exact_next - psi_current, dtype=complex).reshape(-1)
-        delta_sec = np.asarray(
-            delta_sec - complex(np.vdot(psi_current, delta_sec)) * psi_current,
-            dtype=complex,
-        ).reshape(-1)
-        delta_norm = float(np.linalg.norm(delta_sec))
-        if (not np.isfinite(delta_norm)) or delta_norm <= 1.0e-12:
-            return None
-        xi_sec = np.asarray(
-            np.real(tangents.conj().T @ delta_sec),
-            dtype=float,
-        ).reshape(-1)
-        if xi_sec.size != int(tangents.shape[1]):
-            return None
-        coeff_sec = np.asarray(K_pinv @ xi_sec, dtype=float).reshape(-1)
-        if coeff_sec.size != xi_sec.size or not np.all(np.isfinite(coeff_sec)):
-            return None
-        theta_dot_sec = np.asarray(coeff_sec / float(dt), dtype=float).reshape(-1)
-        current_energy_bias: float | None = None
-        next_exact_energy_delta: float | None = None
-        signed_energy_lead: float | None = None
-        signed_energy_lead_taper = 1.0
-        signed_energy_lead_limit = self._exact_forecast_tangent_secant_signed_energy_lead_limit()
-        if signed_energy_lead_limit > 0.0:
-            time_start = float(time_stop) - float(dt)
-            current_step_hamiltonian = self._step_hamiltonian_artifacts(float(time_start))
-            next_step_hamiltonian = self._step_hamiltonian_artifacts(float(time_stop))
-            psi_exact_current = np.asarray(
-                self._exact_state_at(float(time_start)),
-                dtype=complex,
-            ).reshape(-1)
-            if psi_exact_current.shape == psi_current.shape:
-                energy_current_controller = float(
-                    np.real(np.vdot(psi_current, current_step_hamiltonian.hmat @ psi_current))
-                )
-                energy_current_exact = float(
-                    np.real(np.vdot(psi_exact_current, current_step_hamiltonian.hmat @ psi_exact_current))
-                )
-                energy_next_exact = float(
-                    np.real(np.vdot(psi_exact_next, next_step_hamiltonian.hmat @ psi_exact_next))
-                )
-                current_energy_bias = float(energy_current_controller - energy_current_exact)
-                next_exact_energy_delta = float(energy_next_exact - energy_current_exact)
-                if abs(float(next_exact_energy_delta)) > 1.0e-15:
-                    signed_energy_lead = float(
-                        max(
-                            0.0,
-                            float(np.sign(next_exact_energy_delta)) * float(current_energy_bias),
-                        )
-                    )
-                    lead_cap = float(signed_energy_lead_limit) * abs(float(next_exact_energy_delta))
-                    if lead_cap > 1.0e-15 and float(signed_energy_lead) > 0.0:
-                        signed_energy_lead_taper = max(
-                            0.0,
-                            1.0 - float(signed_energy_lead) / float(lead_cap),
-                        )
-                        if signed_energy_lead_taper <= 1.0e-12:
-                            return None
-                        theta_dot_sec = np.asarray(
-                            float(signed_energy_lead_taper) * theta_dot_sec,
-                            dtype=float,
-                        ).reshape(-1)
-        raw_metric_norm = float(
-            self._proposal_metric_norm(
-                baseline=baseline,
-                theta_dot=theta_dot_sec,
-            )
-        )
-        trust_radius = self._exact_forecast_tangent_secant_trust_radius()
-        if trust_radius > 0.0 and raw_metric_norm > float(trust_radius):
-            theta_dot_sec = np.asarray(
-                (float(trust_radius) / float(raw_metric_norm)) * theta_dot_sec,
-                dtype=float,
-            ).reshape(-1)
-        clipped_metric_norm = float(
-            self._proposal_metric_norm(
-                baseline=baseline,
-                theta_dot=theta_dot_sec,
-            )
-        )
-        projected_delta = np.asarray(tangents @ coeff_sec, dtype=complex).reshape(-1)
-        projection_quality = float(
-            np.linalg.norm(projected_delta) / max(float(delta_norm), 1.0e-15)
-        )
-        return {
-            "proposal_kind": "tangent_secant_exact_v1",
-            "blend_weight": 0.0,
-            "theta_dot_direction": np.asarray(theta_dot_sec, dtype=float).reshape(-1),
-            "current_baseline_norm": None,
-            "current_drive_norm": None,
-            "lookahead_drive_norm": None,
-            "tangent_secant_displacement_norm": float(delta_norm),
-            "tangent_secant_projection_quality": float(projection_quality),
-            "tangent_secant_raw_metric_norm": float(raw_metric_norm),
-            "tangent_secant_metric_norm": float(clipped_metric_norm),
-            "tangent_secant_current_energy_bias": (
-                None if current_energy_bias is None else float(current_energy_bias)
-            ),
-            "tangent_secant_next_exact_energy_delta": (
-                None if next_exact_energy_delta is None else float(next_exact_energy_delta)
-            ),
-            "tangent_secant_signed_energy_lead": (
-                None if signed_energy_lead is None else float(signed_energy_lead)
-            ),
-            "tangent_secant_signed_energy_lead_limit": float(signed_energy_lead_limit),
-            "tangent_secant_signed_energy_lead_taper": float(signed_energy_lead_taper),
-        }
+        del baseline, dt, time_stop
+        return None
 
     def _baseline_theta_dot_proposals(
         self,
@@ -6104,12 +5881,22 @@ class RealtimeCheckpointController:
                 self.current_theta + float(dt) * np.asarray(scaled_theta_dot, dtype=float),
                 dtype=float,
             ).reshape(-1)
-            forecast, _forecast_rollout, score = self._exact_forecast_rollout(
+            forecast, _forecast_rollout, score = self._local_projective_forecast_rollout(
+                checkpoint_index=checkpoint_index,
                 time_stop=float(time_stop),
-                dt=float(dt),
                 executor=self.current_executor,
+                layout=self.current_layout,
                 theta_runtime_start=theta_runtime,
                 theta_dot_step=np.asarray(scaled_theta_dot, dtype=float).reshape(-1),
+                planning_audit=self._planning_audit,
+                scaffold_labels=self._current_scaffold_labels(),
+                immediate_gain_ratio=None,
+                anchor_summary=(None if baseline is None else baseline.get("summary")),
+                anchor_predicted_displacement=(
+                    None
+                    if baseline is None
+                    else self._predicted_displacement(dt=float(dt), baseline=baseline)
+                ),
             )
             cached = (
                 np.asarray(scaled_theta_dot, dtype=float).reshape(-1),
@@ -6297,12 +6084,18 @@ class RealtimeCheckpointController:
             )
             if secant_proposal is not None:
                 proposal_records.append(dict(secant_proposal))
+        step_scale_candidates = list(
+            self._drive_aligned_baseline_step_scales_for_time(time_stop=time_stop)
+        )
+        positive_scales = [
+            float(scale) for scale in step_scale_candidates if float(scale) > 1.0e-12
+        ]
+        if positive_scales:
+            step_scale_candidates = positive_scales
         for proposal in proposal_records:
             blend_weight = float(proposal.get("blend_weight", 0.0) or 0.0)
             theta_dot = np.asarray(proposal["theta_dot_direction"], dtype=float).reshape(-1)
-            for step_scale in self._drive_aligned_baseline_step_scales_for_time(
-                time_stop=time_stop,
-            ):
+            for step_scale in step_scale_candidates:
                 _consider_step(
                     proposal,
                     str(proposal.get("proposal_kind", "norm_locked_blend_v1")),
@@ -6397,12 +6190,22 @@ class RealtimeCheckpointController:
                 self.current_theta + float(dt) * np.asarray(gained_theta_dot, dtype=float),
                 dtype=float,
             ).reshape(-1)
-            forecast, _forecast_rollout, score = self._exact_forecast_rollout(
+            forecast, _forecast_rollout, score = self._local_projective_forecast_rollout(
+                checkpoint_index=checkpoint_index,
                 time_stop=float(time_stop),
-                dt=float(dt),
                 executor=self.current_executor,
+                layout=self.current_layout,
                 theta_runtime_start=theta_runtime,
                 theta_dot_step=np.asarray(gained_theta_dot, dtype=float).reshape(-1),
+                planning_audit=self._planning_audit,
+                scaffold_labels=self._current_scaffold_labels(),
+                immediate_gain_ratio=None,
+                anchor_summary=(None if baseline is None else baseline.get("summary")),
+                anchor_predicted_displacement=(
+                    None
+                    if baseline is None
+                    else self._predicted_displacement(dt=float(dt), baseline=baseline)
+                ),
             )
             cached = (
                 np.asarray(gained_theta_dot, dtype=float).reshape(-1),
@@ -6788,12 +6591,16 @@ class RealtimeCheckpointController:
                 min_samples=int(min_samples),
             )
             geometry = dict(measured["geometry"])
+            step_objective_value = float(measured.get("step_objective_value", 0.0))
+            norm_b_sq = float(geometry["variance"])
             summary = BaselineGeometrySummary(
                 energy=float(geometry["energy"]),
                 variance=float(geometry["variance"]),
                 epsilon_proj_sq=float(geometry["epsilon_proj_sq"]),
                 epsilon_step_sq=float(geometry["epsilon_step_sq"]),
                 rho_miss=float(geometry["rho_miss"]),
+                step_objective_value=float(step_objective_value),
+                step_gain_ratio=float(step_objective_value / max(norm_b_sq, 1.0e-14)),
                 theta_dot_l2=float(np.linalg.norm(np.asarray(geometry["theta_dot_step"], dtype=float))),
                 matrix_rank=int(geometry["matrix_rank"]),
                 condition_number=float(geometry["condition_number"]),
@@ -7494,6 +7301,11 @@ class RealtimeCheckpointController:
                 if K.size
                 else np.zeros(0, dtype=float)
             )
+            step_objective_value = (
+                float(max(0.0, norm_b_sq - float(np.real(np.vdot(tangents_matrix @ theta_dot_step - b_bar, tangents_matrix @ theta_dot_step - b_bar)))))
+                if theta_dot_step.size
+                else 0.0
+            )
             epsilon_proj_sq = (
                 float(max(0.0, norm_b_sq - float(f_eval @ theta_dot_proj)))
                 if f_eval.size
@@ -7527,6 +7339,8 @@ class RealtimeCheckpointController:
                     epsilon_proj_sq=float(epsilon_proj_sq),
                     epsilon_step_sq=float(epsilon_step_sq),
                     rho_miss=float(rho_miss),
+                    step_objective_value=float(step_objective_value),
+                    step_gain_ratio=float(step_objective_value / max(norm_b_sq, 1.0e-14)),
                     theta_dot_l2=float(theta_dot_l2),
                     matrix_rank=int(rank),
                     condition_number=float(cond),
@@ -7654,7 +7468,11 @@ class RealtimeCheckpointController:
                 continue
             available.append(candidate)
         if available:
-            preferred_site_index = self._exact_v1_preferred_site_index_at_time(time_stop=time_stop)
+            preferred_site_index = self._exact_v1_preferred_site_index_at_time(
+                baseline=baseline,
+                time_start=time_start,
+                time_stop=time_stop,
+            )
             if preferred_site_index is not None:
                 available_has_preferred_turn = any(
                     self._candidate_primary_site_index(getattr(term, "label", None)) == int(preferred_site_index)
@@ -7665,7 +7483,8 @@ class RealtimeCheckpointController:
                     repeated_preferred_turn = [
                         (int(pool_index), term)
                         for pool_index, term in repeated
-                        if self._candidate_primary_site_index(getattr(term, "label", None)) == int(preferred_site_index)
+                        if self._candidate_primary_site_index(getattr(term, "label", None))
+                        == int(preferred_site_index)
                         and self._candidate_is_site_turn_family(getattr(term, "label", None))
                     ]
                     if repeated_preferred_turn:
@@ -7801,25 +7620,51 @@ class RealtimeCheckpointController:
             or label.startswith("paop_full:paop_cloud_p(")
         )
 
-    def _exact_v1_preferred_site_index_at_time(self, *, time_stop: float | None) -> int | None:
-        if not self._exact_v1_guarded_turn_window_ranking_active() or time_stop is None:
+    def _exact_v1_preferred_site_index_at_time(
+        self,
+        *,
+        baseline: Mapping[str, Any] | None,
+        time_start: float | None,
+        time_stop: float | None,
+    ) -> int | None:
+        if not self._exact_v1_guarded_turn_window_ranking_active() or baseline is None:
             return None
-        exact_obs = self._observable_snapshot(self._exact_state_at(float(time_stop)))
-        primary_density_exact = float(self._primary_density_value_from_snapshot(exact_obs))
-        if (not np.isfinite(primary_density_exact)) or (
-            abs(float(primary_density_exact)) < float(self._exact_v1_d_shape_turn_window_abs_activation())
+        if time_start is None or time_stop is None:
+            return None
+        theta_dot_step = np.asarray(baseline.get("theta_dot_step", ()), dtype=float).reshape(-1)
+        if theta_dot_step.size != int(self.current_theta.size):
+            return None
+        theta_next = np.asarray(
+            self.current_theta + float(time_stop - time_start) * theta_dot_step,
+            dtype=float,
+        ).reshape(-1)
+        psi_next = np.asarray(
+            self.current_executor.prepare_state(theta_next, self.replay_context.psi_ref),
+            dtype=complex,
+        ).reshape(-1)
+        projected_obs = self._observable_snapshot(psi_next)
+        projected_primary_density = float(self._primary_density_value_from_snapshot(projected_obs))
+        if (not np.isfinite(projected_primary_density)) or (
+            abs(float(projected_primary_density)) < float(self._exact_v1_d_shape_turn_window_abs_activation())
         ):
             return None
         site_values = np.asarray(
-            exact_obs.get("site_occupations", exact_obs.get("n_site", [])),
+            projected_obs.get("site_occupations", projected_obs.get("n_site", [])),
             dtype=float,
         ).reshape(-1)
         if site_values.size < 2 or not np.all(np.isfinite(site_values)):
             return None
         return int(np.argmax(site_values))
 
-    def _exact_v1_shortlist_preferred_site_index(self, *, checkpoint_ctx: Any) -> int | None:
+    def _exact_v1_shortlist_preferred_site_index(
+        self,
+        *,
+        checkpoint_ctx: Any,
+        baseline: Mapping[str, Any] | None,
+    ) -> int | None:
         return self._exact_v1_preferred_site_index_at_time(
+            baseline=baseline,
+            time_start=getattr(checkpoint_ctx, "time_start", None),
             time_stop=getattr(checkpoint_ctx, "time_stop", None),
         )
 
@@ -8030,6 +7875,7 @@ class RealtimeCheckpointController:
             shortlist=shortlist,
             preferred_site_index=self._exact_v1_shortlist_preferred_site_index(
                 checkpoint_ctx=checkpoint_ctx,
+                baseline=baseline,
             ),
         )
         return shortlisted, [dict(item) for item in records]
@@ -8302,27 +8148,28 @@ class RealtimeCheckpointController:
         if int(self._exact_v1_append_lane_stall_streak) < int(self._exact_v1_repeat_reopen_stall_threshold()):
             return False
         psi_current = np.asarray(baseline.get("psi", ()), dtype=complex).reshape(-1)
-        if psi_current.size == 0:
+        theta_dot_step = np.asarray(baseline.get("theta_dot_step", ()), dtype=float).reshape(-1)
+        if psi_current.size == 0 or theta_dot_step.size != int(self.current_theta.size):
             return False
         controller_density = float(
             self._primary_density_value_from_snapshot(
                 self._observable_snapshot(psi_current)
             )
         )
-        exact_current = float(
+        theta_next = np.asarray(
+            self.current_theta + float(time_stop - time_start) * theta_dot_step,
+            dtype=float,
+        ).reshape(-1)
+        psi_next = np.asarray(
+            self.current_executor.prepare_state(theta_next, self.replay_context.psi_ref),
+            dtype=complex,
+        ).reshape(-1)
+        projected_next = float(
             self._primary_density_value_from_snapshot(
-                self._observable_snapshot(self._exact_state_at(float(time_start)))
+                self._observable_snapshot(psi_next)
             )
         )
-        exact_next = float(
-            self._primary_density_value_from_snapshot(
-                self._observable_snapshot(self._exact_state_at(float(time_stop)))
-            )
-        )
-        if not all(
-            np.isfinite(float(value))
-            for value in (controller_density, exact_current, exact_next)
-        ):
+        if not all(np.isfinite(float(value)) for value in (controller_density, projected_next)):
             return False
 
         sign_eps = 5.0e-2
@@ -8336,24 +8183,14 @@ class RealtimeCheckpointController:
             return 0
 
         ctrl_sign = _sign_bucket(controller_density)
-        exact_current_sign = _sign_bucket(exact_current)
-        exact_next_sign = _sign_bucket(exact_next)
-        sign_mismatch_now = (
+        projected_next_sign = _sign_bucket(projected_next)
+        sign_flip_next = (
             int(ctrl_sign) != 0
-            and int(exact_current_sign) != 0
-            and int(ctrl_sign) != int(exact_current_sign)
-        )
-        exact_flip_next = (
-            int(exact_current_sign) != 0
-            and int(exact_next_sign) != 0
-            and int(exact_current_sign) != int(exact_next_sign)
-        )
-        controller_holds_old_branch = bool(
-            exact_flip_next and int(ctrl_sign) == int(exact_current_sign)
+            and int(projected_next_sign) != 0
+            and int(ctrl_sign) != int(projected_next_sign)
         )
         return bool(
-            abs(float(controller_density) - float(exact_current)) >= float(gap_floor)
-            and (sign_mismatch_now or controller_holds_old_branch)
+            sign_flip_next and abs(float(projected_next) - float(controller_density)) >= float(gap_floor)
         )
 
     def _exact_v1_below_floor_energy_safe_window(
@@ -8706,6 +8543,7 @@ class RealtimeCheckpointController:
     def _exact_v1_evaluate_confirmed_candidate(
         self,
         *,
+        checkpoint_index: int | None,
         baseline_theta_dot: np.ndarray | Sequence[float],
         record: Mapping[str, Any],
         rank_index: int,
@@ -8714,14 +8552,19 @@ class RealtimeCheckpointController:
         stay_forecast_payload: Mapping[str, Any] | None,
         diag_enabled: bool,
         stay_diag_summary: Mapping[str, Any] | None,
+        anchor_summary: BaselineGeometrySummary | None = None,
+        anchor_predicted_displacement: float | None = None,
     ) -> dict[str, Any]:
         scaled_record, forecast = self._select_exact_v1_candidate_step_scale(
+            checkpoint_index=checkpoint_index,
             baseline_theta_dot=np.asarray(baseline_theta_dot, dtype=float).reshape(-1),
             selected=record,
             dt=float(dt),
             time_stop=float(time_stop),
+            anchor_summary=anchor_summary,
+            anchor_predicted_displacement=anchor_predicted_displacement,
         )
-        score = float(self._forecast_tracking_score(forecast=forecast))
+        score = float(self._forecast_score_total(forecast))
         admission_reason = "exact_confirm_pass"
         rejection_reason: str | None = None
         passes_exact_gate = self._passes_exact_confirm_thresholds(record)
@@ -8729,9 +8572,13 @@ class RealtimeCheckpointController:
         below_floor_probe = False
         protected_horizon_admit = False
         protected_horizon_reason: str | None = None
+        has_exact_supervision = bool(
+            self._forecast_has_exact_supervision_signals(stay_forecast_payload)
+            and self._forecast_has_exact_supervision_signals(forecast)
+        )
         if not passes_exact_gate:
             near_miss_gate = self._exact_v1_near_miss_confirm_thresholds(record)
-            if stay_forecast_payload is not None:
+            if has_exact_supervision and stay_forecast_payload is not None:
                 protected_horizon_admit, protected_horizon_reason = (
                     self._exact_v1_d_shape_barrier_protected_horizon_result(
                         stay_forecast=stay_forecast_payload,
@@ -8749,7 +8596,7 @@ class RealtimeCheckpointController:
         elif rejection_reason is None and (near_miss_gate or below_floor_probe):
             if stay_forecast_payload is None:
                 rejection_reason = "missing_stay_forecast"
-            else:
+            elif has_exact_supervision:
                 aspiration_pass, aspiration_reason = self._exact_v1_componentwise_aspiration_result(
                     stay_forecast=stay_forecast_payload,
                     selected_forecast=forecast,
@@ -8769,6 +8616,19 @@ class RealtimeCheckpointController:
                             if near_miss_gate
                             else "below_floor_componentwise_aspiration"
                         )
+                    )
+            else:
+                local_override_reason = self._local_forecast_override_reason(
+                    stay_forecast=stay_forecast_payload,
+                    selected_forecast=forecast,
+                )
+                if local_override_reason is not None:
+                    rejection_reason = str(local_override_reason)
+                else:
+                    admission_reason = (
+                        "near_miss_local_projective_aspiration"
+                        if near_miss_gate
+                        else "below_floor_local_projective_aspiration"
                     )
         admitted = rejection_reason is None
         candidate_diag_entry = (
@@ -8806,6 +8666,7 @@ class RealtimeCheckpointController:
     def _select_action_exact_v1(
         self,
         *,
+        checkpoint_index: int | None = None,
         baseline: Mapping[str, Any],
         confirmed: Sequence[Mapping[str, Any]],
         dt: float,
@@ -8815,18 +8676,39 @@ class RealtimeCheckpointController:
         self._last_exact_v1_selection_reason = None
         self._last_exact_v1_postcross_compare_diag = None
         diag_enabled = bool(self._exact_v1_postcross_compare_diag_enabled())
-        stay_forecast_payload = None if stay_forecast is None else dict(stay_forecast)
+        anchor_predicted_displacement = self._predicted_displacement(
+            dt=float(dt),
+            baseline=baseline,
+        )
+        stay_forecast_payload = (
+            dict(stay_forecast)
+            if stay_forecast is not None
+            else self._local_projective_forecast_rollout(
+                checkpoint_index=checkpoint_index,
+                time_stop=float(time_stop),
+                executor=self.current_executor,
+                layout=self.current_layout,
+                theta_runtime_start=np.asarray(
+                    self.current_theta + float(dt) * np.asarray(baseline["theta_dot_step"], dtype=float),
+                    dtype=float,
+                ).reshape(-1),
+                theta_dot_step=np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1),
+                planning_audit=self._planning_audit,
+                scaffold_labels=self._current_scaffold_labels(),
+                immediate_gain_ratio=float(getattr(baseline["summary"], "step_gain_ratio", 0.0)),
+                anchor_summary=baseline["summary"],
+                anchor_predicted_displacement=float(anchor_predicted_displacement),
+            )[0]
+        )
+        stay_score = float(self._forecast_score_total(stay_forecast_payload))
         stay_diag_summary = (
             None
-            if (not diag_enabled or stay_forecast_payload is None)
-            else self._forecast_postcross_compare_summary(forecast=stay_forecast_payload)
+            if not diag_enabled
+            else self._forecast_postcross_compare_summary(
+                forecast=stay_forecast_payload,
+                score_total=float(stay_score),
+            )
         )
-        diag_entries: list[dict[str, Any]] = []
-        evaluated_count = 0
-        admitted_count = 0
-        postcross_active_evaluated_count = 0
-        postcross_active_admitted_count = 0
-        best_diag_entry: dict[str, Any] | None = None
         if float(baseline["summary"].rho_miss) <= float(self.cfg.miss_threshold):
             self._last_exact_v1_selection_reason = "below_miss_threshold"
             if diag_enabled:
@@ -8859,9 +8741,16 @@ class RealtimeCheckpointController:
             return "stay", None
         best_record: dict[str, Any] | None = None
         best_score: float | None = None
+        best_diag_entry: dict[str, Any] | None = None
+        diag_entries: list[dict[str, Any]] = []
         rejection_counts: dict[str, int] = {}
+        evaluated_count = 0
+        admitted_count = 0
+        postcross_active_evaluated_count = 0
+        postcross_active_admitted_count = 0
         for rank_index, record in enumerate(self._sorted_confirmed_by_gain(confirmed)):
             evaluation = self._exact_v1_evaluate_confirmed_candidate(
+                checkpoint_index=checkpoint_index,
                 baseline_theta_dot=np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1),
                 record=record,
                 rank_index=int(rank_index),
@@ -8870,6 +8759,8 @@ class RealtimeCheckpointController:
                 stay_forecast_payload=stay_forecast_payload,
                 diag_enabled=bool(diag_enabled),
                 stay_diag_summary=stay_diag_summary,
+                anchor_summary=baseline["summary"],
+                anchor_predicted_displacement=float(anchor_predicted_displacement),
             )
             scaled_record = dict(evaluation["scaled_record"])
             score = float(evaluation["score"])
@@ -8877,7 +8768,7 @@ class RealtimeCheckpointController:
             rejection_reason = evaluation["rejection_reason"]
             evaluated_count += 1
             candidate_diag_entry = evaluation["candidate_diag_entry"]
-            if candidate_diag_entry is not None and bool(candidate_diag_entry["postcross_active"]):
+            if candidate_diag_entry is not None and bool(candidate_diag_entry.get("postcross_active")):
                 postcross_active_evaluated_count += 1
             if not bool(evaluation["admitted"]):
                 if rejection_reason is not None:
@@ -8885,21 +8776,24 @@ class RealtimeCheckpointController:
                         int(rejection_counts.get(str(rejection_reason), 0)) + 1
                     )
                 if candidate_diag_entry is not None:
-                    diag_entries.append(candidate_diag_entry)
+                    diag_entries.append(dict(candidate_diag_entry))
                 continue
             admitted_count += 1
             if candidate_diag_entry is not None:
-                if bool(candidate_diag_entry["postcross_active"]):
+                if bool(candidate_diag_entry.get("postcross_active")):
                     postcross_active_admitted_count += 1
-                diag_entries.append(candidate_diag_entry)
+                diag_entries.append(dict(candidate_diag_entry))
             if best_record is None or best_score is None or float(score) < float(best_score) - 1.0e-12:
                 best_record = dict(scaled_record)
+                best_record["forecast_payload"] = dict(evaluation["forecast"])
                 best_record["exact_confirm_passed"] = bool(evaluation["passes_exact_gate"])
                 best_record["exact_confirm_near_miss_admitted"] = bool(evaluation["near_miss_gate"])
                 best_record["exact_confirm_below_floor_probed"] = bool(evaluation["below_floor_probe"])
                 best_record["exact_v1_admission_reason"] = str(admission_reason)
                 best_score = float(score)
-                best_diag_entry = (None if candidate_diag_entry is None else dict(candidate_diag_entry))
+                best_diag_entry = (
+                    None if candidate_diag_entry is None else dict(candidate_diag_entry)
+                )
         if diag_enabled:
             runner_up_entry: dict[str, Any] | None = None
             if best_diag_entry is None:
@@ -8946,15 +8840,21 @@ class RealtimeCheckpointController:
                 "selected_pre_override": best_diag_entry,
                 "runner_up_compare": runner_up_entry,
             }
-        if best_record is None:
+        if best_record is None or best_score is None:
             if rejection_counts:
                 self._last_exact_v1_selection_reason = max(
-                    rejection_counts.items(), key=lambda item: (int(item[1]), str(item[0]))
+                    rejection_counts.items(),
+                    key=lambda item: (int(item[1]), str(item[0])),
                 )[0]
             else:
                 self._last_exact_v1_selection_reason = "no_admitted_candidates"
             return "stay", None
-        self._last_exact_v1_selection_reason = str(best_record.get("exact_v1_admission_reason", "append_selected"))
+        if float(best_score) >= float(stay_score) - float(getattr(self.cfg, "forecast_accept_margin", 0.0)):
+            self._last_exact_v1_selection_reason = "local_forecast_no_advantage"
+            return "stay", None
+        self._last_exact_v1_selection_reason = str(
+            best_record.get("exact_v1_admission_reason", "append_selected")
+        )
         return "append_candidate", best_record
 
     def _sorted_confirmed_by_gain(
@@ -9317,6 +9217,7 @@ class RealtimeCheckpointController:
                 action_kind, selected = "stay", None
             else:
                 action_kind, selected = self._select_action_exact_v1(
+                    checkpoint_index=int(checkpoint_index),
                     baseline=baseline_for_decision,
                     confirmed=confirmed,
                     dt=float(dt),
@@ -9346,12 +9247,17 @@ class RealtimeCheckpointController:
                         forecast_stay = dict(baseline_step_forecast)
                     if str(proposed_action_kind) == "append_candidate" and proposed_selected is not None:
                         proposed_selected, forecast_selected = self._select_exact_v1_candidate_step_scale(
+                            checkpoint_index=int(checkpoint_index),
                             baseline_theta_dot=np.asarray(
                                 baseline_for_decision["theta_dot_step"], dtype=float
                             ).reshape(-1),
                             selected=proposed_selected,
                             dt=float(dt),
                             time_stop=float(time_stop),
+                            anchor_summary=baseline_for_decision["summary"],
+                            anchor_predicted_displacement=float(
+                                self._predicted_displacement(dt=float(dt), baseline=baseline_for_decision)
+                            ),
                         )
                 except Exception as exc:
                     exact_forecast_error = f"{type(exc).__name__}: {exc}"
@@ -9362,17 +9268,10 @@ class RealtimeCheckpointController:
                 and forecast_stay is not None
                 and forecast_selected is not None
             ):
-                forecast_override_reason = self._exact_forecast_override_reason(
+                forecast_override_reason = self._local_forecast_override_reason(
                     stay_forecast=forecast_stay,
                     selected_forecast=forecast_selected,
                 )
-                if forecast_override_reason is None:
-                    forecast_override_reason = self._exact_v1_forecast_override_reason(
-                        stay_forecast=forecast_stay,
-                        selected_forecast=forecast_selected,
-                        action_kind=str(proposed_action_kind),
-                        selected=proposed_selected,
-                    )
                 if forecast_override_reason is not None:
                     decision_override_reason = str(forecast_override_reason)
             if decision_override_reason is not None:
@@ -9396,6 +9295,7 @@ class RealtimeCheckpointController:
                 if time_stop is not None:
                     for rank_index, record in enumerate(self._sorted_confirmed_by_gain(confirmed)):
                         evaluation = self._exact_v1_evaluate_confirmed_candidate(
+                            checkpoint_index=int(checkpoint_index),
                             baseline_theta_dot=np.asarray(
                                 baseline_for_decision["theta_dot_step"], dtype=float
                             ).reshape(-1),
@@ -9406,6 +9306,10 @@ class RealtimeCheckpointController:
                             stay_forecast_payload=forecast_stay,
                             diag_enabled=True,
                             stay_diag_summary=stay_summary,
+                            anchor_summary=baseline_for_decision["summary"],
+                            anchor_predicted_displacement=float(
+                                self._predicted_displacement(dt=float(dt), baseline=baseline_for_decision)
+                            ),
                         )
                         entry = {
                             "rank": int(rank_index),
@@ -9607,7 +9511,13 @@ class RealtimeCheckpointController:
             "checkpoints": probe_results,
         }
 
-    def run(self) -> ControllerRunArtifacts:
+    def run(self, *, checkpoint_observer: Any | None = None) -> ControllerRunArtifacts:
+        if checkpoint_observer is None and self._reference_mode() == "benchmark_exact":
+            from pipelines.time_dynamics.hh_realtime_exact_audit import (
+                run_controller_with_exact_audit,
+            )
+
+            return run_controller_with_exact_audit(self)
         self._run_wallclock_start = time.perf_counter()
         early_stop_reason: str | None = None
         early_stop_checkpoint_index: int | None = None
@@ -10032,8 +9942,9 @@ class RealtimeCheckpointController:
                         oracle_confirm_limit = 0
                         oracle_budget_scale = 1.0
                         if str(self.cfg.mode) == "exact_v1":
-                            selection_metric = "exact_forecast_tracking"
+                            selection_metric = "local_projective_forecast"
                             action_kind, selected = self._select_action_exact_v1(
+                                checkpoint_index=int(checkpoint_index),
                                 baseline=baseline_for_decision,
                                 confirmed=confirmed,
                                 dt=float(dt),
@@ -10077,61 +9988,79 @@ class RealtimeCheckpointController:
                     and proposed_selected is not None
                 ):
                     try:
+                        anchor_predicted_displacement = self._predicted_displacement(
+                            dt=float(dt),
+                            baseline=baseline_for_decision,
+                        )
                         if baseline_step_forecast is None:
                             stay_theta_forecast = np.asarray(
                                 self.current_theta
                                 + float(dt) * np.asarray(baseline_for_decision["theta_dot_step"], dtype=float),
                                 dtype=float,
                             ).reshape(-1)
-                            forecast_stay = self._exact_step_forecast(
+                            forecast_stay = self._local_projective_forecast_rollout(
+                                checkpoint_index=int(checkpoint_index),
                                 time_stop=float(time_stop),
                                 executor=self.current_executor,
-                                theta_runtime=stay_theta_forecast,
-                            )
+                                layout=self.current_layout,
+                                theta_runtime_start=stay_theta_forecast,
+                                theta_dot_step=np.asarray(baseline_for_decision["theta_dot_step"], dtype=float).reshape(-1),
+                                planning_audit=self._planning_audit,
+                                scaffold_labels=self._current_scaffold_labels(),
+                                immediate_gain_ratio=float(getattr(baseline_for_decision["summary"], "step_gain_ratio", 0.0)),
+                                anchor_summary=baseline_for_decision["summary"],
+                                anchor_predicted_displacement=float(anchor_predicted_displacement),
+                            )[0]
                         else:
                             forecast_stay = dict(baseline_step_forecast)
-                        if str(self.cfg.mode) == "exact_v1":
-                            proposed_selected, forecast_selected = self._select_exact_v1_candidate_step_scale(
-                                baseline_theta_dot=np.asarray(
-                                    baseline_for_decision["theta_dot_step"], dtype=float
-                                ).reshape(-1),
-                                selected=proposed_selected,
-                                dt=float(dt),
-                                time_stop=float(time_stop),
-                            )
-                        else:
-                            selected_theta_forecast = np.asarray(
-                                proposed_selected["candidate_data"]["theta_aug"]
-                                + float(dt) * np.asarray(proposed_selected["theta_dot_aug"], dtype=float),
-                                dtype=float,
-                            ).reshape(-1)
-                            forecast_selected = self._exact_step_forecast(
-                                time_stop=float(time_stop),
-                                executor=proposed_selected["candidate_data"]["aug_executor"],
-                                theta_runtime=selected_theta_forecast,
-                            )
+                        if str(proposed_action_kind) == "append_candidate" and proposed_selected is not None:
+                            if str(self.cfg.mode) == "exact_v1":
+                                proposed_selected, forecast_selected = self._select_exact_v1_candidate_step_scale(
+                                    checkpoint_index=int(checkpoint_index),
+                                    baseline_theta_dot=np.asarray(
+                                        baseline_for_decision["theta_dot_step"], dtype=float
+                                    ).reshape(-1),
+                                    selected=proposed_selected,
+                                    dt=float(dt),
+                                    time_stop=float(time_stop),
+                                    anchor_summary=baseline_for_decision["summary"],
+                                    anchor_predicted_displacement=float(anchor_predicted_displacement),
+                                )
+                            else:
+                                selected_theta_forecast = np.asarray(
+                                    proposed_selected["candidate_data"]["theta_aug"]
+                                    + float(dt) * np.asarray(proposed_selected["theta_dot_aug"], dtype=float),
+                                    dtype=float,
+                                ).reshape(-1)
+                                forecast_selected = self._local_projective_forecast_rollout(
+                                    checkpoint_index=int(checkpoint_index),
+                                    time_stop=float(time_stop),
+                                    executor=proposed_selected["candidate_data"]["aug_executor"],
+                                    layout=proposed_selected["candidate_data"]["aug_layout"],
+                                    theta_runtime_start=selected_theta_forecast,
+                                    theta_dot_step=np.asarray(proposed_selected["theta_dot_aug"], dtype=float).reshape(-1),
+                                    planning_audit=self._build_planning_audit_for_terms(proposed_selected["candidate_data"]["aug_terms"]),
+                                    scaffold_labels=[str(carrier.label) for carrier in proposed_selected["candidate_data"]["aug_terms"]],
+                                    immediate_gain_ratio=float(proposed_selected.get("gain_ratio", 0.0)),
+                                    anchor_summary=baseline_for_decision["summary"],
+                                    anchor_predicted_displacement=float(anchor_predicted_displacement),
+                                )[0]
                     except Exception as exc:
                         exact_forecast_error = f"{type(exc).__name__}: {exc}"
                         forecast_stay = None
                         forecast_selected = None
-                        msg = f"exact_forecast_error: {exact_forecast_error}"
+                        decision_override_reason = "local_forecast_error"
+                        msg = f"local_forecast_error: {exact_forecast_error}"
                         degraded_reason = msg if degraded_reason is None else f"{degraded_reason}; {msg}"
                 if (
                     decision_override_reason is None
                     and forecast_stay is not None
                     and forecast_selected is not None
                 ):
-                    forecast_override_reason = self._exact_forecast_override_reason(
+                    forecast_override_reason = self._local_forecast_override_reason(
                         stay_forecast=forecast_stay,
                         selected_forecast=forecast_selected,
                     )
-                    if forecast_override_reason is None:
-                        forecast_override_reason = self._exact_v1_forecast_override_reason(
-                            stay_forecast=forecast_stay,
-                            selected_forecast=forecast_selected,
-                            action_kind=str(proposed_action_kind),
-                            selected=proposed_selected,
-                        )
                     if forecast_override_reason is not None:
                         decision_override_reason = str(forecast_override_reason)
                 if decision_override_reason is not None:
@@ -10139,6 +10068,33 @@ class RealtimeCheckpointController:
                 else:
                     action_kind = str(proposed_action_kind)
                     selected = proposed_selected
+
+                forecast_mode = None
+                if isinstance(forecast_selected, Mapping):
+                    forecast_mode = forecast_selected.get("forecast_mode", None)
+                if forecast_mode is None and isinstance(forecast_stay, Mapping):
+                    forecast_mode = forecast_stay.get("forecast_mode", None)
+                forecast_error = (
+                    None if exact_forecast_error is None else str(exact_forecast_error)
+                )
+                selection_reason = getattr(self, "_last_exact_v1_selection_reason", None)
+                forecast_stay_score_total = (
+                    None
+                    if not isinstance(forecast_stay, Mapping)
+                    or forecast_stay.get("local_projective_score_total") is None
+                    else float(forecast_stay.get("local_projective_score_total"))
+                )
+                forecast_selected_score_total = (
+                    None
+                    if not isinstance(forecast_selected, Mapping)
+                    or forecast_selected.get("local_projective_score_total") is None
+                    else float(forecast_selected.get("local_projective_score_total"))
+                )
+                forecast_score_delta_vs_stay = (
+                    None
+                    if forecast_stay_score_total is None or forecast_selected_score_total is None
+                    else float(forecast_selected_score_total - forecast_stay_score_total)
+                )
 
                 if str(self.cfg.mode) == "exact_v1":
                     if str(controller_lane) == "append" and str(proposed_action_kind) == "stay":
@@ -10176,40 +10132,28 @@ class RealtimeCheckpointController:
                 tier_reached = "scout"
                 rate_change_l2 = _overlap_l2(np.asarray(baseline_for_decision["theta_dot_step"], dtype=float), self._previous_theta_dot)
 
-                psi_exact = self._exact_state_at(float(time_value))
-                energy_exact = float(
-                    np.real(
-                        np.vdot(
-                            np.asarray(psi_exact, dtype=complex).reshape(-1),
-                            step_hamiltonian.hmat @ np.asarray(psi_exact, dtype=complex).reshape(-1),
-                        )
-                    )
-                )
                 energy_controller = float(baseline_for_decision["summary"].energy)
-                fidelity_exact = float(abs(np.vdot(psi_exact, baseline_exact["psi"])) ** 2)
-                abs_energy_total_error = float(abs(float(energy_controller) - float(energy_exact)))
                 controller_obs = self._observable_snapshot(
                     np.asarray(baseline_exact["psi"], dtype=complex).reshape(-1)
                 )
-                exact_obs = self._observable_snapshot(np.asarray(psi_exact, dtype=complex).reshape(-1))
                 site_occ_controller = np.asarray(controller_obs["site_occupations"], dtype=float)
-                site_occ_exact = np.asarray(exact_obs["site_occupations"], dtype=float)
-                site_occ_abs_error = np.abs(site_occ_controller - site_occ_exact)
                 primary_density_mode = self._exact_forecast_primary_density_target_mode()
                 primary_density_controller = float(
                     self._primary_density_value_from_snapshot(controller_obs)
                 )
-                primary_density_exact = float(self._primary_density_value_from_snapshot(exact_obs))
-                abs_primary_density_error = float(
-                    abs(float(primary_density_controller) - float(primary_density_exact))
-                )
-                abs_staggered_error = float(
-                    abs(float(controller_obs["staggered"]) - float(exact_obs["staggered"]))
-                )
-                abs_doublon_error = float(
-                    abs(float(controller_obs["doublon"]) - float(exact_obs["doublon"]))
-                )
+                psi_exact: np.ndarray | None = None
+                exact_obs: dict[str, Any] | None = None
+                energy_exact: float | None = None
+                fidelity_exact: float | None = None
+                abs_energy_total_error: float | None = None
+                primary_density_exact: float | None = None
+                abs_primary_density_error: float | None = None
+                abs_staggered_error: float | None = None
+                abs_doublon_error: float | None = None
+                site_occ_exact: np.ndarray | None = None
+                site_occ_abs_error: np.ndarray | None = None
                 post_prune_payload: dict[str, Any] | None = None
+                post_prune_psi: np.ndarray | None = None
                 fidelity_initial_controller = float(
                     abs(
                         np.vdot(
@@ -10219,14 +10163,18 @@ class RealtimeCheckpointController:
                     )
                     ** 2
                 )
-                fidelity_initial_exact = float(
-                    abs(
-                        np.vdot(
-                            np.asarray(self.psi_initial, dtype=complex).reshape(-1),
-                            np.asarray(psi_exact, dtype=complex).reshape(-1),
+                fidelity_initial_exact = (
+                    None
+                    if psi_exact is None
+                    else float(
+                        abs(
+                            np.vdot(
+                                np.asarray(self.psi_initial, dtype=complex).reshape(-1),
+                                np.asarray(psi_exact, dtype=complex).reshape(-1),
+                            )
                         )
+                        ** 2
                     )
-                    ** 2
                 )
 
                 shortlist_payload = [
@@ -10345,7 +10293,13 @@ class RealtimeCheckpointController:
                             else None
                         ),
                         "decision_override_reason": decision_override_reason,
+                        "selection_reason": selection_reason,
+                        "forecast_mode": forecast_mode,
+                        "forecast_error": forecast_error,
                         "exact_forecast_error": exact_forecast_error,
+                        "forecast_stay_score_total": forecast_stay_score_total,
+                        "forecast_selected_score_total": forecast_selected_score_total,
+                        "forecast_score_delta_vs_stay": forecast_score_delta_vs_stay,
                         "baseline_step_scale": baseline_step_scale,
                         "baseline_blend_weight": baseline_blend_weight,
                         "baseline_gain_scale": baseline_gain_scale,
@@ -10386,87 +10340,125 @@ class RealtimeCheckpointController:
                             else baseline_step_forecast.get("baseline_tangent_secant_signed_energy_lead_taper")
                         ),
                         "selected_step_scale": selected_step_scale,
+                        "forecast_stay_rho_miss_next": (
+                            None
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("rho_miss_next") is None
+                            else float(forecast_stay.get("rho_miss_next"))
+                        ),
+                        "forecast_selected_rho_miss_next": (
+                            None
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("rho_miss_next") is None
+                            else float(forecast_selected.get("rho_miss_next"))
+                        ),
+                        "forecast_stay_step_gain_ratio_next": (
+                            None
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("step_gain_ratio_next") is None
+                            else float(forecast_stay.get("step_gain_ratio_next"))
+                        ),
+                        "forecast_selected_step_gain_ratio_next": (
+                            None
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("step_gain_ratio_next") is None
+                            else float(forecast_selected.get("step_gain_ratio_next"))
+                        ),
+                        "forecast_stay_condition_number_next": (
+                            None
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("condition_number_next") is None
+                            else float(forecast_stay.get("condition_number_next"))
+                        ),
+                        "forecast_selected_condition_number_next": (
+                            None
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("condition_number_next") is None
+                            else float(forecast_selected.get("condition_number_next"))
+                        ),
                         "forecast_stay_fidelity_exact_next": (
-                            None if forecast_stay is None else float(forecast_stay["fidelity_exact_next"])
+                            None
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("fidelity_exact_next") is None
+                            else float(forecast_stay.get("fidelity_exact_next"))
                         ),
                         "forecast_selected_fidelity_exact_next": (
                             None
-                            if forecast_selected is None
-                            else float(forecast_selected["fidelity_exact_next"])
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("fidelity_exact_next") is None
+                            else float(forecast_selected.get("fidelity_exact_next"))
                         ),
                         "forecast_stay_abs_energy_total_error_next": (
                             None
-                            if forecast_stay is None
-                            else float(forecast_stay["abs_energy_total_error_next"])
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("abs_energy_total_error_next") is None
+                            else float(forecast_stay.get("abs_energy_total_error_next"))
                         ),
                         "forecast_selected_abs_energy_total_error_next": (
                             None
-                            if forecast_selected is None
-                            else float(forecast_selected["abs_energy_total_error_next"])
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("abs_energy_total_error_next") is None
+                            else float(forecast_selected.get("abs_energy_total_error_next"))
                         ),
                         "forecast_stay_abs_primary_density_error_next": (
                             None
-                            if forecast_stay is None
-                            else float(
-                                forecast_stay.get(
-                                    "abs_primary_density_error_next",
-                                    forecast_stay.get("abs_staggered_error_next", float("nan")),
-                                )
-                            )
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("abs_primary_density_error_next") is None
+                            else float(forecast_stay.get("abs_primary_density_error_next"))
                         ),
                         "forecast_selected_abs_primary_density_error_next": (
                             None
-                            if forecast_selected is None
-                            else float(
-                                forecast_selected.get(
-                                    "abs_primary_density_error_next",
-                                    forecast_selected.get("abs_staggered_error_next", float("nan")),
-                                )
-                            )
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("abs_primary_density_error_next") is None
+                            else float(forecast_selected.get("abs_primary_density_error_next"))
                         ),
                         "forecast_stay_abs_primary_density_slope_error_next": (
                             None
-                            if forecast_stay is None
-                            else float(forecast_stay.get("abs_primary_density_slope_error_next", float("nan")))
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("abs_primary_density_slope_error_next") is None
+                            else float(forecast_stay.get("abs_primary_density_slope_error_next"))
                         ),
                         "forecast_selected_abs_primary_density_slope_error_next": (
                             None
-                            if forecast_selected is None
-                            else float(
-                                forecast_selected.get("abs_primary_density_slope_error_next", float("nan"))
-                            )
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("abs_primary_density_slope_error_next") is None
+                            else float(forecast_selected.get("abs_primary_density_slope_error_next"))
                         ),
                         "forecast_stay_abs_staggered_error_next": (
                             None
-                            if forecast_stay is None
-                            else float(forecast_stay["abs_staggered_error_next"])
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("abs_staggered_error_next") is None
+                            else float(forecast_stay.get("abs_staggered_error_next"))
                         ),
                         "forecast_selected_abs_staggered_error_next": (
                             None
-                            if forecast_selected is None
-                            else float(forecast_selected["abs_staggered_error_next"])
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("abs_staggered_error_next") is None
+                            else float(forecast_selected.get("abs_staggered_error_next"))
                         ),
                         "forecast_stay_abs_doublon_error_next": (
                             None
-                            if forecast_stay is None
-                            else float(forecast_stay["abs_doublon_error_next"])
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("abs_doublon_error_next") is None
+                            else float(forecast_stay.get("abs_doublon_error_next"))
                         ),
                         "forecast_selected_abs_doublon_error_next": (
                             None
-                            if forecast_selected is None
-                            else float(forecast_selected["abs_doublon_error_next"])
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("abs_doublon_error_next") is None
+                            else float(forecast_selected.get("abs_doublon_error_next"))
                         ),
                         "forecast_stay_site_occupations_abs_error_max_next": (
                             None
-                            if forecast_stay is None
-                            else float(forecast_stay.get("site_occupations_abs_error_max_next", float("nan")))
+                            if not isinstance(forecast_stay, Mapping)
+                            or forecast_stay.get("site_occupations_abs_error_max_next") is None
+                            else float(forecast_stay.get("site_occupations_abs_error_max_next"))
                         ),
                         "forecast_selected_site_occupations_abs_error_max_next": (
                             None
-                            if forecast_selected is None
-                            else float(
-                                forecast_selected.get("site_occupations_abs_error_max_next", float("nan"))
-                            )
+                            if not isinstance(forecast_selected, Mapping)
+                            or forecast_selected.get("site_occupations_abs_error_max_next") is None
+                            else float(forecast_selected.get("site_occupations_abs_error_max_next"))
                         ),
                         "predicted_displacement": float(predicted_displacement),
                         "motion_regime": str(motion_telemetry.regime),
@@ -10493,30 +10485,72 @@ class RealtimeCheckpointController:
                         "epsilon_step_sq": float(baseline_for_decision["summary"].epsilon_step_sq),
                         "energy_total": float(energy_controller),
                         "energy_total_controller": float(energy_controller),
-                        "energy_total_exact": float(energy_exact),
-                        "abs_energy_total_error": float(abs_energy_total_error),
-                        "fidelity_exact": float(fidelity_exact),
+                        "energy_total_exact": (
+                            None if energy_exact is None else float(energy_exact)
+                        ),
+                        "abs_energy_total_error": (
+                            None
+                            if abs_energy_total_error is None
+                            else float(abs_energy_total_error)
+                        ),
+                        "fidelity_exact": (
+                            None if fidelity_exact is None else float(fidelity_exact)
+                        ),
                         "fidelity_initial_controller": float(fidelity_initial_controller),
-                        "fidelity_initial_exact": float(fidelity_initial_exact),
+                        "fidelity_initial_exact": (
+                            None
+                            if fidelity_initial_exact is None
+                            else float(fidelity_initial_exact)
+                        ),
                         "primary_density_mode": str(primary_density_mode),
                         "primary_density": float(primary_density_controller),
-                        "primary_density_exact": float(primary_density_exact),
-                        "abs_primary_density_error": float(abs_primary_density_error),
+                        "primary_density_exact": (
+                            None
+                            if primary_density_exact is None
+                            else float(primary_density_exact)
+                        ),
+                        "abs_primary_density_error": (
+                            None
+                            if abs_primary_density_error is None
+                            else float(abs_primary_density_error)
+                        ),
                         "staggered": float(controller_obs["staggered"]),
-                        "staggered_exact": float(exact_obs["staggered"]),
-                        "abs_staggered_error": float(abs_staggered_error),
+                        "staggered_exact": (
+                            None if exact_obs is None else float(exact_obs["staggered"])
+                        ),
+                        "abs_staggered_error": (
+                            None
+                            if abs_staggered_error is None
+                            else float(abs_staggered_error)
+                        ),
                         "doublon": float(controller_obs["doublon"]),
-                        "doublon_exact": float(exact_obs["doublon"]),
-                        "abs_doublon_error": float(abs_doublon_error),
+                        "doublon_exact": (
+                            None if exact_obs is None else float(exact_obs["doublon"])
+                        ),
+                        "abs_doublon_error": (
+                            None if abs_doublon_error is None else float(abs_doublon_error)
+                        ),
                         "site_occupations": list(controller_obs["site_occupations"]),
-                        "site_occupations_exact": list(exact_obs["site_occupations"]),
+                        "site_occupations_exact": (
+                            None if exact_obs is None else list(exact_obs["site_occupations"])
+                        ),
                         "site_occupations_up": list(controller_obs["n_up_site"]),
-                        "site_occupations_up_exact": list(exact_obs["n_up_site"]),
+                        "site_occupations_up_exact": (
+                            None if exact_obs is None else list(exact_obs["n_up_site"])
+                        ),
                         "site_occupations_dn": list(controller_obs["n_dn_site"]),
-                        "site_occupations_dn_exact": list(exact_obs["n_dn_site"]),
-                        "site_occupations_abs_error": [float(x) for x in site_occ_abs_error.tolist()],
+                        "site_occupations_dn_exact": (
+                            None if exact_obs is None else list(exact_obs["n_dn_site"])
+                        ),
+                        "site_occupations_abs_error": (
+                            None
+                            if site_occ_abs_error is None
+                            else [float(x) for x in site_occ_abs_error.tolist()]
+                        ),
                         "site_occupations_abs_error_max": (
-                            float(np.max(site_occ_abs_error)) if site_occ_abs_error.size > 0 else float("nan")
+                            None
+                            if site_occ_abs_error is None or site_occ_abs_error.size <= 0
+                            else float(np.max(site_occ_abs_error))
                         ),
                         "logical_block_count": int(logical_before),
                         "runtime_parameter_count": int(runtime_before),
@@ -10575,36 +10609,20 @@ class RealtimeCheckpointController:
                     removed_label = str(reduced_state["removed_label"])
                     reduced_psi = np.asarray(reduced_state["reduced_psi"], dtype=complex).reshape(-1)
                     reduced_obs = self._observable_snapshot(reduced_psi)
-                    reduced_site_occ = np.asarray(reduced_obs["site_occupations"], dtype=float)
-                    reduced_site_occ_abs_error = np.abs(reduced_site_occ - site_occ_exact)
+                    post_prune_psi = np.asarray(reduced_psi, dtype=complex).reshape(-1)
                     post_prune_payload = {
                         "post_prune_energy_total": float(
                             np.real(np.vdot(reduced_psi, step_hamiltonian.hmat @ reduced_psi))
                         ),
-                        "post_prune_fidelity_exact": float(abs(np.vdot(psi_exact, reduced_psi)) ** 2),
-                        "post_prune_abs_energy_total_error": float(
-                            abs(
-                                float(np.real(np.vdot(reduced_psi, step_hamiltonian.hmat @ reduced_psi)))
-                                - float(energy_exact)
-                            )
-                        ),
+                        "post_prune_fidelity_exact": None,
+                        "post_prune_abs_energy_total_error": None,
                         "post_prune_staggered": float(reduced_obs["staggered"]),
-                        "post_prune_abs_staggered_error": float(
-                            abs(float(reduced_obs["staggered"]) - float(exact_obs["staggered"]))
-                        ),
+                        "post_prune_abs_staggered_error": None,
                         "post_prune_doublon": float(reduced_obs["doublon"]),
-                        "post_prune_abs_doublon_error": float(
-                            abs(float(reduced_obs["doublon"]) - float(exact_obs["doublon"]))
-                        ),
-                        "post_prune_site_occupations": [float(x) for x in reduced_site_occ.tolist()],
-                        "post_prune_site_occupations_abs_error": [
-                            float(x) for x in reduced_site_occ_abs_error.tolist()
-                        ],
-                        "post_prune_site_occupations_abs_error_max": (
-                            float(np.max(reduced_site_occ_abs_error))
-                            if reduced_site_occ_abs_error.size > 0
-                            else float("nan")
-                        ),
+                        "post_prune_abs_doublon_error": None,
+                        "post_prune_site_occupations": [float(x) for x in np.asarray(reduced_obs["site_occupations"], dtype=float).tolist()],
+                        "post_prune_site_occupations_abs_error": None,
+                        "post_prune_site_occupations_abs_error_max": None,
                         "post_prune_baseline_geometry": dataclass_to_payload(reduced_baseline["summary"]),
                     }
                     self.current_terms = list(reduced_state["reduced_terms"])
@@ -10676,9 +10694,11 @@ class RealtimeCheckpointController:
                     geometry_memo_misses=int(geometry_memo.summary()["misses"]),
                     planning_groups_new_selected=float(selected_groups_new),
                     energy_total_controller=float(energy_controller),
-                    energy_total_exact=float(energy_exact),
-                    abs_energy_total_error=float(abs_energy_total_error),
-                    fidelity_exact=float(fidelity_exact),
+                    energy_total_exact=(None if energy_exact is None else float(energy_exact)),
+                    abs_energy_total_error=(
+                        None if abs_energy_total_error is None else float(abs_energy_total_error)
+                    ),
+                    fidelity_exact=(None if fidelity_exact is None else float(fidelity_exact)),
                     requested_mode=str(self.cfg.mode),
                     decision_backend=str(decision_backend),
                     decision_noise_mode=decision_noise_mode,
@@ -10687,7 +10707,13 @@ class RealtimeCheckpointController:
                     oracle_estimate_kind=oracle_estimate_kind,
                     selection_metric=str(selection_metric),
                     decision_override_reason=decision_override_reason,
+                    selection_reason=selection_reason,
+                    forecast_mode=forecast_mode,
+                    forecast_error=forecast_error,
                     exact_forecast_error=exact_forecast_error,
+                    forecast_stay_score_total=forecast_stay_score_total,
+                    forecast_selected_score_total=forecast_selected_score_total,
+                    forecast_score_delta_vs_stay=forecast_score_delta_vs_stay,
                     baseline_step_scale=baseline_step_scale,
                     baseline_blend_weight=baseline_blend_weight,
                     baseline_gain_scale=baseline_gain_scale,
@@ -10695,87 +10721,125 @@ class RealtimeCheckpointController:
                         None if baseline_proposal_kind is None else str(baseline_proposal_kind)
                     ),
                     selected_step_scale=selected_step_scale,
+                    forecast_stay_rho_miss_next=(
+                        None
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("rho_miss_next") is None
+                        else float(forecast_stay.get("rho_miss_next"))
+                    ),
+                    forecast_selected_rho_miss_next=(
+                        None
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("rho_miss_next") is None
+                        else float(forecast_selected.get("rho_miss_next"))
+                    ),
+                    forecast_stay_step_gain_ratio_next=(
+                        None
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("step_gain_ratio_next") is None
+                        else float(forecast_stay.get("step_gain_ratio_next"))
+                    ),
+                    forecast_selected_step_gain_ratio_next=(
+                        None
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("step_gain_ratio_next") is None
+                        else float(forecast_selected.get("step_gain_ratio_next"))
+                    ),
+                    forecast_stay_condition_number_next=(
+                        None
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("condition_number_next") is None
+                        else float(forecast_stay.get("condition_number_next"))
+                    ),
+                    forecast_selected_condition_number_next=(
+                        None
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("condition_number_next") is None
+                        else float(forecast_selected.get("condition_number_next"))
+                    ),
                     forecast_stay_fidelity_exact_next=(
-                        None if forecast_stay is None else float(forecast_stay["fidelity_exact_next"])
+                        None
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("fidelity_exact_next") is None
+                        else float(forecast_stay.get("fidelity_exact_next"))
                     ),
                     forecast_selected_fidelity_exact_next=(
                         None
-                        if forecast_selected is None
-                        else float(forecast_selected["fidelity_exact_next"])
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("fidelity_exact_next") is None
+                        else float(forecast_selected.get("fidelity_exact_next"))
                     ),
                     forecast_stay_abs_energy_total_error_next=(
                         None
-                        if forecast_stay is None
-                        else float(forecast_stay["abs_energy_total_error_next"])
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("abs_energy_total_error_next") is None
+                        else float(forecast_stay.get("abs_energy_total_error_next"))
                     ),
                     forecast_selected_abs_energy_total_error_next=(
                         None
-                        if forecast_selected is None
-                        else float(forecast_selected["abs_energy_total_error_next"])
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("abs_energy_total_error_next") is None
+                        else float(forecast_selected.get("abs_energy_total_error_next"))
                     ),
                     forecast_stay_abs_primary_density_error_next=(
                         None
-                        if forecast_stay is None
-                        else float(
-                            forecast_stay.get(
-                                "abs_primary_density_error_next",
-                                forecast_stay.get("abs_staggered_error_next", float("nan")),
-                            )
-                        )
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("abs_primary_density_error_next") is None
+                        else float(forecast_stay.get("abs_primary_density_error_next"))
                     ),
                     forecast_selected_abs_primary_density_error_next=(
                         None
-                        if forecast_selected is None
-                        else float(
-                            forecast_selected.get(
-                                "abs_primary_density_error_next",
-                                forecast_selected.get("abs_staggered_error_next", float("nan")),
-                            )
-                        )
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("abs_primary_density_error_next") is None
+                        else float(forecast_selected.get("abs_primary_density_error_next"))
                     ),
                     forecast_stay_abs_primary_density_slope_error_next=(
                         None
-                        if forecast_stay is None
-                        else float(forecast_stay.get("abs_primary_density_slope_error_next", float("nan")))
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("abs_primary_density_slope_error_next") is None
+                        else float(forecast_stay.get("abs_primary_density_slope_error_next"))
                     ),
                     forecast_selected_abs_primary_density_slope_error_next=(
                         None
-                        if forecast_selected is None
-                        else float(
-                            forecast_selected.get("abs_primary_density_slope_error_next", float("nan"))
-                        )
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("abs_primary_density_slope_error_next") is None
+                        else float(forecast_selected.get("abs_primary_density_slope_error_next"))
                     ),
                     forecast_stay_abs_staggered_error_next=(
                         None
-                        if forecast_stay is None
-                        else float(forecast_stay["abs_staggered_error_next"])
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("abs_staggered_error_next") is None
+                        else float(forecast_stay.get("abs_staggered_error_next"))
                     ),
                     forecast_selected_abs_staggered_error_next=(
                         None
-                        if forecast_selected is None
-                        else float(forecast_selected["abs_staggered_error_next"])
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("abs_staggered_error_next") is None
+                        else float(forecast_selected.get("abs_staggered_error_next"))
                     ),
                     forecast_stay_abs_doublon_error_next=(
                         None
-                        if forecast_stay is None
-                        else float(forecast_stay["abs_doublon_error_next"])
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("abs_doublon_error_next") is None
+                        else float(forecast_stay.get("abs_doublon_error_next"))
                     ),
                     forecast_selected_abs_doublon_error_next=(
                         None
-                        if forecast_selected is None
-                        else float(forecast_selected["abs_doublon_error_next"])
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("abs_doublon_error_next") is None
+                        else float(forecast_selected.get("abs_doublon_error_next"))
                     ),
                     forecast_stay_site_occupations_abs_error_max_next=(
                         None
-                        if forecast_stay is None
-                        else float(forecast_stay.get("site_occupations_abs_error_max_next", float("nan")))
+                        if not isinstance(forecast_stay, Mapping)
+                        or forecast_stay.get("site_occupations_abs_error_max_next") is None
+                        else float(forecast_stay.get("site_occupations_abs_error_max_next"))
                     ),
                     forecast_selected_site_occupations_abs_error_max_next=(
                         None
-                        if forecast_selected is None
-                        else float(
-                            forecast_selected.get("site_occupations_abs_error_max_next", float("nan"))
-                        )
+                        if not isinstance(forecast_selected, Mapping)
+                        or forecast_selected.get("site_occupations_abs_error_max_next") is None
+                        else float(forecast_selected.get("site_occupations_abs_error_max_next"))
                     ),
                     predicted_displacement=float(predicted_displacement),
                     temporal_refresh_pressure=str(refresh_pressure),
@@ -10798,6 +10862,33 @@ class RealtimeCheckpointController:
                     degraded_reason=degraded_reason,
                 )
                 self._ledger.append(dataclass_to_payload(ledger_entry))
+                if checkpoint_observer is not None:
+                    observer_result = checkpoint_observer.on_checkpoint(
+                        {
+                            "checkpoint_index": int(checkpoint_index),
+                            "time": float(time_value),
+                            "time_stop": (None if time_stop is None else float(time_stop)),
+                            "physical_time": float(step_hamiltonian.physical_time),
+                            "step_hamiltonian": step_hamiltonian,
+                            "psi_current": np.asarray(baseline_exact["psi"], dtype=complex).reshape(-1),
+                            "controller_obs": dict(controller_obs),
+                            "energy_total_controller": float(energy_controller),
+                            "trajectory_row": dict(self._trajectory[-1]),
+                            "ledger_row": dict(self._ledger[-1]),
+                            "post_prune_psi": (
+                                None
+                                if post_prune_psi is None
+                                else np.asarray(post_prune_psi, dtype=complex).reshape(-1)
+                            ),
+                        }
+                    )
+                    if isinstance(observer_result, Mapping):
+                        trajectory_update = observer_result.get("trajectory_update")
+                        if isinstance(trajectory_update, Mapping) and self._trajectory:
+                            self._trajectory[-1].update(dict(trajectory_update))
+                        ledger_update = observer_result.get("ledger_update")
+                        if isinstance(ledger_update, Mapping) and self._ledger:
+                            self._ledger[-1].update(dict(ledger_update))
                 self._temporal_ledger.record_checkpoint(
                     checkpoint_index=int(checkpoint_index),
                     selected_candidate_identity=(
@@ -10854,23 +10945,30 @@ class RealtimeCheckpointController:
             decision_override_count = int(
                 sum(1 for row in self._ledger if row.get("decision_override_reason") not in {None, ""})
             )
-            exact_forecast_veto_count = int(
+            forecast_override_count = int(
                 sum(
                     1
                     for row in self._ledger
-                    if str(row.get("decision_override_reason", "")).startswith("exact_forecast_")
+                    if str(row.get("decision_override_reason", "")).startswith(("local_forecast_", "exact_forecast_"))
                 )
             )
+            exact_forecast_veto_count = int(forecast_override_count)
             executed_backends = sorted({str(row.get("decision_backend", "exact")) for row in self._ledger}) or ["exact"]
             final_row = self._trajectory[-1] if self._trajectory else {}
             staggered_error_vals = [
-                float(row.get("abs_staggered_error", float("nan"))) for row in self._trajectory
+                float(row["abs_staggered_error"])
+                for row in self._trajectory
+                if row.get("abs_staggered_error") is not None
             ]
             doublon_error_vals = [
-                float(row.get("abs_doublon_error", float("nan"))) for row in self._trajectory
+                float(row["abs_doublon_error"])
+                for row in self._trajectory
+                if row.get("abs_doublon_error") is not None
             ]
             site_occupation_error_vals = [
-                float(row.get("site_occupations_abs_error_max", float("nan"))) for row in self._trajectory
+                float(row["site_occupations_abs_error_max"])
+                for row in self._trajectory
+                if row.get("site_occupations_abs_error_max") is not None
             ]
             baseline_step_scale_vals = [
                 float(row.get("baseline_step_scale"))
@@ -10922,6 +11020,9 @@ class RealtimeCheckpointController:
             )
             summary = {
                 "mode": str(self.cfg.mode),
+                "decision_forecast_mode": "local_projective_v1",
+                "reference_mode": self._reference_mode(),
+                "reference_enabled": bool(self._reference_enabled()),
                 "requested_decision_backend": (
                     "oracle"
                     if str(self.cfg.mode) == "oracle_v1"
@@ -11029,6 +11130,7 @@ class RealtimeCheckpointController:
                     getattr(self.cfg, "exact_forecast_guardrail_mode", "off")
                 ),
                 "decision_override_count": int(decision_override_count),
+                "forecast_override_count": int(forecast_override_count),
                 "exact_forecast_veto_count": int(exact_forecast_veto_count),
                 "append_count": int(append_count),
                 "prune_count": int(prune_count),
@@ -11042,23 +11144,47 @@ class RealtimeCheckpointController:
                 "raw_group_cache_extensions": int(final_ledger_row.get("raw_group_cache_extensions", 0)),
                 "final_logical_block_count": int(self.current_layout.logical_parameter_count),
                 "final_runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
-                "final_fidelity_exact": float(final_row.get("fidelity_exact", float("nan"))),
-                "final_abs_energy_total_error": float(final_row.get("abs_energy_total_error", float("nan"))),
-                "final_staggered": float(final_row.get("staggered", float("nan"))),
-                "final_staggered_exact": float(final_row.get("staggered_exact", float("nan"))),
-                "final_abs_staggered_error": float(final_row.get("abs_staggered_error", float("nan"))),
-                "max_abs_staggered_error": float(np.nanmax(np.asarray(staggered_error_vals, dtype=float))),
-                "final_doublon": float(final_row.get("doublon", float("nan"))),
-                "final_doublon_exact": float(final_row.get("doublon_exact", float("nan"))),
-                "final_abs_doublon_error": float(final_row.get("abs_doublon_error", float("nan"))),
-                "max_abs_doublon_error": float(np.nanmax(np.asarray(doublon_error_vals, dtype=float))),
-                "final_site_occupations": list(final_row.get("site_occupations", [])),
-                "final_site_occupations_exact": list(final_row.get("site_occupations_exact", [])),
-                "final_site_occupations_abs_error_max": float(
-                    final_row.get("site_occupations_abs_error_max", float("nan"))
+                "final_fidelity_exact": (
+                    None if final_row.get("fidelity_exact") is None else float(final_row.get("fidelity_exact"))
                 ),
-                "max_abs_site_occupations_error": float(
-                    np.nanmax(np.asarray(site_occupation_error_vals, dtype=float))
+                "final_abs_energy_total_error": (
+                    None
+                    if final_row.get("abs_energy_total_error") is None
+                    else float(final_row.get("abs_energy_total_error"))
+                ),
+                "final_staggered": float(final_row.get("staggered", float("nan"))),
+                "final_staggered_exact": (
+                    None if final_row.get("staggered_exact") is None else float(final_row.get("staggered_exact"))
+                ),
+                "final_abs_staggered_error": (
+                    None
+                    if final_row.get("abs_staggered_error") is None
+                    else float(final_row.get("abs_staggered_error"))
+                ),
+                "max_abs_staggered_error": (
+                    None if not staggered_error_vals else float(np.max(np.asarray(staggered_error_vals, dtype=float)))
+                ),
+                "final_doublon": float(final_row.get("doublon", float("nan"))),
+                "final_doublon_exact": (
+                    None if final_row.get("doublon_exact") is None else float(final_row.get("doublon_exact"))
+                ),
+                "final_abs_doublon_error": (
+                    None
+                    if final_row.get("abs_doublon_error") is None
+                    else float(final_row.get("abs_doublon_error"))
+                ),
+                "max_abs_doublon_error": (
+                    None if not doublon_error_vals else float(np.max(np.asarray(doublon_error_vals, dtype=float)))
+                ),
+                "final_site_occupations": list(final_row.get("site_occupations", [])),
+                "final_site_occupations_exact": final_row.get("site_occupations_exact", None),
+                "final_site_occupations_abs_error_max": (
+                    None
+                    if final_row.get("site_occupations_abs_error_max") is None
+                    else float(final_row.get("site_occupations_abs_error_max"))
+                ),
+                "max_abs_site_occupations_error": (
+                    None if not site_occupation_error_vals else float(np.max(np.asarray(site_occupation_error_vals, dtype=float)))
                 ),
                 "oracle_backend_info": dict(final_oracle_backend_info),
                 "oracle_backend_snapshot": dict(
@@ -11121,15 +11247,31 @@ class RealtimeCheckpointController:
                 "early_stop_time": (None if early_stop_time is None else float(early_stop_time)),
             }
             reference = {
-                "kind": str(self._exact_reference_metadata.kind),
+                "reference_mode": self._reference_mode(),
+                "reference_enabled": False,
+                "kind": None,
                 "initial_state": "stage_result.psi_final",
                 "times": [float(x) for x in self.times.tolist()],
                 "drive_profile": (None if self._drive_profile is None else dict(self._drive_profile)),
-                "reference_method": self._exact_reference_metadata.reference_method,
-                "reference_steps_multiplier": int(self._exact_reference_metadata.reference_steps_multiplier),
-                "projection_time_sampling": str(self._exact_reference_metadata.projection_time_sampling),
-                "geometry_sample_time_policy": str(self._exact_reference_metadata.geometry_sample_time_policy),
+                "reference_method": None,
+                "reference_steps_multiplier": None,
+                "projection_time_sampling": None,
+                "geometry_sample_time_policy": None,
             }
+            if checkpoint_observer is not None and hasattr(checkpoint_observer, "finalize"):
+                final_updates = checkpoint_observer.finalize(
+                    summary=summary,
+                    reference=reference,
+                    trajectory=self._trajectory,
+                    ledger=self._ledger,
+                )
+                if isinstance(final_updates, Mapping):
+                    summary_update = final_updates.get("summary_update")
+                    if isinstance(summary_update, Mapping):
+                        summary.update(dict(summary_update))
+                    reference_update = final_updates.get("reference")
+                    if isinstance(reference_update, Mapping):
+                        reference = dict(reference_update)
             final_status = str(summary.get("status", "completed"))
             self._write_progress(
                 stage="run_complete",

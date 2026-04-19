@@ -1,118 +1,105 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
+import sys
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from pipelines.hardcoded.hh_continuation_rescue import (
+from pipelines.scaffold.hh_continuation_rescue import (
     RescueConfig,
+    rank_candidates_by_gain,
     rank_rescue_candidates,
-    should_trigger_rescue,
 )
 
 
-def test_rescue_is_off_by_default() -> None:
-    enabled, reason = should_trigger_rescue(
-        enabled=False,
-        exact_state_available=True,
-        residual_opened=True,
-        trough_detected=True,
-        history=[{"delta_abs_drop_from_prev": 0.0}, {"delta_abs_drop_from_prev": 0.0}],
-        shortlist_records=[{"full_v2_score": 1.0}, {"full_v2_score": 0.99}],
-        cfg=RescueConfig(),
-    )
-    assert enabled is False
-    assert reason == "disabled"
-
-
-def test_rescue_requires_exact_state_and_flat_diagnostics() -> None:
-    enabled, reason = should_trigger_rescue(
-        enabled=True,
-        exact_state_available=True,
-        residual_opened=True,
-        trough_detected=False,
-        history=[{"delta_abs_drop_from_prev": 0.0}, {"delta_abs_drop_from_prev": 0.0}],
-        shortlist_records=[{"full_v2_score": 1.0}, {"full_v2_score": 0.98}],
-        cfg=RescueConfig(),
-    )
-    assert enabled is True
-    assert reason == "flat_drop_and_shortlist"
-
-
-def test_rank_rescue_candidates_is_deterministic_and_requires_gain() -> None:
-    cfg = RescueConfig(min_overlap_gain=1e-4)
-    best, meta = rank_rescue_candidates(
-        records=[
-            {"candidate_pool_index": 1, "position_id": 0, "full_v2_score": 0.8, "simple_score": 0.8},
-            {"candidate_pool_index": 0, "position_id": 1, "full_v2_score": 0.8, "simple_score": 0.8},
-        ],
-        overlap_gain_fn=lambda rec: 0.2 if int(rec["candidate_pool_index"]) == 0 else 0.1,
-        cfg=cfg,
-    )
-    assert meta["executed"] is True
-    assert best is not None
-    assert int(best["candidate_pool_index"]) == 0
-
-
-def test_rank_rescue_candidates_skips_when_gain_too_small() -> None:
-    best, meta = rank_rescue_candidates(
-        records=[{"candidate_pool_index": 0, "position_id": 0, "full_v2_score": 0.5, "simple_score": 0.5}],
-        overlap_gain_fn=lambda _rec: 0.0,
-        cfg=RescueConfig(min_overlap_gain=1e-4),
-    )
-    assert best is None
-    assert meta["reason"] == "insufficient_overlap_gain"
-
-
-def test_rank_rescue_candidates_prefers_selector_score_when_present() -> None:
-    cfg = RescueConfig(min_overlap_gain=1e-6)
-    best, meta = rank_rescue_candidates(
+def test_rank_candidates_by_gain_prefers_gain_then_selector_tiebreak() -> None:
+    selected, meta = rank_candidates_by_gain(
         records=[
             {
+                "label": "candidate_a",
+                "joint_metric_gain": 0.2,
+                "selector_score": 1.0,
+                "simple_score": 1.0,
                 "candidate_pool_index": 1,
-                "position_id": 0,
-                "selector_score": 0.9,
-                "full_v2_score": 0.1,
-                "simple_score": 0.1,
+                "position_id": 1,
             },
             {
+                "label": "candidate_b",
+                "joint_metric_gain": 0.2,
+                "selector_score": 2.0,
+                "simple_score": 0.5,
                 "candidate_pool_index": 0,
                 "position_id": 0,
-                "full_v2_score": 0.4,
-                "simple_score": 9.0,
+            },
+            {
+                "label": "candidate_c",
+                "joint_metric_gain": 0.1,
+                "selector_score": 5.0,
+                "simple_score": 5.0,
+                "candidate_pool_index": 2,
+                "position_id": 0,
             },
         ],
-        overlap_gain_fn=lambda _rec: 0.2,
-        cfg=cfg,
+        gain_key="joint_metric_gain",
+        max_candidates=8,
+        min_gain=1.0e-6,
     )
-    assert meta["executed"] is True
-    assert best is not None
-    assert int(best["candidate_pool_index"]) == 1
+
+    assert selected is not None
+    assert selected["label"] == "candidate_b"
+    assert meta["reason"] == "selected"
+    assert meta["gain_key"] == "joint_metric_gain"
 
 
-def test_rank_rescue_candidates_falls_back_to_phase2_then_simple_when_selector_and_full_absent() -> None:
-    cfg = RescueConfig(min_overlap_gain=1e-6)
-    best, meta = rank_rescue_candidates(
+def test_rank_candidates_by_gain_respects_min_gain() -> None:
+    selected, meta = rank_candidates_by_gain(
         records=[
             {
+                "label": "candidate_a",
+                "joint_metric_gain": 1.0e-7,
+                "selector_score": 1.0,
+                "simple_score": 1.0,
                 "candidate_pool_index": 0,
                 "position_id": 0,
-                "phase2_raw_score": 0.5,
-                "simple_score": 0.1,
+            }
+        ],
+        gain_key="joint_metric_gain",
+        max_candidates=4,
+        min_gain=1.0e-6,
+    )
+
+    assert selected is None
+    assert meta["reason"] == "insufficient_gain"
+
+
+def test_rank_rescue_candidates_overlap_wrapper_preserves_overlap_selection() -> None:
+    cfg = RescueConfig(max_candidates=4, min_overlap_gain=1.0e-5)
+    selected, meta = rank_rescue_candidates(
+        records=[
+            {
+                "label": "candidate_a",
+                "selector_score": 1.0,
+                "simple_score": 1.0,
+                "candidate_pool_index": 1,
+                "position_id": 1,
             },
             {
-                "candidate_pool_index": 1,
+                "label": "candidate_b",
+                "selector_score": 1.0,
+                "simple_score": 1.0,
+                "candidate_pool_index": 0,
                 "position_id": 0,
-                "phase2_raw_score": 0.5,
-                "simple_score": 9.0,
             },
         ],
-        overlap_gain_fn=lambda _rec: 0.2,
+        overlap_gain_fn=lambda rec: 0.2 if str(rec["label"]) == "candidate_b" else 0.1,
         cfg=cfg,
     )
-    assert meta["executed"] is True
-    assert best is not None
-    assert int(best["candidate_pool_index"]) == 1
+
+    assert selected is not None
+    assert selected["label"] == "candidate_b"
+    assert selected["overlap_gain"] == pytest.approx(0.2)
+    assert meta["gain_key"] == "overlap_gain"

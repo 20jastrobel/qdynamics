@@ -17,6 +17,7 @@ from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
 from pipelines.time_dynamics.hh_fixed_scaffold_exact_fit import (
     FrozenScaffoldExactFitConfig,
     build_restart_thetas,
+    capture_checkpoint_snapshot_from_args,
     run_exact_fit_from_args,
     evaluate_frozen_scaffold_metrics,
     fit_checkpoint_snapshot,
@@ -186,6 +187,48 @@ def test_fit_checkpoint_snapshot_improves_fidelity_for_simple_one_parameter_case
     best_fidelity = float(payload["objectives"][0]["best_metrics"]["fidelity_exact"])
     assert best_fidelity >= current_fidelity
     assert best_fidelity > 0.999
+
+
+def test_capture_checkpoint_snapshot_records_full_run_reference_energy_span(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _DummyController:
+        def __init__(self) -> None:
+            self.times = np.asarray([0.0, 1.0], dtype=float)
+
+        def _projection_sample_time(self, time_value: float, time_stop: float | None) -> float:
+            del time_stop
+            return float(time_value)
+
+        def _step_hamiltonian_artifacts(self, time_value: float):
+            del time_value
+            return SimpleNamespace(hmat=np.asarray([[1.0, 0.0], [0.0, -1.0]], dtype=complex))
+
+        def _exact_state_at(self, time_value: float) -> np.ndarray:
+            return _basis(0) if float(time_value) < 0.5 else _basis(1)
+
+        def exact_v1_pre_action_snapshot(self, *, checkpoint_index: int) -> dict[str, object]:
+            return {"checkpoint_index": int(checkpoint_index)}
+
+    def _fake_build_controller_bundle_from_args(args, *, exact_reference_cache=None):
+        del args, exact_reference_cache
+        return {"controller": _DummyController()}
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_fixed_scaffold_exact_fit.build_controller_bundle_from_args",
+        _fake_build_controller_bundle_from_args,
+    )
+
+    snapshot, _bundle = capture_checkpoint_snapshot_from_args(
+        SimpleNamespace(),
+        checkpoint_index=0,
+        force_stay_checkpoints=(),
+        exact_reference_cache={},
+    )
+
+    assert snapshot["checkpoint_index"] == 0
+    assert snapshot["prefix_force_stay_checkpoints"] == []
+    assert snapshot["reference_energy_total_span_full_run"] == pytest.approx(2.0)
 
 
 def test_run_exact_fit_from_args_reuses_one_exact_reference_cache(

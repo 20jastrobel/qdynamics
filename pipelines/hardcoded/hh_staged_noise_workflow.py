@@ -29,7 +29,12 @@ from pipelines.exact_bench.noise_oracle_runtime import (
 )
 from pipelines.hardcoded import hh_staged_workflow as base_wf
 from pipelines.hardcoded.hh_realtime_checkpoint_controller import RealtimeCheckpointController
+from pipelines.hardcoded.hh_realtime_exact_audit import (
+    build_exact_audit_helper_for_controller,
+    run_controller_with_exact_audit,
+)
 from pipelines.hardcoded.hh_realtime_measurement import validate_controller_oracle_base_config
+from pipelines.hardcoded.hh_realtime_checkpoint_types import normalize_realtime_controller_mode
 from pipelines.hardcoded.imported_artifact_resolution import (
     resolve_default_hh_marrakesh_runtime_candidate_artifact_json,
     resolve_default_hh_nighthawk_fixed_scaffold_artifact_json,
@@ -609,7 +614,7 @@ def resolve_staged_hh_noise_config(args: Any) -> StagedHHNoiseConfig:
             )
         use_fake_backend = True
     controller_noise_mode: str | None = None
-    controller_mode = str(staged_cfg.realtime_checkpoint.mode)
+    controller_mode = normalize_realtime_controller_mode(staged_cfg.realtime_checkpoint.mode)
     if controller_mode == "oracle_v1":
         requested_controller_noise_mode = str(
             getattr(args, "checkpoint_controller_noise_mode", "inherit")
@@ -1300,7 +1305,14 @@ def _adaptive_realtime_checkpoint_oracle_worker_entry(queue: Any, kwargs: dict[s
                 "mode": str(getattr(kwargs.get("cfg", None), "mode", "unknown")),
             },
         )
-        artifacts = controller.run()
+        artifacts = (
+            controller.run()
+            if str(getattr(kwargs.get("cfg", None), "reference_mode", "off")) != "benchmark_exact"
+            else run_controller_with_exact_audit(
+                controller,
+                build_exact_audit_helper_for_controller(controller),
+            )
+        )
         _write_controller_progress(
             progress_path,
             {
@@ -1520,7 +1532,14 @@ def _run_adaptive_realtime_checkpoint_profile_local(
         partial_payload_path=partial_payload_path,
         progress_every_s=float(cfg.noise.controller_progress_every_s),
     )
-    artifacts = controller.run()
+    artifacts = (
+        controller.run()
+        if str(cfg.staged.realtime_checkpoint.reference_mode) != "benchmark_exact"
+        else run_controller_with_exact_audit(
+            controller,
+            build_exact_audit_helper_for_controller(controller),
+        )
+    )
     progress_snapshot = _read_controller_progress(progress_path)
     summary = dict(artifacts.summary)
     summary.setdefault("progress_path", _repo_relative_str(progress_path))
@@ -1549,7 +1568,7 @@ def run_adaptive_realtime_checkpoint_profile_noisy(
     stage_result: base_wf.StageExecutionResult,
     cfg: StagedHHNoiseConfig,
 ) -> dict[str, Any] | None:
-    mode = str(cfg.staged.realtime_checkpoint.mode)
+    mode = normalize_realtime_controller_mode(cfg.staged.realtime_checkpoint.mode)
     if mode not in {"off", "exact_v1", "oracle_v1"}:
         raise ValueError(f"Unsupported checkpoint controller mode {mode!r} for staged noise workflow.")
     replay_context, acceptance, best_theta = _prepare_checkpoint_controller_inputs(stage_result, cfg.staged)
