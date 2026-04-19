@@ -462,14 +462,25 @@ class StageController:
         drop_plateau_hits: int,
         trough_detected: bool,
         residual_opened: bool,
+        residual_stage_available: bool,
     ) -> tuple[str, str]:
         if self._stage == "seed":
             self._stage = "core"
             return self._stage, "seed_complete"
         if self._stage == "core":
-            if int(drop_plateau_hits) >= int(self.cfg.plateau_patience) and (not bool(trough_detected)):
+            if (
+                int(drop_plateau_hits) >= int(self.cfg.plateau_patience)
+                and (not bool(trough_detected))
+                and bool(residual_stage_available)
+            ):
                 self._stage = "residual"
                 return self._stage, "plateau_without_trough"
+            if (
+                int(drop_plateau_hits) >= int(self.cfg.plateau_patience)
+                and (not bool(trough_detected))
+                and (not bool(residual_stage_available))
+            ):
+                return self._stage, "stay_core_no_residual_stage"
             return self._stage, "stay_core"
         if self._stage == "residual":
             if bool(residual_opened):

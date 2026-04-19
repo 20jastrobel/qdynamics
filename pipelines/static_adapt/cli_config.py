@@ -1133,7 +1133,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         "--phase3-motif-source-json",
         type=Path,
         default=None,
-        help="Optional solved HH continuation JSON used to derive a transferable motif library for phase3_v1.",
+        help="Optional solved continuation JSON used to derive a transferable motif library for phase3_v1.",
     )
     p.add_argument(
         "--phase3-symmetry-mitigation-mode",
@@ -1142,8 +1142,18 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         help="Optional Phase 3 symmetry hook. verify_only preserves current behavior; active symmetry modes remain metadata/telemetry hooks here and are enforced in the noise oracle path.",
     )
     p.set_defaults(phase3_enable_rescue=False)
-    p.add_argument("--phase3-enable-rescue", dest="phase3_enable_rescue", action="store_true")
-    p.add_argument("--phase3-no-rescue", dest="phase3_enable_rescue", action="store_false")
+    p.add_argument(
+        "--phase3-enable-rescue",
+        dest="phase3_enable_rescue",
+        action="store_true",
+        help="Enable simulator-side phase3 rescue when an exact comparison-space state is available for the resolved problem family.",
+    )
+    p.add_argument(
+        "--phase3-no-rescue",
+        dest="phase3_enable_rescue",
+        action="store_false",
+        help="Disable simulator-side phase3 rescue.",
+    )
     p.add_argument(
         "--phase3-lifetime-cost-mode",
         choices=["off", "phase3_v1"],
@@ -1200,8 +1210,8 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         choices=["reduced", "proxy_reduced", "raw_exact"],
         default="reduced",
         help=(
-            "Phase-3 selector geometry mode: 'reduced' keeps the current exact-reduced selector, "
-            "'proxy_reduced' uses the legacy-compatible proxy-reduced selector score on the live HH phase3 surface, "
+            "Phase-3 selector geometry mode: 'reduced' is the generic canonical reduced-window selector, "
+            "'proxy_reduced' uses the legacy-compatible proxy-reduced selector score on the HH phase3 surface, "
             "and 'raw_exact' ranks directly by the Phase-2 raw exact score."
         ),
     )

@@ -7905,3 +7905,111 @@ class TestHHPhase3MotifSeedRegression:
         assert all(str(label) in payload["operators"] for label in motif_usage["seeded_labels"])
         assert len(payload["optimal_point"]) == int(payload["parameterization"]["runtime_parameter_count"])
         assert len(payload["logical_optimal_point"]) == int(payload["parameterization"]["logical_operator_count"])
+
+
+class TestGenericPhase3ContinuationParity:
+    def _hubbard_defaults(self) -> dict[str, Any]:
+        h_poly = build_hubbard_hamiltonian(
+            dims=2,
+            t=1.0,
+            U=4.0,
+            v=0.0,
+            repr_mode="JW",
+            indexing="blocked",
+            pbc=True,
+        )
+        return {
+            "h_poly": h_poly,
+            "num_sites": 2,
+            "ordering": "blocked",
+            "problem": "hubbard",
+            "adapt_pool": "uccsd",
+            "t": 1.0,
+            "u": 4.0,
+            "dv": 0.0,
+            "boundary": "periodic",
+            "omega0": 0.0,
+            "g_ep": 0.0,
+            "n_ph_max": 1,
+            "boson_encoding": "binary",
+            "max_depth": 3,
+            "eps_grad": 1e-6,
+            "eps_energy": 1e-10,
+            "maxiter": 120,
+            "seed": 17,
+            "adapt_inner_optimizer": "POWELL",
+            "allow_repeats": False,
+            "finite_angle_fallback": True,
+            "finite_angle": 0.1,
+            "finite_angle_min_improvement": 1e-12,
+            "adapt_state_backend": "compiled",
+            "adapt_reopt_policy": "windowed",
+            "adapt_window_size": 64,
+            "adapt_window_topk": 64,
+            "adapt_full_refit_every": 1,
+            "adapt_final_full_refit": True,
+            "adapt_drop_floor": -1.0,
+            "adapt_grad_floor": -1.0,
+            "adapt_continuation_mode": "phase3_v1",
+            "phase1_prune_enabled": True,
+            "phase1_shortlist_size": 64,
+            "phase1_probe_max_positions": 64,
+            "phase1_trough_margin_ratio": 1.0,
+            "phase2_shortlist_fraction": 1.0,
+            "phase2_shortlist_size": 32,
+            "phase2_enable_batching": False,
+            "phase2_batch_target_size": 4,
+            "phase2_batch_size_cap": 8,
+            "phase2_batch_near_degenerate_ratio": 0.98,
+            "phase2_lambda_H": 1e-6,
+            "phase2_rho": 0.25,
+            "phase2_gamma_N": 1.0,
+            "phase3_runtime_split_mode": "off",
+            "phase3_lifetime_cost_mode": "off",
+            "phase3_symmetry_mitigation_mode": "off",
+            "phase3_backend_cost_mode": "proxy",
+        }
+
+    def test_hubbard_phase3_true_beam_runs_on_generic_surface(self):
+        payload, _psi = _run_hardcoded_adapt_vqe(
+            **self._hubbard_defaults(),
+            phase3_enable_rescue=False,
+            adapt_beam_live_branches=3,
+            adapt_beam_children_per_parent=2,
+            adapt_beam_terminated_keep=3,
+        )
+
+        assert payload["success"] is True
+        assert bool(payload["adapt_beam_enabled"]) is True
+        continuation = payload["continuation"]
+        assert continuation["mode"] == "phase3_v1"
+        assert continuation["beam_search"]["beam_enabled"] is True
+        assert continuation["beam_search"]["winner_branch_id"] is not None
+        assert continuation["selected_scaffold_summary"]["selection_source"] == "beam_winner"
+        assert continuation["selected_scaffold_final_choice"]["beam_enabled"] is True
+        assert continuation["selected_scaffold_branch_state"]["branch_id"] == int(
+            continuation["beam_search"]["winner_branch_id"]
+        )
+
+    def test_hubbard_phase3_rescue_sidecar_uses_generic_exact_state_without_dimension_crash(self):
+        payload, _psi = _run_hardcoded_adapt_vqe(
+            **self._hubbard_defaults(),
+            phase3_enable_rescue=True,
+            adapt_beam_live_branches=1,
+            adapt_beam_children_per_parent=1,
+            adapt_beam_terminated_keep=1,
+        )
+
+        assert payload["success"] is True
+        continuation = payload["continuation"]
+        sidecar = continuation["exact_state_sidecar"]
+        assert continuation["phase3_enable_rescue_requested"] is True
+        assert continuation["phase3_enable_rescue_effective"] is True
+        assert sidecar["requested"] is True
+        assert sidecar["available"] is True
+        assert sidecar["source"] == "dense_spin_sector"
+        assert sidecar["comparison_space_label"] == "full_register"
+        assert sidecar["skip_reason"] is None
+        assert sidecar["used_for_final_fidelity"] is True
+        assert payload["exact_state_fidelity_source"] == "phase3_rescue_exact_state"
+        assert continuation["exact_reference_resolution"]["source"] == "dense_spin_sector"

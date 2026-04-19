@@ -202,12 +202,12 @@ from pipelines.static_adapt.builders.problem_setup import (
     _build_hamiltonian_matrix,
     _collect_hardcoded_terms_exyz,
     _exact_gs_energy_for_problem,
-    _exact_reference_state_for_hh,
     _load_adapt_initial_state,
     _normalize_state,
     _resolve_exact_energy_from_payload,
     _resolve_exact_energy_override_from_adapt_ref,
     _validate_adapt_ref_metadata_for_exact_reuse,
+    resolve_exact_reference_state_for_problem,
 )
 from pipelines.static_adapt.builders.pool_resolution import (
     resolve_pool_plan,
@@ -1340,11 +1340,10 @@ def _run_hardcoded_adapt_vqe(
             source_terminated_keep="conditional_phase3_tie_band_base1",
         )
     if bool(beam_policy.beam_enabled) and not (
-        str(problem_key) == "hh"
-        and str(continuation_mode).strip().lower() in _HH_STAGED_CONTINUATION_MODES
+        str(continuation_mode).strip().lower() in _HH_STAGED_CONTINUATION_MODES
     ):
         raise ValueError(
-            "True ADAPT beam mode is currently supported only for HH staged continuation modes."
+            "True ADAPT beam mode requires a staged continuation mode."
         )
     adapt_drop_floor = float(stop_policy.adapt_drop_floor)
     adapt_drop_patience = int(stop_policy.adapt_drop_patience)
@@ -1933,6 +1932,17 @@ def _run_hardcoded_adapt_vqe(
     }
     phase3_rescue_history: list[dict[str, Any]] = []
     phase3_exact_reference_state: np.ndarray | None = None
+    phase3_exact_reference_resolution: dict[str, Any] | None = None
+    phase3_exact_state_sidecar: dict[str, Any] = {
+        "requested": False,
+        "available": False,
+        "source": None,
+        "comparison_space_label": getattr(resolved_problem, "exact_comparison_space_label", None),
+        "state_dimension": None,
+        "skip_reason": None,
+        "used_for_rescue": False,
+        "used_for_final_fidelity": False,
+    }
     if phase3_enabled and not pool_generator_registry:
         pool_symmetry_specs = [
             dict(
@@ -1964,27 +1974,41 @@ def _run_hardcoded_adapt_vqe(
     if phase3_enabled and (
         bool(phase3_enable_rescue_requested) or bool(phase3_oracle_inner_objective_enabled)
     ):
-        phase3_exact_reference_state = _exact_reference_state_for_hh(
-            num_sites=int(num_sites),
-            num_particles=num_particles,
-            indexing=str(ordering),
-            n_ph_max=int(n_ph_max),
-            boson_encoding=str(boson_encoding),
-            t=float(t),
-            u=float(u),
-            dv=float(dv),
-            omega0=float(omega0),
-            g_ep=float(g_ep),
-            boundary=str(boundary),
-            include_zero_point=bool(include_zero_point),
+        resolution = resolve_exact_reference_state_for_problem(
+            h_poly,
+            resolved_problem=resolved_problem,
             ai_log=_ai_log,
+        )
+        phase3_exact_reference_state = resolution.state
+        phase3_exact_reference_resolution = {
+            "available": bool(resolution.available),
+            "source": str(resolution.source),
+            "comparison_space_label": str(resolution.comparison_space_label),
+            "skip_reason": (None if resolution.skip_reason is None else str(resolution.skip_reason)),
+            "state_dimension": (
+                None if resolution.state_dimension is None else int(resolution.state_dimension)
+            ),
+        }
+        phase3_exact_state_sidecar.update(
+            {
+                "requested": True,
+                "available": bool(resolution.available),
+                "source": str(resolution.source),
+                "comparison_space_label": str(resolution.comparison_space_label),
+                "state_dimension": (
+                    None if resolution.state_dimension is None else int(resolution.state_dimension)
+                ),
+                "skip_reason": (
+                    None if resolution.skip_reason is None else str(resolution.skip_reason)
+                ),
+            }
         )
         _ai_log(
             "hardcoded_adapt_phase3_registry_ready",
             pool_size=int(len(pool)),
             generator_count=int(len(pool_generator_registry)),
             motif_source_enabled=bool(phase3_input_motif_library is not None),
-            rescue_exact_state_available=bool(phase3_exact_reference_state is not None),
+            rescue_exact_state_available=bool(resolution.available),
         )
 
     compile_cache_t0 = time.perf_counter()
@@ -4899,8 +4923,24 @@ def _run_hardcoded_adapt_vqe(
             if not bool(trigger_on):
                 return None, diagnostic
             diagnostic["triggered"] = True
-            psi_exact_ref = np.asarray(phase3_exact_reference_state, dtype=complex)
-            overlap_current = float(abs(np.vdot(psi_exact_ref, np.asarray(psi_current_state, dtype=complex))) ** 2)
+            if phase3_exact_reference_state is None:
+                diagnostic["reason"] = "exact_state_unavailable"
+                return None, diagnostic
+            psi_exact_ref = np.asarray(phase3_exact_reference_state, dtype=complex).reshape(-1)
+            psi_current = np.asarray(psi_current_state, dtype=complex).reshape(-1)
+            if int(psi_exact_ref.size) != int(psi_current.size):
+                diagnostic.update(
+                    {
+                        "reason": "exact_state_dimension_mismatch",
+                        "exact_state_dimension": int(psi_exact_ref.size),
+                        "current_state_dimension": int(psi_current.size),
+                    }
+                )
+                return None, diagnostic
+            psi_exact_ref = _normalize_state(psi_exact_ref)
+            psi_current = _normalize_state(psi_current)
+            phase3_exact_state_sidecar["used_for_rescue"] = True
+            overlap_current = float(abs(np.vdot(psi_exact_ref, psi_current)) ** 2)
             probe_theta_by_key: dict[tuple[int, int], float] = {}
 
             def _overlap_gain(rec: Mapping[str, Any]) -> float:
@@ -7062,6 +7102,7 @@ def _run_hardcoded_adapt_vqe(
                     drop_plateau_hits=int(branch.drop_plateau_hits),
                     trough_detected=bool(phase1_last_trough_detected_local),
                     residual_opened=bool(phase1_residual_opened_local),
+                    residual_stage_available=bool(phase1_residual_indices),
                 )
             )
             if (
@@ -8037,6 +8078,7 @@ def _run_hardcoded_adapt_vqe(
                         drop_plateau_hits=int(child.drop_plateau_hits),
                         trough_detected=bool(child.phase1_last_trough_detected),
                         residual_opened=True,
+                        residual_stage_available=bool(phase1_residual_indices),
                     )
                     child.drop_plateau_hits = 0
                     child.phase1_stage_events.append(
@@ -9758,6 +9800,7 @@ def _run_hardcoded_adapt_vqe(
                     drop_plateau_hits=int(drop_plateau_hits),
                     trough_detected=bool(trough),
                     residual_opened=bool(phase1_residual_opened),
+                    residual_stage_available=bool(phase1_residual_indices),
                 )
                 if (
                     phase1_stage_now == "residual"
@@ -11008,6 +11051,7 @@ def _run_hardcoded_adapt_vqe(
                         drop_plateau_hits=int(drop_plateau_hits),
                         trough_detected=bool(phase1_last_trough_detected),
                         residual_opened=True,
+                        residual_stage_available=bool(phase1_residual_indices),
                     )
                     drop_plateau_hits = 0
                     phase1_stage_events.append(
@@ -12640,6 +12684,12 @@ def _run_hardcoded_adapt_vqe(
                         else None
                     ),
                     "rescue_history": [dict(x) for x in phase3_rescue_history],
+                    "exact_state_sidecar": dict(phase3_exact_state_sidecar),
+                    "exact_reference_resolution": (
+                        dict(phase3_exact_reference_resolution)
+                        if isinstance(phase3_exact_reference_resolution, Mapping)
+                        else None
+                    ),
                 }
             )
         if backend_compile_summary is not None:
@@ -12650,17 +12700,19 @@ def _run_hardcoded_adapt_vqe(
         if phase3_exact_reference_state is not None:
             psi_exact_ref = _normalize_state(np.asarray(phase3_exact_reference_state, dtype=complex).reshape(-1))
             psi_final = _normalize_state(np.asarray(psi_adapt, dtype=complex).reshape(-1))
-            if int(psi_exact_ref.size) != int(psi_final.size):
-                raise ValueError(
-                    "phase3 exact reference state dimension mismatch: "
-                    f"got {psi_exact_ref.size}, expected {psi_final.size}."
+            if int(psi_exact_ref.size) == int(psi_final.size):
+                exact_state_fidelity = float(abs(np.vdot(psi_exact_ref, psi_final)) ** 2)
+                exact_state_fidelity_source = (
+                    "final_theta_exact_state_sidecar"
+                    if phase3_oracle_inner_objective_enabled
+                    else "phase3_rescue_exact_state"
                 )
-            exact_state_fidelity = float(abs(np.vdot(psi_exact_ref, psi_final)) ** 2)
-            exact_state_fidelity_source = (
-                "final_theta_exact_state_sidecar"
-                if phase3_oracle_inner_objective_enabled
-                else "phase3_rescue_exact_state"
-            )
+                phase3_exact_state_sidecar["used_for_final_fidelity"] = True
+            else:
+                phase3_exact_state_sidecar["skip_reason"] = "final_state_dimension_mismatch"
+                phase3_exact_state_sidecar["state_dimension"] = int(psi_exact_ref.size)
+        if phase3_enabled:
+            continuation_payload["exact_state_sidecar"] = dict(phase3_exact_state_sidecar)
 
         payload = {
             "success": True,

@@ -1,12 +1,14 @@
 """Builder helpers extracted from the static ADAPT pipeline."""
 
 from .problem_setup import (
+    ExactReferenceStateResolution,
     _HH_STAGED_CONTINUATION_MODES,
     _build_hamiltonian_matrix,
     _collect_hardcoded_terms_exyz,
     _default_adapt_input_state,
     _exact_gs_energy_for_problem,
     _exact_reference_state_for_hh,
+    resolve_exact_reference_state_for_problem,
     _load_adapt_initial_state,
     _normalize_state,
     _resolve_exact_energy_from_payload,
@@ -55,6 +57,7 @@ from .hh_pool_presets import (
 
 __all__ = [
     "_HH_STAGED_CONTINUATION_MODES",
+    "ExactReferenceStateResolution",
     "_HH_UCCSD_PAOP_PRODUCT_SPECS",
     "_build_cse_pool",
     "_build_family_max_pool",
@@ -82,6 +85,7 @@ __all__ = [
     "_default_adapt_input_state",
     "_exact_gs_energy_for_problem",
     "_exact_reference_state_for_hh",
+    "resolve_exact_reference_state_for_problem",
     "_fermion_mode_to_site",
     "_filter_hh_full_meta_pool_by_class",
     "_filter_hh_full_meta_pool_by_label",

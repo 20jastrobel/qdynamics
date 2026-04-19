@@ -119,6 +119,7 @@ def test_stage_controller_seed_to_core_to_residual() -> None:
         drop_plateau_hits=0,
         trough_detected=False,
         residual_opened=False,
+        residual_stage_available=True,
     )
     assert stage == "core"
     assert reason == "seed_complete"
@@ -126,9 +127,22 @@ def test_stage_controller_seed_to_core_to_residual() -> None:
         drop_plateau_hits=2,
         trough_detected=False,
         residual_opened=False,
+        residual_stage_available=True,
     )
     assert stage == "residual"
     assert reason == "plateau_without_trough"
+
+
+def test_stage_controller_stays_in_core_without_residual_stage() -> None:
+    ctrl = StageController(StageControllerConfig(plateau_patience=2))
+    stage, reason = ctrl.resolve_stage_transition(
+        drop_plateau_hits=2,
+        trough_detected=False,
+        residual_opened=False,
+        residual_stage_available=False,
+    )
+    assert stage == "core"
+    assert reason == "stay_core_no_residual_stage"
 
 
 def test_stage_controller_snapshot_tracks_runway_and_frontier() -> None:

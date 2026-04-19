@@ -6,6 +6,8 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -959,3 +961,99 @@ def test_problem_registry_exact_target_energy_matches_existing_dispatch_for_hh()
         include_zero_point=True,
     )
     assert abs(float(resolved.exact_target.resolve_energy()) - float(direct)) < 1e-10
+
+
+def test_resolve_exact_reference_state_for_problem_hubbard_returns_full_register_sector_state() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="periodic",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    resolution = problem_setup.resolve_exact_reference_state_for_problem(
+        resolved.hamiltonian,
+        resolved_problem=resolved,
+    )
+
+    assert resolution.available is True
+    assert resolution.source == "dense_spin_sector"
+    assert resolution.comparison_space_label == "full_register"
+    assert resolution.state is not None
+    psi = np.asarray(resolution.state, dtype=complex).reshape(-1)
+    assert psi.shape == (1 << int(resolved.layout.total_qubits),)
+    assert abs(float(np.linalg.norm(psi)) - 1.0) < 1e-10
+
+    _, coeff_map = problem_setup._collect_hardcoded_terms_exyz(resolved.hamiltonian)
+    hmat = problem_setup._build_hamiltonian_matrix(coeff_map)
+    energy = float(np.real(np.vdot(psi, hmat @ psi)))
+    assert abs(energy - float(resolved.exact_target.resolve_energy())) < 1e-10
+
+
+
+def test_resolve_exact_reference_state_for_problem_hh_reuses_sparse_sector_path() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=2.0,
+        dv=0.0,
+        omega0=1.0,
+        g_ep=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    resolution = problem_setup.resolve_exact_reference_state_for_problem(
+        resolved.hamiltonian,
+        resolved_problem=resolved,
+    )
+
+    assert resolution.available is True
+    assert resolution.source == "hh_sector_sparse"
+    assert resolution.comparison_space_label == "fermion_register_with_truncated_bosons"
+    assert resolution.state is not None
+    assert np.asarray(resolution.state, dtype=complex).reshape(-1).shape == (
+        1 << int(resolved.layout.total_qubits),
+    )
+
+
+
+def test_resolve_exact_reference_state_for_problem_respects_dense_dimension_cap() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="periodic",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    resolution = problem_setup.resolve_exact_reference_state_for_problem(
+        resolved.hamiltonian,
+        resolved_problem=resolved,
+        max_dense_dim=8,
+    )
+
+    assert resolution.available is False
+    assert resolution.source == "dense_solver_guard"
+    assert resolution.skip_reason == "dense_dimension_cap_exceeded"
+    assert resolution.state is None
+    assert resolution.state_dimension == (1 << int(resolved.layout.total_qubits))

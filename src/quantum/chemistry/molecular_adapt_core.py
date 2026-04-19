@@ -636,6 +636,7 @@ def run_pipeline_local_adapt_vqe_with_pool(
             drop_plateau_hits=int(drop_plateau_hits),
             trough_detected=bool(trough_detected),
             residual_opened=False,
+            residual_stage_available=False,
         )
 
         if float(max_grad) <= float(eps_grad):

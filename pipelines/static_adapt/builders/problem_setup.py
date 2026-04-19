@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from src.quantum.hartree_fock_reference_state import hartree_fock_statevector
+from src.quantum.hartree_fock_reference_state import (
+    hartree_fock_statevector,
+    mode_index as fermion_mode_index,
+)
 from src.quantum.hubbard_latex_python_pairs import (
     build_hubbard_hamiltonian,
     build_hubbard_holstein_hamiltonian,
@@ -45,6 +49,16 @@ PAULI_MATS = {
     "y": np.array([[0.0, -1.0j], [1.0j, 0.0]], dtype=complex),
     "z": np.array([[1.0, 0.0], [0.0, -1.0]], dtype=complex),
 }
+
+
+@dataclass(frozen=True)
+class ExactReferenceStateResolution:
+    state: np.ndarray | None
+    available: bool
+    source: str
+    comparison_space_label: str
+    skip_reason: str | None = None
+    state_dimension: int | None = None
 
 
 def _normalize_state(psi: np.ndarray) -> np.ndarray:
@@ -607,13 +621,212 @@ def _exact_reference_state_for_hh(
         return None
 
 
+def _spinful_sector_basis_indices(
+    *,
+    n_qubits: int,
+    num_sites: int,
+    indexing: str,
+    n_alpha: int,
+    n_beta: int,
+) -> list[int]:
+    alpha_indices = [
+        int(fermion_mode_index(site, 0, n_sites=int(num_sites), indexing=str(indexing)))
+        for site in range(int(num_sites))
+    ]
+    beta_indices = [
+        int(fermion_mode_index(site, 1, n_sites=int(num_sites), indexing=str(indexing)))
+        for site in range(int(num_sites))
+    ]
+    basis: list[int] = []
+    for idx in range(1 << int(n_qubits)):
+        alpha_count = sum((int(idx) >> int(q)) & 1 for q in alpha_indices)
+        beta_count = sum((int(idx) >> int(q)) & 1 for q in beta_indices)
+        if alpha_count == int(n_alpha) and beta_count == int(n_beta):
+            basis.append(int(idx))
+    return basis
+
+
+def _sector_ground_state_full_register(
+    hmat: np.ndarray,
+    *,
+    basis_indices: Sequence[int],
+) -> np.ndarray:
+    if len(basis_indices) == 0:
+        raise ValueError("Cannot build a sector ground state with an empty basis.")
+    sub = hmat[np.ix_(list(basis_indices), list(basis_indices))]
+    evals, evecs = np.linalg.eigh(np.asarray(sub, dtype=complex))
+    vec_sector = np.asarray(
+        evecs[:, int(np.argmin(np.real(evals)))],
+        dtype=complex,
+    ).reshape(-1)
+    psi_full = np.zeros(int(hmat.shape[0]), dtype=complex)
+    for local_idx, basis_idx in enumerate(basis_indices):
+        psi_full[int(basis_idx)] = complex(vec_sector[int(local_idx)])
+    return _normalize_state(psi_full)
+
+
+def resolve_exact_reference_state_for_problem(
+    h_poly: Any,
+    *,
+    resolved_problem: Any,
+    ai_log: Callable[..., None] | None = None,
+    max_dense_dim: int = 8192,
+) -> ExactReferenceStateResolution:
+    problem_key = str(getattr(resolved_problem, "family_key", "")).strip().lower()
+    comparison_space_label = str(
+        getattr(
+            getattr(resolved_problem, "exact_target", None),
+            "comparison_space_label",
+            getattr(resolved_problem, "exact_comparison_space_label", "unknown"),
+        )
+    )
+    total_qubits = int(getattr(getattr(resolved_problem, "layout", None), "total_qubits", 0))
+    if total_qubits <= 0:
+        return ExactReferenceStateResolution(
+            state=None,
+            available=False,
+            source="unavailable",
+            comparison_space_label=comparison_space_label,
+            skip_reason="missing_layout",
+            state_dimension=None,
+        )
+
+    dim = 1 << int(total_qubits)
+    if int(dim) > int(max_dense_dim):
+        return ExactReferenceStateResolution(
+            state=None,
+            available=False,
+            source="dense_solver_guard",
+            comparison_space_label=comparison_space_label,
+            skip_reason="dense_dimension_cap_exceeded",
+            state_dimension=int(dim),
+        )
+
+    if problem_key == "hh":
+        request = getattr(resolved_problem, "request", None)
+        sector = getattr(resolved_problem, "sector", None)
+        state = _exact_reference_state_for_hh(
+            num_sites=int(getattr(request, "num_sites", 0)),
+            num_particles=tuple(getattr(sector, "num_particles", (0, 0))),
+            indexing=str(getattr(request, "ordering", "blocked")),
+            n_ph_max=int(getattr(request, "n_ph_max", 1)),
+            boson_encoding=str(getattr(request, "boson_encoding", "binary")),
+            t=float(getattr(request, "t", 0.0)),
+            u=float(getattr(request, "u", 0.0)),
+            dv=float(getattr(request, "dv", 0.0)),
+            omega0=float(getattr(request, "omega0", 0.0)),
+            g_ep=float(getattr(request, "g_ep", 0.0)),
+            boundary=str(getattr(request, "boundary", "open")),
+            include_zero_point=bool(getattr(request, "include_zero_point", True)),
+            ai_log=ai_log,
+        )
+        return ExactReferenceStateResolution(
+            state=state,
+            available=state is not None,
+            source=("hh_sector_sparse" if state is not None else "hh_sector_sparse"),
+            comparison_space_label=comparison_space_label,
+            skip_reason=(None if state is not None else "hh_exact_state_unavailable"),
+            state_dimension=(None if state is None else int(state.size)),
+        )
+
+    try:
+        _, coeff_map = _collect_hardcoded_terms_exyz(h_poly)
+        hmat = _build_hamiltonian_matrix(coeff_map)
+        if int(hmat.shape[0]) != int(dim):
+            return ExactReferenceStateResolution(
+                state=None,
+                available=False,
+                source="dense_full_register",
+                comparison_space_label=comparison_space_label,
+                skip_reason="layout_dimension_mismatch",
+                state_dimension=int(hmat.shape[0]),
+            )
+        request = getattr(resolved_problem, "request", None)
+        sector = getattr(resolved_problem, "sector", None)
+        num_particles = tuple(getattr(sector, "num_particles", ()) or getattr(resolved_problem, "default_num_particles", (0, 0)))
+
+        if problem_key in {
+            "hubbard",
+            "ionic_hubbard",
+            "extended_hubbard",
+            "ttprime_hubbard",
+            "molecular_restricted_closed_shell",
+        }:
+            basis = _spinful_sector_basis_indices(
+                n_qubits=int(total_qubits),
+                num_sites=int(getattr(request, "num_sites", 0)),
+                indexing=str(getattr(request, "ordering", "blocked")),
+                n_alpha=int(num_particles[0]),
+                n_beta=int(num_particles[1]),
+            )
+            if len(basis) == 0:
+                raise ValueError("empty_sector_basis")
+            state = _sector_ground_state_full_register(hmat, basis_indices=basis)
+            source = "dense_spin_sector"
+        elif problem_key == "spinless_tv":
+            n_fermions = int(num_particles[0]) if len(num_particles) > 0 else 0
+            basis = [idx for idx in range(int(dim)) if int(idx).bit_count() == int(n_fermions)]
+            if len(basis) == 0:
+                raise ValueError("empty_sector_basis")
+            state = _sector_ground_state_full_register(hmat, basis_indices=basis)
+            source = "dense_spinless_sector"
+        elif problem_key in {"spin_boson", "bose_hubbard", "harmonic_kerr_chain"}:
+            evals, evecs = np.linalg.eigh(np.asarray(hmat, dtype=complex))
+            state = _normalize_state(
+                np.asarray(
+                    evecs[:, int(np.argmin(np.real(evals)))],
+                    dtype=complex,
+                ).reshape(-1)
+            )
+            source = "dense_full_register"
+        else:
+            return ExactReferenceStateResolution(
+                state=None,
+                available=False,
+                source="unavailable",
+                comparison_space_label=comparison_space_label,
+                skip_reason="unsupported_family",
+                state_dimension=int(dim),
+            )
+        return ExactReferenceStateResolution(
+            state=state,
+            available=True,
+            source=source,
+            comparison_space_label=comparison_space_label,
+            skip_reason=None,
+            state_dimension=int(state.size),
+        )
+    except ValueError as exc:
+        skip_reason = str(exc)
+        if skip_reason not in {"empty_sector_basis"}:
+            skip_reason = "diagonalization_failed"
+    except Exception as exc:  # pragma: no cover - defensive runtime guard
+        skip_reason = "diagonalization_failed"
+        if callable(ai_log):
+            ai_log(
+                "hardcoded_adapt_exact_reference_state_unavailable",
+                problem=str(problem_key),
+                error=str(exc),
+            )
+    return ExactReferenceStateResolution(
+        state=None,
+        available=False,
+        source="dense_full_register",
+        comparison_space_label=comparison_space_label,
+        skip_reason=skip_reason,
+        state_dimension=int(dim),
+    )
+
+
 __all__ = [
+    "ExactReferenceStateResolution",
     "_HH_STAGED_CONTINUATION_MODES",
     "_build_hamiltonian_matrix",
     "_collect_hardcoded_terms_exyz",
     "_default_adapt_input_state",
     "_exact_gs_energy_for_problem",
     "_exact_reference_state_for_hh",
+    "resolve_exact_reference_state_for_problem",
     "_load_adapt_initial_state",
     "_normalize_state",
     "_resolve_exact_energy_from_payload",
