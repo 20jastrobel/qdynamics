@@ -359,8 +359,7 @@ This subsection is a compact map for the symbols that recur in the adaptive-sele
 - $W_{\mathrm{new}}(p)$: the newest-parameter portion of the refit window.
 - $W_{|\theta|}(p)$: the older large-amplitude carry subset of the refit window.
 - $\mathcal P_{\mathrm{avail}}^{(3)}$: the full available set of Phase-3 candidate-position records.
-- $\mathcal C_{\mathrm{cheap}}$: the horizon-sized coarse shortlist obtained by cheap-score ranking over the full admissible Phase-3 candidate-position pool.
-- $\mathcal S_2,\mathcal S_3$: the Phase-2 and Phase-3 shortlists that survive cheap screening before full reranking.
+- $\mathcal S_2,\mathcal S_3$: the Phase-2 and Phase-3 shortlists in the cumulative selector chain $\mathcal S_1\to\mathcal S_2\to\mathcal S_3$; thus Phase 2 forms $\mathcal S_2$ from $S_2$, and Phase 3 forms $\mathcal S_3$ from $S_3$.
 - $\mathcal C_{\mathrm{split}}(m)$: the family of split children generated from macro generator $m$.
 - $\Gamma_{\mathrm{prune}}^{\mathrm{perm}}$: post-admission prune-permissibility gate deciding whether local scaffold simplification is attempted.
 - $\mathcal J_{\mathrm{exp}}$: the post-admission set of locally expendable scaffold coordinates or generators considered by the prune pass.
@@ -2109,9 +2108,9 @@ A compact scaffold-beam algorithm block is therefore
 \]
 
 ## 11.6 Active HH pool surface and selected scaffold
-Identify the nested active HH pool with the retained generator images by \(\Omega_{\mathrm{HH}}^{(k)}:=\mathcal G^{(k)}\) for \(k\in\{1,2,3\}\). The active HH adaptive surface is therefore carried by \(\Omega_{\mathrm{HH}}^{(3)}\subseteq\Omega_{\mathrm{HH}}^{(2)}\subseteq\Omega_{\mathrm{HH}}^{(1)}\), with \(\mathcal G_{\mathrm{adapt}}^{(k)}=\{\tau_m\}_{m\in\Omega_{\mathrm{HH}}^{(k)}}\).
+Identify the nested active HH pool with the retained generator images by \(\Omega_{\mathrm{HH}}^{(k)}:=\mathcal G^{(k)}\) for \(k\in\{1,2,3\}\). The active HH adaptive surface is therefore carried by \(\Omega_{\mathrm{HH}}^{(3)}\subseteq\Omega_{\mathrm{HH}}^{(2)}\subseteq\Omega_{\mathrm{HH}}^{(1)}\), with \(\mathcal G_{\mathrm{adapt}}^{(k)}=\{G_m\}_{m\in\Omega_{\mathrm{HH}}^{(k)}}\).
 
-If beam continuation is used, set \(\mathcal O_*:=\mathcal O_{\mathfrak b_*}\) and \(\theta_*^{\mathrm{adapt}}:=\theta_{\mathfrak b_*}\); otherwise \((\mathcal O_*,\theta_*^{\mathrm{adapt}})\) denotes the final admitted scaffold and its refit amplitudes on the main branch. The resulting state is \(|\psi_*\rangle=U(\theta_*^{\mathrm{adapt}};\mathcal O_*)|\phi_0\rangle\), so the active HH scaffold manifold selected by ADAPT may be written as \(\mathcal M_{\mathrm{scaf}}(\mathcal O_*)=\{\,U(\vartheta;\mathcal O_*)|\phi_0\rangle:\vartheta\in\mathbb R^{|\mathcal O_*|}\,\}\).
+If beam continuation is used, set \(\mathcal O_*:=\mathcal O_{\mathfrak b_*}\) and \(\theta_*^{\mathrm{adapt}}:=\theta_{\mathfrak b_*}\); otherwise \((\mathcal O_*,\theta_*^{\mathrm{adapt}})\) denotes the final admitted scaffold and its refit amplitudes on the main branch. Write \(n_*:=|\mathcal O_*|\) for the final scaffold length, and write the selected ordered scaffold as \(\mathcal O_*=(G_1,\dots,G_{n_*})\). For each \(j\in\{1,\dots,n_*\}\), write \(G_j=\sum_{a=1}^{q_j} c_{ja}P_{ja}\), where \(q_j\) is the number of active nonidentity Pauli terms in the \(j\)-th selected generator, \(P_{ja}\) is the \(a\)-th such Pauli term, and \(c_{ja}\in\mathbb R\) its coefficient. Decompose the selected amplitudes as \(\theta_*^{\mathrm{adapt}}=(\theta_{*,1}^{\mathrm{adapt}},\dots,\theta_{*,n_*}^{\mathrm{adapt}})\) with \(\theta_{*,j}^{\mathrm{adapt}}\in\mathbb R^{q_j}\). Thus each selected generator carries a parameter block rather than a singleton scalar. The resulting state is \(|\psi_*\rangle=U(\theta_*^{\mathrm{adapt}};\mathcal O_*)|\phi_0\rangle\), so the active HH scaffold manifold selected by ADAPT may be written as \(\mathcal M_{\mathrm{scaf}}(\mathcal O_*)=\{\,U(\vartheta;\mathcal O_*)|\phi_0\rangle:\vartheta\in\prod_{j=1}^{n_*}\mathbb R^{q_j}\,\}\).
 
 
 # 12. SPSA and Optimizer Semantics
@@ -2702,13 +2701,29 @@ $$
 \end{aligned}
 $$
 
-The exact-v1 decision surface compares append actions against the best stay action on the next checkpoint. Let
+The live append-admission surface compares the confirmed append candidate against the best stay forecast. Let $u_{k,\mathrm{stay}}^\star$ be the best stay forecast, $r_k^\star$ the best confirmed append candidate drawn from the confirmed shortlist $\mathcal S_k^{\mathrm{conf}}$, $\mathcal J_k^{\mathrm{live}}$ the actually used horizon score, $\operatorname{Admit}_k$ the live append-admission predicate, and $\operatorname{Override}_k$ the final forecast veto. Then
 $$
-\nu_{k,\mathrm{stay}}^{\star}\in\arg\min_{u\in\mathcal U_k^{\mathrm{stay}}}\mathcal J_k^{\mathrm{forecast}}(u),
+u_{k,\mathrm{stay}}^\star\in\arg\min_{u\in\mathcal U_k^{\mathrm{stay}}}\mathcal J_k^{\mathrm{live}}(u),
 \qquad
-e_{X,k+1}^{\mathrm{stay}}:=e_{X,k+1}(\nu_{k,\mathrm{stay}}^{\star}),
+r_k^\star\in\arg\min_{r\in\mathcal S_k^{\mathrm{conf}}}\mathcal J_k^{\mathrm{live}}(\mathrm{append}(r)).
 $$
-for $X\in\{F,\rho,\Delta\rho,D,n,E,\mathrm{lag}\}$, where
+The live score has two controller lanes:
+$$
+\mathcal J_k^{\mathrm{live}}(u)
+=
+\begin{cases}
+\mathcal J_k^{\mathrm{forecast}}(u),&\text{plain exact-v1 lane},\\
+\mathcal J_k^{\mathrm{guard}}(u),&\text{guarded turn-window / barrier lane}.
+\end{cases}
+$$
+
+For the retained componentwise exact-v1 lane, write
+$$
+e_{X,k+1}^{\mathrm{stay}}:=e_{X,k+1}(u_{k,\mathrm{stay}}^\star),
+\qquad
+X\in\{F,\rho,\Delta\rho,D,n,E,\mathrm{lag}\},
+$$
+where
 $$
 \begin{aligned}
 e_{F,k+1}(u)&:=1-\bigl|\langle\psi_{k+1}^{\mathrm{ex}},\psi_{k+1}^{(u)}\rangle\bigr|^2,\\[1mm]
@@ -2720,21 +2735,6 @@ e_{E,k+1}(u)&:=\bigl|E_{k+1}^{\mathrm{ctrl}}(u)-E_{k+1}^{\mathrm{ex}}\bigr|,\\[1
 e_{\mathrm{lag},k+1}(u)&:=p_{k+1}^{\rho,\mathrm{lag}}(u).
 \end{aligned}
 $$
-
-The bounded-defect stay gate is
-$$
-\mathfrak B_k^{\mathrm{stay}}=1
-\iff
-\begin{cases}
-e_{F,k+1}^{\mathrm{stay}}\le 10^{-3},\\
-e_{\rho,k+1}^{\mathrm{stay}}\le 2\times 10^{-2},\\
-e_{\Delta\rho,k+1}^{\mathrm{stay}}\le 2\times 10^{-2}\ \text{when the slope channel is active},\\
-e_{D,k+1}^{\mathrm{stay}}\le 2\times 10^{-3},\\
-e_{n,k+1}^{\mathrm{stay}}\le 2\times 10^{-2},\\
-e_{E,k+1}^{\mathrm{stay}}\le 2\times 10^{-3}.
-\end{cases}
-$$
-
 For an append action $u\in\mathcal U_k^{\mathrm{app}}$, define the componentwise gains against the best stay action by
 $$
 \begin{aligned}
@@ -2761,25 +2761,11 @@ $$
 \qquad
 \gamma_k:=\min\{\gamma_k^{\mathrm{base/bf}},\gamma_k^{\mathrm{lag}},\gamma_k^{\mathrm{wrong}}\},
 $$
-where $\gamma_k^{\mathrm{base/bf}}=\gamma_k^{\mathrm{base}}$ on the ordinary exact-v1 lane and $\gamma_k^{\mathrm{base/bf}}=\gamma_k^{\mathrm{bf}}$ on a below-floor probe, while $\gamma_k^{\mathrm{lag}}$ and $\gamma_k^{\mathrm{wrong}}$ denote optional lowered floors opened by active sign-lag and post-cross wrong-sign windows when those windows are enabled.
-
-The admitted append set is
-$$
-\mathcal R_k^{\mathrm{adm}}
-:=\left\{
-u\in\mathcal U_k^{\mathrm{app}}:
-\max\{\Delta_{\rho}(u),\Delta_{\Delta\rho}(u),\Delta_{\mathrm{lag}}(u),\Delta_n(u)\}>\gamma_k
-\ \text{and}\ 
-\Delta_F^{\mathrm{reg}}(u)\le \kappa_F,\ 
-\Delta_E^{\mathrm{reg}}(u)\le \kappa_E,\ 
-\Delta_n^{\mathrm{reg}}(u)\le \kappa_n
-\right\},
-$$
-with ordinary exact-v1 caps
+where $\gamma_k^{\mathrm{base/bf}}=\gamma_k^{\mathrm{base}}$ on the ordinary exact-v1 lane and $\gamma_k^{\mathrm{base/bf}}=\gamma_k^{\mathrm{bf}}$ on a below-floor probe, while $\gamma_k^{\mathrm{lag}}$ and $\gamma_k^{\mathrm{wrong}}$ denote optional lowered floors opened by active sign-lag and post-cross wrong-sign windows when those windows are enabled. The ordinary exact-v1 caps are
 $$
 (\kappa_F,\kappa_E,\kappa_n)=(5\times 10^{-2},\,2.5\times 10^{-1},\,2\times 10^{-2}),
 $$
-and stricter below-floor probe caps
+and the stricter below-floor probe caps are
 $$
 (\kappa_F,\kappa_E,\kappa_n)=(10^{-2},\,5\times 10^{-2},\,10^{-2}).
 $$
@@ -2799,8 +2785,44 @@ $$
 $$
 is required unless the slope channel itself wins materially.
 
+The live append-admission predicate is
+$$
+\operatorname{Admit}_k(r_k^\star)=1
+\iff
+\Bigl(
+\mathcal C_k^{\mathrm{comp}}(r_k^\star)=1
+\ \vee\
+\mathcal C_k^{\mathrm{turn}}(r_k^\star)=1
+\Bigr)
+\wedge
+\mathcal G_k^{\mathrm{safe}}(r_k^\star)=1,
+$$
+where $\mathcal G_k^{\mathrm{safe}}$ collects the active energy/fidelity/occupation guardrails. The retained componentwise lane is
+$$
+\mathcal C_k^{\mathrm{comp}}(u)=1
+\iff
+\max\{\Delta_\rho(u),\Delta_{\Delta\rho}(u),\Delta_{\mathrm{lag}}(u),\Delta_n(u)\}>\gamma_k,
+\quad
+\Delta_F^{\mathrm{reg}}(u)\le \kappa_F,
+\quad
+\Delta_E^{\mathrm{reg}}(u)\le \kappa_E,
+\quad
+\Delta_n^{\mathrm{reg}}(u)\le \kappa_n,
+$$
+and the guarded-turn lane is
+$$
+\mathcal C_k^{\mathrm{turn}}(u)=1
+\iff
+\mathcal W_k^{\mathrm{turn}}=1,
+\quad
+\mathcal J_k^{\mathrm{guard}}(u)<\mathcal J_k^{\mathrm{guard}}(u_{k,\mathrm{stay}}^\star),
+\quad
+D_k^{\mathrm{shadow}}(u)<D_k^{\mathrm{shadow}}(u_{k,\mathrm{stay}}^\star),
+$$
+where $\mathcal W_k^{\mathrm{turn}}$ is the active guarded turn window and $D_k^{\mathrm{shadow}}$ is the shadow turn-score used by the barrier lane.
+
 \paragraph{Exact-forecast cost note.}
-On the exact forecast surface of this subsection, the primary-density, density-increment, sign-lag, and post-cross wrong-sign channels are evaluated from the same forecast states already used to form $n_j$, $D$, $E$, and $F$. Thus the refinement retargets the scalar controller functional without enlarging the exact-state measurement algebra.
+On the exact forecast surface of this subsection, the primary-density, density-increment, sign-lag, and post-cross wrong-sign channels are evaluated from the same forecast states already used to form $n_j$, $D$, $E$, and $F$. The guarded refinement therefore changes the controller comparator, not the exact-state measurement algebra.
 
 ## 17A.9 Exact local prune law in the calm regime
 
@@ -2845,6 +2867,7 @@ Thus a block is deleted only if the cached projective loss, deleted-block norm, 
 
 We now assemble the previous pieces into the final law. Here $\mathcal O(\tau)$ is the active scaffold at physical time $\tau$, $\theta(\tau)$ is its coordinate vector on the open checkpoint interval, and the checkpoint times satisfy $\tau_0<\tau_1<\tau_2<\cdots$. The full law is written first in expanded form and only then summarized.
 
+Let $\operatorname{lane}_k$ be the live controller lane, $u_{k,\mathrm{stay}}^\star$ the chosen stay baseline from §17A.8, $r_k^\star$ the chosen append candidate from the confirmed shortlist, $j_k^\star$ the chosen prune coordinate from §17A.9, and $\Gamma_k^{\mathrm{prune,perm}}$ the prune-permission gate.
 $$
 \begin{aligned}
 |\psi(\tau)\rangle
@@ -2853,25 +2876,29 @@ $$
 \dot\theta(\tau)
 &:=\left(\left[\Re\!\Bigl(\langle\psi_k|\widetilde A_{k,i}\widetilde A_{k,j}|\psi_k\rangle-\langle\widetilde A_{k,i}\rangle_{\psi_k}\langle\widetilde A_{k,j}\rangle_{\psi_k}\Bigr)+(\Lambda_k)_{ij}\right]_{i,j=1}^{n_k}\right)^{+}
 \left[\Re\!\Bigl(\langle\psi_k|\widetilde A_{k,i}H_k^{\sharp}|\psi_k\rangle-\langle\widetilde A_{k,i}\rangle_{\psi_k}E_{\psi_k,k}^{\sharp}\Bigr)\right]_{i=1}^{n_k},\\[1mm]
+\operatorname{lane}_k
+&:=\begin{cases}
+\mathrm{append},&\rho_{\mathrm{miss},k}>\tau_{\mathrm{miss}},\\[1mm]
+\mathrm{prune},&\rho_{\mathrm{miss},k}\le\tau_{\mathrm{miss}}\ \wedge\ \Gamma_k^{\mathrm{prune,perm}}=1,\\[1mm]
+\mathrm{stay},&\text{otherwise,}
+\end{cases}\\[1mm]
 \nu_k^{\star}
 &:=\begin{cases}
-\mathrm{stay},&\rho_{\mathrm{miss},k}\le \tau_{\mathrm{miss}},\\[1mm]
-\mathrm{stay},&\mathfrak B_k^{\mathrm{stay}}=1,\\[1mm]
-\displaystyle \arg\min_{u\in\mathcal R_k^{\mathrm{adm}}}\mathcal J_k^{\mathrm{forecast}}(u),&\rho_{\mathrm{miss},k}>\tau_{\mathrm{miss}}\text{ and }\mathcal R_k^{\mathrm{adm}}\neq\varnothing,\\[3mm]
-\text{the best }j\in\mathcal D_k^{\mathrm{pr}}\text{ satisfying }\operatorname{accept\_prune}(j),&\rho_{\mathrm{miss},k}\le \tau_{\mathrm{pr}}\text{ and }\mathfrak C_k=1,\\[1mm]
-\mathrm{stay},&\text{otherwise,}
+\mathrm{append}(r_k^\star),&\operatorname{lane}_k=\mathrm{append},\ \operatorname{Admit}_k(r_k^\star)=1,\ \operatorname{Override}_k(r_k^\star)=0,\\[1mm]
+\mathrm{stay}(u_{k,\mathrm{stay}}^\star),&\operatorname{lane}_k=\mathrm{append},\ \bigl(\operatorname{Admit}_k(r_k^\star)=0\ \vee\ \operatorname{Override}_k(r_k^\star)=1\bigr),\\[1mm]
+\mathrm{prune}(j_k^\star),&\operatorname{lane}_k=\mathrm{prune},\ \operatorname{accept}_{\mathrm{prune}}(j_k^\star)=1,\\[1mm]
+\mathrm{stay}(u_{k,\mathrm{stay}}^\star),&\text{otherwise,}
 \end{cases}\\[1mm]
 (\mathcal O_{k+1},\theta_{k+1})
 &:=\begin{cases}
-(\mathcal O_k,\theta_{k+1}^{\mathrm{stay}}),&\nu_k^{\star}=(\mathrm{stay},p_k^{\star},a_k^{\star},g_k^{\star}),\\[1mm]
-(\mathcal O_k^{+}(r_k^{\star}),\vartheta_{k+1}^{\mathrm{app}}),&\nu_k^{\star}=(\mathrm{append},r_k^{\star},a_k^{\star}),\\[1mm]
-(\mathcal O_k^{(-j_k^{\star})},\theta_{k+1}^{(-j_k^{\star})}),&\nu_k^{\star}=\mathrm{prune}(j_k^{\star}),\\[1mm]
-(\mathcal O_k,\theta_{k+1}^{\mathrm{stay}}),&\nu_k^{\star}=\mathrm{stay}.
+(\mathcal O_k^{+}(r_k^\star),\vartheta_{k+1}^{\mathrm{app}}(r_k^\star)),&\nu_k^\star=\mathrm{append}(r_k^\star),\\[1mm]
+(\mathcal O_k^{(-j_k^\star)},\theta_{k+1}^{(-j_k^\star)}),&\nu_k^\star=\mathrm{prune}(j_k^\star),\\[1mm]
+(\mathcal O_k,\theta_{k+1}^{\mathrm{stay}}(u_{k,\mathrm{stay}}^\star)),&\nu_k^\star=\mathrm{stay}(u_{k,\mathrm{stay}}^\star).
 \end{cases}
 \end{aligned}
 $$
 
-In condensed words only after the expanded law: project the sampled Schrödinger drift onto the current projective tangent space on each checkpoint interval; when the intrinsic miss ratio is large, keep the scaffold fixed if the best stay action already lies within the exact-v1 bounded-defect window, otherwise compete admitted append actions by the full exact-forecast score; when the miss ratio is small and the motion is calm, choose deletion only by the fully expanded exact local prune law; then restart the next interval on the resulting scaffold.
+In condensed words only after the expanded law: project the sampled Schrödinger drift onto the current projective tangent space on each checkpoint interval; choose the controller lane first; on the append lane, append only when the best confirmed candidate passes the live admission predicate and then survives the final forecast veto, otherwise fall back to stay; on the prune lane, delete only when the exact prune acceptance test passes; then restart the next interval on the resulting scaffold.
 
 \paragraph{Optional implemented extensions.}
 Two implemented knobs sit outside the core law above. First, the drive-harmonic term $\Xi_k^{\rho,\mathrm{harm}}(u)$ is optional and vanishes when $\lambda_{\mathrm{harm}}=0$. Second, the below-floor turn-escape exception is default-off: it permits a below-floor append candidate to pass the energy-safe window only when the stay next-step energy error is already above $10^{-2}$, the density-failure window is active, the selected forecast score is strictly smaller than the stay score, the selected site-turn error is strictly smaller than the stay site-turn error, and the selected next-step energy error does not exceed the stay next-step energy error.
@@ -4447,17 +4474,33 @@ The clean story above is the right mathematical idealization. The current implem
    so inactive coordinates are frozen.
 
 \begin{enumerate}
-\item \textbf{Candidate gain evaluation.} The clean story scores candidates by the Schur-complement gain
+\item \textbf{Candidate gain evaluation.} The clean story and the live scout/confirm/commit surface now agree again on a Schur-complement gain formulation. Let $B_{r,k}$ be the old--new cross block, $C_{r,k}$ the candidate self block, $q_{r,k}$ the candidate force block, $\Lambda_r$ the candidate regularizer, and $\widetilde S_{r,k}^{(m)}$ the compressed-whitened confirm matrix at measurement tier $m$. Then the residualized candidate force and full candidate Schur matrix are
 \end{enumerate}
 
 \[
-   \Delta_\lambda=w^\top S^+w.
-\]
-   The implementation instead zero-initializes one append candidate, rebuilds the augmented local geometry, and scores by direct defect drops
-\[
-   \Delta_0=\epsilon_{\mathrm{proj,current}}^2-\epsilon_{\mathrm{proj,aug}}^2,
+   w_{r,k}
+   =
+   q_{r,k}-B_{r,k}^{\top}K_k^{+}f_k,
    \qquad
-   \Delta_\lambda=\epsilon_{\mathrm{step,current}}^2-\epsilon_{\mathrm{step,aug}}^2.
+   S_{r,k}
+   =
+   C_{r,k}+\Lambda_r-B_{r,k}^{\top}K_k^{+}B_{r,k}.
+\]
+   The scout lower bound, compressed confirm score, and full commit gain are
+\[
+   \underline{\Delta}_{\mathrm{McL}}(r;k)
+   =
+   w_{r,k}^{\top}(C_{r,k}+\Lambda_r)^{+}w_{r,k},
+\]
+\[
+   \widetilde{\Delta}_{\mathrm{McL}}^{(m)}(r;k)
+   =
+   w_{r,k}^{\top}\bigl(\widetilde S_{r,k}^{(m)}\bigr)^{+}w_{r,k},
+\]
+\[
+   \Delta_{\mathrm{McL}}(r;k)
+   =
+   w_{r,k}^{\top}S_{r,k}^{+}w_{r,k}.
 \]
 
 \begin{enumerate}
@@ -4940,11 +4983,11 @@ For the backend-facing follow-up at this same weak-coupling point, the Heron/Mar
 
 The canonical Phase-3 target contract is the one stated in §§11.4.1--11.4.3. Current live repo code still lags that contract in two visible ways.
 
-First, the live selector path still applies a hard uncertainty-adjusted gradient pre-cap before the cheap screen and still uses a raw remaining-depth / remaining-evaluations proxy inside the lifetime-burden term. The corrected canonical contract in §11.4.1 instead ranks the full admissible candidate-position pool with the horizon-smoothed cheap score $S_{3,\mathrm{cheap}}(r;t)$, forms a horizon-sized coarse shortlist $\mathcal C_{\mathrm{cheap}}$, and uses the useful horizon
+First, the canonical manuscript selector contract remains the strict cumulative three-stage chain $\mathcal S_1\to\mathcal S_2\to\mathcal S_3$ stated in §§11.1 and 11.4.1--11.4.3. Historical repo variants may evaluate auxiliary cheap quantities during staging, but the authoritative manuscript target is the three-stage selector above. The remaining live selector discrepancy relevant to the corrected canonical contract is the lifetime term, which should use the useful horizon
 $$
 H_t=\min\!\bigl(D_{\mathrm{left}}(t),\widehat N_{\mathrm{rem}}(t)\bigr)
 $$
-inside the lifetime multiplier. Here $\widehat N_{\mathrm{rem}}(t)$ is controller telemetry and therefore a ranking/burden aid, not a hard admissibility theorem.
+rather than a raw remaining-depth / remaining-evaluations proxy.
 
 Second, the live pruning path still ranks removals primarily by small amplitude together with weaker prior proxy-benefit tie-breaks and accepts removals through a standalone post-refit regression threshold. The corrected canonical contract in §11.4.3 instead separates prune permissibility from local expendability, ranks permissible removals by frozen-ablation loss, and uses retained admitted-step gain as the principal energetic safety condition. Thus frozen ablation is to be read as a local, solver-relative expendability heuristic, while the gain-retention inequality is the actual prune safety condition.
 

@@ -12,8 +12,10 @@ if str(REPO_ROOT) not in sys.path:
 from pipelines.exact_bench.hh_cost_energy_optuna import (
     TrialParams,
     _apply_trial_overrides,
+    _artifact_backed_preset,
     _available_presets_for_lane,
     _base_preset_library,
+    _build_trial_command,
     _compile_backend_slug_candidates,
     _compile_scout_output_path_for_artifact_dir,
     _compile_scout_path_for_artifact_dir,
@@ -27,6 +29,7 @@ from pipelines.exact_bench.hh_cost_energy_optuna import (
     _preset_param_space,
     _searchable_presets_for_lane,
     _strip_redirections,
+    _manual_resolved_default_preset,
     _warm_start_params_from_preset_name,
 )
 
@@ -153,6 +156,35 @@ def test_resolved_default_preset_space_is_current_route() -> None:
     assert "transpile_single_v1" in space["selection_cost_mode"]
 
 
+def test_manual_resolved_default_preset_uses_static_adapt_entrypoint() -> None:
+    preset = _manual_resolved_default_preset()
+    assert preset.launcher_tokens == ("-u", "-m", "pipelines.static_adapt.adapt_pipeline")
+
+
+def test_artifact_backed_current_preset_normalizes_wrapper_entrypoint(tmp_path: Path) -> None:
+    command_sh = tmp_path / "logs" / "command.sh"
+    command_sh.parent.mkdir(parents=True)
+    command_sh.write_text(
+        "#!/usr/bin/env bash\n"
+        "python -u -m pipelines.hardcoded.adapt_pipeline --L 2 --problem hh --skip-pdf\n",
+        encoding="utf-8",
+    )
+    preset = _artifact_backed_preset("bridge_like", command_sh, ("global",))
+    assert preset.launcher_tokens == ("-u", "-m", "pipelines.static_adapt.adapt_pipeline")
+
+
+def test_artifact_backed_legacy_preset_keeps_legacy_entrypoint(tmp_path: Path) -> None:
+    command_sh = tmp_path / "logs" / "command.sh"
+    command_sh.parent.mkdir(parents=True)
+    command_sh.write_text(
+        "#!/usr/bin/env bash\n"
+        "python -u -m pipelines.hardcoded.adapt_pipeline_legacy_20260322 --L 2 --problem hh --skip-pdf\n",
+        encoding="utf-8",
+    )
+    preset = _artifact_backed_preset("legacy_probe", command_sh, ("legacy",))
+    assert preset.launcher_tokens == ("-u", "-m", "pipelines.hardcoded.adapt_pipeline_legacy_20260322")
+
+
 def test_lane_union_param_space_contains_expected_current_knobs() -> None:
     space = _lane_union_param_space("canonical")
     assert "raw_exact" in space["selector_geometry_mode"]
@@ -252,6 +284,23 @@ def test_current_trial_overrides_force_spsa_even_from_powell_seed() -> None:
 def test_current_warm_start_params_normalize_archival_runtime_split_to_off() -> None:
     params = _warm_start_params_from_preset_name("bridge_focus_98")
     assert params.runtime_split_mode == "off"
+
+
+def test_build_trial_command_uses_static_adapt_entrypoint_for_current_route(tmp_path: Path) -> None:
+    command, dropped, env_overrides, effective = _build_trial_command(
+        python_bin=sys.executable,
+        params=TrialParams(base_preset="resolved_default", adapt_max_depth=24),
+        case_dir=tmp_path / "case",
+    )
+    assert command[:4] == [
+        sys.executable,
+        "-u",
+        "-m",
+        "pipelines.static_adapt.adapt_pipeline",
+    ]
+    assert dropped == []
+    assert env_overrides == ()
+    assert effective["base_preset"] == "resolved_default"
 
 
 def test_legacy_warm_start_params_keep_shortlist_runtime_split() -> None:

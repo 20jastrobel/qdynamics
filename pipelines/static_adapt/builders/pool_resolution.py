@@ -21,6 +21,7 @@ from .hh_pool_presets import (
 )
 from .primitive_pools import (
     _build_cse_pool,
+    _build_full_meta_pool,
     _build_family_max_pool,
     _build_family_hva_pool,
     _build_full_hamiltonian_pool,
@@ -339,8 +340,13 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                         molecular_problem=molecular_problem,
                     )
                     method_name = "hardcoded_adapt_vqe_hva_molecular"
@@ -354,15 +360,41 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                         molecular_problem=molecular_problem,
                     )
                     method_name = "hardcoded_adapt_vqe_family_max_molecular"
+                elif pool_key == "full_meta":
+                    pool = _build_full_meta_pool(
+                        problem_key=str(problem_key),
+                        h_poly=resolved_problem.hamiltonian,
+                        num_sites=int(request.num_sites),
+                        num_particles=num_particles,
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
+                        molecular_problem=molecular_problem,
+                    )
+                    method_name = "hardcoded_adapt_vqe_full_meta_molecular"
                 else:
                     raise ValueError(
                         "For problem='molecular_restricted_closed_shell', valid pools are "
-                        "uccsd, full_hamiltonian, hamiltonian_blocks, hva, and family_max."
+                        "uccsd, full_hamiltonian, hamiltonian_blocks, hva, family_max, and full_meta."
                     )
             elif problem_key == "spinless_tv":
                 if pool_key == "full_hamiltonian":
@@ -377,8 +409,13 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                     )
                     method_name = "hardcoded_adapt_vqe_hamiltonian_quadratures_spinless"
                 elif pool_key == "hamiltonian_blocks":
@@ -408,8 +445,13 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                     )
                     method_name = "hardcoded_adapt_vqe_hva_spinless"
                 elif pool_key == "family_max":
@@ -422,14 +464,39 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                     )
                     method_name = "hardcoded_adapt_vqe_family_max_spinless"
+                elif pool_key == "full_meta":
+                    pool = _build_full_meta_pool(
+                        problem_key=str(problem_key),
+                        h_poly=resolved_problem.hamiltonian,
+                        num_sites=int(request.num_sites),
+                        num_particles=num_particles,
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
+                    )
+                    method_name = "hardcoded_adapt_vqe_full_meta_spinless"
                 else:
                     raise ValueError(
                         "For problem='spinless_tv', valid pools are full_hamiltonian, "
-                        "hamiltonian_quadratures, hamiltonian_blocks, hva, and family_max."
+                        "hamiltonian_quadratures, hamiltonian_blocks, hva, family_max, and full_meta."
                     )
             else:
                 if pool_key == "uccsd":
@@ -459,8 +526,13 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                     )
                     method_name = "hardcoded_adapt_vqe_hamiltonian_quadratures"
                 elif pool_key == "hamiltonian_blocks":
@@ -495,8 +567,13 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                     )
                     method_name = "hardcoded_adapt_vqe_hva_family"
                 elif pool_key == "family_max":
@@ -514,12 +591,36 @@ def resolve_pool_plan(
                         dv=float(request.dv),
                         v_nn=float(request.v_nn),
                         t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
                         ordering=str(request.ordering),
                         boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
                     )
                     method_name = "hardcoded_adapt_vqe_family_max"
                 elif pool_key == "full_meta":
-                    raise ValueError("Pool 'full_meta' is only valid for problem='hh'.")
+                    pool = _build_full_meta_pool(
+                        problem_key=str(problem_key),
+                        h_poly=resolved_problem.hamiltonian,
+                        num_sites=int(request.num_sites),
+                        num_particles=num_particles,
+                        t=float(request.t),
+                        u=float(request.u),
+                        dv=float(request.dv),
+                        v_nn=float(request.v_nn),
+                        t_prime=float(request.t_prime),
+                        omega0=float(request.omega0),
+                        g_ep=float(request.g_ep),
+                        n_ph_max=int(request.n_ph_max),
+                        boson_encoding=str(request.boson_encoding),
+                        ordering=str(request.ordering),
+                        boundary=str(request.boundary),
+                        include_zero_point=bool(request.include_zero_point),
+                        molecular_problem=molecular_problem,
+                    )
+                    method_name = "hardcoded_adapt_vqe_full_meta"
                 elif pool_key == "uccsd_paop_lf_full":
                     raise ValueError("Pool 'uccsd_paop_lf_full' is only valid for problem='hh'.")
                 else:
@@ -527,7 +628,11 @@ def resolve_pool_plan(
         pool_stage_family = [str(pool_key)] * int(len(pool))
         pool_family_ids = [str(pool_key)] * int(len(pool))
 
-    qpb = int(boson_qubits_per_site(int(request.n_ph_max), str(request.boson_encoding))) if problem_key == "hh" else 1
+    qpb = (
+        int(boson_qubits_per_site(int(request.n_ph_max), str(request.boson_encoding)))
+        if int(getattr(resolved_problem.layout, "boson_qubits", 0)) > 0
+        else 1
+    )
     pool_symmetry_specs: list[dict[str, Any] | None] = [None] * int(len(pool))
     pool_generator_registry: dict[str, dict[str, Any]] = {}
     if problem_key == "hh" and len(pool) > 0:
@@ -592,6 +697,10 @@ def resolve_pool_plan(
             phase1_residual_indices = {
                 int(idx) for idx, stage in enumerate(pool_stage_family) if str(stage) == "residual"
             }
+
+    if continuation_mode in _HH_STAGED_CONTINUATION_MODES and problem_key != "hh":
+        phase1_core_limit = int(len(pool))
+        phase1_residual_indices = set()
 
     if len(pool) == 0:
         raise ValueError(f"ADAPT pool '{pool_key}' produced no operators for problem='{problem_key}'.")

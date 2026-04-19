@@ -28,6 +28,7 @@ _build_hh_full_meta_pool = _adapt_mod._build_hh_full_meta_pool
 _classify_hh_full_meta_label = _adapt_mod._classify_hh_full_meta_label
 _filter_hh_full_meta_pool_by_class = _adapt_mod._filter_hh_full_meta_pool_by_class
 _load_hh_full_meta_class_filter_spec = _adapt_mod._load_hh_full_meta_class_filter_spec
+_load_hh_full_meta_label_filter_spec = _adapt_mod._load_hh_full_meta_label_filter_spec
 _run_hardcoded_adapt_vqe = _adapt_mod._run_hardcoded_adapt_vqe
 
 
@@ -98,6 +99,36 @@ class TestHHFullMetaClassFilter:
         assert str(args.adapt_pool) == "full_meta"
         assert str(args.adapt_pool_class_filter_json) == "keep_spec.json"
 
+    def test_class_filter_json_requires_explicit_classifier_version(self, tmp_path: Path):
+        keep_spec_path = tmp_path / "keep_spec.json"
+        keep_spec_path.write_text(
+            json.dumps(
+                {
+                    "source_pool": "full_meta",
+                    "source_problem": "hh",
+                    "keep_classes": ["paop_dbl_p"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="classifier_version"):
+            _load_hh_full_meta_class_filter_spec(keep_spec_path)
+
+    def test_label_filter_json_requires_explicit_classifier_version(self, tmp_path: Path):
+        drop_spec_path = tmp_path / "drop_spec.json"
+        drop_spec_path.write_text(
+            json.dumps(
+                {
+                    "source_pool": "full_meta",
+                    "source_problem": "hh",
+                    "drop_prefixes": ["hh_fermionic_reusable::"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="classifier_version"):
+            _load_hh_full_meta_label_filter_spec(drop_spec_path)
+
     def test_classifier_covers_every_l2_open_full_meta_label(self):
         pool, _meta = _full_meta_pool()
         families = {_classify_hh_full_meta_label(str(term.label)) for term in pool}
@@ -109,6 +140,8 @@ class TestHHFullMetaClassFilter:
             "uccsd_sing",
             "uccsd_dbl",
             "hva_layer",
+            "hh_hamiltonian_block",
+            "hh_fermionic_reusable",
             "paop_disp",
             "paop_hopdrag",
             "paop_dbl_p",
@@ -117,21 +150,36 @@ class TestHHFullMetaClassFilter:
     def test_builder_reports_broader_full_meta_component_surface(self):
         _pool, meta = _full_meta_pool()
         built = set(meta["built_component_keys"])
-        assert {"paop_min", "paop_std", "paop_lf_std", "paop_lf2_std"}.issubset(built)
+        assert {
+            "paop_min",
+            "paop_std",
+            "paop_lf_std",
+            "paop_lf2_std",
+            "hamiltonian_blocks",
+            "hh_fermionic_reusable",
+        }.issubset(built)
         assert int(meta["raw_paop_min"]) > 0
         assert int(meta["raw_paop_std"]) > 0
         assert int(meta["raw_paop_lf_std"]) > 0
         assert int(meta["raw_paop_lf2_std"]) > 0
+        assert int(meta["raw_hamiltonian_blocks"]) > 0
+        assert int(meta["raw_hh_fermionic_reusable"]) > 0
+        assert "paop_lf3_std" in set(meta["optional_component_keys"])
+        assert "vlf_only" in set(meta["optional_component_keys"])
         assert "skipped_component_keys" in meta
         assert "skipped_component_errors" in meta
+        optional_coverage = set(meta["built_component_keys"]) | set(meta["skipped_component_keys"])
+        assert "paop_lf3_std" in optional_coverage
+        assert "vlf_only" in optional_coverage
+        assert "uccsd_otimes_paop_lf_std" in optional_coverage
 
     def test_filter_keeps_requested_classes_and_reports_counts(self, tmp_path: Path):
         keep_spec_path = tmp_path / "keep_spec.json"
         keep_spec_path.write_text(
             json.dumps(
                 _keep_spec_payload(
-                    "hh_termwise_quadrature",
-                    "uccsd_sing",
+                    "hh_hamiltonian_block",
+                    "hh_fermionic_reusable",
                     "paop_cloud_p",
                     "paop_hopdrag",
                     "paop_dbl_p",
@@ -157,8 +205,8 @@ class TestHHFullMetaClassFilter:
         keep_spec_path.write_text(
             json.dumps(
                 _keep_spec_payload(
-                    "hh_termwise_quadrature",
-                    "uccsd_sing",
+                    "hh_hamiltonian_block",
+                    "hh_fermionic_reusable",
                     "paop_cloud_p",
                     "paop_hopdrag",
                     "paop_dbl_p",
@@ -229,8 +277,8 @@ class TestHHFullMetaClassFilter:
         keep_spec_path.write_text(
             json.dumps(
                 _keep_spec_payload(
-                    "hh_termwise_quadrature",
-                    "uccsd_sing",
+                    "hh_hamiltonian_block",
+                    "hh_fermionic_reusable",
                     "paop_cloud_p",
                     "paop_hopdrag",
                     "paop_dbl_p",
@@ -292,8 +340,8 @@ class TestHHFullMetaClassFilter:
         assert settings["adapt_pool_class_filter_json"] == str(keep_spec_path)
         assert settings["adapt_pool_class_filter_classifier_version"] == _adapt_mod._HH_FULL_META_CLASSIFIER_VERSION
         assert settings["adapt_pool_class_filter_keep_classes"] == [
-            "hh_termwise_quadrature",
-            "uccsd_sing",
+            "hh_hamiltonian_block",
+            "hh_fermionic_reusable",
             "paop_cloud_p",
             "paop_hopdrag",
             "paop_dbl_p",

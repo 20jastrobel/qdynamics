@@ -477,6 +477,7 @@ def remaining_evaluations_proxy(
     current_depth: int | None,
     max_depth: int | None,
     mode: str,
+    controller_snapshot: Mapping[str, Any] | None = None,
 ) -> float:
     mode_key = str(mode).strip().lower()
     if mode_key == "none":
@@ -484,6 +485,39 @@ def remaining_evaluations_proxy(
     depth_now = 0 if current_depth is None else int(max(0, current_depth))
     depth_cap = depth_now if max_depth is None else int(max(depth_now, max_depth))
     if mode_key == "remaining_depth":
+        snapshot = dict(controller_snapshot) if isinstance(controller_snapshot, Mapping) else {}
+        useful_horizon = snapshot.get("useful_horizon")
+        if useful_horizon is not None:
+            try:
+                useful_horizon_val = float(useful_horizon)
+            except (TypeError, ValueError):
+                useful_horizon_val = float("nan")
+            if math.isfinite(useful_horizon_val):
+                return float(max(0.0, useful_horizon_val))
+        h_t = snapshot.get("H_t")
+        if h_t is not None:
+            try:
+                h_t_val = float(h_t)
+            except (TypeError, ValueError):
+                h_t_val = float("nan")
+            if math.isfinite(h_t_val):
+                return float(max(0.0, h_t_val))
+        n_rem_hat = snapshot.get("n_rem_hat")
+        depth_left = snapshot.get("depth_left")
+        if n_rem_hat is not None:
+            try:
+                n_rem_hat_val = float(n_rem_hat)
+            except (TypeError, ValueError):
+                n_rem_hat_val = float("nan")
+            if math.isfinite(n_rem_hat_val):
+                depth_left_val = None
+                try:
+                    depth_left_val = float(depth_left) if depth_left is not None else None
+                except (TypeError, ValueError):
+                    depth_left_val = None
+                if depth_left_val is None or not math.isfinite(depth_left_val):
+                    return float(max(0.0, n_rem_hat_val))
+                return float(max(0.0, min(depth_left_val, n_rem_hat_val)))
         return float(max(1, depth_cap - depth_now + 1))
     raise ValueError("remaining_evaluations_proxy_mode must be 'none' or 'remaining_depth'")
 
@@ -513,15 +547,43 @@ def lifetime_weight_components(
     feat: CandidateFeatures,
     cfg: FullScoreConfig,
 ) -> dict[str, float]:
+    snapshot = (
+        dict(feat.controller_snapshot)
+        if isinstance(feat.controller_snapshot, Mapping)
+        else {}
+    )
+    depth_left_raw = snapshot.get("depth_left")
+    try:
+        depth_left = float(depth_left_raw) if depth_left_raw is not None else None
+    except (TypeError, ValueError):
+        depth_left = None
+    n_rem_hat_raw = snapshot.get("n_rem_hat")
+    try:
+        n_rem_hat = float(n_rem_hat_raw) if n_rem_hat_raw is not None else float(feat.remaining_evaluations_proxy)
+    except (TypeError, ValueError):
+        n_rem_hat = float(feat.remaining_evaluations_proxy)
+    useful_horizon_raw = snapshot.get("useful_horizon", snapshot.get("H_t", feat.remaining_evaluations_proxy))
+    try:
+        useful_horizon = float(useful_horizon_raw)
+    except (TypeError, ValueError):
+        useful_horizon = float(feat.remaining_evaluations_proxy)
+    if depth_left is not None and math.isfinite(depth_left):
+        useful_horizon = float(min(max(0.0, depth_left), max(0.0, useful_horizon)))
+    else:
+        useful_horizon = float(max(0.0, useful_horizon))
+    h_t = float(useful_horizon)
     if str(cfg.lifetime_cost_mode).strip().lower() == "off":
         return {
             "remaining_evaluations_proxy": float(feat.remaining_evaluations_proxy),
+            "n_rem_hat": float(max(0.0, n_rem_hat)),
+            "useful_horizon": float(useful_horizon),
+            "H_t": float(h_t),
             "compiled": 0.0,
             "measurement": 0.0,
             "optimizer_dim": 0.0,
             "total": 0.0,
         }
-    rem = float(max(0.0, feat.remaining_evaluations_proxy))
+    rem = float(useful_horizon)
     compiled = rem * normalize(float(feat.depth_cost), float(cfg.depth_ref))
     measurement = rem * (
         normalize(float(feat.new_group_cost), float(cfg.group_ref))
@@ -532,6 +594,9 @@ def lifetime_weight_components(
     total = compiled + measurement + optimizer_dim
     return {
         "remaining_evaluations_proxy": float(rem),
+        "n_rem_hat": float(max(0.0, n_rem_hat)),
+        "useful_horizon": float(useful_horizon),
+        "H_t": float(h_t),
         "compiled": float(compiled),
         "measurement": float(measurement),
         "optimizer_dim": float(optimizer_dim),
@@ -2182,6 +2247,7 @@ def build_candidate_features(
     max_depth: int | None = None,
     lifetime_cost_mode: str = "off",
     remaining_evaluations_proxy_mode: str = "none",
+    controller_snapshot: Mapping[str, Any] | None = None,
 ) -> CandidateFeatures:
     """Built-in math expression:
     g_lcb = max(|g| - z_alpha * sigma_hat, 0)
@@ -2192,6 +2258,12 @@ def build_candidate_features(
         current_depth=current_depth,
         max_depth=max_depth,
         mode=str(remaining_evaluations_proxy_mode),
+        controller_snapshot=controller_snapshot,
+    )
+    controller_snapshot_dict = (
+        dict(controller_snapshot)
+        if isinstance(controller_snapshot, Mapping)
+        else None
     )
     cost_cfg = cheap_score_cfg if cheap_score_cfg is not None else cfg
     proxy_cost = (
@@ -2298,6 +2370,21 @@ def build_candidate_features(
         lifetime_cost_mode=str(lifetime_cost_mode),
         lifetime_weight_components={
             "remaining_evaluations_proxy": float(remaining_eval_proxy),
+            "n_rem_hat": (
+                float(controller_snapshot_dict.get("n_rem_hat", remaining_eval_proxy))
+                if isinstance(controller_snapshot_dict, Mapping)
+                else float(remaining_eval_proxy)
+            ),
+            "useful_horizon": (
+                float(controller_snapshot_dict.get("useful_horizon", remaining_eval_proxy))
+                if isinstance(controller_snapshot_dict, Mapping)
+                else float(remaining_eval_proxy)
+            ),
+            "H_t": (
+                float(controller_snapshot_dict.get("H_t", remaining_eval_proxy))
+                if isinstance(controller_snapshot_dict, Mapping)
+                else float(remaining_eval_proxy)
+            ),
         },
         placeholder_hooks={
             "novelty_oracle": False,
@@ -2342,7 +2429,7 @@ def build_candidate_features(
         ),
         phase_score_components={},
         phase_cost_components={},
-        controller_snapshot=None,
+        controller_snapshot=controller_snapshot_dict,
         window_origin="legacy",
         window_new_indices=[int(i) for i in refit_window_indices],
         window_age_indices=[],
@@ -2389,12 +2476,9 @@ def build_candidate_features(
         cheap_score=float(score),
         cheap_score_version=str(cfg.score_version),
         cheap_metric_proxy=float(max(0.0, metric_proxy)),
+        cheap_benefit_proxy=float(g_abs),
+        cheap_burden_total=float(1.0 + float(phase_cost_components["burden_total"])),
         phase_score_components=dict(phase_score_components),
         phase_cost_components=dict(phase_cost_components),
     )
-    if cheap_score_cfg is not None:
-        feat = _replace_feature(
-            feat,
-            **phase3_cheap_ratio_v1(feat, cheap_score_cfg),
-        )
     return feat

@@ -463,7 +463,7 @@ def test_build_full_candidate_features_clips_novelty_and_preserves_window() -> N
     assert feat.full_v2_score is not None
 
 
-def test_phase3_cheap_ratio_materializes_beside_legacy_simple_score() -> None:
+def test_live_cheap_score_remains_simple_alias_when_phase3_config_is_present() -> None:
     oracle = Phase1CompileCostOracle()
     meas = MeasurementCacheAudit()
     feat = build_candidate_features(
@@ -498,7 +498,7 @@ def test_phase3_cheap_ratio_materializes_beside_legacy_simple_score() -> None:
     )
     assert float(feat.simple_score or 0.0) == pytest.approx(0.4)
     assert float(feat.cheap_score or 0.0) == pytest.approx(0.4)
-    assert feat.cheap_score_version == "phase3_cheap_ratio_v1"
+    assert feat.cheap_score_version == "simple_v1"
     assert float(feat.cheap_metric_proxy) == pytest.approx(0.2)
     assert float(feat.cheap_benefit_proxy or 0.0) == pytest.approx(0.4)
     assert float(feat.cheap_burden_total or 0.0) == pytest.approx(1.0)
@@ -557,7 +557,7 @@ def test_build_full_candidate_features_preserves_phase3_cheap_fields() -> None:
         optimizer_memory=None,
     )
     assert feat.cheap_score == pytest.approx(base.cheap_score or 0.0)
-    assert feat.cheap_score_version == "phase3_cheap_ratio_v1"
+    assert feat.cheap_score_version == "simple_v1"
     assert feat.cheap_metric_proxy == pytest.approx(base.cheap_metric_proxy)
     assert feat.cheap_benefit_proxy == pytest.approx(base.cheap_benefit_proxy or 0.0)
     assert feat.cheap_burden_total == pytest.approx(base.cheap_burden_total or 0.0)
@@ -1124,16 +1124,16 @@ def test_shortlist_only_expensive_scoring_calls_oracles_for_shortlist() -> None:
     assert novelty.calls == 2
 
 
-def test_shortlist_records_can_tie_break_on_cheap_score_without_falling_back_to_simple() -> None:
+def test_shortlist_records_can_tie_break_on_simple_score_for_phase2_authority() -> None:
     records = [
         {
-            "cheap_score": 1.0,
+            "phase2_raw_score": 1.0,
             "simple_score": 0.1,
             "candidate_pool_index": 0,
             "position_id": 0,
         },
         {
-            "cheap_score": 1.0,
+            "phase2_raw_score": 1.0,
             "simple_score": 9.0,
             "candidate_pool_index": 1,
             "position_id": 0,
@@ -1142,15 +1142,25 @@ def test_shortlist_records_can_tie_break_on_cheap_score_without_falling_back_to_
     shortlisted = shortlist_records(
         records,
         cfg=FullScoreConfig(shortlist_fraction=1.0, shortlist_size=2),
-        score_key="cheap_score",
-        tie_break_score_key="cheap_score",
+        score_key="phase2_raw_score",
+        tie_break_score_key="simple_score",
     )
-    assert [int(rec["candidate_pool_index"]) for rec in shortlisted] == [0, 1]
+    assert [int(rec["candidate_pool_index"]) for rec in shortlisted] == [1, 0]
 
 
 def test_remaining_evaluations_proxy_uses_remaining_depth_mode() -> None:
     got = remaining_evaluations_proxy(current_depth=2, max_depth=6, mode="remaining_depth")
     assert got == pytest.approx(5.0)
+
+
+def test_remaining_evaluations_proxy_prefers_controller_useful_horizon() -> None:
+    got = remaining_evaluations_proxy(
+        current_depth=2,
+        max_depth=6,
+        mode="remaining_depth",
+        controller_snapshot={"depth_left": 4, "n_rem_hat": 2.5, "useful_horizon": 2.5, "H_t": 2.5},
+    )
+    assert got == pytest.approx(2.5)
 
 
 def test_lifetime_weight_components_are_zero_when_mode_off() -> None:
@@ -1184,7 +1194,47 @@ def test_lifetime_weight_components_are_zero_when_mode_off() -> None:
     )
     comps = lifetime_weight_components(feat, cfg)
     assert comps["remaining_evaluations_proxy"] == pytest.approx(5.0)
+    assert comps["useful_horizon"] == pytest.approx(5.0)
+    assert comps["H_t"] == pytest.approx(5.0)
     assert comps["total"] == pytest.approx(0.0)
+
+
+def test_lifetime_weight_components_use_controller_useful_horizon_not_raw_remaining_depth() -> None:
+    cfg = FullScoreConfig(lifetime_cost_mode="phase3_v1", lifetime_weight=1.0)
+    oracle = Phase1CompileCostOracle()
+    meas = MeasurementCacheAudit()
+    feat = build_candidate_features(
+        stage_name="core",
+        candidate_label="x",
+        candidate_family="core",
+        candidate_pool_index=0,
+        position_id=0,
+        append_position=0,
+        positions_considered=[0],
+        gradient_signed=0.5,
+        metric_proxy=0.5,
+        sigma_hat=0.0,
+        refit_window_indices=[0],
+        compile_cost=oracle.estimate(candidate_term_count=1, position_id=0, append_position=0, refit_active_count=1),
+        measurement_stats=meas.estimate(["x"]),
+        leakage_penalty=0.0,
+        stage_gate_open=True,
+        leakage_gate_open=True,
+        trough_probe_triggered=False,
+        trough_detected=False,
+        cfg=SimpleScoreConfig(),
+        current_depth=2,
+        max_depth=6,
+        lifetime_cost_mode="phase3_v1",
+        remaining_evaluations_proxy_mode="remaining_depth",
+        controller_snapshot={"depth_left": 4, "n_rem_hat": 1.5, "useful_horizon": 1.5, "runway_fraction": 0.375, "H_t": 1.5},
+    )
+    comps = lifetime_weight_components(feat, cfg)
+    assert feat.remaining_evaluations_proxy == pytest.approx(1.5)
+    assert comps["remaining_evaluations_proxy"] == pytest.approx(1.5)
+    assert comps["useful_horizon"] == pytest.approx(1.5)
+    assert comps["n_rem_hat"] == pytest.approx(1.5)
+    assert comps["H_t"] == pytest.approx(1.5)
 
 
 def test_full_v2_motif_bonus_and_lifetime_weighting_are_deterministic() -> None:

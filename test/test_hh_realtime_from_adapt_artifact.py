@@ -18,6 +18,7 @@ from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
 )
 from pipelines.hardcoded.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
 from pipelines.hardcoded.hh_realtime_from_adapt_artifact import build_parser
+from pipelines.hardcoded.hh_realtime_from_adapt_artifact import build_controller_bundle_from_args
 from pipelines.hardcoded.hh_realtime_from_adapt_artifact import main as realtime_main
 from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
 from src.quantum.ansatz_parameterization import build_parameter_layout
@@ -233,6 +234,53 @@ def test_hh_realtime_from_adapt_artifact_wires_progress_and_partial_payload_outp
     assert partial["reference"]["controller_state"]["logical_block_count"] == payload["summary"]["final_logical_block_count"]
     assert partial["reference"]["controller_state"]["runtime_parameter_count"] == payload["summary"]["final_runtime_parameter_count"]
     assert isinstance(partial["reference"]["controller_state"]["labels"], list)
+
+
+def test_build_controller_bundle_from_args_forwards_exact_reference_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    captured: dict[str, object] = {}
+
+    class _FakeController:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+            self._drive_config = kwargs.get("drive_config")
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_realtime_from_adapt_artifact.load_run_context",
+        _fake_load_run_context,
+    )
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_realtime_from_adapt_artifact.RealtimeCheckpointController",
+        _FakeController,
+    )
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "--artifact-json",
+            str(tmp_path / "artifact.json"),
+            "--output-json",
+            str(tmp_path / "out.json"),
+            "--run-tag",
+            "bundle_cache_forward",
+        ]
+    )
+    cache: dict[str, object] = {}
+
+    _bundle = build_controller_bundle_from_args(args, exact_reference_cache=cache)
+
+    assert captured["exact_reference_cache"] is cache
 
 
 def test_hh_realtime_from_adapt_artifact_serializes_nondefault_controller_weights(

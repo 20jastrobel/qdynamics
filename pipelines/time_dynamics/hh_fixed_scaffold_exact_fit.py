@@ -285,8 +285,9 @@ def capture_checkpoint_snapshot_from_args(
     *,
     checkpoint_index: int,
     force_stay_checkpoints: Sequence[int],
+    exact_reference_cache: dict[str, object] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    bundle = build_controller_bundle_from_args(args)
+    bundle = build_controller_bundle_from_args(args, exact_reference_cache=exact_reference_cache)
     controller = bundle["controller"]
     prefix_force_stay = tuple(int(x) for x in force_stay_checkpoints if int(x) < int(checkpoint_index))
     if int(checkpoint_index) > 0:
@@ -320,13 +321,18 @@ def run_exact_fit_from_args(args: argparse.Namespace) -> dict[str, Any]:
         balanced_energy_weight=float(getattr(args, "fit_balanced_energy_weight", 1.0)),
         balanced_site_weight=float(getattr(args, "fit_balanced_site_weight", 1.0)),
     )
-    bootstrap_bundle = build_controller_bundle_from_args(args)
+    exact_reference_cache: dict[str, object] = {}
+    bootstrap_bundle = build_controller_bundle_from_args(
+        args,
+        exact_reference_cache=exact_reference_cache,
+    )
     results: list[dict[str, Any]] = []
     for checkpoint_index in fit_checkpoints:
         snapshot, _bundle = capture_checkpoint_snapshot_from_args(
             args,
             checkpoint_index=int(checkpoint_index),
             force_stay_checkpoints=force_stay_checkpoints,
+            exact_reference_cache=exact_reference_cache,
         )
         fit_payload = fit_checkpoint_snapshot(snapshot, cfg=fit_cfg)
         fit_payload["prefix_force_stay_checkpoints"] = [

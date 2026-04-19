@@ -297,6 +297,71 @@ def test_reconstruct_imported_adapt_circuit_accepts_child_set_metadata_only() ->
     assert np.allclose(bundle["theta_runtime"], [0.3])
 
 
+def test_reconstruct_imported_adapt_circuit_prefers_runtime_loader_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout = build_parameter_layout(_legacy_scaffold_terms())
+    runtime_input = SimpleNamespace(
+        psi_ref=np.array([1.0, 0.0, 0.0, 0.0], dtype=complex),
+        base_layout=layout,
+        theta_runtime=np.array([0.1, 0.1, -0.2], dtype=float),
+        resolved_problem=SimpleNamespace(layout=SimpleNamespace(total_qubits=2)),
+        h_poly=PauliPolynomial("JW", [PauliTerm(2, ps="zz", pc=1.0)]),
+    )
+    payload = {
+        "settings": {"L": 1, "problem": "hh"},
+        "adapt_vqe": {"operators": ["g0", "g1"], "optimal_point": [0.1, -0.2]},
+        "ansatz_input_state": {
+            "source": "hf",
+            "handoff_state_kind": "reference_state",
+            "nq_total": 2,
+            "amplitudes_qn_to_q0": {"00": {"re": 1.0, "im": 0.0}},
+        },
+    }
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.adapt_circuit_cost.load_scaffold_runtime_input_from_payload",
+        lambda data: runtime_input,
+    )
+
+    bundle = reconstruct_imported_adapt_circuit(payload)
+
+    assert bundle["reconstruction_source"] == "runtime_loader"
+    assert bundle["layout"] is layout
+    assert np.allclose(bundle["theta_runtime"], runtime_input.theta_runtime)
+    assert int(bundle["num_qubits"]) == 2
+
+
+def test_reconstruct_imported_adapt_circuit_falls_back_when_runtime_loader_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "settings": {"L": 1, "problem": "hh"},
+        "adapt_vqe": {"operators": ["g0"], "optimal_point": [0.0]},
+        "ansatz_input_state": {
+            "source": "hf",
+            "handoff_state_kind": "reference_state",
+            "nq_total": 1,
+            "amplitudes_qn_to_q0": {"0": {"re": 1.0, "im": 0.0}},
+        },
+    }
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.adapt_circuit_cost.load_scaffold_runtime_input_from_payload",
+        lambda data: (_ for _ in ()).throw(ValueError("boom")),
+    )
+    monkeypatch.setattr(
+        hardcoded_compile_scout_mod,
+        "_reconstruct_imported_adapt_circuit_legacy",
+        lambda data: {"payload": data, "reconstruction_source": "legacy"},
+    )
+
+    bundle = reconstruct_imported_adapt_circuit(payload)
+
+    assert bundle["reconstruction_source"] == "legacy_fallback"
+    assert "ValueError: boom" in bundle["runtime_loader_warning"]
+
+
 def _fake_compile_bundle() -> dict[str, object]:
     qc = QuantumCircuit(2)
     qc.h(0)

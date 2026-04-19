@@ -150,6 +150,12 @@ def test_stage_controller_snapshot_tracks_runway_and_frontier() -> None:
     assert post.depth_left == 8
     assert 0.0 <= post.runway_ratio <= 1.0
     assert 0.0 <= post.frontier_ratio <= 1.0
+    assert 0.0 <= post.u_stag <= 1.0
+    assert 0.0 <= post.u_front <= 1.0
+    assert post.n_rem_hat >= 0.0
+    assert 0.0 <= post.useful_horizon <= post.depth_left
+    assert 0.0 <= post.runway_fraction <= 1.0
+    assert post.H_t == pytest.approx(post.useful_horizon)
     assert post.phase_caps["phase1"] >= 1
     assert post.phase_shots["phase1"] >= 8
     assert post.phase_uncertainty["phase2"] == 0.2
@@ -161,3 +167,16 @@ def test_stage_controller_records_admission_delta() -> None:
     ctrl.record_admission(selector_step=1, energy_before=-1.0, energy_after_refit=-1.1)
     snap = ctrl.snapshot()
     assert snap["admission_deltas"] == pytest.approx([0.1])
+
+
+def test_stage_controller_runway_forecast_responds_to_admission_history() -> None:
+    strong = StageController(StageControllerConfig())
+    weak = StageController(StageControllerConfig())
+    for _ in range(3):
+        strong.record_admission(selector_step=1, energy_before=-1.0, energy_after_refit=-1.2)
+        weak.record_admission(selector_step=1, energy_before=-1.0, energy_after_refit=-1.0 - 1e-12)
+    strong_snap = strong.pre_step_snapshot(depth_local=2, max_depth=10)
+    weak_snap = weak.pre_step_snapshot(depth_local=2, max_depth=10)
+    assert strong_snap.depth_left == weak_snap.depth_left == 8
+    assert strong_snap.useful_horizon > weak_snap.useful_horizon
+    assert strong_snap.runway_fraction >= weak_snap.runway_fraction

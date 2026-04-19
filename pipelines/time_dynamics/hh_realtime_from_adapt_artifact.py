@@ -388,7 +388,11 @@ def build_drive_config(
     )
 
 
-def build_controller_bundle_from_args(args: argparse.Namespace) -> dict[str, Any]:
+def build_controller_bundle_from_args(
+    args: argparse.Namespace,
+    *,
+    exact_reference_cache: dict[str, object] | None = None,
+) -> dict[str, Any]:
     artifact_json = Path(args.artifact_json).expanduser().resolve()
     spec = FixedManifoldRunSpec(
         name=str(args.run_tag),
@@ -436,6 +440,7 @@ def build_controller_bundle_from_args(args: argparse.Namespace) -> dict[str, Any
         oracle_base_config=oracle_config,
         progress_path=getattr(args, "progress_json", None),
         partial_payload_path=getattr(args, "partial_payload_json", None),
+        exact_reference_cache=exact_reference_cache,
     )
     resolved_drive_config = getattr(controller, "_drive_config", drive_config)
     return {

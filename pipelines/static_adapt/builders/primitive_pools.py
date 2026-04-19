@@ -25,6 +25,23 @@ from src.quantum.chemistry.molecular_hamiltonian import (
     build_two_body_jw_polynomial,
 )
 from src.quantum.chemistry.molecular_uccsd import build_molecular_uccsd_pool
+from src.quantum.operator_pools.boson_chains import (
+    build_bose_hubbard_blocks,
+    build_bose_hubbard_full_meta_terms,
+    build_bose_hubbard_hva_terms,
+    build_bose_hubbard_quadratures,
+    build_harmonic_kerr_chain_blocks,
+    build_harmonic_kerr_chain_full_meta_terms,
+    build_harmonic_kerr_chain_hva_terms,
+    build_harmonic_kerr_chain_quadratures,
+)
+from src.quantum.operator_pools.hh_paop import make_pool as make_paop_pool
+from src.quantum.operator_pools.spin_boson import (
+    build_spin_boson_blocks,
+    build_spin_boson_full_meta_terms,
+    build_spin_boson_hva_terms,
+    build_spin_boson_quadratures,
+)
 from .lattice_hamiltonians import (
     build_extended_hubbard_blocks,
     build_extended_hubbard_hva_terms,
@@ -32,6 +49,16 @@ from .lattice_hamiltonians import (
     build_ionic_hubbard_blocks,
     build_ionic_hubbard_hva_terms,
     build_ionic_hubbard_quadratures,
+    build_spinful_bond_charge_current_primitive,
+    build_spinful_bond_charge_hopping_primitive,
+    build_spinful_edge_exchange_current_primitive,
+    build_spinful_edge_exchange_primitive,
+    build_spinful_edge_pair_current_primitive,
+    build_spinful_edge_pair_hop_primitive,
+    build_spinful_opposite_spin_assisted_current_primitive,
+    build_spinful_opposite_spin_assisted_hopping_primitive,
+    build_spinful_three_site_bridge_current_primitive,
+    build_spinful_three_site_bridge_hopping_primitive,
     build_spinless_tv_blocks,
     build_spinless_tv_hva_terms,
     build_spinless_tv_quadratures,
@@ -40,14 +67,7 @@ from .lattice_hamiltonians import (
     build_ttprime_hubbard_quadratures,
 )
 
-try:
-    from .hh_operator_pools import make_pool as make_paop_pool
-except Exception as exc:  # pragma: no cover - defensive fallback
-    make_paop_pool = None
-    _PAOP_IMPORT_ERROR = str(exc)
-else:
-    _PAOP_IMPORT_ERROR = ""
-
+_PAOP_IMPORT_ERROR = ""
 make_phonon_motifs = None
 build_vlf_sq_family = None
 
@@ -321,6 +341,61 @@ def _build_hamiltonian_blocks_pool(
                 continue
             pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
         return pool
+    elif key == "spin_boson":
+        pool = []
+        for label, poly in build_spin_boson_blocks(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            g_ep=float(g_ep),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            ordering=str(ordering),
+            include_zero_point=bool(include_zero_point),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
+        return pool
+    elif key == "bose_hubbard":
+        pool = []
+        for label, poly in build_bose_hubbard_blocks(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            boundary=str(boundary),
+            include_zero_point=bool(include_zero_point),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
+        return pool
+    elif key == "harmonic_kerr_chain":
+        pool = []
+        for label, poly in build_harmonic_kerr_chain_blocks(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            boundary=str(boundary),
+            include_zero_point=bool(include_zero_point),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"ham_block::{label}", polynomial=cleaned))
+        return pool
     else:
         raise ValueError(f"Unsupported problem for hamiltonian_blocks pool: {problem_key!r}")
     return [
@@ -341,8 +416,13 @@ def _build_family_hva_pool(
     dv: float,
     v_nn: float = 0.0,
     t_prime: float = 0.0,
+    omega0: float = 0.0,
+    g_ep: float = 0.0,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
     ordering: str,
     boundary: str,
+    include_zero_point: bool = True,
     molecular_problem: Any | None = None,
 ) -> list[AnsatzTerm]:
     """Build family-specific HVA primitives from physical Hamiltonian terms."""
@@ -365,6 +445,9 @@ def _build_family_hva_pool(
         "extended_hubbard": build_extended_hubbard_hva_terms,
         "ttprime_hubbard": build_ttprime_hubbard_hva_terms,
         "spinless_tv": build_spinless_tv_hva_terms,
+        "spin_boson": build_spin_boson_hva_terms,
+        "bose_hubbard": build_bose_hubbard_hva_terms,
+        "harmonic_kerr_chain": build_harmonic_kerr_chain_hva_terms,
     }
     builder = builders.get(key)
     if builder is None:
@@ -373,15 +456,34 @@ def _build_family_hva_pool(
         "num_sites": int(num_sites),
         "t": float(t),
         "dv": float(dv),
-        "boundary": str(boundary),
     }
-    if key != "spinless_tv":
+    if key not in {"spin_boson"}:
+        kwargs["boundary"] = str(boundary)
+    if key not in {"spinless_tv", "bose_hubbard", "harmonic_kerr_chain"}:
         kwargs["u"] = float(u)
         kwargs["ordering"] = str(ordering)
+    elif key in {"bose_hubbard", "harmonic_kerr_chain"}:
+        kwargs["u"] = float(u)
+        kwargs["omega0"] = float(omega0)
+        kwargs["n_ph_max"] = int(n_ph_max)
+        kwargs["boson_encoding"] = str(boson_encoding)
+        kwargs["include_zero_point"] = bool(include_zero_point)
     if key in {"extended_hubbard", "spinless_tv"}:
         kwargs["v_nn"] = float(v_nn)
     if key == "ttprime_hubbard":
         kwargs["t_prime"] = float(t_prime)
+    if key == "spin_boson":
+        kwargs.update(
+            {
+                "u": float(u),
+                "omega0": float(omega0),
+                "g_ep": float(g_ep),
+                "n_ph_max": int(n_ph_max),
+                "boson_encoding": str(boson_encoding),
+                "ordering": str(ordering),
+                "include_zero_point": bool(include_zero_point),
+            }
+        )
     pool: list[AnsatzTerm] = []
     for label, poly in builder(**kwargs):
         cleaned = _clean_real_pool_polynomial(poly)
@@ -400,8 +502,13 @@ def _build_hamiltonian_quadratures_pool(
     dv: float,
     v_nn: float = 0.0,
     t_prime: float = 0.0,
+    omega0: float = 0.0,
+    g_ep: float = 0.0,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
     ordering: str,
     boundary: str,
+    include_zero_point: bool = True,
 ) -> list[AnsatzTerm]:
     """Build family-specific physical primitives plus quadrature partners."""
     key = str(problem_key).strip().lower()
@@ -410,6 +517,9 @@ def _build_hamiltonian_quadratures_pool(
         "extended_hubbard": build_extended_hubbard_quadratures,
         "ttprime_hubbard": build_ttprime_hubbard_quadratures,
         "spinless_tv": build_spinless_tv_quadratures,
+        "spin_boson": build_spin_boson_quadratures,
+        "bose_hubbard": build_bose_hubbard_quadratures,
+        "harmonic_kerr_chain": build_harmonic_kerr_chain_quadratures,
     }
     builder = builders.get(key)
     if builder is None:
@@ -418,15 +528,34 @@ def _build_hamiltonian_quadratures_pool(
         "num_sites": int(num_sites),
         "t": float(t),
         "dv": float(dv),
-        "boundary": str(boundary),
     }
-    if key != "spinless_tv":
+    if key not in {"spin_boson"}:
+        kwargs["boundary"] = str(boundary)
+    if key not in {"spinless_tv", "bose_hubbard", "harmonic_kerr_chain"}:
         kwargs["u"] = float(u)
         kwargs["ordering"] = str(ordering)
+    elif key in {"bose_hubbard", "harmonic_kerr_chain"}:
+        kwargs["u"] = float(u)
+        kwargs["omega0"] = float(omega0)
+        kwargs["n_ph_max"] = int(n_ph_max)
+        kwargs["boson_encoding"] = str(boson_encoding)
+        kwargs["include_zero_point"] = bool(include_zero_point)
     if key in {"extended_hubbard", "spinless_tv"}:
         kwargs["v_nn"] = float(v_nn)
     if key == "ttprime_hubbard":
         kwargs["t_prime"] = float(t_prime)
+    if key == "spin_boson":
+        kwargs.update(
+            {
+                "u": float(u),
+                "omega0": float(omega0),
+                "g_ep": float(g_ep),
+                "n_ph_max": int(n_ph_max),
+                "boson_encoding": str(boson_encoding),
+                "ordering": str(ordering),
+                "include_zero_point": bool(include_zero_point),
+            }
+        )
     pool: list[AnsatzTerm] = []
     for label, poly in builder(**kwargs):
         cleaned = _clean_real_pool_polynomial(poly)
@@ -449,6 +578,294 @@ def _deduplicate_pool_terms(pool: list[AnsatzTerm]) -> list[AnsatzTerm]:
     return dedup_pool
 
 
+def _build_full_meta_pool(
+    *,
+    problem_key: str,
+    h_poly: Any,
+    num_sites: int,
+    num_particles: tuple[int, int],
+    t: float,
+    u: float,
+    dv: float,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
+    omega0: float = 0.0,
+    g_ep: float = 0.0,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
+    ordering: str,
+    boundary: str,
+    include_zero_point: bool = True,
+    molecular_problem: Any | None = None,
+) -> list[AnsatzTerm]:
+    """Build the problem-local mega pool: union of all currently available operator families."""
+    key = str(problem_key).strip().lower()
+    if key == "hh":
+        raise ValueError("HH full_meta is resolved through the HH pool preset path.")
+    pool: list[AnsatzTerm] = []
+    if key == "hubbard":
+        pool.extend(
+            _build_uccsd_pool(
+                int(num_sites),
+                tuple(int(x) for x in num_particles),
+                str(ordering),
+            )
+        )
+        pool.extend(
+            _build_cse_pool(
+                int(num_sites),
+                str(ordering),
+                float(t),
+                float(u),
+                float(dv),
+                str(boundary),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
+    if key == "molecular_restricted_closed_shell":
+        pool.extend(
+            _build_molecular_uccsd_pool(
+                int(num_sites),
+                tuple(int(x) for x in num_particles),
+                str(ordering),
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+                molecular_problem=molecular_problem,
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+                molecular_problem=molecular_problem,
+            )
+        )
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
+    if key in {"ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}:
+        pool.extend(
+            _build_uccsd_pool(
+                int(num_sites),
+                tuple(int(x) for x in num_particles),
+                str(ordering),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_quadratures_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
+    if key == "spinless_tv":
+        pool.extend(
+            _build_hamiltonian_quadratures_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                v_nn=float(v_nn),
+                t_prime=float(t_prime),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
+    if key == "spin_boson":
+        for label, poly in build_spin_boson_full_meta_terms(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            g_ep=float(g_ep),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            ordering=str(ordering),
+            include_zero_point=bool(include_zero_point),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"full_meta::{label}", polynomial=cleaned))
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
+    if key == "bose_hubbard":
+        for label, poly in build_bose_hubbard_full_meta_terms(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            boundary=str(boundary),
+            include_zero_point=bool(include_zero_point),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"full_meta::{label}", polynomial=cleaned))
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
+    if key == "harmonic_kerr_chain":
+        for label, poly in build_harmonic_kerr_chain_full_meta_terms(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            boundary=str(boundary),
+            include_zero_point=bool(include_zero_point),
+        ):
+            cleaned = _clean_real_pool_polynomial(poly)
+            if len(cleaned.return_polynomial()) == 0:
+                continue
+            pool.append(AnsatzTerm(label=f"full_meta::{label}", polynomial=cleaned))
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
+    raise ValueError(f"Unsupported problem for full_meta pool: {problem_key!r}")
+
+
 def _build_family_max_pool(
     *,
     problem_key: str,
@@ -459,11 +876,16 @@ def _build_family_max_pool(
     dv: float,
     v_nn: float = 0.0,
     t_prime: float = 0.0,
+    omega0: float = 0.0,
+    g_ep: float = 0.0,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
     ordering: str,
     boundary: str,
+    include_zero_point: bool = True,
     molecular_problem: Any | None = None,
 ) -> list[AnsatzTerm]:
-    """Build a large sector-safe family pool by unioning admissible structured generators."""
+    """Build a large structured family pool without raw flattened Hamiltonian terms."""
     key = str(problem_key).strip().lower()
     pool: list[AnsatzTerm] = []
     if key == "molecular_restricted_closed_shell":
@@ -544,7 +966,107 @@ def _build_family_max_pool(
             )
         )
         return _deduplicate_pool_terms(pool)
-    if key in {"ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}:
+    elif key == "spin_boson":
+        pool.extend(
+            _build_hamiltonian_quadratures_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        return _deduplicate_pool_terms(pool)
+    elif key in {"bose_hubbard", "harmonic_kerr_chain"}:
+        pool.extend(
+            _build_hamiltonian_quadratures_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_hamiltonian_blocks_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        pool.extend(
+            _build_family_hva_pool(
+                problem_key=str(problem_key),
+                num_sites=int(num_sites),
+                t=float(t),
+                u=float(u),
+                dv=float(dv),
+                omega0=float(omega0),
+                g_ep=float(g_ep),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+                boundary=str(boundary),
+                include_zero_point=bool(include_zero_point),
+            )
+        )
+        return _deduplicate_pool_terms(pool)
+    elif key in {"ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}:
         pool.extend(
             _build_uccsd_pool(
                 int(num_sites),
@@ -648,6 +1170,57 @@ def _build_hh_termwise_augmented_pool(h_poly: Any, tol: float = 1e-12) -> list[A
     return aug_pool
 
 
+def _chain_triples_local(*, num_sites: int, boundary: str) -> tuple[tuple[int, int, int], ...]:
+    if int(num_sites) < 3:
+        return tuple()
+    periodic = str(boundary).strip().lower() == "periodic"
+    triples: set[tuple[int, int, int]] = set()
+    for site in range(int(num_sites)):
+        j = int(site) + 1
+        k = int(site) + 2
+        if k < int(num_sites):
+            triples.add((int(site), int(j), int(k)))
+            continue
+        if not periodic:
+            continue
+        triples.add((int(site), int(j % int(num_sites)), int(k % int(num_sites))))
+    return tuple(sorted(triples))
+
+
+def _lift_fermion_polynomial_to_hh_register(
+    poly: Any,
+    *,
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+    prune_eps: float = 0.0,
+) -> PauliPolynomial:
+    """Lift a fermionic-only polynomial into the HH register with a boson-identity prefix."""
+    terms = poly.return_polynomial()
+    if not terms:
+        return PauliPolynomial("JW")
+    n_sites = int(num_sites)
+    ferm_nq = 2 * n_sites
+    boson_bits = n_sites * int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding)))
+    nq_total = ferm_nq + boson_bits
+    boson_prefix = "e" * boson_bits
+    lifted = PauliPolynomial("JW")
+    for term in terms:
+        coeff = complex(term.p_coeff)
+        if abs(coeff) <= float(prune_eps):
+            continue
+        if abs(coeff.imag) > 1e-10:
+            raise ValueError(f"Non-negligible imaginary coefficient in HH lifted polynomial: {coeff}")
+        ferm_ps = str(term.pw2strng())
+        if len(ferm_ps) != ferm_nq:
+            raise ValueError(
+                f"Unexpected fermion Pauli length {len(ferm_ps)} != {ferm_nq} while lifting into HH register."
+            )
+        lifted.add_term(PauliTerm(nq_total, ps=boson_prefix + ferm_ps, pc=float(coeff.real)))
+    lifted._reduce()
+    return _clean_real_pool_polynomial(lifted, prune_eps=float(prune_eps))
+
+
 def _build_hva_pool(
     num_sites: int,
     t: float,
@@ -660,6 +1233,7 @@ def _build_hva_pool(
     ordering: str,
     boundary: str,
     include_zero_point: bool = True,
+    include_lifted_uccsd: bool = True,
 ) -> list[AnsatzTerm]:
     layerwise = HubbardHolsteinLayerwiseAnsatz(
         dims=int(num_sites),
@@ -680,17 +1254,18 @@ def _build_hva_pool(
         include_zero_point=bool(include_zero_point),
     )
     pool: list[AnsatzTerm] = list(layerwise.base_terms)
-    n_sites = int(num_sites)
-    pool.extend(
-        _build_hh_uccsd_fermion_lifted_pool(
-            int(num_sites),
-            int(n_ph_max),
-            str(boson_encoding),
-            str(ordering),
-            str(boundary),
-            num_particles=tuple(half_filled_num_particles(n_sites)),
+    if bool(include_lifted_uccsd):
+        n_sites = int(num_sites)
+        pool.extend(
+            _build_hh_uccsd_fermion_lifted_pool(
+                int(num_sites),
+                int(n_ph_max),
+                str(boson_encoding),
+                str(ordering),
+                str(boundary),
+                num_particles=tuple(half_filled_num_particles(n_sites)),
+            )
         )
-    )
     return pool
 
 
@@ -705,9 +1280,6 @@ def _build_hh_uccsd_fermion_lifted_pool(
     """HH-only UCCSD pool lifted into full HH register with boson identity prefix."""
     n_sites = int(num_sites)
     num_particles_eff = tuple(num_particles) if num_particles is not None else tuple(half_filled_num_particles(n_sites))
-    ferm_nq = 2 * n_sites
-    boson_bits = n_sites * int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding)))
-    nq_total = ferm_nq + boson_bits
 
     uccsd_kwargs = {
         "dims": n_sites,
@@ -731,24 +1303,168 @@ def _build_hh_uccsd_fermion_lifted_pool(
 
     lifted_pool: list[AnsatzTerm] = []
     for op in uccsd.base_terms:
-        lifted = PauliPolynomial("JW")
-        for term in op.polynomial.return_polynomial():
-            coeff = complex(term.p_coeff)
-            if abs(coeff) <= 1e-15:
-                continue
-            if abs(coeff.imag) > 1e-12:
-                raise ValueError(f"Non-negligible imaginary UCCSD coefficient in {op.label}: {coeff}")
-            ferm_ps = str(term.pw2strng())
-            if len(ferm_ps) != ferm_nq:
-                raise ValueError(
-                    f"Unexpected fermion Pauli length {len(ferm_ps)} != {ferm_nq} for UCCSD operator {op.label}"
-                )
-            full_ps = ("e" * boson_bits) + ferm_ps
-            lifted.add_term(PauliTerm(nq_total, ps=full_ps, pc=float(coeff.real)))
+        lifted = _lift_fermion_polynomial_to_hh_register(
+            op.polynomial,
+            num_sites=int(num_sites),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            prune_eps=0.0,
+        )
         if len(lifted.return_polynomial()) == 0:
             continue
         lifted_pool.append(AnsatzTerm(label=f"uccsd_ferm_lifted::{op.label}", polynomial=lifted))
     return lifted_pool
+
+
+def _build_hh_fermionic_reusable_pool(
+    *,
+    num_sites: int,
+    t: float,
+    n_ph_max: int,
+    boson_encoding: str,
+    ordering: str,
+    boundary: str,
+    prune_eps: float = 0.0,
+) -> list[AnsatzTerm]:
+    """Build reusable HH-valid fermionic generators lifted into the HH register."""
+    n_sites = int(num_sites)
+    ordering_key = str(ordering)
+    boundary_key = str(boundary)
+    pool: list[AnsatzTerm] = []
+
+    def _append(label: str, poly: PauliPolynomial) -> None:
+        lifted = _lift_fermion_polynomial_to_hh_register(
+            poly,
+            num_sites=n_sites,
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            prune_eps=float(prune_eps),
+        )
+        if not lifted.return_polynomial():
+            return
+        pool.append(AnsatzTerm(label=f"hh_fermionic_reusable::{label}", polynomial=lifted))
+
+    nn_edges = bravais_nearest_neighbor_edges(
+        int(n_sites),
+        pbc=(str(boundary_key).strip().lower() == "periodic"),
+    )
+    for site_i, site_j in nn_edges:
+        for spin_label in ("up", "dn"):
+            _append(
+                f"bond_charge_hop_nn_{spin_label}({int(site_i)},{int(site_j)})",
+                build_spinful_bond_charge_hopping_primitive(
+                    num_sites=int(n_sites),
+                    site_i=int(site_i),
+                    site_j=int(site_j),
+                    spin=str(spin_label),
+                    amplitude=float(t),
+                    ordering=str(ordering_key),
+                ),
+            )
+            _append(
+                f"bond_charge_current_nn_{spin_label}({int(site_i)},{int(site_j)})",
+                build_spinful_bond_charge_current_primitive(
+                    num_sites=int(n_sites),
+                    site_i=int(site_i),
+                    site_j=int(site_j),
+                    spin=str(spin_label),
+                    amplitude=float(t),
+                    ordering=str(ordering_key),
+                ),
+            )
+            _append(
+                f"opp_spin_assist_hop_nn_{spin_label}({int(site_i)},{int(site_j)})",
+                build_spinful_opposite_spin_assisted_hopping_primitive(
+                    num_sites=int(n_sites),
+                    site_i=int(site_i),
+                    site_j=int(site_j),
+                    spin=str(spin_label),
+                    amplitude=float(t),
+                    ordering=str(ordering_key),
+                ),
+            )
+            _append(
+                f"opp_spin_assist_current_nn_{spin_label}({int(site_i)},{int(site_j)})",
+                build_spinful_opposite_spin_assisted_current_primitive(
+                    num_sites=int(n_sites),
+                    site_i=int(site_i),
+                    site_j=int(site_j),
+                    spin=str(spin_label),
+                    amplitude=float(t),
+                    ordering=str(ordering_key),
+                ),
+            )
+        _append(
+            f"pair_hop_nn({int(site_i)},{int(site_j)})",
+            build_spinful_edge_pair_hop_primitive(
+                num_sites=int(n_sites),
+                site_i=int(site_i),
+                site_j=int(site_j),
+                amplitude=1.0,
+                ordering=str(ordering_key),
+            ),
+        )
+        _append(
+            f"pair_current_nn({int(site_i)},{int(site_j)})",
+            build_spinful_edge_pair_current_primitive(
+                num_sites=int(n_sites),
+                site_i=int(site_i),
+                site_j=int(site_j),
+                amplitude=1.0,
+                ordering=str(ordering_key),
+            ),
+        )
+        _append(
+            f"exchange_nn({int(site_i)},{int(site_j)})",
+            build_spinful_edge_exchange_primitive(
+                num_sites=int(n_sites),
+                site_i=int(site_i),
+                site_j=int(site_j),
+                amplitude=1.0,
+                ordering=str(ordering_key),
+            ),
+        )
+        _append(
+            f"exchange_current_nn({int(site_i)},{int(site_j)})",
+            build_spinful_edge_exchange_current_primitive(
+                num_sites=int(n_sites),
+                site_i=int(site_i),
+                site_j=int(site_j),
+                amplitude=1.0,
+                ordering=str(ordering_key),
+            ),
+        )
+
+    for site_i, site_j, site_k in _chain_triples_local(num_sites=int(n_sites), boundary=str(boundary_key)):
+        for spin_label in ("up", "dn"):
+            _append(
+                f"three_site_bridge_hop_{spin_label}({int(site_i)},{int(site_j)},{int(site_k)})",
+                build_spinful_three_site_bridge_hopping_primitive(
+                    num_sites=int(n_sites),
+                    site_i=int(site_i),
+                    site_j=int(site_j),
+                    site_k=int(site_k),
+                    spin=str(spin_label),
+                    amplitude=float(t),
+                    ordering=str(ordering_key),
+                ),
+            )
+            _append(
+                f"three_site_bridge_current_{spin_label}({int(site_i)},{int(site_j)},{int(site_k)})",
+                build_spinful_three_site_bridge_current_primitive(
+                    num_sites=int(n_sites),
+                    site_i=int(site_i),
+                    site_j=int(site_j),
+                    site_k=int(site_k),
+                    spin=str(spin_label),
+                    amplitude=float(t),
+                    ordering=str(ordering_key),
+                ),
+            )
+
+    if int(n_ph_max) >= 2:
+        return _deduplicate_pool_terms_lightweight(pool)
+    return _deduplicate_pool_terms(pool)
 
 
 def _build_paop_pool(
@@ -1079,6 +1795,7 @@ def _deduplicate_pool_terms_lightweight(pool: list[AnsatzTerm]) -> list[AnsatzTe
 __all__ = [
     "_HH_UCCSD_PAOP_PRODUCT_SPECS",
     "_build_cse_pool",
+    "_build_full_meta_pool",
     "_build_family_max_pool",
     "_build_family_hva_pool",
     "_build_full_hamiltonian_pool",

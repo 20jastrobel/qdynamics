@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import hashlib
 import json
 from pathlib import Path
 import re
 import time
-from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, MutableMapping, Sequence
 
 import numpy as np
 
@@ -112,6 +113,33 @@ class ControllerDriveConfig:
     exact_steps_multiplier: int = 1
 
 
+@dataclass(frozen=True)
+class _ExactReferenceMetadata:
+    kind: str
+    reference_method: str | None
+    reference_steps_multiplier: int
+    projection_time_sampling: str
+    geometry_sample_time_policy: str
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "kind": str(self.kind),
+            "reference_method": (None if self.reference_method is None else str(self.reference_method)),
+            "reference_steps_multiplier": int(self.reference_steps_multiplier),
+            "projection_time_sampling": str(self.projection_time_sampling),
+            "geometry_sample_time_policy": str(self.geometry_sample_time_policy),
+        }
+
+
+@dataclass(frozen=True)
+class _ExactReferenceArtifacts:
+    metadata: _ExactReferenceMetadata
+    reference_states: tuple[np.ndarray, ...] | None = None
+    exact_evals: np.ndarray | None = None
+    exact_evecs: np.ndarray | None = None
+    exact_coeffs0: np.ndarray | None = None
+
+
 def _resolve_drive_config_for_register(
     drive_config: ControllerDriveConfig | None,
     *,
@@ -133,6 +161,46 @@ def _resolve_drive_config_for_register(
     # exercising the driven-time bookkeeping path. Clamp the drive footprint to
     # the available spin-orbital register instead of failing during startup.
     return replace(drive_config, n_sites=int(max_sites))
+
+
+def _freeze_array(arr: np.ndarray | Sequence[Any], *, dtype: Any | None = None) -> np.ndarray:
+    frozen = np.ascontiguousarray(np.asarray(arr, dtype=dtype)).copy()
+    frozen.setflags(write=False)
+    return frozen
+
+
+def _exact_array_fingerprint(arr: np.ndarray | Sequence[Any], *, dtype: Any | None = None) -> dict[str, Any]:
+    frozen = np.ascontiguousarray(np.asarray(arr, dtype=dtype))
+    digest = hashlib.sha1(frozen.view(np.uint8).tobytes()).hexdigest()
+    return {
+        "shape": [int(x) for x in frozen.shape],
+        "dtype": str(frozen.dtype),
+        "sha1": str(digest),
+    }
+
+
+def _drive_config_payload(drive_config: ControllerDriveConfig | None) -> dict[str, Any] | None:
+    if drive_config is None:
+        return None
+    return {
+        "enabled": bool(drive_config.enabled),
+        "n_sites": int(drive_config.n_sites),
+        "ordering": str(drive_config.ordering),
+        "drive_A": float(drive_config.drive_A),
+        "drive_omega": float(drive_config.drive_omega),
+        "drive_tbar": float(drive_config.drive_tbar),
+        "drive_phi": float(drive_config.drive_phi),
+        "drive_pattern": str(drive_config.drive_pattern),
+        "drive_custom_weights": (
+            None
+            if drive_config.drive_custom_weights is None
+            else [float(x) for x in drive_config.drive_custom_weights]
+        ),
+        "drive_include_identity": bool(drive_config.drive_include_identity),
+        "drive_time_sampling": str(drive_config.drive_time_sampling),
+        "drive_t0": float(drive_config.drive_t0),
+        "exact_steps_multiplier": int(drive_config.exact_steps_multiplier),
+    }
 
 
 @dataclass(frozen=True)
@@ -479,6 +547,7 @@ class RealtimeCheckpointController:
         progress_path: str | Path | None = None,
         partial_payload_path: str | Path | None = None,
         progress_every_s: float = 5.0,
+        exact_reference_cache: MutableMapping[str, object] | None = None,
     ) -> None:
         validate_controller_tiers_mean_only(cfg.tiers)
         self.cfg = cfg
@@ -519,7 +588,12 @@ class RealtimeCheckpointController:
         )
         self._drive_coeff_provider_exyz = None
         self._drive_profile: dict[str, Any] | None = None
-        self._reference_states: list[np.ndarray] | None = None
+        self._reference_states: tuple[np.ndarray, ...] | None = None
+        self._exact_evals: np.ndarray | None = None
+        self._exact_evecs: np.ndarray | None = None
+        self._exact_coeffs0: np.ndarray | None = None
+        self._exact_reference_metadata: _ExactReferenceMetadata | None = None
+        self._exact_reference_cache_key: str | None = None
         replay_context_local = replay_context
         best_theta_arr = np.asarray(best_theta, dtype=float).reshape(-1)
         self._drive_aligned_density_active = False
@@ -959,7 +1033,97 @@ class RealtimeCheckpointController:
         for carrier in self.current_terms:
             self._planning_audit.commit(planning_group_keys_for_term(_carrier_to_term(carrier)))
         self._initialize_prune_state()
+        self._initialize_drive_runtime()
+        metadata = self._build_exact_reference_metadata()
+        self._exact_reference_metadata = metadata
+        cache_key = self._build_exact_reference_cache_key(metadata)
+        self._exact_reference_cache_key = str(cache_key)
+        artifacts: _ExactReferenceArtifacts
+        if exact_reference_cache is None:
+            artifacts = self._build_exact_reference_artifacts(metadata)
+        else:
+            cached = exact_reference_cache.get(cache_key)
+            if cached is None:
+                artifacts = self._build_exact_reference_artifacts(metadata)
+            else:
+                if not isinstance(cached, _ExactReferenceArtifacts):
+                    raise ValueError("Exact reference cache entry has invalid type.")
+                artifacts = cached
+        self._install_exact_reference_artifacts(artifacts, expected_metadata=metadata)
+        if exact_reference_cache is not None and exact_reference_cache.get(cache_key) is None:
+            exact_reference_cache[cache_key] = artifacts
 
+    def _initialize_drive_runtime(self) -> None:
+        if self._drive_config is None:
+            self._drive_coeff_provider_exyz = None
+            self._drive_profile = None
+            return
+        drive = build_gaussian_sinusoid_density_drive(
+            n_sites=int(self._drive_config.n_sites),
+            nq_total=int(self._num_qubits),
+            indexing=str(self._drive_config.ordering),
+            A=float(self._drive_config.drive_A),
+            omega=float(self._drive_config.drive_omega),
+            tbar=float(self._drive_config.drive_tbar),
+            phi=float(self._drive_config.drive_phi),
+            pattern_mode=str(self._drive_config.drive_pattern),
+            custom_weights=(
+                None
+                if self._drive_config.drive_custom_weights is None
+                else [float(x) for x in self._drive_config.drive_custom_weights]
+            ),
+            include_identity=bool(self._drive_config.drive_include_identity),
+            coeff_tol=0.0,
+        )
+        self._drive_coeff_provider_exyz = drive.coeff_map_exyz
+        self._drive_profile = {
+            "A": float(self._drive_config.drive_A),
+            "omega": float(self._drive_config.drive_omega),
+            "tbar": float(self._drive_config.drive_tbar),
+            "phi": float(self._drive_config.drive_phi),
+            "pattern": str(self._drive_config.drive_pattern),
+            "custom_weights": (
+                None
+                if self._drive_config.drive_custom_weights is None
+                else [float(x) for x in self._drive_config.drive_custom_weights]
+            ),
+            "include_identity": bool(self._drive_config.drive_include_identity),
+            "time_sampling": str(self._drive_config.drive_time_sampling),
+            "t0": float(self._drive_config.drive_t0),
+        }
+
+    def _build_exact_reference_metadata(self) -> _ExactReferenceMetadata:
+        if self._drive_config is None:
+            return _ExactReferenceMetadata(
+                kind="static_exact_reference_from_replay_seed",
+                reference_method=None,
+                reference_steps_multiplier=1,
+                projection_time_sampling="left",
+                geometry_sample_time_policy="checkpoint_time",
+            )
+        time_sampling = str(self._drive_config.drive_time_sampling)
+        return _ExactReferenceMetadata(
+            kind="driven_piecewise_constant_reference_from_replay_seed",
+            reference_method=str(reference_method_name(time_sampling)),
+            reference_steps_multiplier=int(self._drive_config.exact_steps_multiplier),
+            projection_time_sampling=str(time_sampling),
+            geometry_sample_time_policy=(
+                f"interval_{str(time_sampling).strip().lower()}_plus_t0_with_final_endpoint_fallback"
+            ),
+        )
+
+    def _build_exact_reference_cache_key(self, metadata: _ExactReferenceMetadata) -> str:
+        payload = {
+            "metadata": metadata.to_payload(),
+            "hmat": _exact_array_fingerprint(self.hmat, dtype=complex),
+            "psi_initial": _exact_array_fingerprint(self.psi_initial, dtype=complex),
+            "times": _exact_array_fingerprint(self.times, dtype=float),
+            "drive_config": _drive_config_payload(self._drive_config),
+        }
+        text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return str(hashlib.sha1(text.encode("utf-8")).hexdigest())
+
+    def _build_exact_reference_artifacts(self, metadata: _ExactReferenceMetadata) -> _ExactReferenceArtifacts:
         if self._drive_config is not None:
             from pipelines.hardcoded.hh_fixed_manifold_measured import (
                 FixedManifoldDriveConfig,
@@ -967,40 +1131,7 @@ class RealtimeCheckpointController:
                 _build_driven_reference_states,
             )
 
-            drive = build_gaussian_sinusoid_density_drive(
-                n_sites=int(self._drive_config.n_sites),
-                nq_total=int(self._num_qubits),
-                indexing=str(self._drive_config.ordering),
-                A=float(self._drive_config.drive_A),
-                omega=float(self._drive_config.drive_omega),
-                tbar=float(self._drive_config.drive_tbar),
-                phi=float(self._drive_config.drive_phi),
-                pattern_mode=str(self._drive_config.drive_pattern),
-                custom_weights=(
-                    None
-                    if self._drive_config.drive_custom_weights is None
-                    else [float(x) for x in self._drive_config.drive_custom_weights]
-                ),
-                include_identity=bool(self._drive_config.drive_include_identity),
-                coeff_tol=0.0,
-            )
-            self._drive_coeff_provider_exyz = drive.coeff_map_exyz
-            self._drive_profile = {
-                "A": float(self._drive_config.drive_A),
-                "omega": float(self._drive_config.drive_omega),
-                "tbar": float(self._drive_config.drive_tbar),
-                "phi": float(self._drive_config.drive_phi),
-                "pattern": str(self._drive_config.drive_pattern),
-                "custom_weights": (
-                    None
-                    if self._drive_config.drive_custom_weights is None
-                    else [float(x) for x in self._drive_config.drive_custom_weights]
-                ),
-                "include_identity": bool(self._drive_config.drive_include_identity),
-                "time_sampling": str(self._drive_config.drive_time_sampling),
-                "t0": float(self._drive_config.drive_t0),
-            }
-            self._reference_states = _build_driven_reference_states(
+            reference_states = _build_driven_reference_states(
                 psi_initial=np.asarray(self.psi_initial, dtype=complex),
                 times=self.times,
                 hmat_static=np.asarray(self.hmat, dtype=complex),
@@ -1021,14 +1152,65 @@ class RealtimeCheckpointController:
                 ),
                 geom_cfg=FixedManifoldMeasuredConfig(),
             )
+            return _ExactReferenceArtifacts(
+                metadata=metadata,
+                reference_states=tuple(
+                    _freeze_array(np.asarray(state, dtype=complex).reshape(-1), dtype=complex)
+                    for state in reference_states
+                ),
+            )
+
+        exact_evals, exact_evecs = np.linalg.eigh(self.hmat)
+        exact_evals_arr = _freeze_array(np.asarray(exact_evals, dtype=float).reshape(-1), dtype=float)
+        exact_evecs_arr = _freeze_array(np.asarray(exact_evecs, dtype=complex), dtype=complex)
+        exact_coeffs0_arr = _freeze_array(
+            np.asarray(exact_evecs_arr.conj().T @ self.psi_initial, dtype=complex).reshape(-1),
+            dtype=complex,
+        )
+        return _ExactReferenceArtifacts(
+            metadata=metadata,
+            exact_evals=exact_evals_arr,
+            exact_evecs=exact_evecs_arr,
+            exact_coeffs0=exact_coeffs0_arr,
+        )
+
+    def _install_exact_reference_artifacts(
+        self,
+        artifacts: _ExactReferenceArtifacts,
+        *,
+        expected_metadata: _ExactReferenceMetadata,
+    ) -> None:
+        if artifacts.metadata != expected_metadata:
+            raise ValueError("Exact reference cache metadata mismatch.")
+        dim = int(self.psi_initial.size)
+        self._exact_reference_metadata = expected_metadata
+        if expected_metadata.kind == "driven_piecewise_constant_reference_from_replay_seed":
+            if artifacts.reference_states is None:
+                raise ValueError("Driven exact reference cache entry is missing states.")
+            if len(artifacts.reference_states) != len(self.times):
+                raise ValueError("Driven exact reference cache length mismatch.")
+            for state in artifacts.reference_states:
+                arr = np.asarray(state, dtype=complex).reshape(-1)
+                if arr.shape != (dim,):
+                    raise ValueError("Driven exact reference cache state shape mismatch.")
+            self._reference_states = tuple(artifacts.reference_states)
             self._exact_evals = None
             self._exact_evecs = None
             self._exact_coeffs0 = None
-        else:
-            evals, evecs = np.linalg.eigh(self.hmat)
-            self._exact_evals = np.asarray(evals, dtype=float)
-            self._exact_evecs = np.asarray(evecs, dtype=complex)
-            self._exact_coeffs0 = np.asarray(self._exact_evecs.conj().T @ self.psi_initial, dtype=complex)
+            return
+
+        if artifacts.exact_evals is None or artifacts.exact_evecs is None or artifacts.exact_coeffs0 is None:
+            raise ValueError("Static exact reference cache entry is incomplete.")
+        if np.asarray(artifacts.exact_evals).shape != (dim,):
+            raise ValueError("Static exact reference eigenvalue shape mismatch.")
+        if np.asarray(artifacts.exact_evecs).shape != (dim, dim):
+            raise ValueError("Static exact reference eigenvector shape mismatch.")
+        if np.asarray(artifacts.exact_coeffs0).shape != (dim,):
+            raise ValueError("Static exact reference coefficient shape mismatch.")
+        self._reference_states = None
+        self._exact_evals = artifacts.exact_evals
+        self._exact_evecs = artifacts.exact_evecs
+        self._exact_coeffs0 = artifacts.exact_coeffs0
 
     def _progress_observable_window(self) -> int:
         return max(1, int(getattr(self.cfg, "progress_observable_window", 16)))
@@ -1444,7 +1626,7 @@ class RealtimeCheckpointController:
             "theta_runtime": np.asarray(self.current_theta, dtype=float).reshape(-1).copy(),
             "psi_ref": np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1).copy(),
             "psi_current": np.asarray(psi_current, dtype=complex).reshape(-1),
-            "psi_exact": np.asarray(psi_exact, dtype=complex).reshape(-1),
+                "psi_exact": np.asarray(psi_exact, dtype=complex).reshape(-1).copy(),
             "current_observables": dict(current_obs),
             "exact_observables": dict(exact_obs),
             "fidelity_exact": float(abs(np.vdot(psi_exact, psi_current)) ** 2),
@@ -10939,34 +11121,14 @@ class RealtimeCheckpointController:
                 "early_stop_time": (None if early_stop_time is None else float(early_stop_time)),
             }
             reference = {
-                "kind": (
-                    "driven_piecewise_constant_reference_from_replay_seed"
-                    if self._drive_config is not None
-                    else "static_exact_reference_from_replay_seed"
-                ),
+                "kind": str(self._exact_reference_metadata.kind),
                 "initial_state": "stage_result.psi_final",
                 "times": [float(x) for x in self.times.tolist()],
                 "drive_profile": (None if self._drive_profile is None else dict(self._drive_profile)),
-                "reference_method": (
-                    None
-                    if self._drive_config is None
-                    else str(reference_method_name(str(self._drive_config.drive_time_sampling)))
-                ),
-                "reference_steps_multiplier": (
-                    1
-                    if self._drive_config is None
-                    else int(self._drive_config.exact_steps_multiplier)
-                ),
-                "projection_time_sampling": (
-                    "left"
-                    if self._drive_config is None
-                    else str(self._drive_config.drive_time_sampling)
-                ),
-                "geometry_sample_time_policy": (
-                    "checkpoint_time"
-                    if self._drive_config is None
-                    else f"interval_{str(self._drive_config.drive_time_sampling).strip().lower()}_plus_t0_with_final_endpoint_fallback"
-                ),
+                "reference_method": self._exact_reference_metadata.reference_method,
+                "reference_steps_multiplier": int(self._exact_reference_metadata.reference_steps_multiplier),
+                "projection_time_sampling": str(self._exact_reference_metadata.projection_time_sampling),
+                "geometry_sample_time_policy": str(self._exact_reference_metadata.geometry_sample_time_policy),
             }
             final_status = str(summary.get("status", "completed"))
             self._write_progress(

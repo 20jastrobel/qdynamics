@@ -9,6 +9,7 @@ from typing import Any, Callable, Sequence
 from pipelines.static_adapt.builders.problem_registry import (
     available_adapt_pool_keys,
     available_problem_keys,
+    supported_continuation_modes_for_problem,
 )
 from pipelines.static_adapt.builders.problem_setup import _HH_STAGED_CONTINUATION_MODES
 from pipelines.static_adapt.engine_support import _resolve_cli_adapt_continuation_mode
@@ -600,22 +601,23 @@ def _resolve_adapt_stop_policy(
     adapt_drop_min_depth: int | None,
     adapt_grad_floor: float | None,
 ) -> ResolvedAdaptStopPolicy:
-    staged_hh = bool(
-        str(problem).strip().lower() == "hh"
-        and str(continuation_mode).strip().lower() in _HH_STAGED_CONTINUATION_MODES
+    staged_problem = bool(
+        str(continuation_mode).strip().lower() in _HH_STAGED_CONTINUATION_MODES
+        and str(continuation_mode).strip().lower()
+        in supported_continuation_modes_for_problem(str(problem).strip().lower())
     )
 
     def _resolve_float(raw: float | None, *, staged_value: float, default_value: float) -> tuple[float, str]:
         if raw is None:
-            if staged_hh:
-                return float(staged_value), "auto_hh_staged"
+            if staged_problem:
+                return float(staged_value), "auto_staged"
             return float(default_value), "default_off"
         return float(raw), "explicit"
 
     def _resolve_int(raw: int | None, *, staged_value: int, default_value: int) -> tuple[int, str]:
         if raw is None:
-            if staged_hh:
-                return int(staged_value), "auto_hh_staged"
+            if staged_problem:
+                return int(staged_value), "auto_staged"
             return int(default_value), "default_off"
         return int(raw), "explicit"
 
@@ -640,13 +642,13 @@ def _resolve_adapt_stop_policy(
         default_value=-1.0,
     )
     drop_policy_enabled = bool(drop_floor_resolved >= 0.0 and drop_patience_resolved > 0)
-    if staged_hh and all(src == "auto_hh_staged" for src in (
+    if staged_problem and all(src == "auto_staged" for src in (
         drop_floor_source,
         drop_patience_source,
         drop_min_depth_source,
         grad_floor_source,
     )):
-        drop_policy_source = "auto_hh_staged"
+        drop_policy_source = "auto_staged"
     elif any(src == "explicit" for src in (
         drop_floor_source,
         drop_patience_source,
@@ -668,15 +670,15 @@ def _resolve_adapt_stop_policy(
         adapt_grad_floor_source=str(grad_floor_source),
         drop_policy_enabled=bool(drop_policy_enabled),
         drop_policy_source=str(drop_policy_source),
-        eps_energy_termination_enabled=(not staged_hh),
-        eps_grad_termination_enabled=(not staged_hh),
+        eps_energy_termination_enabled=(not staged_problem),
+        eps_grad_termination_enabled=(not staged_problem),
     )
 
 def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=(
             "Hardcoded ADAPT-VQE static pipeline across registered problem families. "
-            "Direct HH CLI runs default to phase3_v1 continuation; molecular and new lattice pilots stay on the legacy controller path."
+            "Continuation defaults and staged-vs-legacy behavior resolve from the problem registry."
         )
     )
     p.add_argument("--L", type=int, default=2)
@@ -714,7 +716,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.add_argument("--omega0", type=float, default=0.0)
     p.add_argument("--g-ep", type=float, default=0.0, help="Holstein electron-phonon coupling g.")
     p.add_argument("--n-ph-max", type=int, default=1)
-    p.add_argument("--boson-encoding", choices=["binary"], default="binary")
+    p.add_argument("--boson-encoding", choices=["binary", "unary"], default="binary")
     p.add_argument("--boundary", choices=["periodic", "open"], default="open")
     p.add_argument("--ordering", choices=["blocked", "interleaved"], default="blocked")
     p.add_argument("--term-order", choices=["native", "sorted"], default="sorted")
@@ -738,12 +740,10 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         choices=list(available_adapt_pool_keys()),
         default=None,
         help=(
-            "ADAPT pool family. If omitted, runtime resolves problem-aware defaults: "
-            "hubbard->uccsd; molecular_restricted_closed_shell->uccsd; "
-            "ionic_hubbard/extended_hubbard/ttprime_hubbard->uccsd; spinless_tv->hamiltonian_blocks; "
-            "hh+phase3_v1 (direct canonical path)->paop_lf_std core + residual full_meta; "
-            "hh+legacy->full_meta compatibility path; hh+phase1_v1/phase2_v1->older compatibility paths with the same narrow core + residual full_meta curriculum. "
-            "Use hamiltonian_blocks for the grouped symmetry-preserving Hamiltonian bootstrap; HH also supports opt-in scaffold-derived presets pareto_lean, pareto_lean_l3, and pareto_lean_l2."
+            "ADAPT pool family. If omitted, runtime resolves family- and continuation-aware defaults from the "
+            "problem registry. full_meta means the problem-local mega pool; hamiltonian_blocks is the grouped "
+            "symmetry-preserving Hamiltonian bootstrap. HH also supports opt-in scaffold-derived presets "
+            "pareto_lean, pareto_lean_l3, and pareto_lean_l2."
         ),
     )
     p.add_argument(
@@ -769,8 +769,8 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         choices=["legacy", "phase1_v1", "phase2_v1", "phase3_v1"],
         default=None,
         help=(
-            "Continuation mode for ADAPT. On the direct HH CLI, omitting this now resolves to phase3_v1, the canonical current path with full Phase 3 cheap/rerank scoring. "
-            "legacy, phase1_v1, and phase2_v1 remain explicit historical/compatibility modes; non-HH direct omission keeps legacy compatibility behavior."
+            "Continuation mode for ADAPT. If omitted, the runtime resolves the problem-aware default from the "
+            "registry. phase3_v1 is the staged current path; legacy remains the explicit compatibility path."
         ),
     )
     p.add_argument("--adapt-max-depth", type=int, default=20)
@@ -780,8 +780,8 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         type=float,
         default=1e-8,
         help=(
-            "Energy convergence threshold. Acts as a terminating guard for Hubbard and HH legacy runs; "
-            "in HH phase1_v1/phase2_v1/phase3_v1 it is telemetry-only."
+            "Energy convergence threshold. Acts as a terminating guard for legacy runs; "
+            "in staged phase1_v1/phase2_v1/phase3_v1 runs it is telemetry-only."
         ),
     )
     p.add_argument(
@@ -1155,9 +1155,18 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         type=str,
         default="off",
         help=(
-            "Phase-3 runtime split mode for the public HH ADAPT surface. "
-            "The manuscript-facing canonical path keeps this fixed to 'off'; "
-            "the archival child-set shortlist mode remains legacy-only and is not accepted on the current CLI."
+            "Phase-3 runtime split mode for HH ADAPT. "
+            "The manuscript-facing canonical public path keeps this at 'off'; "
+            "archival 'shortlist_pauli_children_v1' is diagnostic-only and requires "
+            "--allow-archival-phase3-runtime-split."
+        ),
+    )
+    p.add_argument(
+        "--allow-archival-phase3-runtime-split",
+        action="store_true",
+        help=(
+            "Explicitly permit archival Phase-3 runtime split modes on the CLI for internal/diagnostic runs. "
+            "This does not change the canonical public default, which remains split='off'."
         ),
     )
     p.add_argument(
@@ -1170,6 +1179,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default="proxy_child_set_preselection",
         help=(
             "Runtime split child-set live selection mode. "
+            "Only used when archival runtime split is explicitly enabled. "
             "'proxy_child_set_preselection' preserves the current main-path proxy chooser; "
             "'full_child_set_scoring' full-scores each admissible child set before choosing the live split representative; "
             "'parent_family_sum_top2_scoring' ranks the split family by the sum of its best two fully scored child sets, then instantiates the best child set from that family."
@@ -1181,6 +1191,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=3,
         help=(
             "Maximum admissible child-set subset size when the HH runtime split family is active. "
+            "Only used when archival runtime split is explicitly enabled. "
             "Default 3 preserves the current main-path behavior; larger values widen the live split family search."
         ),
     )
@@ -1570,7 +1581,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=None,
         help=(
             "Energy-drop floor for plateau stop policy (drop = ΔE_abs(d-1)-ΔE_abs(d)). "
-            "If omitted, HH phase1_v1/phase2_v1/phase3_v1 resolves to 5e-4; Hubbard / HH legacy stay off. "
+            "If omitted, staged phase1_v1/phase2_v1/phase3_v1 resolves to 5e-4; legacy runs stay off. "
             "Pass a negative value to disable explicitly."
         ),
     )
@@ -1580,7 +1591,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=None,
         help=(
             "Consecutive low-drop depth count required to trigger drop plateau stop. "
-            "If omitted, HH phase1_v1/phase2_v1/phase3_v1 resolves to 3; Hubbard / HH legacy stay off."
+            "If omitted, staged phase1_v1/phase2_v1/phase3_v1 resolves to 3; legacy runs stay off."
         ),
     )
     p.add_argument(
@@ -1589,7 +1600,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=None,
         help=(
             "Minimum ADAPT depth before evaluating the drop plateau stop policy. "
-            "If omitted, HH phase1_v1/phase2_v1/phase3_v1 resolves to 12; Hubbard / HH legacy stay off."
+            "If omitted, staged phase1_v1/phase2_v1/phase3_v1 resolves to 12; legacy runs stay off."
         ),
     )
     p.add_argument(
@@ -1598,7 +1609,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=None,
         help=(
             "Optional secondary gradient floor for drop plateau stop. "
-            "If omitted, HH phase1_v1/phase2_v1/phase3_v1 resolves to 2e-2; Hubbard / HH legacy disable it. "
+            "If omitted, staged phase1_v1/phase2_v1/phase3_v1 resolves to 2e-2; legacy runs disable it. "
             "Pass a negative value to disable explicitly."
         ),
     )
@@ -1608,7 +1619,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=-1,
         help=(
             "Minimum extra ADAPT depth before the eps-energy guard can trigger. "
-            "Use -1 to auto-set this to L. Telemetry-only in HH phase1_v1/phase2_v1/phase3_v1."
+            "Use -1 to auto-set this to L. Telemetry-only in staged phase1_v1/phase2_v1/phase3_v1."
         ),
     )
     p.add_argument(
@@ -1617,7 +1628,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=-1,
         help=(
             "Consecutive low-improvement depth count required for the eps-energy guard. "
-            "Use -1 to auto-set this to L. Telemetry-only in HH phase1_v1/phase2_v1/phase3_v1."
+            "Use -1 to auto-set this to L. Telemetry-only in staged phase1_v1/phase2_v1/phase3_v1."
         ),
     )
     p.add_argument(

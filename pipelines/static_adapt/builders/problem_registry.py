@@ -16,6 +16,12 @@ from src.quantum.chemistry.psi4_adapter import (
 )
 from src.quantum.hartree_fock_reference_state import hartree_fock_statevector
 from src.quantum.hubbard_latex_python_pairs import boson_qubits_per_site
+from src.quantum.operator_pools.boson_chains import (
+    build_boson_chain_vacuum_statevector,
+)
+from src.quantum.operator_pools.spin_boson import (
+    build_spin_boson_reference_statevector,
+)
 from src.quantum.vqe_latex_python_pairs import half_filled_num_particles
 
 from .lattice_hamiltonians import spinless_reference_statevector
@@ -267,6 +273,8 @@ class ProblemFamilySpec:
             )
         if str(self.family_key) == "spinless_tv":
             default_num_particles = (int(_default_spinless_fermion_count(request)), 0)
+        elif str(self.family_key) in {"spin_boson", "bose_hubbard", "harmonic_kerr_chain"}:
+            default_num_particles = (0, 0)
         else:
             default_num_particles = tuple(half_filled_num_particles(int(request.num_sites)))
         sector = _build_sector_selection(
@@ -379,6 +387,68 @@ def _build_hh_layout(request: ProblemRequest) -> RegisterLayoutSpec:
     )
 
 
+def _build_spin_boson_layout(request: ProblemRequest) -> RegisterLayoutSpec:
+    if int(request.num_sites) != 1:
+        raise ValueError(
+            f"spin_boson currently supports L=1 only; got L={request.num_sites}."
+        )
+    emitter_qubits = 2
+    boson_bits_per_site = int(
+        boson_qubits_per_site(
+            int(request.n_ph_max),
+            str(request.boson_encoding),
+        )
+    )
+    boson_qubits = int(boson_bits_per_site)
+    total_qubits = int(emitter_qubits + boson_qubits)
+    return RegisterLayoutSpec(
+        total_qubits=int(total_qubits),
+        fermion_qubits=int(emitter_qubits),
+        boson_qubits=int(boson_qubits),
+        ordering=str(request.ordering),
+        boson_encoding=str(request.boson_encoding),
+        blocks=(
+            RegisterBlockSpec(
+                name="emitter",
+                kind="fermion",
+                start_qubit=0,
+                stop_qubit=int(emitter_qubits),
+            ),
+            RegisterBlockSpec(
+                name="boson",
+                kind="boson",
+                start_qubit=int(emitter_qubits),
+                stop_qubit=int(total_qubits),
+            ),
+        ),
+    )
+
+
+def _build_boson_chain_layout(request: ProblemRequest) -> RegisterLayoutSpec:
+    boson_bits_per_site = int(
+        boson_qubits_per_site(
+            int(request.n_ph_max),
+            str(request.boson_encoding),
+        )
+    )
+    boson_qubits = int(request.num_sites) * int(boson_bits_per_site)
+    return RegisterLayoutSpec(
+        total_qubits=int(boson_qubits),
+        fermion_qubits=0,
+        boson_qubits=int(boson_qubits),
+        ordering=str(request.ordering),
+        boson_encoding=str(request.boson_encoding),
+        blocks=(
+            RegisterBlockSpec(
+                name="boson",
+                kind="boson",
+                start_qubit=0,
+                stop_qubit=int(boson_qubits),
+            ),
+        ),
+    )
+
+
 def _default_spinless_fermion_count(request: ProblemRequest) -> int:
     n_fermions = int(request.n_fermions) if request.n_fermions is not None else (int(request.num_sites) // 2)
     if n_fermions < 0 or n_fermions > int(request.num_sites):
@@ -406,6 +476,19 @@ def _build_sector_selection(
                 ),
             ),
             num_particles=tuple(default_num_particles),
+        )
+    if str(family_key) in {"bose_hubbard", "harmonic_kerr_chain"}:
+        return SectorSelection(
+            label="truncated_boson_register",
+            comparison_space_label="truncated_boson_register",
+            constraints=(
+                TruncationConstraint(
+                    quantity="boson_occupancy",
+                    max_local_occupancy=int(request.n_ph_max),
+                    scope="boson_register",
+                ),
+            ),
+            num_particles=None,
         )
     if str(family_key) == "hh":
         return SectorSelection(
@@ -471,6 +554,24 @@ def _build_reference_state_spec(
             source_label="filling",
             state_kind="reference_state",
             build_state=_build_state_spinless,
+        )
+    if str(family_key) in {"bose_hubbard", "harmonic_kerr_chain"}:
+
+        def _build_state_boson_vacuum() -> np.ndarray:
+            return np.asarray(
+                build_boson_chain_vacuum_statevector(
+                    num_sites=int(request.num_sites),
+                    n_ph_max=int(request.n_ph_max),
+                    boson_encoding=str(request.boson_encoding),
+                ),
+                dtype=complex,
+            ).reshape(-1)
+
+        return ReferenceStateSpec(
+            kind="boson_vacuum",
+            source_label="boson_vacuum",
+            state_kind="reference_state",
+            build_state=_build_state_boson_vacuum,
         )
 
     def _build_state() -> np.ndarray:
@@ -544,6 +645,10 @@ def _build_exact_target_spec(
             if str(family_key) == "hh"
             else "exact_ground_energy_spinless_fixed_count"
             if str(family_key) == "spinless_tv"
+            else "exact_ground_energy_spin_boson"
+            if str(family_key) == "spin_boson"
+            else "exact_ground_energy_boson_only"
+            if str(family_key) in {"bose_hubbard", "harmonic_kerr_chain"}
             else "exact_ground_energy_sector"
         ),
         comparison_space_label=str(sector.comparison_space_label),
@@ -716,11 +821,138 @@ def _resolve_molecular_problem_context(
     )
 
 
+def _resolve_spin_boson_problem_context(
+    family_spec: ProblemFamilySpec,
+    request: ProblemRequest,
+    *,
+    hamiltonian: Any | None = None,
+    exact_energy_impl: Callable[..., float] | None = None,
+) -> ResolvedProblemContext:
+    layout = _build_spin_boson_layout(request)
+    h_poly = (
+        hamiltonian
+        if hamiltonian is not None
+        else build_problem_hamiltonian(
+            problem_key=str(family_spec.family_key),
+            num_sites=int(request.num_sites),
+            t=float(request.t),
+            u=float(request.u),
+            dv=float(request.dv),
+            omega0=float(request.omega0),
+            g_ep=float(request.g_ep),
+            n_ph_max=int(request.n_ph_max),
+            boson_encoding=str(request.boson_encoding),
+            ordering=str(request.ordering),
+            boundary=str(request.boundary),
+            include_zero_point=bool(request.include_zero_point),
+            v_nn=float(request.v_nn),
+            t_prime=float(request.t_prime),
+        )
+    )
+
+    def _build_state() -> np.ndarray:
+        return np.asarray(
+            build_spin_boson_reference_statevector(
+                num_sites=int(request.num_sites),
+                t=float(request.t),
+                dv=float(request.dv),
+                n_ph_max=int(request.n_ph_max),
+                boson_encoding=str(request.boson_encoding),
+            ),
+            dtype=complex,
+        ).reshape(-1)
+
+    exact_energy_callable = (
+        _exact_gs_energy_for_problem
+        if exact_energy_impl is None
+        else exact_energy_impl
+    )
+
+    def _resolve_energy(*, ai_log: Callable[..., None] | None = None) -> float:
+        return float(
+            exact_energy_callable(
+                h_poly,
+                problem=str(family_spec.family_key),
+                num_sites=int(request.num_sites),
+                num_particles=(0, 0),
+                indexing=str(request.ordering),
+                n_ph_max=int(request.n_ph_max),
+                boson_encoding=str(request.boson_encoding),
+                t=float(request.t),
+                u=float(request.u),
+                dv=float(request.dv),
+                omega0=float(request.omega0),
+                g_ep=float(request.g_ep),
+                boundary=str(request.boundary),
+                include_zero_point=bool(request.include_zero_point),
+                ai_log=ai_log,
+            )
+        )
+
+    sector = SectorSelection(
+        label="single_emitter_truncated_boson_sector",
+        comparison_space_label="one_emitter_truncated_boson_register",
+        constraints=(
+            WeightedChargeConstraint(
+                quantity="n_emitter",
+                weights=(("g", 1), ("e", 1)),
+                value=1,
+                scope="emitter_register",
+            ),
+            TruncationConstraint(
+                quantity="boson_occupancy",
+                max_local_occupancy=int(request.n_ph_max),
+                scope="boson_register",
+            ),
+        ),
+        num_particles=None,
+    )
+
+    return ResolvedProblemContext(
+        family_key=str(family_spec.family_key),
+        request=request,
+        layout=layout,
+        hamiltonian=h_poly,
+        sector=sector,
+        reference_state=ReferenceStateSpec(
+            kind="spin_boson_uncoupled_ground",
+            source_label="uncoupled_ground",
+            state_kind="reference_state",
+            build_state=_build_state,
+        ),
+        exact_target=ExactTargetSpec(
+            kind="exact_ground_energy_spin_boson",
+            comparison_space_label="one_emitter_truncated_boson_register",
+            resolve_energy=_resolve_energy,
+            exact_state_policy="dense_diagonalization_if_available",
+            build_fallback_anchor_state=_build_state,
+            fallback_policy="reference_state_anchor_when_exact_state_unavailable",
+        ),
+        default_controller_profile=str(family_spec.default_controller_profile),
+        default_continuation_mode=str(family_spec.default_continuation_mode),
+        admissible_pool_keys=tuple(family_spec.admissible_pool_keys),
+        default_pool_key=(
+            None if family_spec.default_pool_key is None else str(family_spec.default_pool_key)
+        ),
+        default_pool_resolution_scope=str(family_spec.default_pool_resolution_scope),
+        default_sector_label=str(family_spec.default_sector_label),
+        default_reference_label=str(family_spec.default_reference_label),
+        exact_target_label=str(family_spec.exact_target_label),
+        exact_comparison_space_label=str(family_spec.exact_comparison_space_label),
+        default_num_particles=(0, 0),
+        runtime_data={
+            "trajectory_metric_family": "spin_boson",
+            "emitter_mode_labels": ("g", "e"),
+        },
+    )
+
+
 _HUBBARD_POOL_KEYS = (
     "uccsd",
     "cse",
     "full_hamiltonian",
     "hamiltonian_blocks",
+    "full_meta",
 )
 
 _SPINFUL_LATTICE_POOL_KEYS = (
@@ -730,6 +962,7 @@ _SPINFUL_LATTICE_POOL_KEYS = (
     "full_hamiltonian",
     "hamiltonian_blocks",
     "family_max",
+    "full_meta",
 )
 
 _MOLECULAR_POOL_KEYS = (
@@ -738,6 +971,7 @@ _MOLECULAR_POOL_KEYS = (
     "hamiltonian_blocks",
     "hva",
     "family_max",
+    "full_meta",
 )
 
 _SPINLESS_POOL_KEYS = (
@@ -746,6 +980,25 @@ _SPINLESS_POOL_KEYS = (
     "full_hamiltonian",
     "hamiltonian_blocks",
     "family_max",
+    "full_meta",
+)
+
+_SPIN_BOSON_POOL_KEYS = (
+    "hamiltonian_quadratures",
+    "hva",
+    "full_hamiltonian",
+    "hamiltonian_blocks",
+    "family_max",
+    "full_meta",
+)
+
+_BOSON_CHAIN_POOL_KEYS = (
+    "hamiltonian_quadratures",
+    "hva",
+    "full_hamiltonian",
+    "hamiltonian_blocks",
+    "family_max",
+    "full_meta",
 )
 
 _HH_POOL_KEYS = (
@@ -789,8 +1042,8 @@ _HH_POOL_KEYS = (
 _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
     "hubbard": ProblemFamilySpec(
         family_key="hubbard",
-        default_controller_profile="legacy",
-        default_continuation_mode="legacy",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
         admissible_pool_keys=_HUBBARD_POOL_KEYS,
         default_pool_key="uccsd",
         default_pool_resolution_scope="family_default",
@@ -803,7 +1056,7 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
     ),
     "hh": ProblemFamilySpec(
         family_key="hh",
-        default_controller_profile="hh_phase3_v1",
+        default_controller_profile="phase3_v1",
         default_continuation_mode="phase3_v1",
         admissible_pool_keys=_HH_POOL_KEYS,
         default_pool_key=None,
@@ -817,8 +1070,8 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
     ),
     "molecular_restricted_closed_shell": ProblemFamilySpec(
         family_key="molecular_restricted_closed_shell",
-        default_controller_profile="legacy",
-        default_continuation_mode="legacy",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
         admissible_pool_keys=_MOLECULAR_POOL_KEYS,
         default_pool_key="uccsd",
         default_pool_resolution_scope="family_default",
@@ -832,8 +1085,8 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
     ),
     "ionic_hubbard": ProblemFamilySpec(
         family_key="ionic_hubbard",
-        default_controller_profile="legacy",
-        default_continuation_mode="legacy",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
         admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
         default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
@@ -846,8 +1099,8 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
     ),
     "extended_hubbard": ProblemFamilySpec(
         family_key="extended_hubbard",
-        default_controller_profile="legacy",
-        default_continuation_mode="legacy",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
         admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
         default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
@@ -860,8 +1113,8 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
     ),
     "ttprime_hubbard": ProblemFamilySpec(
         family_key="ttprime_hubbard",
-        default_controller_profile="legacy",
-        default_continuation_mode="legacy",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
         admissible_pool_keys=_SPINFUL_LATTICE_POOL_KEYS,
         default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
@@ -874,8 +1127,8 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
     ),
     "spinless_tv": ProblemFamilySpec(
         family_key="spinless_tv",
-        default_controller_profile="legacy",
-        default_continuation_mode="legacy",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
         admissible_pool_keys=_SPINLESS_POOL_KEYS,
         default_pool_key="hamiltonian_quadratures",
         default_pool_resolution_scope="family_default",
@@ -885,6 +1138,49 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         exact_target_label="exact_ground_energy_spinless_fixed_count",
         exact_comparison_space_label="spinless_fermion_register",
         _layout_builder=_build_spinless_layout,
+    ),
+    "spin_boson": ProblemFamilySpec(
+        family_key="spin_boson",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
+        admissible_pool_keys=_SPIN_BOSON_POOL_KEYS,
+        default_pool_key="full_meta",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=("binary", "unary"),
+        default_sector_label="single_emitter_truncated_boson_sector",
+        default_reference_label="spin_boson_uncoupled_ground",
+        exact_target_label="exact_ground_energy_spin_boson",
+        exact_comparison_space_label="one_emitter_truncated_boson_register",
+        _layout_builder=_build_spin_boson_layout,
+        _context_resolver=_resolve_spin_boson_problem_context,
+    ),
+    "bose_hubbard": ProblemFamilySpec(
+        family_key="bose_hubbard",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
+        admissible_pool_keys=_BOSON_CHAIN_POOL_KEYS,
+        default_pool_key="full_meta",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=("binary", "unary"),
+        default_sector_label="truncated_boson_register",
+        default_reference_label="boson_vacuum",
+        exact_target_label="exact_ground_energy_boson_only",
+        exact_comparison_space_label="truncated_boson_register",
+        _layout_builder=_build_boson_chain_layout,
+    ),
+    "harmonic_kerr_chain": ProblemFamilySpec(
+        family_key="harmonic_kerr_chain",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
+        admissible_pool_keys=_BOSON_CHAIN_POOL_KEYS,
+        default_pool_key="full_meta",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=("binary", "unary"),
+        default_sector_label="truncated_boson_register",
+        default_reference_label="boson_vacuum",
+        exact_target_label="exact_ground_energy_boson_only",
+        exact_comparison_space_label="truncated_boson_register",
+        _layout_builder=_build_boson_chain_layout,
     ),
 }
 
@@ -943,15 +1239,7 @@ def resolve_runtime_default_pool_key(
 def supported_continuation_modes_for_problem(problem_key: str) -> tuple[str, ...]:
     """Return phase-1 compatibility tokens accepted for this family."""
     key = canonical_problem_key(problem_key)
-    if key in {
-        "molecular_restricted_closed_shell",
-        "ionic_hubbard",
-        "extended_hubbard",
-        "ttprime_hubbard",
-        "spinless_tv",
-    }:
-        return ("legacy",)
-    if key == "hh":
+    if key in _PROBLEM_REGISTRY:
         return ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")
     return ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")
 

@@ -187,6 +187,18 @@ So the sharpest statement is:
   - `|ΔE| = 0.029121829360299167` (identical to subset 4)
 - Current best post-fix `n_ph_max=2` result from these follow-ups remains the subset-4/5 strong surface at `|ΔE| ≈ 0.02912`.
 
+### Parallel route checks requested on 2026-04-17
+- Parent-family aggregation check:
+  - `artifacts/agent_runs/20260417T050500Z_hh_l2_u0_w0p5_lam1p0_current_nph2_parent_family_sum_top2_subset4_v1/json/result.json`
+  - `|ΔE| = 0.029121829360299167`, identical to the safe baseline
+  - selected-operator history is identical to the safe baseline
+- Explicit `full_meta` check:
+  - `artifacts/agent_runs/20260417T050500Z_hh_l2_u0_w0p5_lam1p0_current_nph2_full_meta_full_child_set_subset4_v1/json/result.json`
+  - `|ΔE| = 0.029121829360299167`, again identical at the final metric level
+  - history is not fully identical: first divergence from the safe baseline occurs at depth 14 (`paop_full:paop_disp(site=0)` vs `paop_lf_std:paop_disp(site=0)`), but both routes still collapse to the same final basin
+- Interpretation:
+  - On this physics point, neither parent-family aggregation nor explicit `full_meta` broadening moved the final `n_ph_max=2` energy below the patched baseline. The route sensitivity exists, but these two specific changes are not enough to break out of the current basin.
+
 ## Preventive Measures
 - Add phase-3 runtime-split budget diagnostics to every HH proof artifact whenever runtime split is active.
 - Keep `max_subset_size` exposed on the CLI, but document that larger values are diagnostic-only until dead proxy work and tangent caching are fixed.

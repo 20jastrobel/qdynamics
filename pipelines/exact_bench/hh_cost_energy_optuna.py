@@ -89,6 +89,11 @@ _SEARCH_SPSA_EVAL_AGG = "mean"
 _SEARCH_SPSA_CALLBACK_EVERY = 5
 _SEARCH_SPSA_PROGRESS_EVERY_S = 30.0
 
+_CANONICAL_ADAPT_MODULE = "pipelines.static_adapt.adapt_pipeline"
+_CANONICAL_ADAPT_SCRIPT = "pipelines/static_adapt/adapt_pipeline.py"
+_COMPAT_ADAPT_MODULE = "pipelines.hardcoded.adapt_pipeline"
+_COMPAT_ADAPT_SCRIPT = "pipelines/hardcoded/adapt_pipeline.py"
+
 
 @dataclass(frozen=True)
 class BasePreset:
@@ -153,6 +158,33 @@ class StudySpec:
     extra_warm_start_preset_names: tuple[str, ...] = ()
     enqueue_preset_names: tuple[str, ...] = ()
     restricted_base_preset_names: tuple[str, ...] = ()
+
+
+def _preset_is_legacy(preset: BasePreset | None) -> bool:
+    if preset is None:
+        return False
+    return ("legacy" in preset.lane_tags) or any("legacy_20260322" in tok for tok in preset.launcher_tokens)
+
+
+def _normalize_launcher_tokens(
+    name: str,
+    lane_tags: Sequence[str],
+    launcher_tokens: Sequence[str],
+) -> tuple[str, ...]:
+    if ("legacy" in {str(x) for x in lane_tags}) or str(name).startswith("legacy_"):
+        return tuple(str(x) for x in launcher_tokens)
+    normalized: list[str] = []
+    for token in launcher_tokens:
+        tok = str(token)
+        if tok == _COMPAT_ADAPT_MODULE:
+            normalized.append(_CANONICAL_ADAPT_MODULE)
+        elif tok == _COMPAT_ADAPT_SCRIPT:
+            normalized.append(_CANONICAL_ADAPT_SCRIPT)
+        elif tok.endswith(_COMPAT_ADAPT_SCRIPT):
+            normalized.append(tok[: -len(_COMPAT_ADAPT_SCRIPT)] + _CANONICAL_ADAPT_SCRIPT)
+        else:
+            normalized.append(tok)
+    return tuple(normalized)
 
 
 def _import_optuna() -> Any:
@@ -389,7 +421,7 @@ def _manual_resolved_default_preset() -> BasePreset:
     return BasePreset(
         name="resolved_default",
         lane_tags=("canonical", "global"),
-        launcher_tokens=("-u", "-m", "pipelines.hardcoded.adapt_pipeline"),
+        launcher_tokens=("-u", "-m", _CANONICAL_ADAPT_MODULE),
         pipeline_args=(
             "--L", "2", "--problem", "hh", "--t", "1.0", "--u", "4.0", "--dv", "0.0",
             "--omega0", "1.0", "--g-ep", "0.5", "--n-ph-max", "1", "--boson-encoding", "binary",
@@ -423,7 +455,7 @@ def _artifact_backed_preset(name: str, command_sh: Path, lane_tags: Sequence[str
     return BasePreset(
         name=name,
         lane_tags=tuple(str(x) for x in lane_tags),
-        launcher_tokens=tuple(launcher_tokens),
+        launcher_tokens=_normalize_launcher_tokens(name, lane_tags, launcher_tokens),
         pipeline_args=tuple(pipeline_args),
         env_overrides=tuple(sorted((str(k), str(v)) for k, v in env_overrides.items())),
         source_artifact_dir=str(command_sh.parents[1]),
@@ -483,7 +515,7 @@ def _preset_param_space(base_preset: str) -> dict[str, list[Any]]:
     if base_preset not in presets:
         raise KeyError(base_preset)
     preset = presets[base_preset]
-    is_legacy = any("legacy_20260322" in tok for tok in preset.launcher_tokens)
+    is_legacy = _preset_is_legacy(preset)
     if is_legacy:
         # Compatibility-only legacy lane: keep this search surface to knobs confirmed on
         # the frozen legacy entrypoint, so Optuna does not waste budget on modern-only flags.
@@ -570,7 +602,7 @@ def _apply_trial_overrides(params: TrialParams, pipeline_args: Sequence[str]) ->
     args = list(str(x) for x in pipeline_args)
     args = _set_option(args, "--adapt-max-depth", int(params.adapt_max_depth))
     preset = _base_preset_library().get(str(params.base_preset))
-    is_legacy = bool(preset is not None and any("legacy_20260322" in tok for tok in preset.launcher_tokens))
+    is_legacy = _preset_is_legacy(preset)
 
     if params.selector_geometry_mode != "base":
         args = _set_option(args, "--phase3-selector-geometry-mode", params.selector_geometry_mode)
@@ -967,7 +999,7 @@ def _warm_start_params_from_preset_name(name: str) -> TrialParams:
     if name not in presets:
         raise KeyError(name)
     preset = presets[name]
-    is_legacy = any("legacy_20260322" in tok for tok in preset.launcher_tokens)
+    is_legacy = _preset_is_legacy(preset)
     args = list(preset.pipeline_args)
     max_depth = 20
     for idx, tok in enumerate(args):

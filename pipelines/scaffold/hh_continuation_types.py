@@ -16,6 +16,16 @@ class PhaseControllerSnapshot:
     early_coordinate: float
     late_coordinate: float
     frontier_ratio: float
+    u_stag: float = 0.0
+    m_t: float = 0.0
+    s_t: float = 0.0
+    rho_t: float = 1.0
+    gamma_t: float = 0.0
+    u_front: float = 1.0
+    n_rem_hat: float = 0.0
+    useful_horizon: float = 0.0
+    runway_fraction: float = 0.0
+    H_t: float = 0.0
     phase_thresholds: dict[str, float] = field(default_factory=dict)
     phase_caps: dict[str, int] = field(default_factory=dict)
     phase_shots: dict[str, int] = field(default_factory=dict)

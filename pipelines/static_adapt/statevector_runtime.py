@@ -6,6 +6,8 @@ from typing import Any, Callable
 import numpy as np
 
 from pipelines.static_adapt.builders.problem_setup import _normalize_state
+from src.quantum.operator_pools.boson_chains import make_boson_chain_observables
+from src.quantum.operator_pools.spin_boson import make_spin_boson_observables
 from src.quantum.compiled_polynomial import (
     CompiledPolynomialAction,
     apply_compiled_polynomial as _apply_compiled_polynomial_shared,
@@ -96,6 +98,11 @@ def _expectation_hamiltonian(psi: np.ndarray, hmat: np.ndarray) -> float:
     return float(np.real(np.vdot(psi, hmat @ psi)))
 
 
+def _expectation_compiled_polynomial(psi: np.ndarray, compiled_poly: CompiledPolynomialAction) -> float:
+    applied = _apply_compiled_polynomial(np.asarray(psi, dtype=complex), compiled_poly)
+    return float(np.real(np.vdot(np.asarray(psi, dtype=complex), applied)))
+
+
 def _occupation_site0(psi: np.ndarray, num_sites: int) -> tuple[float, float]:
     nq = int(np.log2(psi.size))
     probs = np.abs(psi) ** 2
@@ -124,6 +131,7 @@ def _doublon_total(psi: np.ndarray, num_sites: int) -> float:
 
 def _simulate_trajectory(
     *,
+    problem_key: str,
     num_sites: int,
     psi0: np.ndarray,
     hmat: np.ndarray,
@@ -133,6 +141,9 @@ def _simulate_trajectory(
     t_final: float,
     num_times: int,
     suzuki_order: int,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
+    ordering: str = "blocked",
     ai_log: Callable[..., None] | None = None,
 ) -> tuple[list[dict[str, float]], list[np.ndarray]]:
     if int(suzuki_order) != 2:
@@ -158,6 +169,26 @@ def _simulate_trajectory(
 
     rows: list[dict[str, float]] = []
     exact_states: list[np.ndarray] = []
+    spin_boson_observables: dict[str, CompiledPolynomialAction] | None = None
+    boson_chain_observables: dict[str, CompiledPolynomialAction] | None = None
+    if str(problem_key).strip().lower() == "spin_boson":
+        spin_boson_observables = {
+            key: _compile_polynomial_action(poly)
+            for key, poly in make_spin_boson_observables(
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+                ordering=str(ordering),
+            ).items()
+        }
+    elif str(problem_key).strip().lower() in {"bose_hubbard", "harmonic_kerr_chain"}:
+        boson_chain_observables = {
+            key: _compile_polynomial_action(poly)
+            for key, poly in make_boson_chain_observables(
+                num_sites=int(num_sites),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+            ).items()
+        }
 
     for idx, time_val in enumerate(times):
         tv = float(time_val)
@@ -169,8 +200,31 @@ def _simulate_trajectory(
         )
 
         fidelity = float(abs(np.vdot(psi_exact, psi_trot)) ** 2)
-        n_up_exact, n_dn_exact = _occupation_site0(psi_exact, num_sites)
-        n_up_trot, n_dn_trot = _occupation_site0(psi_trot, num_sites)
+        if spin_boson_observables is not None:
+            n_up_exact = _expectation_compiled_polynomial(psi_exact, spin_boson_observables["n_g"])
+            n_dn_exact = _expectation_compiled_polynomial(psi_exact, spin_boson_observables["n_e"])
+            n_up_trot = _expectation_compiled_polynomial(psi_trot, spin_boson_observables["n_g"])
+            n_dn_trot = _expectation_compiled_polynomial(psi_trot, spin_boson_observables["n_e"])
+            boson_number_exact = _expectation_compiled_polynomial(psi_exact, spin_boson_observables["n_b"])
+            boson_number_trot = _expectation_compiled_polynomial(psi_trot, spin_boson_observables["n_b"])
+            doublon_exact = 0.0
+            doublon_trot = 0.0
+        elif boson_chain_observables is not None:
+            n_up_exact = _expectation_compiled_polynomial(psi_exact, boson_chain_observables["n_site0"])
+            n_dn_exact = 0.0
+            n_up_trot = _expectation_compiled_polynomial(psi_trot, boson_chain_observables["n_site0"])
+            n_dn_trot = 0.0
+            boson_number_exact = _expectation_compiled_polynomial(psi_exact, boson_chain_observables["n_total"])
+            boson_number_trot = _expectation_compiled_polynomial(psi_trot, boson_chain_observables["n_total"])
+            doublon_exact = 0.0
+            doublon_trot = 0.0
+        else:
+            n_up_exact, n_dn_exact = _occupation_site0(psi_exact, num_sites)
+            n_up_trot, n_dn_trot = _occupation_site0(psi_trot, num_sites)
+            boson_number_exact = 0.0
+            boson_number_trot = 0.0
+            doublon_exact = _doublon_total(psi_exact, num_sites)
+            doublon_trot = _doublon_total(psi_trot, num_sites)
 
         rows.append({
             "time": tv,
@@ -181,8 +235,10 @@ def _simulate_trajectory(
             "n_up_site0_trotter": n_up_trot,
             "n_dn_site0_exact": n_dn_exact,
             "n_dn_site0_trotter": n_dn_trot,
-            "doublon_exact": _doublon_total(psi_exact, num_sites),
-            "doublon_trotter": _doublon_total(psi_trot, num_sites),
+            "doublon_exact": doublon_exact,
+            "doublon_trotter": doublon_trot,
+            "boson_number_exact": boson_number_exact,
+            "boson_number_trotter": boson_number_trot,
         })
         exact_states.append(psi_exact)
         if ai_log is not None and (idx == 0 or idx == n_times - 1 or ((idx + 1) % stride == 0)):

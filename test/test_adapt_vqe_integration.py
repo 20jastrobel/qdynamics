@@ -948,6 +948,159 @@ class TestAdaptResolvedProblemContext:
         assert float(weights.get((1, 1), 0.0)) > 0.999999
 
 
+    def test_spin_boson_full_meta_pool_uses_logical_shared_parameterization(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="spin_boson",
+                num_sites=1,
+                t=0.7,
+                u=0.4,
+                dv=0.3,
+                omega0=1.0,
+                g_ep=0.6,
+                n_ph_max=2,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+            )
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=resolved.hamiltonian,
+            resolved_problem_context=resolved,
+            num_sites=1,
+            ordering="blocked",
+            problem="spin_boson",
+            adapt_pool="full_meta",
+            t=0.7,
+            u=0.4,
+            dv=0.3,
+            boundary="open",
+            omega0=1.0,
+            g_ep=0.6,
+            n_ph_max=2,
+            boson_encoding="binary",
+            adapt_continuation_mode="phase3_v1",
+            max_depth=2,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=80,
+            seed=17,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_inner_optimizer="POWELL",
+        )
+        assert payload["parameterization_mode"] == "logical_shared"
+        assert payload["continuation_mode"] == "phase3_v1"
+        assert int(payload["ansatz_depth"]) > 0
+        assert _runtime_theta_matches_logical_blocks(payload)
+        assert np.isfinite(float(payload["energy"]))
+        assert np.isfinite(float(payload["exact_gs_energy"]))
+        assert np.isfinite(float(payload["abs_delta_e"]))
+
+    def test_bose_hubbard_full_meta_pool_runs(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="bose_hubbard",
+                num_sites=2,
+                t=0.7,
+                u=0.4,
+                dv=0.2,
+                omega0=1.0,
+                g_ep=0.0,
+                n_ph_max=2,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+            )
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=resolved.hamiltonian,
+            resolved_problem_context=resolved,
+            num_sites=2,
+            ordering="blocked",
+            problem="bose_hubbard",
+            adapt_pool="full_meta",
+            t=0.7,
+            u=0.4,
+            dv=0.2,
+            boundary="open",
+            omega0=1.0,
+            g_ep=0.0,
+            n_ph_max=2,
+            boson_encoding="binary",
+            adapt_continuation_mode="phase3_v1",
+            max_depth=2,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=80,
+            seed=19,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_inner_optimizer="POWELL",
+        )
+        assert payload["parameterization_mode"] == "logical_shared"
+        assert payload["continuation_mode"] == "phase3_v1"
+        assert int(payload["ansatz_depth"]) >= 0
+        assert np.isfinite(float(payload["energy"]))
+        assert np.isfinite(float(payload["exact_gs_energy"]))
+
+    def test_ionic_hubbard_phase3_uses_staged_policy_defaults(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="ionic_hubbard",
+                num_sites=2,
+                t=1.0,
+                u=4.0,
+                dv=0.25,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+            )
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=resolved.hamiltonian,
+            resolved_problem_context=resolved,
+            num_sites=2,
+            ordering="blocked",
+            problem="ionic_hubbard",
+            adapt_pool="hamiltonian_quadratures",
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            boundary="open",
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            adapt_continuation_mode="phase3_v1",
+            max_depth=2,
+            eps_grad=1e-6,
+            eps_energy=1e-10,
+            maxiter=80,
+            seed=23,
+            allow_repeats=False,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_inner_optimizer="POWELL",
+        )
+        assert payload["continuation_mode"] == "phase3_v1"
+        assert payload["adapt_drop_policy_source"] == "auto_staged"
+        assert bool(payload["eps_energy_termination_enabled"]) is False
+        assert bool(payload["eps_grad_termination_enabled"]) is False
+        assert np.isfinite(float(payload["energy"]))
+
+
 class TestAdaptCLIParsing:
     """CLI parsing includes newly supported ADAPT pool options."""
 
@@ -996,6 +1149,26 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert str(args.adapt_pool) == "family_max"
 
+    def test_parse_accepts_spin_boson_problem(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--problem", "spin_boson", "--adapt-pool", "full_meta", "--L", "1"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.problem) == "spin_boson"
+        assert str(args.adapt_pool) == "full_meta"
+
+    def test_parse_accepts_bose_hubbard_problem(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--problem", "bose_hubbard", "--adapt-pool", "full_meta", "--L", "2"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.problem) == "bose_hubbard"
+        assert str(args.adapt_pool) == "full_meta"
+
     def test_parse_accepts_molecular_problem_json(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         json_path = _write_molecular_problem_json(tmp_path)
         monkeypatch.setattr(
@@ -1013,12 +1186,14 @@ class TestAdaptCLIParsing:
         assert str(args.problem) == "molecular_restricted_closed_shell"
         assert Path(args.molecular_problem_json) == json_path
 
-    def test_continuation_mode_resolver_rejects_phase3_for_molecular(self):
-        with pytest.raises(ValueError, match="adapt_continuation_mode must be one of"):
+    def test_continuation_mode_resolver_accepts_phase3_for_molecular(self):
+        assert (
             _adapt_mod._resolve_cli_adapt_continuation_mode(
                 problem="molecular_restricted_closed_shell",
                 requested_mode="phase3_v1",
             )
+            == "phase3_v1"
+        )
 
     def test_parse_accepts_pareto_lean_pool(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -1149,7 +1324,11 @@ class TestAdaptCLIParsing:
         assert float(args.phase1_prune_maturity_threshold) == pytest.approx(0.3)
         assert float(args.phase1_prune_snr_threshold) == pytest.approx(1.7)
 
-    def test_parse_rejects_archival_phase3_runtime_split_mode(self, monkeypatch: pytest.MonkeyPatch):
+    def test_parse_rejects_archival_phase3_runtime_split_mode(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ):
         monkeypatch.setattr(
             sys,
             "argv",
@@ -1161,10 +1340,13 @@ class TestAdaptCLIParsing:
         )
         with pytest.raises(SystemExit):
             _adapt_mod.parse_args()
+        captured = capsys.readouterr()
+        assert "--allow-archival-phase3-runtime-split" in captured.err
 
     def test_parse_defaults_phase3_runtime_split_max_subset_size_to_three(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
         args = _adapt_mod.parse_args()
+        assert bool(args.allow_archival_phase3_runtime_split) is False
         assert int(args.phase3_runtime_split_max_subset_size) == 3
 
     def test_parse_accepts_phase3_runtime_split_max_subset_size(self, monkeypatch: pytest.MonkeyPatch):
@@ -1178,6 +1360,30 @@ class TestAdaptCLIParsing:
             ],
         )
         args = _adapt_mod.parse_args()
+        assert int(args.phase3_runtime_split_max_subset_size) == 4
+
+    def test_parse_accepts_archival_phase3_runtime_split_mode_with_explicit_override(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--allow-archival-phase3-runtime-split",
+                "--phase3-runtime-split-mode",
+                "shortlist_pauli_children_v1",
+                "--phase3-runtime-split-selection-mode",
+                "full_child_set_scoring",
+                "--phase3-runtime-split-max-subset-size",
+                "4",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert bool(args.allow_archival_phase3_runtime_split) is True
+        assert str(args.phase3_runtime_split_mode) == "shortlist_pauli_children_v1"
+        assert str(args.phase3_runtime_split_selection_mode) == "full_child_set_scoring"
         assert int(args.phase3_runtime_split_max_subset_size) == 4
 
     def test_phase3_runtime_split_proxy_child_set_scoring_only_needed_for_proxy_mode(self) -> None:
@@ -1359,14 +1565,32 @@ class TestAdaptCLIParsing:
     def test_programmatic_default_resolution_promotes_hh_to_phase3_for_empty_string(self):
         assert _adapt_mod._resolve_adapt_continuation_mode(problem="hh", requested_mode="") == "phase3_v1"
 
-    def test_programmatic_default_resolution_keeps_hubbard_legacy(self):
-        assert _adapt_mod._resolve_adapt_continuation_mode(problem="hubbard", requested_mode=None) == "legacy"
+    def test_programmatic_default_resolution_promotes_hubbard_to_phase3(self):
+        assert _adapt_mod._resolve_adapt_continuation_mode(problem="hubbard", requested_mode=None) == "phase3_v1"
 
     def test_cli_default_resolution_promotes_hh_to_phase3(self):
         assert _adapt_mod._resolve_cli_adapt_continuation_mode(problem="hh", requested_mode=None) == "phase3_v1"
 
-    def test_cli_default_resolution_keeps_hubbard_legacy(self):
-        assert _adapt_mod._resolve_cli_adapt_continuation_mode(problem="hubbard", requested_mode=None) == "legacy"
+    def test_cli_default_resolution_promotes_hubbard_to_phase3(self):
+        assert _adapt_mod._resolve_cli_adapt_continuation_mode(problem="hubbard", requested_mode=None) == "phase3_v1"
+
+    def test_cli_default_resolution_promotes_spin_boson_to_phase3(self):
+        assert _adapt_mod._resolve_cli_adapt_continuation_mode(problem="spin_boson", requested_mode=None) == "phase3_v1"
+
+    def test_cli_default_resolution_promotes_new_problem_families_to_phase3(self):
+        for problem_key in (
+            "molecular_restricted_closed_shell",
+            "ionic_hubbard",
+            "extended_hubbard",
+            "ttprime_hubbard",
+            "spinless_tv",
+            "bose_hubbard",
+            "harmonic_kerr_chain",
+        ):
+            assert _adapt_mod._resolve_cli_adapt_continuation_mode(
+                problem=problem_key,
+                requested_mode=None,
+            ) == "phase3_v1"
 
     def test_parse_accepts_eps_energy_gate_knobs(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -1613,7 +1837,7 @@ class TestPAOPPoolBuilder:
 
     def test_hh_operator_pool_builder_importable(self):
         """Verify the HH PAOP builder module can be imported directly."""
-        from pipelines.static_adapt.builders.hh_operator_pools import make_pool
+        from src.quantum.operator_pools.hh_paop import make_pool
         assert callable(make_pool)
 
 
@@ -2903,24 +3127,26 @@ class TestAdaptEdgeCases:
                 finite_angle=0.1, finite_angle_min_improvement=1e-12,
             )
 
-    def test_hubbard_pool_full_meta_raises(self):
-        """full_meta is HH-only and must reject pure Hubbard runs."""
+    def test_hubbard_pool_full_meta_runs(self):
+        """full_meta should run for non-HH families as a problem-local mega pool."""
         h_poly = build_hubbard_hamiltonian(
             dims=2, t=1.0, U=4.0, v=0.0,
             repr_mode="JW", indexing="blocked", pbc=True,
         )
-        with pytest.raises(ValueError, match="only valid for problem='hh'"):
-            _run_hardcoded_adapt_vqe(
-                h_poly=h_poly,
-                num_sites=2, ordering="blocked",
-                problem="hubbard", adapt_pool="full_meta",
-                t=1.0, u=4.0, dv=0.0, boundary="periodic",
-                omega0=0.0, g_ep=0.0, n_ph_max=1, boson_encoding="binary",
-                max_depth=5, eps_grad=1e-2, eps_energy=1e-6,
-                maxiter=50, seed=7,
-                allow_repeats=True, finite_angle_fallback=False,
-                finite_angle=0.1, finite_angle_min_improvement=1e-12,
-            )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=h_poly,
+            num_sites=2, ordering="blocked",
+            problem="hubbard", adapt_pool="full_meta",
+            t=1.0, u=4.0, dv=0.0, boundary="periodic",
+            omega0=0.0, g_ep=0.0, n_ph_max=1, boson_encoding="binary",
+            max_depth=1, eps_grad=1e-2, eps_energy=1e-6,
+            maxiter=40, seed=7,
+            allow_repeats=False, finite_angle_fallback=False,
+            finite_angle=0.1, finite_angle_min_improvement=1e-12,
+        )
+        assert str(payload["pool_type"]) == "full_meta"
+        assert str(payload["parameterization_mode"]) == "logical_shared"
+        assert np.isfinite(float(payload["energy"]))
 
     def test_hh_phase1_allows_explicit_depth0_full_meta_override(self):
         h_poly = build_hubbard_holstein_hamiltonian(
@@ -3669,6 +3895,11 @@ class TestHHPhase3Continuation:
         assert telemetry["residual_opened"] is audit["residual_opened"]
         if telemetry["last_snapshot"] is not None:
             assert telemetry["last_snapshot"]["snapshot_version"] == "phase123_controller_v1"
+            assert "n_rem_hat" in telemetry["last_snapshot"]
+            assert "useful_horizon" in telemetry["last_snapshot"]
+            assert "runway_fraction" in telemetry["last_snapshot"]
+            assert "H_t" in telemetry["last_snapshot"]
+            assert telemetry["last_snapshot"]["useful_horizon"] <= telemetry["last_snapshot"]["depth_left"]
         assert state_summary["state_label"] == "|psi_*>"
         assert state_summary["state_preparation_label"] == "U(theta_*^adapt; O_*)|phi_0>"
         assert state_summary["reference_state_label"] == "|phi_0>"
@@ -3724,7 +3955,7 @@ class TestHHPhase3Continuation:
             assert "lifetime_cost_mode" in row
             assert "remaining_evaluations_proxy" in row
             assert "cheap_score" in row
-            assert row["cheap_score_version"] == "phase3_cheap_ratio_v1"
+            assert row["cheap_score_version"] == "simple_v1"
             assert "cheap_metric_proxy" in row
             assert "metric_proxy" in row
             assert "cheap_benefit_proxy" in row
@@ -3755,7 +3986,7 @@ class TestHHPhase3Continuation:
         assert continuation["phase2_shortlist_rows"]
         assert continuation["phase2_scored_rows"] == continuation["phase2_shortlist_rows"]
         assert all(
-            row["cheap_score_version"] == "phase3_cheap_ratio_v1"
+            row["cheap_score_version"] == "simple_v1"
             for row in continuation["phase2_shortlist_rows"]
         )
         assert all(
@@ -3780,7 +4011,7 @@ class TestHHPhase3Continuation:
         original_shortlist_records = _adapt_mod.shortlist_records
 
         def _capture_shortlist_records(records, *, cfg, score_key="simple_score", tie_break_score_key="simple_score"):
-            if score_key == "cheap_score":
+            if score_key == "simple_score":
                 for rec in records:
                     feat = rec.get("feature")
                     if feat is not None and hasattr(feat, "cheap_metric_proxy") and hasattr(feat, "g_abs"):
@@ -3833,12 +4064,65 @@ class TestHHPhase3Continuation:
         assert all(metric == pytest.approx(123.0) for metric, _ in captured_phase1_metrics)
         assert any(abs(metric - g_abs) > 1e-6 for metric, g_abs in captured_phase1_metrics)
 
+    def test_phase3_simple_score_phase1_evaluates_full_pool_before_retaining_cap(self, monkeypatch: pytest.MonkeyPatch):
+        captured_phase1_record_counts: list[int] = []
+        original_shortlist_records = _adapt_mod.shortlist_records
+
+        def _capture_shortlist_records(records, *, cfg, score_key="simple_score", tie_break_score_key="simple_score"):
+            if score_key == "simple_score":
+                captured_phase1_record_counts.append(int(len(records)))
+            return original_shortlist_records(
+                records,
+                cfg=cfg,
+                score_key=score_key,
+                tie_break_score_key=tie_break_score_key,
+            )
+
+        monkeypatch.setattr(_adapt_mod, "shortlist_records", _capture_shortlist_records)
+
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self._hh_h(),
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=1.0,
+            u=2.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=20,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=False,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_reopt_policy="windowed",
+            adapt_window_size=1,
+            adapt_window_topk=0,
+            adapt_continuation_mode="phase3_v1",
+            phase1_shortlist_size=1,
+            phase3_symmetry_mitigation_mode="verify_only",
+            phase3_enable_rescue=False,
+            phase3_lifetime_cost_mode="phase3_v1",
+        )
+
+        assert captured_phase1_record_counts
+        assert max(captured_phase1_record_counts) > 1
+        assert len(payload["continuation"]["phase1_retained_rows"]) == 1
+
     def test_phase3_routes_sigma_hat_from_label_resolver(self, monkeypatch: pytest.MonkeyPatch):
         captured_sigmas: list[float] = []
         original_shortlist_records = _adapt_mod.shortlist_records
 
         def _capture_shortlist_records(records, *, cfg, score_key="simple_score", tie_break_score_key="simple_score"):
-            if score_key == "cheap_score":
+            if score_key == "simple_score":
                 for rec in records:
                     feat = rec.get("feature")
                     if feat is not None and hasattr(feat, "sigma_hat"):
@@ -5020,7 +5304,7 @@ class TestHHPhase3Continuation:
                 phase3_oracle_gradient_config=self._oracle_cfg(),
             )
 
-    def test_phase3_sigma_hat_can_change_precap_shortlist_identity(self, monkeypatch: pytest.MonkeyPatch):
+    def test_phase3_sigma_hat_does_not_change_precap_shortlist_identity(self, monkeypatch: pytest.MonkeyPatch):
         common_kwargs = dict(
             h_poly=self._hh_h(),
             num_sites=2,
@@ -5055,18 +5339,13 @@ class TestHHPhase3Continuation:
             phase3_lifetime_cost_mode="phase3_v1",
         )
         baseline_payload, _ = _run_hardcoded_adapt_vqe(**common_kwargs)
-        baseline_label = str(baseline_payload["continuation"]["phase2_shortlist_rows"][0]["candidate_label"])
+        baseline_label = str(baseline_payload["continuation"]["phase1_retained_rows"][0]["candidate_label"])
 
-        captured_phase1_labels: list[str] = []
+        captured_phase1_score_keys: list[str] = []
         original_shortlist_records = _adapt_mod.shortlist_records
 
         def _capture_shortlist_records(records, *, cfg, score_key="simple_score", tie_break_score_key="simple_score"):
-            if score_key == "cheap_score":
-                captured_phase1_labels.extend(
-                    str(rec["feature"].candidate_label)
-                    for rec in records
-                    if rec.get("feature") is not None and hasattr(rec.get("feature"), "candidate_label")
-                )
+            captured_phase1_score_keys.append(str(score_key))
             return original_shortlist_records(
                 records,
                 cfg=cfg,
@@ -5082,13 +5361,12 @@ class TestHHPhase3Continuation:
         )
 
         sigma_payload, _ = _run_hardcoded_adapt_vqe(**common_kwargs)
-        sigma_label = str(sigma_payload["continuation"]["phase2_shortlist_rows"][0]["candidate_label"])
+        sigma_label = str(sigma_payload["continuation"]["phase1_retained_rows"][0]["candidate_label"])
 
-        assert captured_phase1_labels
-        assert baseline_label not in captured_phase1_labels
-        assert sigma_label != baseline_label
+        assert "simple_score" in captured_phase1_score_keys
+        assert sigma_label == baseline_label
 
-    def test_phase3_oracle_gradient_sigma_can_change_precap_shortlist_identity(self, monkeypatch: pytest.MonkeyPatch):
+    def test_phase3_oracle_gradient_sigma_does_not_change_precap_shortlist_identity(self, monkeypatch: pytest.MonkeyPatch):
         common_kwargs = dict(
             h_poly=self._hh_h(),
             num_sites=2,
@@ -5123,7 +5401,7 @@ class TestHHPhase3Continuation:
             phase3_lifetime_cost_mode="phase3_v1",
         )
         exact_payload, _ = _run_hardcoded_adapt_vqe(**common_kwargs)
-        target_label = str(exact_payload["continuation"]["phase2_shortlist_rows"][0]["candidate_label"])
+        target_label = str(exact_payload["continuation"]["phase1_retained_rows"][0]["candidate_label"])
 
         self._install_fake_oracle_bindings(
             monkeypatch,
@@ -5138,7 +5416,7 @@ class TestHHPhase3Continuation:
             phase3_oracle_gradient_config=self._oracle_cfg(gradient_step=0.1),
         )
         oracle_baseline_label = str(
-            oracle_baseline_payload["continuation"]["phase2_shortlist_rows"][0]["candidate_label"]
+            oracle_baseline_payload["continuation"]["phase1_retained_rows"][0]["candidate_label"]
         )
 
         self._install_fake_oracle_bindings(
@@ -5153,10 +5431,10 @@ class TestHHPhase3Continuation:
             **common_kwargs,
             phase3_oracle_gradient_config=self._oracle_cfg(gradient_step=0.1),
         )
-        sigma_label = str(sigma_payload["continuation"]["phase2_shortlist_rows"][0]["candidate_label"])
+        sigma_label = str(sigma_payload["continuation"]["phase1_retained_rows"][0]["candidate_label"])
 
         assert oracle_baseline_label == target_label
-        assert sigma_label != target_label
+        assert sigma_label == target_label
 
     def test_phase3_backend_cost_mode_rejects_non_hh_problem(self):
         h_poly = build_hubbard_hamiltonian(
@@ -5441,11 +5719,11 @@ class TestHHPhase3Continuation:
             assert int(payload["adapt_drop_patience_resolved"]) == 3
             assert int(payload["adapt_drop_min_depth_resolved"]) == 12
             assert payload["adapt_grad_floor_resolved"] == pytest.approx(2e-2)
-            assert payload["adapt_drop_policy_source"] == "auto_hh_staged"
-            assert payload["adapt_drop_floor_source"] == "auto_hh_staged"
-            assert payload["adapt_drop_patience_source"] == "auto_hh_staged"
-            assert payload["adapt_drop_min_depth_source"] == "auto_hh_staged"
-            assert payload["adapt_grad_floor_source"] == "auto_hh_staged"
+            assert payload["adapt_drop_policy_source"] == "auto_staged"
+            assert payload["adapt_drop_floor_source"] == "auto_staged"
+            assert payload["adapt_drop_patience_source"] == "auto_staged"
+            assert payload["adapt_drop_min_depth_source"] == "auto_staged"
+            assert payload["adapt_grad_floor_source"] == "auto_staged"
             assert str(payload["stop_reason"]) in {"max_depth", "pool_exhausted"}
             assert str(payload["stop_reason"]) != "eps_energy"
             assert all(bool(row["eps_energy_termination_enabled"]) is False for row in payload.get("history", []))

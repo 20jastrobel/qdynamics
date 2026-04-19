@@ -189,8 +189,9 @@ Do not hardcode an ansatz that cannot be decomposed into Pauli exponentials.
 
 ### Phase 3 ADAPT and Pool Requirements
 - **Rule of Record:** New ADAPT and time-dynamics implementations must explicitly default to the `phase3_v1` logic defined in `MATH/adaptive_selection_staged_continuation.tex`.
-- **Banned Full Meta Pools:** The "full meta" pool is explicitly banned for standard runs to prevent excessive QPU depths and prohibitive memory overheads.
-- **Required Reduced Pools:** When running $L=2$ and $L=3$, agents must default to the specific reduced winning pools documented in `MATH/Math.md`.
+- **Full Meta Semantics:** `full_meta` means the **problem-local mega pool**: use all operator families implemented for the resolved problem, including reusable generic operators for that problem class plus Hamiltonian quadratures, Hamiltonian blocks, and family-specific HVA terms when available.
+- **Full Meta Availability:** `full_meta` is allowed for standard runs when the resolved problem implements it. Agents should not treat `full_meta` as HH-only.
+- **Required Reduced Pools:** When running HH at $L=2$ and $L=3$, agents must still default to the specific reduced winning pools documented in `MATH/Math.md` unless the user explicitly requests `full_meta` or another broader pool.
 
 ---
 

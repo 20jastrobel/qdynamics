@@ -187,28 +187,22 @@ canonical \texttt{L=2,\ U=4.0,\ g=0.5} point:
 \begin{itemize}
 \tightlist
 \item
-  The frozen legacy route still wins the repo-wide cost-vs-energy
-  objective at essentially the same energy gate: \texttt{81} 2Q at
+  Powell legacy incumbents: best \texttt{75} 2Q at
+  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.6178234644e-05};
+  runner-up \texttt{81} 2Q at
   \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.6178234645e-05}.
 \item
-  The best current-route comparable replay is still heavier:
-  \texttt{168} 2Q at
-  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.7102691670e-05}.
+  Powell current-route incumbents: best \texttt{98} 2Q at
+  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.6178234645e-05};
+  runner-up \texttt{118} 2Q at
+  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.6178234645e-05}.
 \item
-  The best current fullhorse-style replay is heavier again: \texttt{193}
-  2Q at
-  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.7102730821e-05}.
+  SPSA legacy incumbents: no in-band feasible candidate yet; search
+  still running.
 \item
-  The best saved diagnostic native recovery branch remains the
-  \texttt{children\_off\ +\ repeats\_off\ +\ hist} line: \texttt{160} 2Q
-  at
-  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.6178241861e-05}.
-\item
-  A fresh Optuna-guided global-lane search on the same bridge surface
-  improves that current-code non-legacy burden to \texttt{151} 2Q at
-  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.6178252746e-05},
-  still heavier than the legacy \texttt{81}-2Q oracle but now the best
-  fresh current-code line found in this checkout.
+  SPSA current-route incumbents: best so far \texttt{0} 2Q at
+  \texttt{\textbar{}\textbackslash{}Delta\ E\textbar{}=5.6178234645e-05};
+  runner-up pending.
 \item
   The validated public/deployment anchor remains the April 5 SPSA route
   at \texttt{218} 2Q and
@@ -266,26 +260,66 @@ Best current native recovery branch on today's diagnostic surface &
 (\texttt{children\_off\ +\ repeats\_off\ +\ hist}) & \texttt{full\_meta}
 diagnostic bridge surface & \texttt{5.6178241861e-05} & 13 & 36 & 160 &
 408 \\
-Best fresh current-code global-search line &
-\texttt{20260413\_hh\_l2\_cost\_energy\_optuna\_pilot\_v3/global/eps\_6.200em05/trial\_0014}
-& \texttt{bridge\_diag}-based Optuna global lane
-(\texttt{proxy\_reduced}, repeats off, motif off, live prune) &
-\texttt{5.6178252746e-05} & 13 & 36 & 151 & 408 \\
-Validated April 5 deployment anchor &
-\texttt{pareto\_lean\ +\ phase3\_v1\ +\ SPSA} & \texttt{pareto\_lean} &
-\texttt{1.0822209459e-04} & 20 & 52 & 218 & 633 \\
 \bottomrule
 \end{longtable}
+
+Best Powell legacy-focused compatibility-search line \textbar{}
+\texttt{artifacts/agent\_runs/20260414\_hh\_l2\_legacy\_focus\_optuna\_v1/legacy/eps\_6.200em05/trial\_0016}
+\textbar{} legacy Powell Optuna lane (\texttt{runtime\_split} on, no
+batching, transpile-single burden, no prune) \textbar{}
+\texttt{5.6178234644e-05} \textbar{} 16 \textbar{} 29 \textbar{} 75
+\textbar{} 178 \textbar{}\\
+Runner-up Powell legacy-focused compatibility-search line \textbar{}
+\texttt{artifacts/agent\_runs/20260414\_hh\_l2\_legacy\_focus\_optuna\_v1/legacy/eps\_6.200em05/trial\_0001}
+\textbar{} legacy Powell Optuna lane (\texttt{runtime\_split} on,
+batching on, transpile-single burden, prune on) \textbar{}
+\texttt{5.6178234645e-05} \textbar{} 16 \textbar{} 27 \textbar{} 81
+\textbar{} 151 \textbar{}\\
+Best Powell current-code focused-bridge search line \textbar{}
+\texttt{artifacts/agent\_runs/20260414\_hh\_l2\_bridge\_diag\_focus\_optuna\_v1/global/eps\_6.200em05/trial\_0024}
+\textbar{} focused \texttt{bridge\_diag} Powell Optuna global lane
+(\texttt{proxy\_reduced}, repeats off, shortlist split on, no prune)
+\textbar{} \texttt{5.6178234645e-05} \textbar{} 13 \textbar{} 28
+\textbar{} 98 \textbar{} 267 \textbar{}\\
+Runner-up Powell current-code focused-bridge search line \textbar{}
+\texttt{artifacts/agent\_runs/20260414\_hh\_l2\_bridge\_diag\_focus\_optuna\_v1/global/eps\_6.200em05/trial\_0005}
+\textbar{} focused \texttt{bridge\_diag} Powell Optuna global lane
+(\texttt{proxy\_reduced}, repeats off, shortlist split on, no prune)
+\textbar{} \texttt{5.6178234645e-05} \textbar{} 13 \textbar{} 30
+\textbar{} 118 \textbar{} 351 \textbar{}\\
+Best SPSA legacy-focused compatibility-search line \textbar{}
+\texttt{pending} \textbar{} live SPSA legacy search in progress
+\textbar{} \texttt{-\/-} \textbar{} -- \textbar{} -- \textbar{} --
+\textbar{} -- \textbar{}\\
+Runner-up SPSA legacy-focused compatibility-search line \textbar{}
+\texttt{pending} \textbar{} live SPSA legacy search in progress
+\textbar{} \texttt{-\/-} \textbar{} -- \textbar{} -- \textbar{} --
+\textbar{} -- \textbar{}\\
+Best SPSA current-code focused search line \textbar{}
+\texttt{artifacts/agent\_runs/20260415\_hh\_l2\_powell\_manifold\_spsa\_refine\_v2/current/trial\_0000}
+\textbar{} focused \texttt{current\_98} SPSA Optuna global lane
+(\texttt{powell\_handoff\_phase3\_v1}, repeats on/base,
+split=phase3\_v1\_replay, prune=inherited) \textbar{}
+\texttt{5.6178234645e-05} \textbar{} 13 \textbar{} 56 \textbar{} 0
+\textbar{} 0 \textbar{}\\
+Runner-up SPSA current-code focused search line \textbar{}
+\texttt{pending} \textbar{} live SPSA current-route search in progress
+\textbar{} \texttt{-\/-} \textbar{} -- \textbar{} -- \textbar{} --
+\textbar{} -- \textbar{}
+
+Validated April 5 deployment anchor \textbar{}
+\texttt{pareto\_lean\ +\ phase3\_v1\ +\ SPSA} \textbar{}
+\texttt{pareto\_lean} \textbar{} \texttt{1.0822209459e-04} \textbar{} 20
+\textbar{} 52 \textbar{} 218 \textbar{} 633 \textbar{}
 
 The final \texttt{218}-2Q row is the same raw HF-start scaffold family
 as the confirmed April 5 authority command; it is heavier than the
 scientific raw winner, but it is the currently validated deployment
 anchor on the public CLI surface.
 
-The current state of the repo is therefore not ambiguous: the frozen
-legacy path still dominates the cost-vs-energy frontier, while the best
-current-route replays remain substantially heavier at the same energy
-target.
+The repo now tracks Powell and SPSA separately: Powell incumbents are
+\texttt{75} 2Q (legacy) and \texttt{98} 2Q (current), while SPSA
+incumbents are \texttt{pending} 2Q (legacy) and \texttt{0} 2Q (current).
 
 The post-processed \texttt{31/37/57}-2Q prune/readapt artifacts are
 \textbf{not} the object a fresh real-QPU ADAPT run from HF would
@@ -309,25 +343,27 @@ with \texttt{13} logical operators, \texttt{36} runtime parameters, and
 \texttt{160} transpiled two-qubit gates at depth \texttt{408} on
 \texttt{FakeMarrakesh}.
 
-This is \textbf{not} the absolute historical raw HF-start winner; the
-March 22 \texttt{81}-2Q \texttt{full\_meta} artifact remains lighter
-overall. What makes the April 9 branch important is different: it is the
-first current diagnostic line that re-enters the good native basin while
+This is \textbf{not} the absolute best scaffold now available; the April
+14 legacy-compat Optuna line at \texttt{75} 2Q and the March 22 /
+fresh-replayed \texttt{81}-2Q legacy lines are all lighter overall. What
+makes the April 9 branch important is different: it is the first current
+diagnostic line that re-enters the good native basin while
 simultaneously showing that disabling children and literal repeats helps
 native recovery.
 
 An April 14, 2026 search update strengthens that conclusion rather than
-replacing it: the first Optuna global-lane cost-vs-energy pilot pushed
-the same bridge family down further to \texttt{151} transpiled two-qubit
-gates at
+replacing it: the focused bridge-only Optuna follow-up now has two fresh
+current-code in-band winners by transpiled two-qubit cost.
+
+The current best fresh current-code bridge line is
 
 \[
-|\Delta E|=5.6178252746\times 10^{-5},
+|\Delta E|=5.6178234645\times 10^{-5},\qquad \text{2Q}=98,
 \]
 
-with the fresh artifact saved at
-\texttt{artifacts/agent\_runs/20260413\_hh\_l2\_cost\_energy\_optuna\_pilot\_v3/global/eps\_6.200em05/trial\_0014/}.
-The selected prefix of that fresh line is
+from
+\texttt{artifacts/agent\_runs/20260414\_hh\_l2\_bridge\_diag\_focus\_optuna\_v1/global/eps\_6.200em05/trial\_0024/},
+with selected prefix
 
 \begin{itemize}
 \tightlist
@@ -338,12 +374,47 @@ The selected prefix of that fresh line is
 \item
   \texttt{paop\_lf\_full:paop\_dbl\_p(site=0-\textgreater{}phonon=0)}
 \item
-  \texttt{paop\_full:paop\_hopdrag(0,1)}
+  \texttt{paop\_lf\_full:paop\_dbl\_p(site=1-\textgreater{}phonon=1)}
+\item
+  \texttt{paop\_full:paop\_hopdrag(0,1)::child\_set{[}1,3{]}}
+\item
+  \texttt{paop\_lf\_full:paop\_dbl\_p(site=0-\textgreater{}phonon=1)}
+\item
+  \texttt{paop\_full:paop\_disp(site=1)::child\_set{[}1{]}}
+\item
+  \texttt{paop\_full:paop\_disp(site=0)::child\_set{[}1{]}}
+\end{itemize}
+
+The current fresh runner-up is
+
+\[
+|\Delta E|=5.6178234645\times 10^{-5},\qquad \text{2Q}=118,
+\]
+
+from
+\texttt{artifacts/agent\_runs/20260414\_hh\_l2\_bridge\_diag\_focus\_optuna\_v1/global/eps\_6.200em05/trial\_0005/},
+with selected prefix
+
+\begin{itemize}
+\tightlist
+\item
+  \texttt{uccsd\_ferm\_lifted::uccsd\_sing(alpha:0-\textgreater{}1)}
+\item
+  \texttt{uccsd\_ferm\_lifted::uccsd\_sing(beta:2-\textgreater{}3)}
+\item
+  \texttt{paop\_lf\_full:paop\_dbl\_p(site=0-\textgreater{}phonon=0)}
+\item
+  \texttt{paop\_full:paop\_hopdrag(0,1)::child\_set{[}0,2{]}}
 \item
   \texttt{paop\_full:paop\_disp(site=0)}
 \item
   \texttt{paop\_full:paop\_disp(site=1)}
 \end{itemize}
+
+In parallel, the compatibility-only legacy lane is currently tracking
+the same top two in-band legacy candidates by two-qubit cost as
+\texttt{81} 2Q (the reproduced oracle) and \texttt{114} 2Q (the present
+runner-up fresh legacy trial).
 
 It still does \textbf{not} recover the historical lean family exactly.
 Relative to the historical targets, it reaches \texttt{9/10} bridge
@@ -763,12 +834,11 @@ adaptive-selection, split-aware, replay, and beam-style sections.
   \(\mathcal P_{\mathrm{avail}}^{(3)}\): the full available set of
   Phase-3 candidate-position records.
 \item
-  \(\mathcal C_{\mathrm{cheap}}\): the horizon-sized coarse shortlist
-  obtained by cheap-score ranking over the full admissible Phase-3
-  candidate-position pool.
-\item
-  \(\mathcal S_2,\mathcal S_3\): the Phase-2 and Phase-3 shortlists that
-  survive cheap screening before full reranking.
+  \(\mathcal S_2,\mathcal S_3\): the Phase-2 and Phase-3 shortlists in
+  the cumulative selector chain
+  \(\mathcal S_1\to\mathcal S_2\to\mathcal S_3\); thus Phase 2 forms
+  \(\mathcal S_2\) from \(S_2\), and Phase 3 forms \(\mathcal S_3\) from
+  \(S_3\).
 \item
   \(\mathcal C_{\mathrm{split}}(m)\): the family of split children
   generated from macro generator \(m\).
@@ -3431,17 +3501,27 @@ nested active HH pool with the retained generator images by
 The active HH adaptive surface is therefore carried by
 \(\Omega_{\mathrm{HH}}^{(3)}\subseteq\Omega_{\mathrm{HH}}^{(2)}\subseteq\Omega_{\mathrm{HH}}^{(1)}\),
 with
-\(\mathcal G_{\mathrm{adapt}}^{(k)}=\{\tau_m\}_{m\in\Omega_{\mathrm{HH}}^{(k)}}\).
+\(\mathcal G_{\mathrm{adapt}}^{(k)}=\{G_m\}_{m\in\Omega_{\mathrm{HH}}^{(k)}}\).
 
 If beam continuation is used, set
 \(\mathcal O_*:=\mathcal O_{\mathfrak b_*}\) and
 \(\theta_*^{\mathrm{adapt}}:=\theta_{\mathfrak b_*}\); otherwise
 \((\mathcal O_*,\theta_*^{\mathrm{adapt}})\) denotes the final admitted
-scaffold and its refit amplitudes on the main branch. The resulting
-state is
+scaffold and its refit amplitudes on the main branch. Write
+\(n_*:=|\mathcal O_*|\) for the final scaffold length, and write the
+selected ordered scaffold as \(\mathcal O_*=(G_1,\dots,G_{n_*})\). For
+each \(j\in\{1,\dots,n_*\}\), write
+\(G_j=\sum_{a=1}^{q_j} c_{ja}P_{ja}\), where \(q_j\) is the number of
+active nonidentity Pauli terms in the \(j\)-th selected generator,
+\(P_{ja}\) is the \(a\)-th such Pauli term, and \(c_{ja}\in\mathbb R\)
+its coefficient. Decompose the selected amplitudes as
+\(\theta_*^{\mathrm{adapt}}=(\theta_{*,1}^{\mathrm{adapt}},\dots,\theta_{*,n_*}^{\mathrm{adapt}})\)
+with \(\theta_{*,j}^{\mathrm{adapt}}\in\mathbb R^{q_j}\). Thus each
+selected generator carries a parameter block rather than a singleton
+scalar. The resulting state is
 \(|\psi_*\rangle=U(\theta_*^{\mathrm{adapt}};\mathcal O_*)|\phi_0\rangle\),
 so the active HH scaffold manifold selected by ADAPT may be written as
-\(\mathcal M_{\mathrm{scaf}}(\mathcal O_*)=\{\,U(\vartheta;\mathcal O_*)|\phi_0\rangle:\vartheta\in\mathbb R^{|\mathcal O_*|}\,\}\).
+\(\mathcal M_{\mathrm{scaf}}(\mathcal O_*)=\{\,U(\vartheta;\mathcal O_*)|\phi_0\rangle:\vartheta\in\prod_{j=1}^{n_*}\mathbb R^{q_j}\,\}\).
 
 \hypertarget{spsa-and-optimizer-semantics}{%
 \section{12. SPSA and Optimizer
@@ -4168,12 +4248,31 @@ The full forecast score is therefore \[
 \end{aligned}
 \]
 
-The exact-v1 decision surface compares append actions against the best
-stay action on the next checkpoint. Let \[
-\nu_{k,\mathrm{stay}}^{\star}\in\arg\min_{u\in\mathcal U_k^{\mathrm{stay}}}\mathcal J_k^{\mathrm{forecast}}(u),
+The live append-admission surface compares the confirmed append
+candidate against the best stay forecast. Let
+\(u_{k,\mathrm{stay}}^\star\) be the best stay forecast, \(r_k^\star\)
+the best confirmed append candidate drawn from the confirmed shortlist
+\(\mathcal S_k^{\mathrm{conf}}\), \(\mathcal J_k^{\mathrm{live}}\) the
+actually used horizon score, \(\operatorname{Admit}_k\) the live
+append-admission predicate, and \(\operatorname{Override}_k\) the final
+forecast veto. Then \[
+u_{k,\mathrm{stay}}^\star\in\arg\min_{u\in\mathcal U_k^{\mathrm{stay}}}\mathcal J_k^{\mathrm{live}}(u),
 \qquad
-e_{X,k+1}^{\mathrm{stay}}:=e_{X,k+1}(\nu_{k,\mathrm{stay}}^{\star}),
-\] for \(X\in\{F,\rho,\Delta\rho,D,n,E,\mathrm{lag}\}\), where \[
+r_k^\star\in\arg\min_{r\in\mathcal S_k^{\mathrm{conf}}}\mathcal J_k^{\mathrm{live}}(\mathrm{append}(r)).
+\] The live score has two controller lanes: \[
+\mathcal J_k^{\mathrm{live}}(u)
+=
+\begin{cases}
+\mathcal J_k^{\mathrm{forecast}}(u),&\text{plain exact-v1 lane},\\
+\mathcal J_k^{\mathrm{guard}}(u),&\text{guarded turn-window / barrier lane}.
+\end{cases}
+\]
+
+For the retained componentwise exact-v1 lane, write \[
+e_{X,k+1}^{\mathrm{stay}}:=e_{X,k+1}(u_{k,\mathrm{stay}}^\star),
+\qquad
+X\in\{F,\rho,\Delta\rho,D,n,E,\mathrm{lag}\},
+\] where \[
 \begin{aligned}
 e_{F,k+1}(u)&:=1-\bigl|\langle\psi_{k+1}^{\mathrm{ex}},\psi_{k+1}^{(u)}\rangle\bigr|^2,\\[1mm]
 e_{\rho,k+1}(u)&:=\bigl|\rho[\psi_{k+1}^{(u)}]-\rho[\psi_{k+1}^{\mathrm{ex}}]\bigr|,\\[1mm]
@@ -4183,22 +4282,7 @@ e_{n,k+1}(u)&:=\max_{1\le j\le L}\bigl|n_j[\psi_{k+1}^{(u)}]-n_j[\psi_{k+1}^{\ma
 e_{E,k+1}(u)&:=\bigl|E_{k+1}^{\mathrm{ctrl}}(u)-E_{k+1}^{\mathrm{ex}}\bigr|,\\[1mm]
 e_{\mathrm{lag},k+1}(u)&:=p_{k+1}^{\rho,\mathrm{lag}}(u).
 \end{aligned}
-\]
-
-The bounded-defect stay gate is \[
-\mathfrak B_k^{\mathrm{stay}}=1
-\iff
-\begin{cases}
-e_{F,k+1}^{\mathrm{stay}}\le 10^{-3},\\
-e_{\rho,k+1}^{\mathrm{stay}}\le 2\times 10^{-2},\\
-e_{\Delta\rho,k+1}^{\mathrm{stay}}\le 2\times 10^{-2}\ \text{when the slope channel is active},\\
-e_{D,k+1}^{\mathrm{stay}}\le 2\times 10^{-3},\\
-e_{n,k+1}^{\mathrm{stay}}\le 2\times 10^{-2},\\
-e_{E,k+1}^{\mathrm{stay}}\le 2\times 10^{-3}.
-\end{cases}
-\]
-
-For an append action \(u\in\mathcal U_k^{\mathrm{app}}\), define the
+\] For an append action \(u\in\mathcal U_k^{\mathrm{app}}\), define the
 componentwise gains against the best stay action by \[
 \begin{aligned}
 \Delta_{\rho}(u)&:=e_{\rho,k+1}^{\mathrm{stay}}-e_{\rho,k+1}(u),\\[1mm]
@@ -4227,21 +4311,9 @@ ordinary exact-v1 lane and
 probe, while \(\gamma_k^{\mathrm{lag}}\) and
 \(\gamma_k^{\mathrm{wrong}}\) denote optional lowered floors opened by
 active sign-lag and post-cross wrong-sign windows when those windows are
-enabled.
-
-The admitted append set is \[
-\mathcal R_k^{\mathrm{adm}}
-:=\left\{
-u\in\mathcal U_k^{\mathrm{app}}:
-\max\{\Delta_{\rho}(u),\Delta_{\Delta\rho}(u),\Delta_{\mathrm{lag}}(u),\Delta_n(u)\}>\gamma_k
-\ \text{and}\ 
-\Delta_F^{\mathrm{reg}}(u)\le \kappa_F,\ 
-\Delta_E^{\mathrm{reg}}(u)\le \kappa_E,\ 
-\Delta_n^{\mathrm{reg}}(u)\le \kappa_n
-\right\},
-\] with ordinary exact-v1 caps \[
+enabled. The ordinary exact-v1 caps are \[
 (\kappa_F,\kappa_E,\kappa_n)=(5\times 10^{-2},\,2.5\times 10^{-1},\,2\times 10^{-2}),
-\] and stricter below-floor probe caps \[
+\] and the stricter below-floor probe caps are \[
 (\kappa_F,\kappa_E,\kappa_n)=(10^{-2},\,5\times 10^{-2},\,10^{-2}).
 \] If both fidelity and energy regress at once, the stricter dual cap \[
 \Delta_F^{\mathrm{reg}}(u)\le
@@ -4257,14 +4329,47 @@ u\in\mathcal U_k^{\mathrm{app}}:
 \end{cases}
 \] is required unless the slope channel itself wins materially.
 
+The live append-admission predicate is \[
+\operatorname{Admit}_k(r_k^\star)=1
+\iff
+\Bigl(
+\mathcal C_k^{\mathrm{comp}}(r_k^\star)=1
+\ \vee\
+\mathcal C_k^{\mathrm{turn}}(r_k^\star)=1
+\Bigr)
+\wedge
+\mathcal G_k^{\mathrm{safe}}(r_k^\star)=1,
+\] where \(\mathcal G_k^{\mathrm{safe}}\) collects the active
+energy/fidelity/occupation guardrails. The retained componentwise lane
+is \[
+\mathcal C_k^{\mathrm{comp}}(u)=1
+\iff
+\max\{\Delta_\rho(u),\Delta_{\Delta\rho}(u),\Delta_{\mathrm{lag}}(u),\Delta_n(u)\}>\gamma_k,
+\quad
+\Delta_F^{\mathrm{reg}}(u)\le \kappa_F,
+\quad
+\Delta_E^{\mathrm{reg}}(u)\le \kappa_E,
+\quad
+\Delta_n^{\mathrm{reg}}(u)\le \kappa_n,
+\] and the guarded-turn lane is \[
+\mathcal C_k^{\mathrm{turn}}(u)=1
+\iff
+\mathcal W_k^{\mathrm{turn}}=1,
+\quad
+\mathcal J_k^{\mathrm{guard}}(u)<\mathcal J_k^{\mathrm{guard}}(u_{k,\mathrm{stay}}^\star),
+\quad
+D_k^{\mathrm{shadow}}(u)<D_k^{\mathrm{shadow}}(u_{k,\mathrm{stay}}^\star),
+\] where \(\mathcal W_k^{\mathrm{turn}}\) is the active guarded turn
+window and \(D_k^{\mathrm{shadow}}\) is the shadow turn-score used by
+the barrier lane.
+
 \paragraph{Exact-forecast cost note.}
 
 On the exact forecast surface of this subsection, the primary-density,
 density-increment, sign-lag, and post-cross wrong-sign channels are
 evaluated from the same forecast states already used to form \(n_j\),
-\(D\), \(E\), and \(F\). Thus the refinement retargets the scalar
-controller functional without enlarging the exact-state measurement
-algebra.
+\(D\), \(E\), and \(F\). The guarded refinement therefore changes the
+controller comparator, not the exact-state measurement algebra.
 
 \hypertarget{a.9-exact-local-prune-law-in-the-calm-regime}{%
 \subsection{17A.9 Exact local prune law in the calm
@@ -4328,7 +4433,11 @@ interval, and the checkpoint times satisfy
 \(\tau_0<\tau_1<\tau_2<\cdots\). The full law is written first in
 expanded form and only then summarized.
 
-\[
+Let \(\operatorname{lane}_k\) be the live controller lane,
+\(u_{k,\mathrm{stay}}^\star\) the chosen stay baseline from §17A.8,
+\(r_k^\star\) the chosen append candidate from the confirmed shortlist,
+\(j_k^\star\) the chosen prune coordinate from §17A.9, and
+\(\Gamma_k^{\mathrm{prune,perm}}\) the prune-permission gate. \[
 \begin{aligned}
 |\psi(\tau)\rangle
 &:=U(\theta(\tau);\mathcal O_k)|\psi_{\mathrm{ref}}\rangle,
@@ -4336,32 +4445,36 @@ expanded form and only then summarized.
 \dot\theta(\tau)
 &:=\left(\left[\Re\!\Bigl(\langle\psi_k|\widetilde A_{k,i}\widetilde A_{k,j}|\psi_k\rangle-\langle\widetilde A_{k,i}\rangle_{\psi_k}\langle\widetilde A_{k,j}\rangle_{\psi_k}\Bigr)+(\Lambda_k)_{ij}\right]_{i,j=1}^{n_k}\right)^{+}
 \left[\Re\!\Bigl(\langle\psi_k|\widetilde A_{k,i}H_k^{\sharp}|\psi_k\rangle-\langle\widetilde A_{k,i}\rangle_{\psi_k}E_{\psi_k,k}^{\sharp}\Bigr)\right]_{i=1}^{n_k},\\[1mm]
+\operatorname{lane}_k
+&:=\begin{cases}
+\mathrm{append},&\rho_{\mathrm{miss},k}>\tau_{\mathrm{miss}},\\[1mm]
+\mathrm{prune},&\rho_{\mathrm{miss},k}\le\tau_{\mathrm{miss}}\ \wedge\ \Gamma_k^{\mathrm{prune,perm}}=1,\\[1mm]
+\mathrm{stay},&\text{otherwise,}
+\end{cases}\\[1mm]
 \nu_k^{\star}
 &:=\begin{cases}
-\mathrm{stay},&\rho_{\mathrm{miss},k}\le \tau_{\mathrm{miss}},\\[1mm]
-\mathrm{stay},&\mathfrak B_k^{\mathrm{stay}}=1,\\[1mm]
-\displaystyle \arg\min_{u\in\mathcal R_k^{\mathrm{adm}}}\mathcal J_k^{\mathrm{forecast}}(u),&\rho_{\mathrm{miss},k}>\tau_{\mathrm{miss}}\text{ and }\mathcal R_k^{\mathrm{adm}}\neq\varnothing,\\[3mm]
-\text{the best }j\in\mathcal D_k^{\mathrm{pr}}\text{ satisfying }\operatorname{accept\_prune}(j),&\rho_{\mathrm{miss},k}\le \tau_{\mathrm{pr}}\text{ and }\mathfrak C_k=1,\\[1mm]
-\mathrm{stay},&\text{otherwise,}
+\mathrm{append}(r_k^\star),&\operatorname{lane}_k=\mathrm{append},\ \operatorname{Admit}_k(r_k^\star)=1,\ \operatorname{Override}_k(r_k^\star)=0,\\[1mm]
+\mathrm{stay}(u_{k,\mathrm{stay}}^\star),&\operatorname{lane}_k=\mathrm{append},\ \bigl(\operatorname{Admit}_k(r_k^\star)=0\ \vee\ \operatorname{Override}_k(r_k^\star)=1\bigr),\\[1mm]
+\mathrm{prune}(j_k^\star),&\operatorname{lane}_k=\mathrm{prune},\ \operatorname{accept}_{\mathrm{prune}}(j_k^\star)=1,\\[1mm]
+\mathrm{stay}(u_{k,\mathrm{stay}}^\star),&\text{otherwise,}
 \end{cases}\\[1mm]
 (\mathcal O_{k+1},\theta_{k+1})
 &:=\begin{cases}
-(\mathcal O_k,\theta_{k+1}^{\mathrm{stay}}),&\nu_k^{\star}=(\mathrm{stay},p_k^{\star},a_k^{\star},g_k^{\star}),\\[1mm]
-(\mathcal O_k^{+}(r_k^{\star}),\vartheta_{k+1}^{\mathrm{app}}),&\nu_k^{\star}=(\mathrm{append},r_k^{\star},a_k^{\star}),\\[1mm]
-(\mathcal O_k^{(-j_k^{\star})},\theta_{k+1}^{(-j_k^{\star})}),&\nu_k^{\star}=\mathrm{prune}(j_k^{\star}),\\[1mm]
-(\mathcal O_k,\theta_{k+1}^{\mathrm{stay}}),&\nu_k^{\star}=\mathrm{stay}.
+(\mathcal O_k^{+}(r_k^\star),\vartheta_{k+1}^{\mathrm{app}}(r_k^\star)),&\nu_k^\star=\mathrm{append}(r_k^\star),\\[1mm]
+(\mathcal O_k^{(-j_k^\star)},\theta_{k+1}^{(-j_k^\star)}),&\nu_k^\star=\mathrm{prune}(j_k^\star),\\[1mm]
+(\mathcal O_k,\theta_{k+1}^{\mathrm{stay}}(u_{k,\mathrm{stay}}^\star)),&\nu_k^\star=\mathrm{stay}(u_{k,\mathrm{stay}}^\star).
 \end{cases}
 \end{aligned}
 \]
 
 In condensed words only after the expanded law: project the sampled
 Schrödinger drift onto the current projective tangent space on each
-checkpoint interval; when the intrinsic miss ratio is large, keep the
-scaffold fixed if the best stay action already lies within the exact-v1
-bounded-defect window, otherwise compete admitted append actions by the
-full exact-forecast score; when the miss ratio is small and the motion
-is calm, choose deletion only by the fully expanded exact local prune
-law; then restart the next interval on the resulting scaffold.
+checkpoint interval; choose the controller lane first; on the append
+lane, append only when the best confirmed candidate passes the live
+admission predicate and then survives the final forecast veto, otherwise
+fall back to stay; on the prune lane, delete only when the exact prune
+acceptance test passes; then restart the next interval on the resulting
+scaffold.
 
 \paragraph{Optional implemented extensions.}
 
@@ -5872,17 +5985,30 @@ ways:
 \] so inactive coordinates are frozen.
 
 \begin{enumerate}
-\item \textbf{Candidate gain evaluation.} The clean story scores candidates by the Schur-complement gain
+\item \textbf{Candidate gain evaluation.} The clean story and the live scout/confirm/commit surface now agree again on a Schur-complement gain formulation. Let $B_{r,k}$ be the old--new cross block, $C_{r,k}$ the candidate self block, $q_{r,k}$ the candidate force block, $\Lambda_r$ the candidate regularizer, and $\widetilde S_{r,k}^{(m)}$ the compressed-whitened confirm matrix at measurement tier $m$. Then the residualized candidate force and full candidate Schur matrix are
 \end{enumerate}
 
 \[
-   \Delta_\lambda=w^\top S^+w.
-\] The implementation instead zero-initializes one append candidate,
-rebuilds the augmented local geometry, and scores by direct defect drops
-\[
-   \Delta_0=\epsilon_{\mathrm{proj,current}}^2-\epsilon_{\mathrm{proj,aug}}^2,
+   w_{r,k}
+   =
+   q_{r,k}-B_{r,k}^{\top}K_k^{+}f_k,
    \qquad
-   \Delta_\lambda=\epsilon_{\mathrm{step,current}}^2-\epsilon_{\mathrm{step,aug}}^2.
+   S_{r,k}
+   =
+   C_{r,k}+\Lambda_r-B_{r,k}^{\top}K_k^{+}B_{r,k}.
+\] The scout lower bound, compressed confirm score, and full commit gain
+are \[
+   \underline{\Delta}_{\mathrm{McL}}(r;k)
+   =
+   w_{r,k}^{\top}(C_{r,k}+\Lambda_r)^{+}w_{r,k},
+\] \[
+   \widetilde{\Delta}_{\mathrm{McL}}^{(m)}(r;k)
+   =
+   w_{r,k}^{\top}\bigl(\widetilde S_{r,k}^{(m)}\bigr)^{+}w_{r,k},
+\] \[
+   \Delta_{\mathrm{McL}}(r;k)
+   =
+   w_{r,k}^{\top}S_{r,k}^{+}w_{r,k}.
 \]
 
 \begin{enumerate}
@@ -6537,17 +6663,16 @@ The canonical Phase-3 target contract is the one stated in
 §§11.4.1--11.4.3. Current live repo code still lags that contract in two
 visible ways.
 
-First, the live selector path still applies a hard uncertainty-adjusted
-gradient pre-cap before the cheap screen and still uses a raw
-remaining-depth / remaining-evaluations proxy inside the lifetime-burden
-term. The corrected canonical contract in §11.4.1 instead ranks the full
-admissible candidate-position pool with the horizon-smoothed cheap score
-\(S_{3,\mathrm{cheap}}(r;t)\), forms a horizon-sized coarse shortlist
-\(\mathcal C_{\mathrm{cheap}}\), and uses the useful horizon \[
+First, the canonical manuscript selector contract remains the strict
+cumulative three-stage chain
+\(\mathcal S_1\to\mathcal S_2\to\mathcal S_3\) stated in §§11.1 and
+11.4.1--11.4.3. Historical repo variants may evaluate auxiliary cheap
+quantities during staging, but the authoritative manuscript target is
+the three-stage selector above. The remaining live selector discrepancy
+relevant to the corrected canonical contract is the lifetime term, which
+should use the useful horizon \[
 H_t=\min\!\bigl(D_{\mathrm{left}}(t),\widehat N_{\mathrm{rem}}(t)\bigr)
-\] inside the lifetime multiplier. Here \(\widehat N_{\mathrm{rem}}(t)\)
-is controller telemetry and therefore a ranking/burden aid, not a hard
-admissibility theorem.
+\] rather than a raw remaining-depth / remaining-evaluations proxy.
 
 Second, the live pruning path still ranks removals primarily by small
 amplitude together with weaker prior proxy-benefit tie-breaks and

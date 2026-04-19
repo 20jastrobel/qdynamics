@@ -12,7 +12,7 @@ import json
 import math
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -23,15 +23,26 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from pipelines.hardcoded.hh_fixed_manifold_mclachlan import (  # noqa: E402
+    FixedManifoldRunSpec,
+    load_run_context,
+)
+from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (  # noqa: E402
+    RealtimeCheckpointController,
+)
 from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E402
+    build_controller_config,
+    build_drive_config,
+    build_oracle_config,
+    build_output_payload,
     build_parser as build_realtime_parser,
-    run_from_args,
 )
 from pipelines.time_dynamics.hh_time_dynamics_spectra import (  # noqa: E402
     analyze_payload,
     compute_one_sided_amplitude_spectrum,
     load_trajectory_payload,
 )
+from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix  # noqa: E402
 
 _PIPELINE_NAME = "hh_realtime_optuna_v1"
 _LARGE_OBJECTIVE = 1.0e9
@@ -200,6 +211,11 @@ class TrialParams:
     fidelity_loss_tol: float | None = None
     abs_energy_error_increase_tol: float | None = None
     total_occupation_error_increase_tol: float | None = None
+    primary_density_scale_floor: float | None = None
+    density_slope_scale_floor: float | None = None
+    doublon_scale_floor: float | None = None
+    site_occupations_scale_floor: float | None = None
+    energy_total_scale_floor: float | None = None
     progress_observable_window: int | None = None
     progress_early_stop_min_checkpoint: int | None = None
     progress_early_stop_site_error_mean_max: float | None = None
@@ -211,6 +227,25 @@ class TrialParams:
     prune_theta_block_tol: float | None = None
     prune_state_jump_l2_tol: float | None = None
     prune_safe_miss_increase_tol: float | None = None
+    prune_protection_steps: int | None = None
+    prune_stagnation_window: int | None = None
+    prune_stagnation_alpha: float | None = None
+    prune_stale_score_threshold: float | None = None
+    prune_max_candidates: int | None = None
+    prune_cooldown_steps: int | None = None
+    motion_calm_direction_cosine_threshold: float | None = None
+    motion_calm_rate_change_ratio_threshold: float | None = None
+    motion_direction_reversal_cosine_threshold: float | None = None
+    motion_curvature_flip_cosine_threshold: float | None = None
+    motion_acceleration_l2_threshold: float | None = None
+    motion_kink_rate_change_ratio_threshold: float | None = None
+    motion_calm_shortlist_scale: float | None = None
+    motion_kink_shortlist_bonus: int | None = None
+    motion_calm_oracle_budget_scale: float | None = None
+    motion_kink_oracle_budget_scale: float | None = None
+    position_jump_tie_margin_abs: float | None = None
+    reconstruction_tol: float | None = None
+    grouping_mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -247,6 +282,33 @@ _SITE3_PREFSITE_AUTOBASELINE_GUARDRAIL_MODES = {
 
 _FULL_SITE3_ALGORITHM_PROFILES = frozenset({"high_amp_guarded_site3_full_surface_v2"})
 
+_HIDDEN_EXACT_V1_CFG_FIELD_MAP: dict[str, str] = {
+    "primary_density_scale_floor": "exact_forecast_primary_density_scale_floor",
+    "density_slope_scale_floor": "exact_forecast_density_slope_scale_floor",
+    "doublon_scale_floor": "exact_forecast_doublon_scale_floor",
+    "site_occupations_scale_floor": "exact_forecast_site_occupations_scale_floor",
+    "energy_total_scale_floor": "exact_forecast_energy_total_scale_floor",
+    "prune_protection_steps": "prune_protection_steps",
+    "prune_stagnation_window": "prune_stagnation_window",
+    "prune_stagnation_alpha": "prune_stagnation_alpha",
+    "prune_stale_score_threshold": "prune_stale_score_threshold",
+    "prune_max_candidates": "prune_max_candidates",
+    "prune_cooldown_steps": "prune_cooldown_steps",
+    "motion_calm_direction_cosine_threshold": "motion_calm_direction_cosine_threshold",
+    "motion_calm_rate_change_ratio_threshold": "motion_calm_rate_change_ratio_threshold",
+    "motion_direction_reversal_cosine_threshold": "motion_direction_reversal_cosine_threshold",
+    "motion_curvature_flip_cosine_threshold": "motion_curvature_flip_cosine_threshold",
+    "motion_acceleration_l2_threshold": "motion_acceleration_l2_threshold",
+    "motion_kink_rate_change_ratio_threshold": "motion_kink_rate_change_ratio_threshold",
+    "motion_calm_shortlist_scale": "motion_calm_shortlist_scale",
+    "motion_kink_shortlist_bonus": "motion_kink_shortlist_bonus",
+    "motion_calm_oracle_budget_scale": "motion_calm_oracle_budget_scale",
+    "motion_kink_oracle_budget_scale": "motion_kink_oracle_budget_scale",
+    "position_jump_tie_margin_abs": "position_jump_tie_margin_abs",
+    "reconstruction_tol": "reconstruction_tol",
+    "grouping_mode": "grouping_mode",
+}
+
 
 def _site3_prefsite_autobaseline_guardrail_mode(profile: str) -> str | None:
     return _SITE3_PREFSITE_AUTOBASELINE_GUARDRAIL_MODES.get(str(profile))
@@ -264,6 +326,107 @@ def _resolve_horizon_override(params: TrialParams) -> tuple[int, str]:
         return int(raw_steps), str(raw_weights)
     steps, weights = _HORIZON_PRESETS[str(params.horizon_mode)]
     return int(steps), ",".join(str(float(weight)) for weight in weights)
+
+
+def _hidden_exact_v1_cfg_overrides(params: TrialParams) -> dict[str, Any]:
+    overrides: dict[str, Any] = {}
+    for trial_field, cfg_field in _HIDDEN_EXACT_V1_CFG_FIELD_MAP.items():
+        value = getattr(params, str(trial_field))
+        if value is not None:
+            overrides[str(cfg_field)] = value
+    return overrides
+
+
+def _build_controller_bundle_with_optuna_overrides(
+    *,
+    args: argparse.Namespace,
+    params: TrialParams,
+) -> dict[str, Any]:
+    artifact_json = Path(args.artifact_json).expanduser().resolve()
+    spec = FixedManifoldRunSpec(
+        name=str(args.run_tag),
+        artifact_json=artifact_json,
+        loader_mode=str(args.loader_mode),
+        generator_family=str(args.generator_family),
+        fallback_family=str(args.fallback_family),
+    )
+    loaded = load_run_context(
+        spec,
+        tag=str(args.run_tag),
+        lock_fixed_manifold=bool(args.lock_fixed_manifold),
+    )
+    cfg = build_controller_config(args)
+    hidden_overrides = _hidden_exact_v1_cfg_overrides(params)
+    if hidden_overrides:
+        cfg = replace(cfg, **hidden_overrides)
+    oracle_config = build_oracle_config(args)
+    n_sites = int(
+        getattr(
+            getattr(loaded, "cfg", None),
+            "L",
+            getattr(getattr(loaded.replay_context, "cfg", None), "L", 1),
+        )
+    )
+    ordering = str(
+        getattr(
+            getattr(loaded, "cfg", None),
+            "ordering",
+            getattr(getattr(loaded.replay_context, "cfg", None), "ordering", "blocked"),
+        )
+    )
+    drive_config = build_drive_config(args, n_sites=n_sites, ordering=ordering)
+    replay_context = loaded.replay_context
+    h_poly = replay_context.h_poly
+    hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
+    controller = RealtimeCheckpointController(
+        cfg=cfg,
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=np.asarray(loaded.psi_initial, dtype=complex),
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=bool(args.allow_repeats),
+        t_final=float(args.t_final),
+        num_times=int(args.num_times),
+        drive_config=drive_config,
+        oracle_base_config=oracle_config,
+        progress_path=getattr(args, "progress_json", None),
+        partial_payload_path=getattr(args, "partial_payload_json", None),
+    )
+    resolved_drive_config = getattr(controller, "_drive_config", drive_config)
+    return {
+        "loaded": loaded,
+        "cfg": cfg,
+        "oracle_config": oracle_config,
+        "drive_config": resolved_drive_config,
+        "controller": controller,
+    }
+
+
+def _run_realtime_from_args_with_optuna_overrides(
+    *,
+    args: argparse.Namespace,
+    params: TrialParams,
+) -> dict[str, Any]:
+    output_json = Path(args.output_json).expanduser().resolve()
+    bundle = _build_controller_bundle_with_optuna_overrides(args=args, params=params)
+    loaded = bundle["loaded"]
+    cfg = bundle["cfg"]
+    oracle_config = bundle["oracle_config"]
+    resolved_drive_config = bundle["drive_config"]
+    controller = bundle["controller"]
+    result = controller.run()
+    payload = build_output_payload(
+        args=args,
+        loaded=loaded,
+        cfg=cfg,
+        drive_config=resolved_drive_config,
+        oracle_config=oracle_config,
+        result=result,
+    )
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload
 
 
 def _site3_full_surface_search_space() -> dict[str, list[Any]]:
@@ -352,6 +515,11 @@ def _site3_full_surface_search_space() -> dict[str, list[Any]]:
         "fidelity_loss_tol": [0.005, 0.01, 0.015],
         "abs_energy_error_increase_tol": [0.01, 0.02, 0.03],
         "total_occupation_error_increase_tol": [0.005, 0.01, 0.015],
+        "primary_density_scale_floor": [1.0e-8, 1.0e-6, 1.0e-4],
+        "density_slope_scale_floor": [1.0e-8, 1.0e-6, 1.0e-4],
+        "doublon_scale_floor": [1.0e-8, 1.0e-6, 1.0e-4],
+        "site_occupations_scale_floor": [1.0e-8, 1.0e-6, 1.0e-4],
+        "energy_total_scale_floor": [1.0e-8, 1.0e-6, 1.0e-4],
         "progress_observable_window": [None, 12, 16, 24],
         "progress_early_stop_min_checkpoint": [None, 96, 120, 160],
         "progress_early_stop_site_error_mean_max": [None, 0.25, 0.3, 0.35],
@@ -363,6 +531,25 @@ def _site3_full_surface_search_space() -> dict[str, list[Any]]:
         "prune_theta_block_tol": [0.02, 0.05, 0.1],
         "prune_state_jump_l2_tol": [0.02, 0.05, 0.1],
         "prune_safe_miss_increase_tol": [0.005, 0.01, 0.02],
+        "prune_protection_steps": [0, 1, 2, 4],
+        "prune_stagnation_window": [1, 3, 5],
+        "prune_stagnation_alpha": [0.25, 0.5, 0.75],
+        "prune_stale_score_threshold": [0.5, 0.75, 1.0],
+        "prune_max_candidates": [1, 2, 4],
+        "prune_cooldown_steps": [0, 1, 2, 4],
+        "motion_calm_direction_cosine_threshold": [0.95, 0.98, 0.995],
+        "motion_calm_rate_change_ratio_threshold": [0.05, 0.15, 0.3],
+        "motion_direction_reversal_cosine_threshold": [-0.25, -0.1, -0.05, 0.0],
+        "motion_curvature_flip_cosine_threshold": [-0.25, -0.1, -0.05, 0.0],
+        "motion_acceleration_l2_threshold": [0.01, 0.05, 0.1],
+        "motion_kink_rate_change_ratio_threshold": [0.25, 0.5, 0.75, 1.0],
+        "motion_calm_shortlist_scale": [0.25, 0.5, 0.75, 1.0],
+        "motion_kink_shortlist_bonus": [0, 1, 2, 4],
+        "motion_calm_oracle_budget_scale": [0.25, 0.5, 0.75, 1.0],
+        "motion_kink_oracle_budget_scale": [1.0, 1.5, 2.0, 3.0],
+        "position_jump_tie_margin_abs": [1.0e-8, 1.0e-6, 1.0e-4],
+        "reconstruction_tol": [1.0e-12, 1.0e-10, 1.0e-8],
+        "grouping_mode": ["qwc_basis_cover_reuse"],
     }
 
 
@@ -390,6 +577,12 @@ def _suggest_trial_params_from_space(
             "prune_theta_block_tol",
             "prune_state_jump_l2_tol",
             "prune_safe_miss_increase_tol",
+            "prune_protection_steps",
+            "prune_stagnation_window",
+            "prune_stagnation_alpha",
+            "prune_stale_score_threshold",
+            "prune_max_candidates",
+            "prune_cooldown_steps",
         } and str(payload.get("prune_mode", "off")) == "off":
             continue
         payload[key] = trial.suggest_categorical(str(key), list(choices))
@@ -774,11 +967,35 @@ def _baseline_trial_params(profile: str = "generic_l2_exact_v1") -> TrialParams:
                 "horizon_spec": _HORIZON_SPEC_PRESETS["high_amp_lead4"],
                 "tracking_staggered_weight": 1.0,
                 "single_surface_commit_law": False,
+                "primary_density_scale_floor": 1.0e-6,
+                "density_slope_scale_floor": 1.0e-6,
+                "doublon_scale_floor": 1.0e-6,
+                "site_occupations_scale_floor": 1.0e-6,
+                "energy_total_scale_floor": 1.0e-6,
                 "prune_miss_threshold": 0.02,
                 "prune_loss_threshold": 0.01,
                 "prune_theta_block_tol": 0.05,
                 "prune_state_jump_l2_tol": 0.05,
                 "prune_safe_miss_increase_tol": 0.01,
+                "prune_protection_steps": 2,
+                "prune_stagnation_window": 3,
+                "prune_stagnation_alpha": 0.5,
+                "prune_stale_score_threshold": 0.75,
+                "prune_max_candidates": 2,
+                "prune_cooldown_steps": 2,
+                "motion_calm_direction_cosine_threshold": 0.98,
+                "motion_calm_rate_change_ratio_threshold": 0.15,
+                "motion_direction_reversal_cosine_threshold": -0.05,
+                "motion_curvature_flip_cosine_threshold": -0.10,
+                "motion_acceleration_l2_threshold": 0.05,
+                "motion_kink_rate_change_ratio_threshold": 0.50,
+                "motion_calm_shortlist_scale": 0.5,
+                "motion_kink_shortlist_bonus": 2,
+                "motion_calm_oracle_budget_scale": 0.5,
+                "motion_kink_oracle_budget_scale": 2.0,
+                "position_jump_tie_margin_abs": 1.0e-6,
+                "reconstruction_tol": 1.0e-10,
+                "grouping_mode": "qwc_basis_cover_reuse",
             }
         )
     site3_prefsite_guardrail_mode = _site3_prefsite_autobaseline_guardrail_mode(profile)
@@ -2932,13 +3149,14 @@ def _evaluate_trial(
             "generated_utc": _now_utc(),
             "tokens": list(tokens),
             "params": asdict(params),
+            "hidden_exact_v1_cfg_overrides": _hidden_exact_v1_cfg_overrides(params),
             "trial_progress_json": str(trial_progress_json),
             "trial_partial_payload_json": str(trial_partial_payload_json),
         },
     )
     try:
         args = build_realtime_parser().parse_args(tokens)
-        payload = run_from_args(args)
+        payload = _run_realtime_from_args_with_optuna_overrides(args=args, params=params)
         analysis, metrics = _trial_metrics_from_payload(
             payload=payload,
             output_json=result_json,

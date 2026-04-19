@@ -16,6 +16,7 @@ from .primitive_pools import (
     _HH_UCCSD_PAOP_PRODUCT_SPECS,
     _build_full_hamiltonian_pool,
     _build_hamiltonian_blocks_pool,
+    _build_hh_fermionic_reusable_pool,
     _build_hh_termwise_augmented_pool,
     _build_hh_uccsd_paop_product_pool,
     _build_hh_uccsd_fermion_lifted_pool,
@@ -27,20 +28,49 @@ from .primitive_pools import (
     _polynomial_signature,
 )
 
-_HH_FULL_META_CLASSIFIER_VERSION = "hh_full_meta_v2"
+_HH_FULL_META_CLASSIFIER_VERSION = "hh_full_meta_v3"
 _HH_FULL_META_EXTRA_PAOP_KEYS = (
     "paop_min",
     "paop_std",
     "paop_lf_std",
     "paop_lf2_std",
 )
+_HH_FULL_META_OPTIONAL_PAOP_KEYS = (
+    "paop_lf3_std",
+    "paop_lf4_std",
+    "paop_sq_std",
+    "paop_sq_full",
+    "paop_bond_disp_std",
+    "paop_hop_sq_std",
+    "paop_pair_sq_std",
+)
+_HH_FULL_META_OPTIONAL_VLF_SQ_KEYS = (
+    "vlf_only",
+    "sq_only",
+    "vlf_sq",
+    "sq_dens_only",
+    "vlf_sq_dens",
+)
 _HH_FULL_META_PRODUCT_KEYS = tuple(_HH_UCCSD_PAOP_PRODUCT_SPECS.keys())
+_HH_FULL_META_EXCLUDED_COMPONENT_KEYS = (
+    "full_hamiltonian",
+    "paop",
+    "paop_lf",
+    "uccsd_paop_lf_full",
+    "pareto_lean",
+    "pareto_lean_l2",
+    "pareto_lean_l3",
+    "pareto_lean_gate_pruned",
+)
 _HH_FULL_META_ALLOWED_CLASSES = (
     "hh_termwise_unit",
     "hh_termwise_quadrature",
     "uccsd_sing",
     "uccsd_dbl",
     "hva_layer",
+    "hh_hamiltonian_block",
+    "hh_fermionic_reusable",
+    "hh_vlf_sq",
     "paop_cloud_p",
     "paop_cloud_x",
     "paop_disp",
@@ -50,6 +80,7 @@ _HH_FULL_META_ALLOWED_CLASSES = (
     "paop_dbl_x",
     "paop_curdrag",
     "paop_hop2",
+    "paop_other",
     "uccsd_paop_product",
     "uccsd_paop_product_seq_ferm",
     "uccsd_paop_product_seq_motif",
@@ -83,13 +114,19 @@ def _classify_hh_full_meta_label(label: str) -> str | None:
     label_str = str(label)
     if any(
         label_str.startswith(prefix)
-        for prefix in ("hop_layer", "onsite_layer", "phonon_layer", "eph_layer")
+        for prefix in ("hop_layer", "onsite_layer", "potential_layer", "phonon_layer", "eph_layer", "drive_layer")
     ):
         return "hva_layer"
     if label_str.startswith("hh_termwise_ham_unit_term("):
         return "hh_termwise_unit"
     if label_str.startswith("hh_termwise_ham_quadrature_term("):
         return "hh_termwise_quadrature"
+    if label_str.startswith("ham_block::"):
+        return "hh_hamiltonian_block"
+    if label_str.startswith("hh_fermionic_reusable::"):
+        return "hh_fermionic_reusable"
+    if label_str.startswith("hh_vlf_sq::"):
+        return "hh_vlf_sq"
     if label_str.startswith("uccsd_ferm_lifted::uccsd_sing("):
         return "uccsd_sing"
     if label_str.startswith("uccsd_ferm_lifted::uccsd_dbl("):
@@ -120,6 +157,7 @@ def _classify_hh_full_meta_label(label: str) -> str | None:
             return "paop_curdrag"
         if ":paop_hop2(" in label_str:
             return "paop_hop2"
+        return "paop_other"
     return None
 
 
@@ -167,7 +205,10 @@ def _load_hh_full_meta_class_filter_spec(path: Path) -> HHFullMetaClassFilterSpe
     keep_raw = raw.get("keep_classes")
     if not isinstance(keep_raw, list):
         raise ValueError("HH full_meta class filter JSON must contain list field 'keep_classes'.")
-    classifier_version = str(raw.get("classifier_version", _HH_FULL_META_CLASSIFIER_VERSION)).strip()
+    classifier_version_raw = raw.get("classifier_version")
+    if classifier_version_raw is None:
+        raise ValueError("HH full_meta class filter JSON must contain string field 'classifier_version'.")
+    classifier_version = str(classifier_version_raw).strip()
     if classifier_version != _HH_FULL_META_CLASSIFIER_VERSION:
         raise ValueError(
             "HH full_meta class filter classifier_version mismatch: "
@@ -212,7 +253,10 @@ def _load_hh_full_meta_label_filter_spec(path: Path) -> HHFullMetaLabelFilterSpe
         raise ValueError("HH full_meta label filter JSON field 'drop_prefixes' must be a list.")
     if len(drop_labels_raw) == 0 and len(drop_prefixes_raw) == 0:
         raise ValueError("HH full_meta label filter JSON must contain non-empty 'drop_labels' or 'drop_prefixes'.")
-    classifier_version = str(raw.get("classifier_version", _HH_FULL_META_CLASSIFIER_VERSION)).strip()
+    classifier_version_raw = raw.get("classifier_version")
+    if classifier_version_raw is None:
+        raise ValueError("HH full_meta label filter JSON must contain string field 'classifier_version'.")
+    classifier_version = str(classifier_version_raw).strip()
     if classifier_version != _HH_FULL_META_CLASSIFIER_VERSION:
         raise ValueError(
             "HH full_meta label filter classifier_version mismatch: "
@@ -388,15 +432,74 @@ def _build_hh_full_meta_pool(
     ai_log: Callable[..., None] | None = None,
 ) -> tuple[list[AnsatzTerm], dict[str, Any]]:
     merged: list[AnsatzTerm] = []
-    meta: dict[str, Any] = {}
+    required_component_keys = (
+        "uccsd_lifted",
+        "hva",
+        "hh_termwise_augmented",
+        "paop_full",
+        "paop_lf_full",
+        *_HH_FULL_META_EXTRA_PAOP_KEYS,
+        "hamiltonian_blocks",
+        "hh_fermionic_reusable",
+    )
+    optional_component_keys = (
+        *_HH_FULL_META_OPTIONAL_PAOP_KEYS,
+        *_HH_FULL_META_OPTIONAL_VLF_SQ_KEYS,
+        *_HH_FULL_META_PRODUCT_KEYS,
+    )
+    meta: dict[str, Any] = {
+        "required_component_keys": [str(x) for x in required_component_keys],
+        "optional_component_keys": [str(x) for x in optional_component_keys],
+        "excluded_component_keys": [str(x) for x in _HH_FULL_META_EXCLUDED_COMPONENT_KEYS],
+    }
     built_component_keys: list[str] = []
     skipped_component_keys: list[str] = []
     skipped_component_errors: dict[str, str] = {}
 
-    def _append_component(component_key: str, pool_terms: Sequence[AnsatzTerm]) -> None:
+    def _append_component(
+        component_key: str,
+        pool_terms: Sequence[AnsatzTerm],
+        component_meta: Mapping[str, Any] | None = None,
+    ) -> None:
         built_component_keys.append(str(component_key))
         meta[f"raw_{component_key}"] = int(len(pool_terms))
+        if component_meta is not None:
+            meta[f"component_meta_{component_key}"] = dict(component_meta)
         merged.extend(list(pool_terms))
+
+    def _log_built(component_key: str, pool_terms: Sequence[AnsatzTerm], started_at: float) -> None:
+        if callable(ai_log):
+            ai_log(
+                "hardcoded_adapt_full_meta_subpool_built",
+                subpool=str(component_key),
+                size=int(len(pool_terms)),
+                elapsed_s=float(time.perf_counter() - started_at),
+            )
+
+    def _mark_optional_skip(component_key: str, exc: Exception, started_at: float) -> None:
+        skipped_component_keys.append(str(component_key))
+        skipped_component_errors[str(component_key)] = f"{type(exc).__name__}: {exc}"
+        if callable(ai_log):
+            ai_log(
+                "hardcoded_adapt_full_meta_subpool_skipped",
+                subpool=str(component_key),
+                error_type=type(exc).__name__,
+                error=str(exc),
+                elapsed_s=float(time.perf_counter() - started_at),
+            )
+
+    def _is_optional_paop_unavailable(exc: Exception) -> bool:
+        return isinstance(exc, ValueError) and "PAOP pool name must be one of" in str(exc)
+
+    def _is_optional_vlf_sq_unavailable(exc: Exception) -> bool:
+        return isinstance(exc, RuntimeError) or (
+            isinstance(exc, ValueError) and "--paop-split-paulis" in str(exc)
+        )
+
+    def _is_optional_product_unavailable(exc: Exception) -> bool:
+        return isinstance(exc, RuntimeError) or (
+            isinstance(exc, ValueError) and "--paop-split-paulis" in str(exc)
+        )
 
     uccsd_lifted_pool = _build_hh_uccsd_fermion_lifted_pool(
         int(num_sites),
@@ -407,6 +510,7 @@ def _build_hh_full_meta_pool(
         num_particles=num_particles,
     )
     _append_component("uccsd_lifted", uccsd_lifted_pool)
+    _log_built("uccsd_lifted", uccsd_lifted_pool, time.perf_counter())
     hva_pool = _build_hva_pool(
         int(num_sites),
         float(t),
@@ -418,15 +522,16 @@ def _build_hh_full_meta_pool(
         str(boson_encoding),
         str(ordering),
         str(boundary),
+        include_lifted_uccsd=False,
     )
     _append_component("hva", hva_pool)
-    termwise_aug: list[AnsatzTerm] = []
-    if abs(float(g_ep)) > 1e-15:
-        termwise_aug = [
-            AnsatzTerm(label=f"hh_termwise_{term.label}", polynomial=term.polynomial)
-            for term in _build_hh_termwise_augmented_pool(h_poly)
-        ]
+    _log_built("hva", hva_pool, time.perf_counter())
+    termwise_aug = [
+        AnsatzTerm(label=f"hh_termwise_{term.label}", polynomial=term.polynomial)
+        for term in _build_hh_termwise_augmented_pool(h_poly)
+    ]
     _append_component("hh_termwise_augmented", termwise_aug)
+    _log_built("hh_termwise_augmented", termwise_aug, time.perf_counter())
     paop_full_t0 = time.perf_counter()
     paop_full_pool = _build_paop_pool(
         int(num_sites),
@@ -441,14 +546,8 @@ def _build_hh_full_meta_pool(
         str(paop_normalization),
         num_particles,
     )
-    if callable(ai_log):
-        ai_log(
-            "hardcoded_adapt_full_meta_subpool_built",
-            subpool="paop_full",
-            size=int(len(paop_full_pool)),
-            elapsed_s=float(time.perf_counter() - paop_full_t0),
-        )
     _append_component("paop_full", paop_full_pool)
+    _log_built("paop_full", paop_full_pool, paop_full_t0)
     paop_lf_full_t0 = time.perf_counter()
     paop_lf_full_pool = _build_paop_pool(
         int(num_sites),
@@ -463,14 +562,8 @@ def _build_hh_full_meta_pool(
         str(paop_normalization),
         num_particles,
     )
-    if callable(ai_log):
-        ai_log(
-            "hardcoded_adapt_full_meta_subpool_built",
-            subpool="paop_lf_full",
-            size=int(len(paop_lf_full_pool)),
-            elapsed_s=float(time.perf_counter() - paop_lf_full_t0),
-        )
     _append_component("paop_lf_full", paop_lf_full_pool)
+    _log_built("paop_lf_full", paop_lf_full_pool, paop_lf_full_t0)
 
     for pool_key in _HH_FULL_META_EXTRA_PAOP_KEYS:
         t0 = time.perf_counter()
@@ -488,13 +581,94 @@ def _build_hh_full_meta_pool(
             num_particles,
         )
         _append_component(str(pool_key), pool_terms)
-        if callable(ai_log):
-            ai_log(
-                "hardcoded_adapt_full_meta_subpool_built",
-                subpool=str(pool_key),
-                size=int(len(pool_terms)),
-                elapsed_s=float(time.perf_counter() - t0),
+        _log_built(str(pool_key), pool_terms, t0)
+
+    ham_blocks_t0 = time.perf_counter()
+    ham_blocks_pool = _build_hamiltonian_blocks_pool(
+        problem_key="hh",
+        num_sites=int(num_sites),
+        t=float(t),
+        u=float(u),
+        dv=float(dv),
+        v_nn=0.0,
+        t_prime=0.0,
+        omega0=float(omega0),
+        g_ep=float(g_ep),
+        n_ph_max=int(n_ph_max),
+        boson_encoding=str(boson_encoding),
+        ordering=str(ordering),
+        boundary=str(boundary),
+    )
+    _append_component("hamiltonian_blocks", ham_blocks_pool)
+    _log_built("hamiltonian_blocks", ham_blocks_pool, ham_blocks_t0)
+
+    reusable_t0 = time.perf_counter()
+    reusable_pool = _build_hh_fermionic_reusable_pool(
+        num_sites=int(num_sites),
+        t=float(t),
+        n_ph_max=int(n_ph_max),
+        boson_encoding=str(boson_encoding),
+        ordering=str(ordering),
+        boundary=str(boundary),
+        prune_eps=0.0,
+    )
+    _append_component("hh_fermionic_reusable", reusable_pool)
+    _log_built("hh_fermionic_reusable", reusable_pool, reusable_t0)
+
+    for pool_key in _HH_FULL_META_OPTIONAL_PAOP_KEYS:
+        t0 = time.perf_counter()
+        try:
+            pool_terms = _build_paop_pool(
+                int(num_sites),
+                int(n_ph_max),
+                str(boson_encoding),
+                str(ordering),
+                str(boundary),
+                str(pool_key),
+                int(paop_r),
+                bool(paop_split_paulis),
+                float(paop_prune_eps),
+                str(paop_normalization),
+                num_particles,
             )
+        except ValueError as exc:
+            if not _is_optional_paop_unavailable(exc):
+                raise
+            _mark_optional_skip(str(pool_key), exc, t0)
+            continue
+        _append_component(str(pool_key), pool_terms)
+        _log_built(str(pool_key), pool_terms, t0)
+
+    for pool_key in _HH_FULL_META_OPTIONAL_VLF_SQ_KEYS:
+        t0 = time.perf_counter()
+        try:
+            pool_terms, component_meta = _build_vlf_sq_pool(
+                int(num_sites),
+                int(n_ph_max),
+                str(boson_encoding),
+                str(ordering),
+                str(boundary),
+                str(pool_key),
+                int(paop_r),
+                bool(paop_split_paulis),
+                float(paop_prune_eps),
+                str(paop_normalization),
+                num_particles,
+            )
+        except (RuntimeError, ValueError) as exc:
+            if not _is_optional_vlf_sq_unavailable(exc):
+                raise
+            _mark_optional_skip(str(pool_key), exc, t0)
+            continue
+        wrapped_pool = [
+            AnsatzTerm(
+                label=f"hh_vlf_sq::{pool_key}::{term.label}",
+                polynomial=term.polynomial,
+            )
+            for term in pool_terms
+        ]
+        _append_component(str(pool_key), wrapped_pool, component_meta)
+        _log_built(str(pool_key), wrapped_pool, t0)
 
     for pool_key in _HH_FULL_META_PRODUCT_KEYS:
         t0 = time.perf_counter()
@@ -512,27 +686,13 @@ def _build_hh_full_meta_pool(
                 str(paop_normalization),
                 num_particles,
             )
-        except RuntimeError as exc:
-            skipped_component_keys.append(str(pool_key))
-            skipped_component_errors[str(pool_key)] = f"{type(exc).__name__}: {exc}"
-            if callable(ai_log):
-                ai_log(
-                    "hardcoded_adapt_full_meta_subpool_skipped",
-                    subpool=str(pool_key),
-                    error_type=type(exc).__name__,
-                    error=str(exc),
-                    elapsed_s=float(time.perf_counter() - t0),
-                )
+        except (RuntimeError, ValueError) as exc:
+            if not _is_optional_product_unavailable(exc):
+                raise
+            _mark_optional_skip(str(pool_key), exc, t0)
             continue
-        _append_component(str(pool_key), pool_terms)
-        meta[f"component_meta_{pool_key}"] = dict(component_meta)
-        if callable(ai_log):
-            ai_log(
-                "hardcoded_adapt_full_meta_subpool_built",
-                subpool=str(pool_key),
-                size=int(len(pool_terms)),
-                elapsed_s=float(time.perf_counter() - t0),
-            )
+        _append_component(str(pool_key), pool_terms, component_meta)
+        _log_built(str(pool_key), pool_terms, t0)
 
     meta["raw_total"] = int(len(merged))
     meta["built_component_keys"] = list(built_component_keys)

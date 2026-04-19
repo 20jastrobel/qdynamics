@@ -18,6 +18,7 @@ from pipelines.time_dynamics.hh_checkpoint_local_adapt import (
     adapt_checkpoint_snapshot,
     available_candidate_terms,
     resolve_candidate_pool_terms,
+    run_checkpoint_local_adapt_from_args,
 )
 from pipelines.time_dynamics.hh_fixed_scaffold_exact_fit import FrozenScaffoldExactFitConfig
 from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (
@@ -229,3 +230,75 @@ def test_resolve_candidate_pool_terms_full_meta_uses_builder(monkeypatch: pytest
 
     assert [term.label for term in pool_terms] == ["op_x", "op_y"]
     assert meta["pool_method"] == "fake_full_meta"
+
+
+def test_run_checkpoint_local_adapt_from_args_reuses_one_exact_reference_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    build_cache_ids: list[int] = []
+    capture_cache_ids: list[int] = []
+
+    def _fake_build_controller_bundle_from_args(args, *, exact_reference_cache=None):
+        del args
+        build_cache_ids.append(id(exact_reference_cache))
+        return {"cfg": {"mode": "exact_v1"}, "drive_config": None, "oracle_config": None}
+
+    def _fake_capture_checkpoint_snapshot_from_args(
+        args,
+        *,
+        checkpoint_index: int,
+        force_stay_checkpoints,
+        exact_reference_cache=None,
+    ):
+        del args, force_stay_checkpoints
+        capture_cache_ids.append(id(exact_reference_cache))
+        return {"checkpoint_index": int(checkpoint_index)}, {"loaded": SimpleNamespace(replay_context=SimpleNamespace())}
+
+    def _fake_adapt_checkpoint_snapshot(snapshot, *, bundle, adapt_cfg, fit_cfg):
+        del bundle, adapt_cfg, fit_cfg
+        return {"checkpoint_index": int(snapshot["checkpoint_index"]), "final_metrics": {"fidelity_exact": 1.0}}
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_checkpoint_local_adapt.build_controller_bundle_from_args",
+        _fake_build_controller_bundle_from_args,
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_checkpoint_local_adapt.capture_checkpoint_snapshot_from_args",
+        _fake_capture_checkpoint_snapshot_from_args,
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_checkpoint_local_adapt.adapt_checkpoint_snapshot",
+        _fake_adapt_checkpoint_snapshot,
+    )
+    args = SimpleNamespace(
+        checkpoint_adapt_checkpoints="2,5",
+        force_stay_checkpoints="",
+        checkpoint_adapt_objective="balanced",
+        checkpoint_adapt_pool_mode="full_meta",
+        checkpoint_adapt_target_fidelity=0.99,
+        checkpoint_adapt_max_steps=4,
+        checkpoint_adapt_gradient_threshold=1.0e-6,
+        checkpoint_adapt_probe_scale=0.15,
+        checkpoint_adapt_min_fidelity_gain=1.0e-4,
+        checkpoint_adapt_plateau_patience=2,
+        checkpoint_adapt_candidate_rank_limit=8,
+        fit_method="Powell",
+        fit_maxiter=10,
+        fit_restarts=2,
+        fit_seed=7,
+        fit_initial_sigma=0.25,
+        fit_balanced_energy_weight=3.0,
+        fit_balanced_site_weight=1.0,
+        output_json=str(tmp_path / "adapt.json"),
+        artifact_json=str(tmp_path / "artifact.json"),
+        run_tag="adapt_cache",
+        loader_mode="replay_family",
+    )
+
+    payload = run_checkpoint_local_adapt_from_args(args)
+
+    assert payload["checkpoint_adapt_checkpoints"] == [2, 5]
+    assert len(build_cache_ids) == 1
+    assert len(capture_cache_ids) == 2
+    assert len(set(build_cache_ids + capture_cache_ids)) == 1

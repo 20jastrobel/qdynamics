@@ -41,6 +41,12 @@ def _model_name_for_problem(problem: str) -> str:
         return "t-t'-U Hubbard"
     if problem_key == "spinless_tv":
         return "Spinless t-V"
+    if problem_key == "spin_boson":
+        return "Spin-boson / generalized Rabi"
+    if problem_key == "bose_hubbard":
+        return "Bose-Hubbard"
+    if problem_key == "harmonic_kerr_chain":
+        return "Harmonic / Kerr boson chain"
     return "Hubbard"
 
 
@@ -102,6 +108,33 @@ def _write_pipeline_pdf(pdf_path: Path, payload: dict[str, Any], run_command: st
                 [
                     ("omega0", settings.get("omega0")),
                     ("g_ep", settings.get("g_ep")),
+                    ("n_ph_max", settings.get("n_ph_max")),
+                    ("Boson encoding", settings.get("boson_encoding")),
+                ],
+            )
+        )
+    elif str(problem).strip().lower() == "spin_boson":
+        manifest_sections.append(
+            (
+                "Spin-boson parameters",
+                [
+                    ("omega0", settings.get("omega0")),
+                    ("u / transverse coupling", settings.get("u")),
+                    ("g_ep / longitudinal coupling", settings.get("g_ep")),
+                    ("n_ph_max", settings.get("n_ph_max")),
+                    ("Boson encoding", settings.get("boson_encoding")),
+                ],
+            )
+        )
+    elif str(problem).strip().lower() in {"bose_hubbard", "harmonic_kerr_chain"}:
+        manifest_sections.append(
+            (
+                "Boson-chain parameters",
+                [
+                    ("omega0", settings.get("omega0")),
+                    ("U / Kerr", settings.get("u")),
+                    ("t", settings.get("t")),
+                    ("dv", settings.get("dv")),
                     ("n_ph_max", settings.get("n_ph_max")),
                     ("Boson encoding", settings.get("boson_encoding")),
                 ],
@@ -224,19 +257,48 @@ def _write_pipeline_pdf(pdf_path: Path, payload: dict[str, Any], run_command: st
             ax_e.legend(fontsize=8)
             ax_e.grid(alpha=0.25)
 
-            ax_n.plot(times, [r["n_up_site0_trotter"] for r in rows], label="n_up trot", color="#17becf")
-            ax_n.plot(times, [r["n_dn_site0_trotter"] for r in rows], label="n_dn trot", color="#9467bd")
-            ax_n.set_title("Site-0 Occupations (Trotter)")
-            ax_n.set_xlabel("Time")
-            ax_n.legend(fontsize=8)
-            ax_n.grid(alpha=0.25)
+            if str(problem).strip().lower() == "spin_boson":
+                ax_n.plot(times, [r["n_up_site0_trotter"] for r in rows], label="g occ trot", color="#17becf")
+                ax_n.plot(times, [r["n_dn_site0_trotter"] for r in rows], label="e occ trot", color="#9467bd")
+                ax_n.set_title("Emitter occupations (Trotter)")
+                ax_n.set_xlabel("Time")
+                ax_n.legend(fontsize=8)
+                ax_n.grid(alpha=0.25)
 
-            ax_d.plot(times, [r["doublon_trotter"] for r in rows], label="Trotter", color="#e377c2")
-            ax_d.plot(times, [r["doublon_exact"] for r in rows], label="Exact", color="#111111", linestyle="--")
-            ax_d.set_title("Doublon")
-            ax_d.set_xlabel("Time")
-            ax_d.legend(fontsize=8)
-            ax_d.grid(alpha=0.25)
+                ax_d.plot(times, [r.get("boson_number_trotter", 0.0) for r in rows], label="Trotter", color="#e377c2")
+                ax_d.plot(times, [r.get("boson_number_exact", 0.0) for r in rows], label="Exact", color="#111111", linestyle="--")
+                ax_d.set_title("Boson number")
+                ax_d.set_xlabel("Time")
+                ax_d.legend(fontsize=8)
+                ax_d.grid(alpha=0.25)
+            elif str(problem).strip().lower() in {"bose_hubbard", "harmonic_kerr_chain"}:
+                ax_n.plot(times, [r["n_up_site0_trotter"] for r in rows], label="site0 boson trot", color="#17becf")
+                ax_n.plot(times, [r["n_up_site0_exact"] for r in rows], label="site0 boson exact", color="#111111", linestyle="--")
+                ax_n.set_title("Site-0 boson number")
+                ax_n.set_xlabel("Time")
+                ax_n.legend(fontsize=8)
+                ax_n.grid(alpha=0.25)
+
+                ax_d.plot(times, [r.get("boson_number_trotter", 0.0) for r in rows], label="Trotter", color="#e377c2")
+                ax_d.plot(times, [r.get("boson_number_exact", 0.0) for r in rows], label="Exact", color="#111111", linestyle="--")
+                ax_d.set_title("Total boson number")
+                ax_d.set_xlabel("Time")
+                ax_d.legend(fontsize=8)
+                ax_d.grid(alpha=0.25)
+            else:
+                ax_n.plot(times, [r["n_up_site0_trotter"] for r in rows], label="n_up trot", color="#17becf")
+                ax_n.plot(times, [r["n_dn_site0_trotter"] for r in rows], label="n_dn trot", color="#9467bd")
+                ax_n.set_title("Site-0 Occupations (Trotter)")
+                ax_n.set_xlabel("Time")
+                ax_n.legend(fontsize=8)
+                ax_n.grid(alpha=0.25)
+
+                ax_d.plot(times, [r["doublon_trotter"] for r in rows], label="Trotter", color="#e377c2")
+                ax_d.plot(times, [r["doublon_exact"] for r in rows], label="Exact", color="#111111", linestyle="--")
+                ax_d.set_title("Doublon")
+                ax_d.set_xlabel("Time")
+                ax_d.legend(fontsize=8)
+                ax_d.grid(alpha=0.25)
 
             fig.suptitle(f"Hardcoded ADAPT-VQE Pipeline L={settings.get('L')}", fontsize=13)
             fig.tight_layout(rect=(0.0, 0.02, 1.0, 0.95))

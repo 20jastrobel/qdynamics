@@ -100,6 +100,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional x-axis cap for spectrum panels.",
     )
+    parser.add_argument(
+        "--plot-max-omega-energy",
+        type=float,
+        default=None,
+        help="Optional x-axis cap for the energy spectrum panel. Falls back to --plot-max-omega.",
+    )
+    parser.add_argument(
+        "--plot-max-omega-primary",
+        type=float,
+        default=None,
+        help="Optional x-axis cap for the primary-imbalance spectrum panel. Falls back to --plot-max-omega.",
+    )
+    parser.add_argument(
+        "--plot-max-omega-error",
+        type=float,
+        default=None,
+        help="Optional x-axis cap for the controller-minus-exact error spectrum panel. Falls back to --plot-max-omega.",
+    )
     return parser
 
 
@@ -627,12 +645,29 @@ def _plot_drive_harmonics(ax: Any, *, drive_omega: float | None, max_harmonic: i
         )
 
 
+def _resolve_panel_plot_max_omega(
+    *,
+    common: float | None,
+    energy: float | None = None,
+    primary: float | None = None,
+    error: float | None = None,
+) -> dict[str, float | None]:
+    return {
+        "energy": float(common if energy is None else energy) if (common if energy is None else energy) is not None else None,
+        "primary": float(common if primary is None else primary) if (common if primary is None else primary) is not None else None,
+        "error": float(common if error is None else error) if (common if error is None else error) is not None else None,
+    }
+
+
 def render_spectrum_png(
     analysis: Mapping[str, Any],
     *,
     output_png: Path,
     max_harmonic: int,
     plot_max_omega: float | None = None,
+    plot_max_omega_energy: float | None = None,
+    plot_max_omega_primary: float | None = None,
+    plot_max_omega_error: float | None = None,
 ) -> None:
     metadata = analysis["metadata"]
     traces = analysis["raw_traces"]
@@ -643,6 +678,12 @@ def render_spectrum_png(
         None
         if traces.get("site_occupations_exact") is None
         else np.asarray(traces["site_occupations_exact"], dtype=float)
+    )
+    panel_plot_max_omega = _resolve_panel_plot_max_omega(
+        common=plot_max_omega,
+        energy=plot_max_omega_energy,
+        primary=plot_max_omega_primary,
+        error=plot_max_omega_error,
     )
 
     fig, axes = plt.subplots(3, 2, figsize=(14.0, 13.0))
@@ -748,8 +789,8 @@ def render_spectrum_png(
     ax_spec_energy.set_ylabel("amplitude")
     ax_spec_energy.grid(alpha=0.25)
     ax_spec_energy.legend(fontsize=8, loc="best")
-    if plot_max_omega is not None:
-        ax_spec_energy.set_xlim(0.0, float(plot_max_omega))
+    if panel_plot_max_omega["energy"] is not None:
+        ax_spec_energy.set_xlim(0.0, float(panel_plot_max_omega["energy"]))
 
     primary_keys = ["staggered"]
     if traces.get("staggered_exact") is not None:
@@ -778,8 +819,8 @@ def render_spectrum_png(
     ax_spec_primary.set_ylabel("amplitude")
     ax_spec_primary.grid(alpha=0.25)
     ax_spec_primary.legend(fontsize=8, loc="best")
-    if plot_max_omega is not None:
-        ax_spec_primary.set_xlim(0.0, float(plot_max_omega))
+    if panel_plot_max_omega["primary"] is not None:
+        ax_spec_primary.set_xlim(0.0, float(panel_plot_max_omega["primary"]))
 
     error_keys = [key for key in ["energy_total_error", "staggered_error"] if key in spectra]
     if pair is not None and f"pair_difference_{pair[0]}_{pair[1]}_error" in spectra:
@@ -802,8 +843,8 @@ def render_spectrum_png(
     ax_spec_error.set_ylabel("amplitude")
     ax_spec_error.grid(alpha=0.25)
     ax_spec_error.legend(fontsize=8, loc="best")
-    if plot_max_omega is not None:
-        ax_spec_error.set_xlim(0.0, float(plot_max_omega))
+    if panel_plot_max_omega["error"] is not None:
+        ax_spec_error.set_xlim(0.0, float(panel_plot_max_omega["error"]))
 
     fig.suptitle(
         f"HH time-dynamics spectra | {metadata['input_json'].split('/')[-1]} | "
@@ -843,6 +884,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_png=output_png,
         max_harmonic=int(args.max_harmonic),
         plot_max_omega=args.plot_max_omega,
+        plot_max_omega_energy=args.plot_max_omega_energy,
+        plot_max_omega_primary=args.plot_max_omega_primary,
+        plot_max_omega_error=args.plot_max_omega_error,
     )
 
     print(f"Wrote spectrum JSON: {output_json}")

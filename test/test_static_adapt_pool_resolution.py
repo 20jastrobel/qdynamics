@@ -138,6 +138,63 @@ def _resolved_ionic_context():
     )
 
 
+def _resolved_spin_boson_context():
+    return resolve_problem_context(
+        ProblemRequest(
+            problem_key="spin_boson",
+            num_sites=1,
+            t=0.7,
+            u=0.4,
+            dv=0.3,
+            omega0=1.0,
+            g_ep=0.6,
+            n_ph_max=2,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+
+
+def _resolved_bose_hubbard_context():
+    return resolve_problem_context(
+        ProblemRequest(
+            problem_key="bose_hubbard",
+            num_sites=2,
+            t=0.7,
+            u=0.4,
+            dv=0.2,
+            omega0=1.0,
+            g_ep=0.0,
+            n_ph_max=2,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+
+
+def _resolved_harmonic_kerr_chain_context():
+    return resolve_problem_context(
+        ProblemRequest(
+            problem_key="harmonic_kerr_chain",
+            num_sites=2,
+            t=0.5,
+            u=0.3,
+            dv=0.1,
+            omega0=1.0,
+            g_ep=0.0,
+            n_ph_max=2,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+
+
 def _resolved_spinless_context():
     return resolve_problem_context(
         ProblemRequest(
@@ -237,6 +294,21 @@ def test_resolve_hh_phase3_default_pool_plan_contains_core_and_residual() -> Non
     assert len(plan.pool_symmetry_specs) == len(plan.pool)
     assert len(plan.pool_generator_registry) > 0
     assert plan.qpb == 1
+    core_labels = [
+        str(term.label)
+        for idx, term in enumerate(plan.pool)
+        if idx < int(plan.phase1_core_limit)
+    ]
+    residual_labels = [
+        str(term.label)
+        for idx, term in enumerate(plan.pool)
+        if idx in plan.phase1_residual_indices
+    ]
+    assert set(plan.pool_family_ids[: plan.phase1_core_limit]) == {"paop_lf_std"}
+    assert set(plan.pool_family_ids[idx] for idx in plan.phase1_residual_indices) == {"full_meta"}
+    assert any(label.startswith("ham_block::") for label in residual_labels)
+    assert any(label.startswith("hh_fermionic_reusable::") for label in residual_labels)
+    assert not any(label.startswith("ham_block::") for label in core_labels)
 
 
 def test_resolve_hh_legacy_default_pool_plan_matches_current_default() -> None:
@@ -267,6 +339,36 @@ def test_resolve_hh_legacy_default_pool_plan_matches_current_default() -> None:
     assert plan.phase1_residual_indices == set()
     assert set(plan.pool_stage_family) == {"full_meta"}
     assert set(plan.pool_family_ids) == {"full_meta"}
+    labels = [str(term.label) for term in plan.pool]
+    assert any(label.startswith("ham_block::") for label in labels)
+    assert any(label.startswith("hh_fermionic_reusable::") for label in labels)
+
+
+def test_resolve_spin_boson_phase3_full_meta_plan_seeds_full_pool() -> None:
+    resolved = _resolved_spin_boson_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="phase3_v1",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="spin_boson",
+            num_sites=1,
+            n_ph_max=2,
+            adapt_pool="full_meta",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "full_meta"
+    assert len(plan.pool) > 0
+    assert plan.phase1_depth0_full_meta_override is False
+    assert plan.phase1_core_limit == len(plan.pool)
+    assert plan.phase1_residual_indices == set()
 
 
 def test_resolve_hubbard_hamiltonian_blocks_pool_plan_is_grouped() -> None:
@@ -473,6 +575,86 @@ def test_resolve_spinless_family_max_pool_plan_unions_structured_generators() ->
     assert any(label.startswith("ham_quad::") for label in labels)
     assert any(label.startswith("ham_block::") for label in labels)
     assert any("three_site_bridge" in label for label in labels)
+
+
+def test_resolve_spin_boson_default_pool_plan_matches_full_meta() -> None:
+    resolved = _resolved_spin_boson_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool=None,
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="spin_boson",
+            num_sites=1,
+            n_ph_max=2,
+            adapt_pool=None,
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "full_meta"
+    assert plan.method_name == "hardcoded_adapt_vqe_full_meta"
+    assert len(plan.pool) > 0
+    assert any(str(term.label).startswith("full_meta::") for term in plan.pool)
+    assert any(str(term.label).startswith("ham_term(") for term in plan.pool)
+
+
+def test_resolve_bose_hubbard_default_pool_plan_matches_full_meta() -> None:
+    resolved = _resolved_bose_hubbard_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool=None,
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="bose_hubbard",
+            num_sites=2,
+            n_ph_max=2,
+            adapt_pool=None,
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "full_meta"
+    assert plan.method_name == "hardcoded_adapt_vqe_full_meta"
+    assert len(plan.pool) > 0
+    assert any(str(term.label).startswith("full_meta::") for term in plan.pool)
+    assert any(str(term.label).startswith("ham_term(") for term in plan.pool)
+
+
+def test_resolve_harmonic_kerr_chain_default_pool_plan_matches_full_meta() -> None:
+    resolved = _resolved_harmonic_kerr_chain_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool=None,
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="harmonic_kerr_chain",
+            num_sites=2,
+            n_ph_max=2,
+            adapt_pool=None,
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "full_meta"
+    assert plan.method_name == "hardcoded_adapt_vqe_full_meta"
+    assert len(plan.pool) > 0
+    assert any(str(term.label).startswith("full_meta::") for term in plan.pool)
 
 
 def test_resolve_hh_legacy_hamiltonian_blocks_pool_plan_is_grouped() -> None:

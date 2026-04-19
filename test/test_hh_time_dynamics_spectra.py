@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from pipelines.hardcoded.hh_time_dynamics_spectra import (
+    _resolve_panel_plot_max_omega,
     analyze_payload,
     build_pair_difference_signal,
     build_site_fluctuation_signals,
@@ -115,6 +116,13 @@ def test_compute_one_sided_amplitude_spectrum_doubles_odd_length_positive_bins()
     assert np.allclose(spectrum.amplitude, expected)
 
 
+def test_resolve_panel_plot_max_omega_uses_specific_overrides() -> None:
+    resolved = _resolve_panel_plot_max_omega(common=30.0, primary=10.0, error=20.0)
+    assert resolved["energy"] == 30.0
+    assert resolved["primary"] == 10.0
+    assert resolved["error"] == 20.0
+
+
 def test_main_writes_json_and_png_for_controller_payload(tmp_path: Path) -> None:
     input_json = tmp_path / "synthetic_controller.json"
     _write_synthetic_controller_json(input_json, omega=1.5)
@@ -132,6 +140,10 @@ def test_main_writes_json_and_png_for_controller_payload(tmp_path: Path) -> None
             str(output_png),
             "--pair",
             "0,1",
+            "--plot-max-omega-primary",
+            "10",
+            "--plot-max-omega-error",
+            "20",
         ]
     )
     assert rc == 0

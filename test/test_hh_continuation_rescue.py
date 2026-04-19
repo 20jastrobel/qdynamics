@@ -67,20 +67,21 @@ def test_rank_rescue_candidates_skips_when_gain_too_small() -> None:
     assert meta["reason"] == "insufficient_overlap_gain"
 
 
-def test_rank_rescue_candidates_prefers_cheap_score_over_legacy_simple_tie_break() -> None:
+def test_rank_rescue_candidates_prefers_selector_score_when_present() -> None:
     cfg = RescueConfig(min_overlap_gain=1e-6)
     best, meta = rank_rescue_candidates(
         records=[
             {
                 "candidate_pool_index": 1,
                 "position_id": 0,
-                "cheap_score": 0.9,
+                "selector_score": 0.9,
+                "full_v2_score": 0.1,
                 "simple_score": 0.1,
             },
             {
                 "candidate_pool_index": 0,
                 "position_id": 0,
-                "cheap_score": 0.4,
+                "full_v2_score": 0.4,
                 "simple_score": 9.0,
             },
         ],
@@ -92,22 +93,20 @@ def test_rank_rescue_candidates_prefers_cheap_score_over_legacy_simple_tie_break
     assert int(best["candidate_pool_index"]) == 1
 
 
-def test_rank_rescue_candidates_phase3_exact_tie_ignores_legacy_simple_score() -> None:
+def test_rank_rescue_candidates_falls_back_to_phase2_then_simple_when_selector_and_full_absent() -> None:
     cfg = RescueConfig(min_overlap_gain=1e-6)
     best, meta = rank_rescue_candidates(
         records=[
             {
                 "candidate_pool_index": 0,
                 "position_id": 0,
-                "cheap_score": 0.5,
-                "cheap_score_version": "phase3_cheap_ratio_v1",
+                "phase2_raw_score": 0.5,
                 "simple_score": 0.1,
             },
             {
                 "candidate_pool_index": 1,
                 "position_id": 0,
-                "cheap_score": 0.5,
-                "cheap_score_version": "phase3_cheap_ratio_v1",
+                "phase2_raw_score": 0.5,
                 "simple_score": 9.0,
             },
         ],
@@ -116,4 +115,4 @@ def test_rank_rescue_candidates_phase3_exact_tie_ignores_legacy_simple_score() -
     )
     assert meta["executed"] is True
     assert best is not None
-    assert int(best["candidate_pool_index"]) == 0
+    assert int(best["candidate_pool_index"]) == 1

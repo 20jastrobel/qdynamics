@@ -17,6 +17,7 @@ from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
 from pipelines.time_dynamics.hh_fixed_scaffold_exact_fit import (
     FrozenScaffoldExactFitConfig,
     build_restart_thetas,
+    run_exact_fit_from_args,
     evaluate_frozen_scaffold_metrics,
     fit_checkpoint_snapshot,
 )
@@ -185,3 +186,71 @@ def test_fit_checkpoint_snapshot_improves_fidelity_for_simple_one_parameter_case
     best_fidelity = float(payload["objectives"][0]["best_metrics"]["fidelity_exact"])
     assert best_fidelity >= current_fidelity
     assert best_fidelity > 0.999
+
+
+def test_run_exact_fit_from_args_reuses_one_exact_reference_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    build_cache_ids: list[int] = []
+    capture_cache_ids: list[int] = []
+
+    def _fake_build_controller_bundle_from_args(args, *, exact_reference_cache=None):
+        del args
+        build_cache_ids.append(id(exact_reference_cache))
+        return {"cfg": {"mode": "exact_v1"}, "drive_config": None, "oracle_config": None}
+
+    def _fake_capture_checkpoint_snapshot_from_args(
+        args,
+        *,
+        checkpoint_index: int,
+        force_stay_checkpoints,
+        exact_reference_cache=None,
+    ):
+        del args, force_stay_checkpoints
+        capture_cache_ids.append(id(exact_reference_cache))
+        return {"checkpoint_index": int(checkpoint_index), "prefix_force_stay_checkpoints": []}, {}
+
+    def _fake_fit_checkpoint_snapshot(snapshot, *, cfg):
+        del cfg
+        return {
+            "checkpoint_index": int(snapshot["checkpoint_index"]),
+            "current_metrics": {"fidelity_exact": 1.0},
+            "objectives": [],
+        }
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_fixed_scaffold_exact_fit.build_controller_bundle_from_args",
+        _fake_build_controller_bundle_from_args,
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_fixed_scaffold_exact_fit.capture_checkpoint_snapshot_from_args",
+        _fake_capture_checkpoint_snapshot_from_args,
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.hh_fixed_scaffold_exact_fit.fit_checkpoint_snapshot",
+        _fake_fit_checkpoint_snapshot,
+    )
+    args = SimpleNamespace(
+        fit_checkpoints="2,5",
+        force_stay_checkpoints="",
+        fit_objectives="balanced",
+        fit_method="Powell",
+        fit_maxiter=10,
+        fit_restarts=2,
+        fit_seed=7,
+        fit_initial_sigma=0.25,
+        fit_balanced_energy_weight=3.0,
+        fit_balanced_site_weight=1.0,
+        output_json=str(tmp_path / "fit.json"),
+        artifact_json=str(tmp_path / "artifact.json"),
+        run_tag="fit_cache",
+        loader_mode="replay_family",
+    )
+
+    payload = run_exact_fit_from_args(args)
+
+    assert payload["fit_checkpoints"] == [2, 5]
+    assert len(build_cache_ids) == 1
+    assert len(capture_cache_ids) == 2
+    assert len(set(build_cache_ids + capture_cache_ids)) == 1

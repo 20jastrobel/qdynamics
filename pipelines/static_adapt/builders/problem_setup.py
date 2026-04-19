@@ -21,6 +21,15 @@ from src.quantum.vqe_latex_python_pairs import (
     half_filled_num_particles,
     hubbard_holstein_reference_state,
 )
+from src.quantum.operator_pools.boson_chains import (
+    build_bose_hubbard_hamiltonian,
+    build_harmonic_kerr_chain_hamiltonian,
+    exact_ground_energy_boson_chain,
+)
+from src.quantum.operator_pools.spin_boson import (
+    build_spin_boson_hamiltonian,
+    exact_ground_energy_spin_boson,
+)
 from .lattice_hamiltonians import (
     build_extended_hubbard_hamiltonian,
     build_ionic_hubbard_hamiltonian,
@@ -162,6 +171,43 @@ def build_problem_hamiltonian(
             v_nn=float(v_nn),
             dv=float(dv),
             boundary=str(boundary),
+        )
+    if problem_key_norm == "spin_boson":
+        return build_spin_boson_hamiltonian(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            g_ep=float(g_ep),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            ordering=str(ordering),
+            include_zero_point=bool(include_zero_point),
+        )
+    if problem_key_norm == "bose_hubbard":
+        return build_bose_hubbard_hamiltonian(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            boundary=str(boundary),
+            include_zero_point=bool(include_zero_point),
+        )
+    if problem_key_norm == "harmonic_kerr_chain":
+        return build_harmonic_kerr_chain_hamiltonian(
+            num_sites=int(num_sites),
+            t=float(t),
+            u=float(u),
+            dv=float(dv),
+            omega0=float(omega0),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            boundary=str(boundary),
+            include_zero_point=bool(include_zero_point),
         )
     raise ValueError(f"Unsupported problem family for build_problem_hamiltonian: {problem_key!r}")
 
@@ -475,6 +521,19 @@ def _exact_gs_energy_for_problem(
             h_poly,
             num_sites=int(num_sites),
             n_fermions=int(num_particles[0]),
+        )
+    if problem_key == "spin_boson":
+        return exact_ground_energy_spin_boson(
+            h_poly,
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+        )
+    if problem_key in {"bose_hubbard", "harmonic_kerr_chain"}:
+        return exact_ground_energy_boson_chain(
+            h_poly,
+            num_sites=int(num_sites),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
         )
     return exact_ground_energy_sector(
         h_poly,

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 from pathlib import Path
 import sys
+import textwrap
 
 import pytest
 
@@ -14,6 +17,7 @@ from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
     build_controller_config,
     build_parser as build_realtime_parser,
 )
+from pipelines.time_dynamics.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
 import pipelines.time_dynamics.optimization.hh_realtime_optuna as realtime_optuna
 from pipelines.time_dynamics.optimization.hh_realtime_optuna import (
     BaseRunConfig,
@@ -601,7 +605,74 @@ def test_full_surface_profile_exposes_explicit_controller_lists_and_new_algorith
     assert "single_surface_commit_law" in space
     assert "prune_miss_threshold" in space
     assert "prune_loss_threshold" in space
+    assert "primary_density_scale_floor" in space
+    assert "prune_stagnation_alpha" in space
+    assert "motion_calm_direction_cosine_threshold" in space
+    assert "motion_kink_oracle_budget_scale" in space
+    assert "reconstruction_tol" in space
+    assert "grouping_mode" in space
     assert space["guardrail_mode"] == ["d_shape_barrier_v1", "fidelity_first_barrier_v1"]
+
+
+def test_full_surface_baseline_exposes_hidden_exact_controller_defaults() -> None:
+    params = _baseline_trial_params(profile=_FULL_SURFACE_PROFILE)
+    assert params.primary_density_scale_floor == pytest.approx(1.0e-6)
+    assert params.energy_total_scale_floor == pytest.approx(1.0e-6)
+    assert params.prune_protection_steps == 2
+    assert params.prune_stagnation_alpha == pytest.approx(0.5)
+    assert params.motion_calm_direction_cosine_threshold == pytest.approx(0.98)
+    assert params.motion_kink_rate_change_ratio_threshold == pytest.approx(0.5)
+    assert params.motion_kink_oracle_budget_scale == pytest.approx(2.0)
+    assert params.reconstruction_tol == pytest.approx(1.0e-10)
+    assert params.grouping_mode == "qwc_basis_cover_reuse"
+
+
+def test_hidden_exact_v1_cfg_overrides_collect_nonparser_fields() -> None:
+    params = TrialParams(
+        primary_density_scale_floor=1.0e-8,
+        density_slope_scale_floor=1.0e-4,
+        prune_protection_steps=4,
+        prune_stagnation_alpha=0.75,
+        motion_calm_direction_cosine_threshold=0.995,
+        motion_kink_shortlist_bonus=4,
+        reconstruction_tol=1.0e-12,
+        grouping_mode="qwc_basis_cover_reuse",
+    )
+    overrides = realtime_optuna._hidden_exact_v1_cfg_overrides(params)
+    assert overrides == {
+        "exact_forecast_primary_density_scale_floor": pytest.approx(1.0e-8),
+        "exact_forecast_density_slope_scale_floor": pytest.approx(1.0e-4),
+        "prune_protection_steps": 4,
+        "prune_stagnation_alpha": pytest.approx(0.75),
+        "motion_calm_direction_cosine_threshold": pytest.approx(0.995),
+        "motion_kink_shortlist_bonus": 4,
+        "reconstruction_tol": pytest.approx(1.0e-12),
+        "grouping_mode": "qwc_basis_cover_reuse",
+    }
+
+
+def test_full_surface_exact_controller_coverage_excludes_only_mode_noise_and_tiers() -> None:
+    source = textwrap.dedent(inspect.getsource(build_controller_config))
+    func = ast.parse(source).body[0]
+    calls = [
+        node
+        for node in ast.walk(func)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "RealtimeCheckpointConfig"
+    ]
+    assert len(calls) == 1
+    parser_cfg_fields = {str(kw.arg) for kw in calls[0].keywords if kw.arg is not None}
+    hidden_cfg_fields = set(realtime_optuna._HIDDEN_EXACT_V1_CFG_FIELD_MAP.values())
+    covered_cfg_fields = parser_cfg_fields | hidden_cfg_fields
+    config_fields = set(RealtimeCheckpointConfig.__dataclass_fields__.keys())
+    excluded = {
+        "mode",
+        "tiers",
+        *{name for name in config_fields if str(name).startswith("analytic_noise_")},
+    }
+    missing = sorted(config_fields - covered_cfg_fields - excluded)
+    assert missing == []
 
 
 @pytest.mark.parametrize(("profile", "guardrail_mode"), _PREFSITE_AUTOBASELINE_PROFILES)

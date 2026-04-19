@@ -32,6 +32,25 @@ from pipelines.static_adapt.builders.lattice_hamiltonians import (
     build_ttprime_hubbard_hamiltonian,
     build_ttprime_hubbard_quadratures,
 )
+from src.quantum.operator_pools.boson_chains import (
+    build_bose_hubbard_blocks,
+    build_bose_hubbard_full_meta_terms,
+    build_bose_hubbard_hamiltonian,
+    build_bose_hubbard_hva_terms,
+    build_bose_hubbard_quadratures,
+    build_harmonic_kerr_chain_blocks,
+    build_harmonic_kerr_chain_full_meta_terms,
+    build_harmonic_kerr_chain_hamiltonian,
+    build_harmonic_kerr_chain_hva_terms,
+    build_harmonic_kerr_chain_quadratures,
+)
+from src.quantum.operator_pools.spin_boson import (
+    build_spin_boson_blocks,
+    build_spin_boson_full_meta_terms,
+    build_spin_boson_hamiltonian,
+    build_spin_boson_hva_terms,
+    build_spin_boson_quadratures,
+)
 from src.quantum.chemistry.molecular_hamiltonian import (
     build_one_body_jw_polynomial,
     build_two_body_jw_polynomial,
@@ -275,6 +294,100 @@ def test_build_problem_hamiltonian_matches_ttprime_hubbard_builder() -> None:
         t_prime=0.4,
         ordering="blocked",
         boundary="open",
+    )
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
+    _assert_coeff_maps_match(wrapped_map, direct_map)
+
+
+def test_build_problem_hamiltonian_matches_spin_boson_builder() -> None:
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="spin_boson",
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    direct = build_spin_boson_hamiltonian(
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        include_zero_point=True,
+    )
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
+    _assert_coeff_maps_match(wrapped_map, direct_map)
+
+
+def test_build_problem_hamiltonian_matches_bose_hubbard_builder() -> None:
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="bose_hubbard",
+        num_sites=2,
+        t=0.7,
+        u=0.4,
+        dv=0.2,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    direct = build_bose_hubbard_hamiltonian(
+        num_sites=2,
+        t=0.7,
+        u=0.4,
+        dv=0.2,
+        omega0=1.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        boundary="open",
+        include_zero_point=True,
+    )
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
+    _assert_coeff_maps_match(wrapped_map, direct_map)
+
+
+def test_build_problem_hamiltonian_matches_harmonic_kerr_chain_builder() -> None:
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="harmonic_kerr_chain",
+        num_sites=2,
+        t=0.5,
+        u=0.3,
+        dv=0.1,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    direct = build_harmonic_kerr_chain_hamiltonian(
+        num_sites=2,
+        t=0.5,
+        u=0.3,
+        dv=0.1,
+        omega0=1.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        boundary="open",
+        include_zero_point=True,
     )
     _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
     _, direct_map = problem_setup._collect_hardcoded_terms_exyz(direct)
@@ -572,6 +685,40 @@ def test_build_hamiltonian_blocks_pool_matches_ttprime_grouped_builders() -> Non
     _assert_ansatz_terms_match(pool, direct)
 
 
+def test_build_hamiltonian_blocks_pool_matches_spin_boson_grouped_builders() -> None:
+    pool = primitive_pools._build_hamiltonian_blocks_pool(
+        problem_key="spin_boson",
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    direct = [
+        type(pool[0])(label=f"ham_block::{label}", polynomial=poly)
+        for label, poly in build_spin_boson_blocks(
+            num_sites=1,
+            t=0.7,
+            u=0.4,
+            dv=0.3,
+            omega0=1.0,
+            g_ep=0.6,
+            n_ph_max=2,
+            boson_encoding="binary",
+            include_zero_point=True,
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
 def test_build_hamiltonian_blocks_pool_matches_spinless_grouped_builders() -> None:
     pool = primitive_pools._build_hamiltonian_blocks_pool(
         problem_key="spinless_tv",
@@ -733,6 +880,154 @@ def test_build_family_max_pool_unions_spinful_lattice_generators() -> None:
     assert len(sigs) == len(set(sigs))
 
 
+def test_build_family_max_pool_unions_spin_boson_generators() -> None:
+    pool = primitive_pools._build_family_max_pool(
+        problem_key="spin_boson",
+        num_sites=1,
+        num_particles=(0, 0),
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    labels = [str(term.label) for term in pool]
+    assert not any(label.startswith("uccsd_") for label in labels)
+    assert any(label.startswith("ham_quad::") for label in labels)
+    assert any(label.startswith("ham_block::") for label in labels)
+    assert sum(label.startswith(("ham_quad::", "ham_block::", "hva_term::")) for label in labels) >= 2
+    sigs = [primitive_pools._polynomial_signature(term.polynomial) for term in pool]
+    assert len(sigs) == len(set(sigs))
+
+
+def test_build_full_meta_pool_unions_spin_boson_generators_and_full_hamiltonian() -> None:
+    h_poly = build_spin_boson_hamiltonian(
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        include_zero_point=True,
+    )
+    pool = primitive_pools._build_full_meta_pool(
+        problem_key="spin_boson",
+        h_poly=h_poly,
+        num_sites=1,
+        num_particles=(0, 0),
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    labels = [str(term.label) for term in pool]
+    direct_labels = {
+        f"full_meta::{label}"
+        for label, poly in build_spin_boson_full_meta_terms(
+            num_sites=1,
+            t=0.7,
+            u=0.4,
+            dv=0.3,
+            omega0=1.0,
+            g_ep=0.6,
+            n_ph_max=2,
+            boson_encoding="binary",
+            ordering="blocked",
+            include_zero_point=True,
+        )
+        if len(poly.return_polynomial()) > 0
+    }
+    assert direct_labels.issubset(set(labels))
+    assert any(label.startswith("ham_term(") for label in labels)
+    sigs = [primitive_pools._polynomial_signature(term.polynomial) for term in pool]
+    assert len(sigs) == len(set(sigs))
+
+
+def test_build_full_meta_pool_unions_bose_hubbard_generators_and_full_hamiltonian() -> None:
+    h_poly = build_bose_hubbard_hamiltonian(
+        num_sites=2,
+        t=0.7,
+        u=0.4,
+        dv=0.2,
+        omega0=1.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        boundary="open",
+        include_zero_point=True,
+    )
+    pool = primitive_pools._build_full_meta_pool(
+        problem_key="bose_hubbard",
+        h_poly=h_poly,
+        num_sites=2,
+        num_particles=(1, 1),
+        t=0.7,
+        u=0.4,
+        dv=0.2,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    labels = [str(term.label) for term in pool]
+    assert "full_meta::n_x_0" in labels
+    assert "full_meta::n_p_1" in labels
+    assert "full_meta::nn_0_1" in labels
+    assert "full_meta::density_hop_0_1_left" in labels
+    assert "full_meta::pair_hop_0_1" in labels
+    assert any(label.startswith("ham_term(") for label in labels)
+
+
+def test_build_full_meta_pool_unions_harmonic_kerr_chain_generators_and_full_hamiltonian() -> None:
+    h_poly = build_harmonic_kerr_chain_hamiltonian(
+        num_sites=2,
+        t=0.5,
+        u=0.3,
+        dv=0.1,
+        omega0=1.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        boundary="open",
+        include_zero_point=True,
+    )
+    pool = primitive_pools._build_full_meta_pool(
+        problem_key="harmonic_kerr_chain",
+        h_poly=h_poly,
+        num_sites=2,
+        num_particles=(1, 1),
+        t=0.5,
+        u=0.3,
+        dv=0.1,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    labels = [str(term.label) for term in pool]
+    assert "full_meta::n_x_0" in labels
+    assert "full_meta::x_p_sym_1" in labels
+    assert any(label.startswith("ham_term(") for label in labels)
+
+
 def test_build_family_max_pool_unions_spinless_lattice_generators() -> None:
     pool = primitive_pools._build_family_max_pool(
         problem_key="spinless_tv",
@@ -841,6 +1136,40 @@ def test_build_hamiltonian_quadratures_pool_matches_ttprime_quadratures() -> Non
     assert any("three_site_bridge" in str(term.label) for term in pool)
 
 
+def test_build_family_hva_pool_matches_spin_boson_physical_primitives() -> None:
+    pool = primitive_pools._build_family_hva_pool(
+        problem_key="spin_boson",
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    direct = [
+        type(pool[0])(label=f"hva_term::{label}", polynomial=poly)
+        for label, poly in build_spin_boson_hva_terms(
+            num_sites=1,
+            t=0.7,
+            u=0.4,
+            dv=0.3,
+            omega0=1.0,
+            g_ep=0.6,
+            n_ph_max=2,
+            boson_encoding="binary",
+            include_zero_point=True,
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
+
+
 def test_build_hamiltonian_quadratures_pool_matches_spinless_quadratures() -> None:
     pool = primitive_pools._build_hamiltonian_quadratures_pool(
         problem_key="spinless_tv",
@@ -866,6 +1195,40 @@ def test_build_hamiltonian_quadratures_pool_matches_spinless_quadratures() -> No
     assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
     _assert_ansatz_terms_match(pool, direct)
     assert any("three_site_bridge" in str(term.label) for term in pool)
+
+
+def test_build_hamiltonian_quadratures_pool_matches_spin_boson_quadratures() -> None:
+    pool = primitive_pools._build_hamiltonian_quadratures_pool(
+        problem_key="spin_boson",
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    direct = [
+        type(pool[0])(label=f"ham_quad::{label}", polynomial=poly)
+        for label, poly in build_spin_boson_quadratures(
+            num_sites=1,
+            t=0.7,
+            u=0.4,
+            dv=0.3,
+            omega0=1.0,
+            g_ep=0.6,
+            n_ph_max=2,
+            boson_encoding="binary",
+            include_zero_point=True,
+        )
+        if len(poly.return_polynomial()) > 0
+    ]
+    assert [str(term.label) for term in pool] == [str(term.label) for term in direct]
+    _assert_ansatz_terms_match(pool, direct)
 
 
 def test_build_hva_pool_matches_layerwise_hh_drive_convention() -> None:
@@ -960,6 +1323,170 @@ def test_build_hh_pool_by_key_accepts_hamiltonian_blocks() -> None:
     assert label_meta is None
     assert len(dispatch_pool) > 0
     assert all(str(term.label).startswith("ham_block::") for term in dispatch_pool)
+
+
+def test_build_hh_fermionic_reusable_pool_lifts_problem_local_spinful_generators() -> None:
+    pool = primitive_pools._build_hh_fermionic_reusable_pool(
+        num_sites=3,
+        t=1.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        prune_eps=0.0,
+    )
+    labels = [str(term.label) for term in pool]
+    assert labels
+    assert any(label.startswith("hh_fermionic_reusable::bond_charge_hop_nn_up") for label in labels)
+    assert any("exchange_nn" in label for label in labels)
+    assert any("three_site_bridge" in label for label in labels)
+    sigs = [primitive_pools._polynomial_signature(term.polynomial) for term in pool]
+    assert len(sigs) == len(set(sigs))
+
+
+def test_build_hh_full_meta_pool_includes_problem_local_blocks_and_reusable_generators() -> None:
+    num_particles = half_filled_num_particles(2)
+    h_poly = problem_setup.build_problem_hamiltonian(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.0,
+        omega0=1.0,
+        g_ep=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+    )
+    pool, meta = hh_pool_presets._build_hh_full_meta_pool(
+        h_poly=h_poly,
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        omega0=1.0,
+        g_ep=0.5,
+        dv=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        paop_r=2,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        num_particles=num_particles,
+    )
+    labels = [str(term.label) for term in pool]
+    assert {"hamiltonian_blocks", "hh_fermionic_reusable"}.issubset(set(meta["built_component_keys"]))
+    assert int(meta["raw_hamiltonian_blocks"]) > 0
+    assert int(meta["raw_hh_fermionic_reusable"]) > 0
+    assert any(label.startswith("ham_block::") for label in labels)
+    assert any(label.startswith("hh_fermionic_reusable::") for label in labels)
+    optional_coverage = set(meta["built_component_keys"]) | set(meta["skipped_component_keys"])
+    assert "paop_lf3_std" in optional_coverage
+    assert "vlf_only" in optional_coverage
+
+
+def test_build_hh_full_meta_pool_keeps_termwise_component_when_g_ep_zero() -> None:
+    num_particles = half_filled_num_particles(2)
+    h_poly = problem_setup.build_problem_hamiltonian(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.0,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+    )
+    _pool, meta = hh_pool_presets._build_hh_full_meta_pool(
+        h_poly=h_poly,
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        omega0=1.0,
+        g_ep=0.0,
+        dv=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        paop_r=2,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        num_particles=num_particles,
+    )
+    assert int(meta["raw_hh_termwise_augmented"]) > 0
+
+
+def test_build_hh_full_meta_paop_prune_knob_does_not_change_reusable_fermionic_component() -> None:
+    num_particles = half_filled_num_particles(2)
+    h_poly = problem_setup.build_problem_hamiltonian(
+        problem_key="hh",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.0,
+        omega0=1.0,
+        g_ep=0.5,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+    )
+    pool_ref, meta_ref = hh_pool_presets._build_hh_full_meta_pool(
+        h_poly=h_poly,
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        omega0=1.0,
+        g_ep=0.5,
+        dv=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        paop_r=2,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        num_particles=num_particles,
+    )
+    pool_pruned, meta_pruned = hh_pool_presets._build_hh_full_meta_pool(
+        h_poly=h_poly,
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        omega0=1.0,
+        g_ep=0.5,
+        dv=0.0,
+        n_ph_max=1,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        paop_r=2,
+        paop_split_paulis=False,
+        paop_prune_eps=1e6,
+        paop_normalization="none",
+        num_particles=num_particles,
+    )
+    assert int(meta_ref["raw_hh_fermionic_reusable"]) == int(meta_pruned["raw_hh_fermionic_reusable"])
+    reusable_ref = {
+        str(term.label)
+        for term in pool_ref
+        if str(term.label).startswith("hh_fermionic_reusable::")
+    }
+    reusable_pruned = {
+        str(term.label)
+        for term in pool_pruned
+        if str(term.label).startswith("hh_fermionic_reusable::")
+    }
+    assert reusable_ref == reusable_pruned
 
 
 def test_build_hh_pool_by_key_matches_direct_full_meta_builder() -> None:

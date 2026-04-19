@@ -4,9 +4,31 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Iterable
 
 from pipelines.scaffold.hh_continuation_types import PhaseControllerSnapshot
+
+
+@dataclass(frozen=True)
+class _RunwayForecastConfig:
+    tau_delta: float = 1e-6
+    rho_min: float = 0.25
+    s_min: float = 1e-3
+    ewma_alpha: float = 0.4
+    recent_window: int = 3
+    older_window: int = 6
+    low_streak_patience: int = 3
+    plateau_eta0: float = 0.85
+    plateau_eta1: float = 0.15
+    beta_0: float = -2.5
+    beta_stag: float = 2.0
+    beta_front: float = 1.25
+    eta_h: float = 0.35
+    eps: float = 1e-12
+
+
+_RUNWAY_FORECAST_CFG = _RunwayForecastConfig()
 
 
 @dataclass(frozen=True)
@@ -40,6 +62,42 @@ class PositionProbeDecision:
     should_probe: bool
     reason: str
     positions: list[int]
+
+
+def _clip01(value: float) -> float:
+    return float(max(0.0, min(1.0, float(value))))
+
+
+def _sigmoid(value: float) -> float:
+    if float(value) >= 0.0:
+        z = math.exp(-float(value))
+        return float(1.0 / (1.0 + z))
+    z = math.exp(float(value))
+    return float(z / (1.0 + z))
+
+
+def _normal_cdf(value: float) -> float:
+    return float(0.5 * (1.0 + math.erf(float(value) / math.sqrt(2.0))))
+
+
+def _ewma(values: list[float], *, alpha: float) -> float:
+    if not values:
+        return 0.0
+    out = float(values[0])
+    for value in values[1:]:
+        out = float(alpha) * float(value) + (1.0 - float(alpha)) * float(out)
+    return float(out)
+
+
+def _mad(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(float(v) for v in values)
+    mid = len(ordered) // 2
+    median = float(ordered[mid]) if len(ordered) % 2 else float(0.5 * (ordered[mid - 1] + ordered[mid]))
+    deviations = sorted(abs(float(v) - median) for v in ordered)
+    dmid = len(deviations) // 2
+    return float(deviations[dmid]) if len(deviations) % 2 else float(0.5 * (deviations[dmid - 1] + deviations[dmid]))
 
 
 def allowed_positions(
@@ -159,6 +217,128 @@ class StageController:
             return 0.0
         return float(max(0.0, min(1.0, depth_left / float(depth_cap))))
 
+    def _runway_telemetry(
+        self,
+        *,
+        depth_left: int,
+        depth_cap: int,
+        frontier_ratio: float,
+    ) -> dict[str, float]:
+        model = _RUNWAY_FORECAST_CFG
+        depth_left_val = max(0, int(depth_left))
+        depth_cap_val = max(1, int(depth_cap))
+        frontier_val = _clip01(frontier_ratio)
+        tau_use = float(max(float(self.cfg.weak_drop_threshold), float(model.eps)))
+        tau_low_plus = float(math.asinh(tau_use / float(model.tau_delta)))
+        clean_deltas = [
+            float(max(0.0, float(delta)))
+            for delta in self._admission_deltas
+            if math.isfinite(float(delta))
+        ]
+        transformed = [
+            float(math.asinh(float(delta) / float(model.tau_delta)))
+            for delta in clean_deltas
+        ]
+        if transformed:
+            m_t = float(_ewma(transformed, alpha=float(model.ewma_alpha)))
+            s_t = float(max(float(model.s_min), _mad(transformed)))
+        else:
+            m_t = float(tau_low_plus + float(model.s_min))
+            s_t = float(model.s_min)
+        recent_raw = clean_deltas[-int(max(1, model.recent_window)) :]
+        older_stop = len(clean_deltas) - len(recent_raw)
+        older_start = max(0, older_stop - int(max(1, model.older_window)))
+        older_raw = clean_deltas[older_start:older_stop]
+        if recent_raw:
+            recent_ewma = float(_ewma(recent_raw, alpha=float(model.ewma_alpha)))
+        else:
+            recent_ewma = float(max(tau_use, float(model.eps)))
+        if older_raw:
+            older_ewma = float(_ewma(older_raw, alpha=float(model.ewma_alpha)))
+        else:
+            older_ewma = float(recent_ewma)
+        rho_t = float(
+            max(
+                float(model.rho_min),
+                min(1.0, float(recent_ewma) / float(max(older_ewma, float(model.eps)))),
+            )
+        )
+        gamma_t = float(max(0.0, -math.log(max(float(rho_t), float(model.eps)))))
+        plateau_window = max(
+            1,
+            int(math.ceil(int(max(1, self.cfg.plateau_patience)) * float(depth_left_val) / float(depth_cap_val))),
+        )
+        low_window = max(
+            1,
+            int(
+                math.ceil(
+                    int(max(1, model.low_streak_patience)) * float(depth_left_val) / float(depth_cap_val)
+                )
+            ),
+        )
+        tau_plat_plus = float(
+            (float(model.plateau_eta0) + float(model.plateau_eta1) * (1.0 - float(depth_left_val) / float(depth_cap_val)))
+            * float(m_t)
+        )
+        plateau_hits = 0
+        for value in reversed(transformed[-plateau_window:]):
+            if float(value) <= float(tau_plat_plus):
+                plateau_hits += 1
+            else:
+                break
+        low_hits = 0
+        for value in reversed(transformed[-low_window:]):
+            if float(value) <= float(tau_low_plus):
+                low_hits += 1
+            else:
+                break
+        plateau_streak = (
+            float(max(1, self.cfg.plateau_patience)) / float(plateau_window) * float(plateau_hits)
+        )
+        low_streak = (
+            float(max(1, model.low_streak_patience)) / float(low_window) * float(low_hits)
+        )
+        u_stag = _clip01(
+            max(
+                float(plateau_streak) / float(max(1, self.cfg.plateau_patience)),
+                float(low_streak) / float(max(1, model.low_streak_patience)),
+            )
+        )
+        survival = 1.0
+        n_rem_hat = 0.0
+        for k in range(1, depth_left_val + 1):
+            q_t = _normal_cdf(
+                (
+                    float(m_t)
+                    - float(gamma_t) * float(k - 1)
+                    - float(tau_low_plus)
+                )
+                / float(max(float(s_t), float(model.s_min)))
+            )
+            n_rem_hat += float(survival) * float(q_t)
+            h_t = _sigmoid(
+                float(model.beta_0)
+                + float(model.beta_stag) * float(u_stag)
+                + float(model.beta_front) * float(frontier_val)
+                + float(model.eta_h) * float(k - 1)
+            )
+            survival *= float(max(0.0, 1.0 - float(h_t)))
+        n_rem_hat = float(max(0.0, min(float(depth_left_val), float(n_rem_hat))))
+        useful_horizon = float(min(float(depth_left_val), float(n_rem_hat)))
+        runway_fraction = _clip01(float(n_rem_hat) / float(max(float(depth_left_val), float(model.eps))))
+        return {
+            "u_stag": float(u_stag),
+            "m_t": float(m_t),
+            "s_t": float(s_t),
+            "rho_t": float(rho_t),
+            "gamma_t": float(gamma_t),
+            "u_front": float(frontier_val),
+            "n_rem_hat": float(n_rem_hat),
+            "useful_horizon": float(useful_horizon),
+            "runway_fraction": float(runway_fraction),
+            "H_t": float(useful_horizon),
+        }
+
     def pre_step_snapshot(self, *, depth_local: int, max_depth: int) -> PhaseControllerSnapshot:
         depth_now = max(0, int(depth_local))
         depth_cap = max(depth_now, int(max_depth))
@@ -166,6 +346,15 @@ class StageController:
         runway_ratio = self._runway_ratio(depth_local=depth_now, max_depth=depth_cap)
         early = float(runway_ratio ** float(max(self.cfg.runway_power_early, 1e-12)))
         late = float((1.0 - runway_ratio) ** float(max(self.cfg.runway_power_late, 1e-12)))
+        runway = self._runway_telemetry(
+            depth_left=int(depth_left),
+            depth_cap=int(depth_cap),
+            frontier_ratio=(
+                float(self._last_snapshot.frontier_ratio)
+                if isinstance(self._last_snapshot, PhaseControllerSnapshot)
+                else 1.0
+            ),
+        )
         snapshot = PhaseControllerSnapshot(
             step_index=int(len(self._admission_deltas)),
             depth_local=int(depth_now),
@@ -173,7 +362,21 @@ class StageController:
             runway_ratio=float(runway_ratio),
             early_coordinate=float(early),
             late_coordinate=float(late),
-            frontier_ratio=1.0,
+            frontier_ratio=(
+                float(self._last_snapshot.frontier_ratio)
+                if isinstance(self._last_snapshot, PhaseControllerSnapshot)
+                else 1.0
+            ),
+            u_stag=float(runway["u_stag"]),
+            m_t=float(runway["m_t"]),
+            s_t=float(runway["s_t"]),
+            rho_t=float(runway["rho_t"]),
+            gamma_t=float(runway["gamma_t"]),
+            u_front=float(runway["u_front"]),
+            n_rem_hat=float(runway["n_rem_hat"]),
+            useful_horizon=float(runway["useful_horizon"]),
+            runway_fraction=float(runway["runway_fraction"]),
+            H_t=float(runway["H_t"]),
             phase_thresholds={
                 "phase1": float(self.cfg.tau_phase1_min + (self.cfg.tau_phase1_max - self.cfg.tau_phase1_min) * early),
                 "phase2": float(self.cfg.tau_phase2_min + (self.cfg.tau_phase2_max - self.cfg.tau_phase2_min) * early),
@@ -209,6 +412,11 @@ class StageController:
         top = float(scores[0]) if scores else 0.0
         second = float(scores[1]) if len(scores) > 1 else 0.0
         frontier_ratio = float((second + 1e-12) / (top + 1e-12)) if (scores or top == 0.0) else 1.0
+        runway = self._runway_telemetry(
+            depth_left=int(pre_snapshot.depth_left),
+            depth_cap=int(max(int(pre_snapshot.depth_local) + int(pre_snapshot.depth_left), 1)),
+            frontier_ratio=float(max(0.0, min(1.0, frontier_ratio))),
+        )
         snapshot = PhaseControllerSnapshot(
             step_index=int(pre_snapshot.step_index),
             depth_local=int(pre_snapshot.depth_local),
@@ -217,6 +425,16 @@ class StageController:
             early_coordinate=float(pre_snapshot.early_coordinate),
             late_coordinate=float(pre_snapshot.late_coordinate),
             frontier_ratio=float(max(0.0, min(1.0, frontier_ratio))),
+            u_stag=float(runway["u_stag"]),
+            m_t=float(runway["m_t"]),
+            s_t=float(runway["s_t"]),
+            rho_t=float(runway["rho_t"]),
+            gamma_t=float(runway["gamma_t"]),
+            u_front=float(runway["u_front"]),
+            n_rem_hat=float(runway["n_rem_hat"]),
+            useful_horizon=float(runway["useful_horizon"]),
+            runway_fraction=float(runway["runway_fraction"]),
+            H_t=float(runway["H_t"]),
             phase_thresholds=dict(pre_snapshot.phase_thresholds),
             phase_caps={k: max(1, int(v)) for k, v in pre_snapshot.phase_caps.items()},
             phase_shots=dict(pre_snapshot.phase_shots),

@@ -260,7 +260,7 @@ class TestInternalHHAdaptTerminationSemantics:
         assert int(adapt_internal.get("adapt_drop_patience_resolved")) == 3
         assert int(adapt_internal.get("adapt_drop_min_depth_resolved")) == 12
         assert adapt_internal.get("adapt_grad_floor_resolved") == pytest.approx(2e-2)
-        assert adapt_internal.get("adapt_drop_policy_source") == "auto_hh_staged"
+        assert adapt_internal.get("adapt_drop_policy_source") == "auto_staged"
         assert str(adapt_internal.get("stop_reason")) in {"max_depth", "pool_exhausted"}
         assert str(adapt_internal.get("stop_reason")) != "eps_energy"
         assert str(adapt_internal.get("stop_reason")) != "eps_grad"

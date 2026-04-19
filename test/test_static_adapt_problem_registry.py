@@ -79,6 +79,9 @@ def test_available_problem_keys_match_current_surface() -> None:
         "extended_hubbard",
         "ttprime_hubbard",
         "spinless_tv",
+        "spin_boson",
+        "bose_hubbard",
+        "harmonic_kerr_chain",
     )
 
 
@@ -88,8 +91,8 @@ def test_available_adapt_pool_keys_include_current_hubbard_and_hh_pools() -> Non
         "cse",
         "full_hamiltonian",
         "hamiltonian_blocks",
-        "hva",
         "full_meta",
+        "hva",
         "pareto_lean",
         "pareto_lean_l3",
         "pareto_lean_l2",
@@ -121,8 +124,8 @@ def test_available_adapt_pool_keys_include_current_hubbard_and_hh_pools() -> Non
         "vlf_sq",
         "sq_dens_only",
         "vlf_sq_dens",
-        "hamiltonian_quadratures",
         "family_max",
+        "hamiltonian_quadratures",
     )
 
 
@@ -163,8 +166,8 @@ def test_resolve_hubbard_problem_context_matches_existing_builder_and_layout() -
     assert resolved.layout.fermion_qubits == 4
     assert resolved.layout.boson_qubits == 0
     assert resolved.layout.block("fermion") is not None
-    assert resolved.default_controller_profile == "legacy"
-    assert resolved.default_continuation_mode == "legacy"
+    assert resolved.default_controller_profile == "phase3_v1"
+    assert resolved.default_continuation_mode == "phase3_v1"
     assert resolved.default_pool_key == "uccsd"
     assert resolved.default_pool_resolution_scope == "family_default"
     assert resolved.default_sector_label == "half_filled_spin_sector"
@@ -223,7 +226,7 @@ def test_resolve_hh_problem_context_matches_existing_builder_and_layout() -> Non
     assert resolved.layout.boson_qubits == 2
     assert resolved.layout.block("fermion") is not None
     assert resolved.layout.block("boson") is not None
-    assert resolved.default_controller_profile == "hh_phase3_v1"
+    assert resolved.default_controller_profile == "phase3_v1"
     assert resolved.default_continuation_mode == "phase3_v1"
     assert resolved.default_pool_key is None
     assert resolved.default_pool_resolution_scope == "controller_resolved"
@@ -286,10 +289,62 @@ def test_resolve_ionic_hubbard_problem_context_matches_builder_and_defaults() ->
     _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
     _assert_coeff_maps_match(resolved_map, wrapped_map)
     assert resolved.layout.total_qubits == 4
+    assert resolved.default_controller_profile == "phase3_v1"
+    assert resolved.default_continuation_mode == "phase3_v1"
     assert resolved.default_pool_key == "hamiltonian_quadratures"
     assert resolved.sector.label == "half_filled_spin_sector"
     assert resolved.reference_state.kind == "hartree_fock"
     assert resolved.exact_target.kind == "exact_ground_energy_sector"
+
+
+def test_resolve_spin_boson_problem_context_matches_builder_and_defaults() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="spin_boson",
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="spin_boson",
+        num_sites=1,
+        t=0.7,
+        u=0.4,
+        dv=0.3,
+        omega0=1.0,
+        g_ep=0.6,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    _, resolved_map = problem_setup._collect_hardcoded_terms_exyz(resolved.hamiltonian)
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _assert_coeff_maps_match(resolved_map, wrapped_map)
+    assert resolved.layout.total_qubits == 4
+    assert resolved.layout.fermion_qubits == 2
+    assert resolved.default_controller_profile == "phase3_v1"
+    assert resolved.default_continuation_mode == "phase3_v1"
+    assert resolved.default_pool_key == "full_meta"
+    assert resolved.sector.label == "single_emitter_truncated_boson_sector"
+    assert resolved.sector.comparison_space_label == "one_emitter_truncated_boson_register"
+    assert [c.kind for c in resolved.sector.constraints] == ["weighted_charge", "truncation"]
+    assert resolved.reference_state.kind == "spin_boson_uncoupled_ground"
+    assert resolved.exact_target.kind == "exact_ground_energy_spin_boson"
+    ref_state = resolved.reference_state.build_state()
+    anchor_state = resolved.exact_target.build_fallback_anchor_state()
+    assert ref_state.shape == anchor_state.shape
+    assert abs(float((ref_state.conj() @ ref_state).real) - 1.0) < 1e-10
+    assert abs(float((anchor_state.conj() @ anchor_state).real) - 1.0) < 1e-10
 
 
 def test_resolve_spinless_problem_context_matches_builder_and_defaults() -> None:
@@ -330,6 +385,8 @@ def test_resolve_spinless_problem_context_matches_builder_and_defaults() -> None
     _assert_coeff_maps_match(resolved_map, wrapped_map)
     assert resolved.layout.total_qubits == 4
     assert resolved.layout.fermion_qubits == 4
+    assert resolved.default_controller_profile == "phase3_v1"
+    assert resolved.default_continuation_mode == "phase3_v1"
     assert resolved.default_pool_key == "hamiltonian_quadratures"
     assert resolved.sector.label == "fixed_spinless_sector"
     assert resolved.sector.comparison_space_label == "spinless_fermion_register"
@@ -341,6 +398,90 @@ def test_resolve_spinless_problem_context_matches_builder_and_defaults() -> None
     assert ref_state.shape == anchor_state.shape
     assert abs(float((ref_state.conj() @ ref_state).real) - 1.0) < 1e-10
     assert abs(float((anchor_state.conj() @ anchor_state).real) - 1.0) < 1e-10
+
+
+def test_resolve_bose_hubbard_problem_context_matches_builder_and_defaults() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="bose_hubbard",
+        num_sites=2,
+        t=0.7,
+        u=0.4,
+        dv=0.2,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="bose_hubbard",
+        num_sites=2,
+        t=0.7,
+        u=0.4,
+        dv=0.2,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    _, resolved_map = problem_setup._collect_hardcoded_terms_exyz(resolved.hamiltonian)
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _assert_coeff_maps_match(resolved_map, wrapped_map)
+    assert resolved.layout.fermion_qubits == 0
+    assert resolved.layout.boson_qubits > 0
+    assert resolved.default_controller_profile == "phase3_v1"
+    assert resolved.default_continuation_mode == "phase3_v1"
+    assert resolved.default_pool_key == "full_meta"
+    assert resolved.reference_state.kind == "boson_vacuum"
+    assert resolved.exact_target.kind == "exact_ground_energy_boson_only"
+
+
+def test_resolve_harmonic_kerr_chain_problem_context_matches_builder_and_defaults() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="harmonic_kerr_chain",
+        num_sites=2,
+        t=0.5,
+        u=0.3,
+        dv=0.1,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    wrapped = problem_setup.build_problem_hamiltonian(
+        problem_key="harmonic_kerr_chain",
+        num_sites=2,
+        t=0.5,
+        u=0.3,
+        dv=0.1,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=2,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    _, resolved_map = problem_setup._collect_hardcoded_terms_exyz(resolved.hamiltonian)
+    _, wrapped_map = problem_setup._collect_hardcoded_terms_exyz(wrapped)
+    _assert_coeff_maps_match(resolved_map, wrapped_map)
+    assert resolved.layout.fermion_qubits == 0
+    assert resolved.layout.boson_qubits > 0
+    assert resolved.default_controller_profile == "phase3_v1"
+    assert resolved.default_continuation_mode == "phase3_v1"
+    assert resolved.default_pool_key == "full_meta"
+    assert resolved.reference_state.kind == "boson_vacuum"
+    assert resolved.exact_target.kind == "exact_ground_energy_boson_only"
 
 
 def test_resolve_problem_context_from_namespace_uses_existing_cli_fields() -> None:
@@ -394,8 +535,8 @@ def test_resolve_molecular_problem_context_matches_loader_and_layout(tmp_path: P
     assert resolved.layout.total_qubits == 4
     assert resolved.layout.fermion_qubits == 4
     assert resolved.layout.boson_qubits == 0
-    assert resolved.default_controller_profile == "legacy"
-    assert resolved.default_continuation_mode == "legacy"
+    assert resolved.default_controller_profile == "phase3_v1"
+    assert resolved.default_continuation_mode == "phase3_v1"
     assert resolved.default_pool_key == "uccsd"
     assert resolved.default_pool_resolution_scope == "family_default"
     assert resolved.default_sector_label == "closed_shell_fixed_number_sector"
@@ -494,21 +635,64 @@ def test_load_molecular_problem_json_rejects_open_shell_payload(tmp_path: Path) 
 
 
 def test_problem_registry_continuation_defaults_match_current_runtime_behavior() -> None:
-    assert problem_registry.default_continuation_mode_for_problem("hubbard") == "legacy"
+    assert problem_registry.default_continuation_mode_for_problem("hubbard") == "phase3_v1"
     assert problem_registry.default_continuation_mode_for_problem("hh") == "phase3_v1"
     assert (
         problem_registry.default_continuation_mode_for_problem("molecular_restricted_closed_shell")
-        == "legacy"
+        == "phase3_v1"
     )
-    assert problem_registry.default_continuation_mode_for_problem("ionic_hubbard") == "legacy"
-    assert problem_registry.default_continuation_mode_for_problem("extended_hubbard") == "legacy"
-    assert problem_registry.default_continuation_mode_for_problem("ttprime_hubbard") == "legacy"
-    assert problem_registry.default_continuation_mode_for_problem("spinless_tv") == "legacy"
+    assert problem_registry.default_continuation_mode_for_problem("ionic_hubbard") == "phase3_v1"
+    assert problem_registry.default_continuation_mode_for_problem("extended_hubbard") == "phase3_v1"
+    assert problem_registry.default_continuation_mode_for_problem("ttprime_hubbard") == "phase3_v1"
+    assert problem_registry.default_continuation_mode_for_problem("spinless_tv") == "phase3_v1"
+    assert problem_registry.default_continuation_mode_for_problem("spin_boson") == "phase3_v1"
+    assert problem_registry.default_continuation_mode_for_problem("bose_hubbard") == "phase3_v1"
+    assert problem_registry.default_continuation_mode_for_problem("harmonic_kerr_chain") == "phase3_v1"
     assert problem_registry.supported_continuation_modes_for_problem(
         "molecular_restricted_closed_shell"
-    ) == ("legacy",)
-    assert problem_registry.supported_continuation_modes_for_problem("ionic_hubbard") == ("legacy",)
-    assert problem_registry.supported_continuation_modes_for_problem("spinless_tv") == ("legacy",)
+    ) == ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")
+    assert problem_registry.supported_continuation_modes_for_problem("ionic_hubbard") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
+    assert problem_registry.supported_continuation_modes_for_problem("extended_hubbard") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
+    assert problem_registry.supported_continuation_modes_for_problem("ttprime_hubbard") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
+    assert problem_registry.supported_continuation_modes_for_problem("spinless_tv") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
+    assert problem_registry.supported_continuation_modes_for_problem("spin_boson") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
+    assert problem_registry.supported_continuation_modes_for_problem("bose_hubbard") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
+    assert problem_registry.supported_continuation_modes_for_problem("harmonic_kerr_chain") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
 
 
 def test_problem_registry_runtime_default_pool_resolution_matches_current_behavior(
@@ -597,6 +781,54 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             n_fermions=2,
         )
     )
+    resolved_spin_boson = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="spin_boson",
+            num_sites=1,
+            t=0.7,
+            u=0.4,
+            dv=0.3,
+            omega0=1.0,
+            g_ep=0.6,
+            n_ph_max=2,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+    resolved_bose_hubbard = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="bose_hubbard",
+            num_sites=2,
+            t=0.7,
+            u=0.4,
+            dv=0.2,
+            omega0=1.0,
+            g_ep=0.0,
+            n_ph_max=2,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
+    resolved_harmonic_kerr = problem_registry.resolve_problem_context(
+        problem_registry.ProblemRequest(
+            problem_key="harmonic_kerr_chain",
+            num_sites=2,
+            t=0.5,
+            u=0.3,
+            dv=0.1,
+            omega0=1.0,
+            g_ep=0.0,
+            n_ph_max=2,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+    )
     assert (
         problem_registry.resolve_runtime_default_pool_key(
             resolved_hubbard,
@@ -638,6 +870,27 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             continuation_mode="legacy",
         )
         == "hamiltonian_quadratures"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_spin_boson,
+            continuation_mode="legacy",
+        )
+        == "full_meta"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_bose_hubbard,
+            continuation_mode="legacy",
+        )
+        == "full_meta"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_harmonic_kerr,
+            continuation_mode="legacy",
+        )
+        == "full_meta"
     )
 
 

@@ -123,6 +123,24 @@ def _two_qubit_drive_context(
     return replay_context, h_poly, hmat, psi_initial
 
 
+def _drive_cfg(*, drive_t0: float = 0.0, exact_steps_multiplier: int = 4) -> ControllerDriveConfig:
+    return ControllerDriveConfig(
+        enabled=True,
+        n_sites=2,
+        ordering="blocked",
+        drive_A=1.5,
+        drive_omega=1.2,
+        drive_tbar=4.0,
+        drive_phi=0.0,
+        drive_pattern="staggered",
+        drive_custom_weights=None,
+        drive_include_identity=False,
+        drive_time_sampling="midpoint",
+        drive_t0=float(drive_t0),
+        exact_steps_multiplier=int(exact_steps_multiplier),
+    )
+
+
 def _baseline_geometry_payload(controller: RealtimeCheckpointController) -> dict[str, object]:
     psi_current = controller.current_executor.prepare_state(
         controller.current_theta, controller.replay_context.psi_ref
@@ -239,6 +257,123 @@ def _duplicate_label_context() -> tuple[ReplayScaffoldContext, np.ndarray, np.nd
         family_terms_count=3,
     )
     return replay_context, h_poly, hmat, psi_initial
+
+
+def test_realtime_controller_reuses_driven_exact_reference_cache_for_matching_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    cache: dict[str, object] = {}
+    call_counter = {"count": 0}
+    original = RealtimeCheckpointController._build_exact_reference_artifacts
+
+    def _wrapped(self, metadata):
+        call_counter["count"] += 1
+        return original(self, metadata)
+
+    monkeypatch.setattr(
+        RealtimeCheckpointController,
+        "_build_exact_reference_artifacts",
+        _wrapped,
+    )
+    common = dict(
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+        drive_config=_drive_cfg(),
+        exact_reference_cache=cache,
+    )
+    controller_a = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1"),
+        **common,
+    )
+    controller_b = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1", miss_threshold=0.5),
+        **common,
+    )
+
+    assert call_counter["count"] == 1
+    assert len(cache) == 1
+    assert controller_a._exact_reference_cache_key == controller_b._exact_reference_cache_key
+
+
+def test_realtime_controller_exact_reference_cache_misses_when_time_grid_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    cache: dict[str, object] = {}
+    call_counter = {"count": 0}
+    original = RealtimeCheckpointController._build_exact_reference_artifacts
+
+    def _wrapped(self, metadata):
+        call_counter["count"] += 1
+        return original(self, metadata)
+
+    monkeypatch.setattr(
+        RealtimeCheckpointController,
+        "_build_exact_reference_artifacts",
+        _wrapped,
+    )
+    common = dict(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1"),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.2,
+        drive_config=_drive_cfg(),
+        exact_reference_cache=cache,
+    )
+    RealtimeCheckpointController(num_times=3, **common)
+    RealtimeCheckpointController(num_times=4, **common)
+
+    assert call_counter["count"] == 2
+    assert len(cache) == 2
+
+
+def test_realtime_controller_reuses_static_exact_reference_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    cache: dict[str, object] = {}
+    call_counter = {"count": 0}
+    original = RealtimeCheckpointController._build_exact_reference_artifacts
+
+    def _wrapped(self, metadata):
+        call_counter["count"] += 1
+        return original(self, metadata)
+
+    monkeypatch.setattr(
+        RealtimeCheckpointController,
+        "_build_exact_reference_artifacts",
+        _wrapped,
+    )
+    common = dict(
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+        exact_reference_cache=cache,
+    )
+    RealtimeCheckpointController(cfg=RealtimeCheckpointConfig(mode="exact_v1"), **common)
+    RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1", gain_ratio_threshold=0.5),
+        **common,
+    )
+
+    assert call_counter["count"] == 1
+    assert len(cache) == 1
 
 
 def _exhausted_repeat_label_context() -> tuple[ReplayScaffoldContext, np.ndarray, np.ndarray, np.ndarray]:

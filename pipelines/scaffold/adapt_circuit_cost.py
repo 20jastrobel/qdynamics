@@ -48,6 +48,7 @@ from pipelines.hardcoded.imported_artifact_resolution import (
     ImportedArtifactResolution,
     resolve_imported_artifact_path,
 )
+from pipelines.scaffold.runtime_loader import load_scaffold_runtime_input_from_payload
 from src.quantum.ansatz_parameterization import (
     AnsatzParameterLayout,
     build_parameter_layout,
@@ -317,7 +318,7 @@ def _build_hh_hamiltonian_from_settings(settings: Mapping[str, Any]) -> Any:
     )
 
 
-def reconstruct_imported_adapt_circuit(
+def _reconstruct_imported_adapt_circuit_legacy(
     payload: Mapping[str, Any],
 ) -> dict[str, Any]:
     data = _normalize_adapt_payload(payload)
@@ -347,7 +348,57 @@ def reconstruct_imported_adapt_circuit(
         "ansatz_input_state": ansatz_input_state,
         "ansatz_input_state_meta": dict(ansatz_input_state_meta),
         "circuit": qc,
+        "reconstruction_source": "legacy",
     }
+
+
+def reconstruct_imported_adapt_circuit(
+    payload: Mapping[str, Any],
+) -> dict[str, Any]:
+    data = _normalize_adapt_payload(payload)
+    if isinstance(data.get("ansatz_input_state", None), Mapping):
+        try:
+            runtime_input = load_scaffold_runtime_input_from_payload(data)
+            ansatz_input_state, ansatz_input_state_meta = _resolve_ansatz_input_state_from_payload(data)
+            if ansatz_input_state is None:
+                ansatz_input_state = np.asarray(runtime_input.psi_ref, dtype=complex).reshape(-1)
+                ansatz_input_state_meta = {
+                    "available": True,
+                    "reason": None,
+                    "error": None,
+                    "source": data.get("ansatz_input_state", {}).get("source", None),
+                    "handoff_state_kind": data.get("ansatz_input_state", {}).get(
+                        "handoff_state_kind",
+                        None,
+                    ),
+                    "nq_total": int(runtime_input.resolved_problem.layout.total_qubits),
+                }
+            qc = _build_ansatz_circuit(
+                runtime_input.base_layout,
+                np.asarray(runtime_input.theta_runtime, dtype=float).reshape(-1),
+                int(runtime_input.resolved_problem.layout.total_qubits),
+                ref_state=np.asarray(ansatz_input_state, dtype=complex).reshape(-1),
+            )
+            return {
+                "payload": data,
+                "settings": dict(data.get("settings", {})),
+                "adapt_vqe": dict(data.get("adapt_vqe", {})),
+                "h_poly": runtime_input.h_poly,
+                "layout": runtime_input.base_layout,
+                "theta_runtime": np.asarray(runtime_input.theta_runtime, dtype=float).reshape(-1),
+                "num_qubits": int(runtime_input.resolved_problem.layout.total_qubits),
+                "ansatz_input_state": np.asarray(ansatz_input_state, dtype=complex).reshape(-1),
+                "ansatz_input_state_meta": dict(ansatz_input_state_meta),
+                "circuit": qc,
+                "runtime_input": runtime_input,
+                "reconstruction_source": "runtime_loader",
+            }
+        except Exception as exc:
+            bundle = _reconstruct_imported_adapt_circuit_legacy(data)
+            bundle["reconstruction_source"] = "legacy_fallback"
+            bundle["runtime_loader_warning"] = f"{type(exc).__name__}: {exc}"
+            return bundle
+    return _reconstruct_imported_adapt_circuit_legacy(data)
 
 
 def _resolve_runtime_layout_and_theta(

@@ -217,6 +217,7 @@ from pipelines.static_adapt.builders.problem_registry import (
     ProblemRequest,
     resolve_problem_context,
     resolve_problem_context_from_namespace,
+    supported_continuation_modes_for_problem,
 )
 from pipelines.static_adapt.builders.lattice_hamiltonians import spinless_reference_bitstring
 
@@ -864,15 +865,15 @@ def _window_terms_for_position(
 
 
 def _phase2_record_sort_key(record: Mapping[str, Any]) -> tuple[float, float, int, int]:
-    full_score = record.get("full_v2_score", float("-inf"))
-    if full_score is None:
-        full_score = float("-inf")
-    cheap_score = record.get("cheap_score", record.get("simple_score", float("-inf")))
-    if cheap_score is None:
-        cheap_score = record.get("simple_score", float("-inf"))
+    raw_score = record.get("phase2_raw_score", float("-inf"))
+    if raw_score is None:
+        raw_score = float("-inf")
+    simple_score = record.get("simple_score", float("-inf"))
+    if simple_score is None:
+        simple_score = float("-inf")
     return (
-        -float(full_score),
-        -float(cheap_score),
+        -float(raw_score),
+        -float(simple_score),
         int(record.get("candidate_pool_index", -1)),
         int(record.get("position_id", -1)),
     )
@@ -1661,6 +1662,10 @@ def _run_hardcoded_adapt_vqe(
                 n_fermions=int(num_particles[0]),
             )
         )
+    elif problem_key == "spin_boson":
+        hf_bits = "non_basis_spin_boson_reference"
+    elif problem_key in {"bose_hubbard", "harmonic_kerr_chain"}:
+        hf_bits = "non_basis_boson_vacuum_reference"
     elif problem_key != "hh":
         hf_bits = str(
             hartree_fock_bitstring(
@@ -1724,21 +1729,17 @@ def _run_hardcoded_adapt_vqe(
         pool_size=int(len(pool)),
         continuation_mode=str(continuation_mode),
         phase1_depth0_full_meta_override=bool(phase1_depth0_full_meta_override),
-        phase1_core_size=(
-            int(phase1_core_limit)
-            if continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"} and problem_key == "hh"
-            else None
-        ),
-        phase1_residual_size=(
-            int(len(phase1_residual_indices))
-            if continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"} and problem_key == "hh"
-            else None
-        ),
+        phase1_core_size=(int(phase1_core_limit) if continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"} else None),
+        phase1_residual_size=(int(len(phase1_residual_indices)) if continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"} else None),
     )
 
-    phase1_enabled = bool(continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"} and problem_key == "hh")
-    phase2_enabled = bool(continuation_mode in {"phase2_v1", "phase3_v1"} and problem_key == "hh")
-    phase3_enabled = bool(continuation_mode == "phase3_v1" and problem_key == "hh")
+    staged_problem_enabled = bool(
+        continuation_mode in _HH_STAGED_CONTINUATION_MODES
+        and continuation_mode in supported_continuation_modes_for_problem(problem_key)
+    )
+    phase1_enabled = bool(continuation_mode in {"phase1_v1", "phase2_v1", "phase3_v1"} and staged_problem_enabled)
+    phase2_enabled = bool(continuation_mode in {"phase2_v1", "phase3_v1"} and staged_problem_enabled)
+    phase3_enabled = bool(continuation_mode == "phase3_v1" and staged_problem_enabled)
     phase3_proxy_selector_geometry_enabled = bool(
         phase3_enabled and phase3_selector_geometry_mode_key == "proxy_reduced"
     )
@@ -2029,12 +2030,24 @@ def _run_hardcoded_adapt_vqe(
             "extended_hubbard",
             "ttprime_hubbard",
             "spinless_tv",
-        } and pool_key_norm in {"hva", "hamiltonian_blocks", "hamiltonian_quadratures", "family_max"}:
+            "spin_boson",
+            "bose_hubbard",
+            "harmonic_kerr_chain",
+        } and pool_key_norm in {
+            "hva",
+            "hamiltonian_blocks",
+            "hamiltonian_quadratures",
+            "family_max",
+            "full_meta",
+        }:
+            return "logical_shared"
+        if key == "hubbard" and pool_key_norm == "full_meta":
             return "logical_shared"
         if key == "molecular_restricted_closed_shell" and pool_key_norm in {
             "hva",
             "hamiltonian_blocks",
             "family_max",
+            "full_meta",
         }:
             return "logical_shared"
         return "per_pauli_term"
@@ -2327,6 +2340,16 @@ def _run_hardcoded_adapt_vqe(
             "early_coordinate": float(getattr(snapshot, "early_coordinate", 0.0)),
             "late_coordinate": float(getattr(snapshot, "late_coordinate", 0.0)),
             "frontier_ratio": float(getattr(snapshot, "frontier_ratio", 1.0)),
+            "u_stag": float(getattr(snapshot, "u_stag", 0.0)),
+            "m_t": float(getattr(snapshot, "m_t", 0.0)),
+            "s_t": float(getattr(snapshot, "s_t", 0.0)),
+            "rho_t": float(getattr(snapshot, "rho_t", 1.0)),
+            "gamma_t": float(getattr(snapshot, "gamma_t", 0.0)),
+            "u_front": float(getattr(snapshot, "u_front", 1.0)),
+            "n_rem_hat": float(getattr(snapshot, "n_rem_hat", 0.0)),
+            "useful_horizon": float(getattr(snapshot, "useful_horizon", 0.0)),
+            "runway_fraction": float(getattr(snapshot, "runway_fraction", 0.0)),
+            "H_t": float(getattr(snapshot, "H_t", 0.0)),
             "phase_thresholds": dict(getattr(snapshot, "phase_thresholds", {})),
             "phase_caps": dict(getattr(snapshot, "phase_caps", {})),
             "phase_shots": dict(getattr(snapshot, "phase_shots", {})),
@@ -2337,7 +2360,7 @@ def _run_hardcoded_adapt_vqe(
     def _selector_score_value(row: Mapping[str, Any] | None) -> float:
         if not isinstance(row, Mapping):
             return 0.0
-        for key in ("selector_score", "full_v2_score", "phase2_raw_score", "cheap_score", "simple_score"):
+        for key in ("selector_score", "full_v2_score", "phase2_raw_score", "simple_score"):
             raw = row.get(key)
             if raw is None:
                 continue
@@ -2418,7 +2441,7 @@ def _run_hardcoded_adapt_vqe(
         return out
 
     def _phase1_shortlist_score_key() -> str:
-        return "cheap_score" if bool(phase2_enabled) else "simple_score"
+        return "simple_score"
 
     def _phase_shortlist_with_legacy_hook(
         records: Sequence[Mapping[str, Any]],
@@ -2524,7 +2547,14 @@ def _run_hardcoded_adapt_vqe(
         depth_one_based: int,
         max_depth_local: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        ordered = sorted([dict(rec) for rec in records], key=_phase2_record_sort_key)
+        ordered = sorted(
+            [dict(rec) for rec in records],
+            key=(
+                _phase3_record_sort_key
+                if str(score_key) == str(_phase3_selector_score_key())
+                else _phase2_record_sort_key
+            ),
+        )
         cap_default = int(max(1, default_cap))
         derived_depth_left = int(max(0, int(max_depth_local) - int(depth_one_based)))
         derived_late_coordinate = float(int(depth_one_based) / max(1, int(max_depth_local)))
@@ -5614,6 +5644,16 @@ def _run_hardcoded_adapt_vqe(
                 "early_coordinate": float(snapshot_raw.early_coordinate),
                 "late_coordinate": float(snapshot_raw.late_coordinate),
                 "frontier_ratio": float(snapshot_raw.frontier_ratio),
+                "u_stag": float(snapshot_raw.u_stag),
+                "m_t": float(snapshot_raw.m_t),
+                "s_t": float(snapshot_raw.s_t),
+                "rho_t": float(snapshot_raw.rho_t),
+                "gamma_t": float(snapshot_raw.gamma_t),
+                "u_front": float(snapshot_raw.u_front),
+                "n_rem_hat": float(snapshot_raw.n_rem_hat),
+                "useful_horizon": float(snapshot_raw.useful_horizon),
+                "runway_fraction": float(snapshot_raw.runway_fraction),
+                "H_t": float(snapshot_raw.H_t),
                 "phase_thresholds": {
                     str(k): float(v) for k, v in dict(snapshot_raw.phase_thresholds).items()
                 },
@@ -6088,9 +6128,9 @@ def _run_hardcoded_adapt_vqe(
 
             available_sorted = sorted(
                 list(available_indices_local),
-                key=lambda idx: -float(grad_magnitudes_local[int(idx)]),
+                key=lambda idx: (-float(grad_magnitudes_local[int(idx)]), int(idx)),
             )
-            shortlist_local = available_sorted[: min(len(available_sorted), 64)]
+            shortlist_local = list(available_sorted)
             candidate_metric_cache_local: dict[int, float] = {}
             family_repeat_cache_local: dict[str, float] = {}
 
@@ -6205,6 +6245,7 @@ def _run_hardcoded_adapt_vqe(
                                 if phase3_enabled and str(phase3_lifetime_cost_mode_key) != "off"
                                 else "none"
                             ),
+                            controller_snapshot=controller_pre_snapshot_local_dict,
                             family_repeat_cost=float(family_repeat_cost),
                         )
                         window_terms, window_labels = _window_terms_for_position(
@@ -6249,6 +6290,13 @@ def _run_hardcoded_adapt_vqe(
                     "records": list(records_inner),
                 }
 
+            controller_pre_snapshot_local = branch.phase1_stage.pre_step_snapshot(
+                depth_local=int(depth),
+                max_depth=int(max_depth),
+            )
+            controller_pre_snapshot_local_dict = _controller_snapshot_dict(
+                controller_pre_snapshot_local
+            )
             append_eval_local = _evaluate_phase1_positions_local(
                 [int(append_position_local)],
                 trough_probe_triggered_local=False,
@@ -6258,7 +6306,17 @@ def _run_hardcoded_adapt_vqe(
             best_idx_local = int(score_eval_local["best_idx"])
             selected_position_local = int(score_eval_local["best_position"])
             phase1_last_selected_score_local = float(score_eval_local["best_score"])
-            controller_snapshot_local = None
+            controller_snapshot_local = branch.phase1_stage.finalize_step_snapshot(
+                pre_snapshot=controller_pre_snapshot_local,
+                phase1_raw_scores=[
+                    float(rec.get("simple_score", float("-inf")))
+                    for rec in score_eval_local.get("records", [])
+                ],
+            )
+            phase1_records_local = _attach_controller_snapshot(
+                list(score_eval_local.get("records", [])),
+                snapshot=controller_snapshot_local,
+            )
 
             if phase2_enabled:
                 cheap_records = shortlist_records(
@@ -6270,7 +6328,7 @@ def _run_hardcoded_adapt_vqe(
                             "candidate_pool_index": int(rec.get("candidate_pool_index", -1)),
                             "position_id": int(rec.get("position_id", append_position_local)),
                         }
-                        for rec in score_eval_local.get("records", [])
+                        for rec in phase1_records_local
                     ],
                     cfg=phase2_score_cfg,
                     score_key="simple_score",
@@ -6390,6 +6448,7 @@ def _run_hardcoded_adapt_vqe(
                             max_depth=int(max_depth),
                             lifetime_cost_mode=str(feat_base.lifetime_cost_mode),
                             remaining_evaluations_proxy_mode=str(feat_base.remaining_evaluations_proxy_mode),
+                            controller_snapshot=feat_base.controller_snapshot,
                             family_repeat_cost=float(feat_base.family_repeat_cost),
                         )
                         if str(runtime_split_mode_value) != "off":
@@ -6792,7 +6851,7 @@ def _run_hardcoded_adapt_vqe(
                     threshold=_controller_threshold(controller_snapshot_local, "phase2"),
                     cap=_controller_cap(controller_snapshot_local, "phase2", phase2_score_cfg.shortlist_size),
                     frontier_ratio=float(phase2_score_cfg.phase2_frontier_ratio),
-                    tie_break_score_key="cheap_score",
+                    tie_break_score_key="simple_score",
                     shortlist_flag="phase2_shortlisted",
                 )
                 phase2_last_geometric_shortlist_records_local = _candidate_feature_rows(
@@ -8527,29 +8586,14 @@ def _run_hardcoded_adapt_vqe(
             if phase1_enabled and available_indices:
                 stage_name = str(phase1_stage.stage_name)
                 append_position = int(theta.size)
-                def _phase1_cap_key(pool_index: int) -> tuple[float, float, int]:
-                    sigma_hat_cap = _phase3_sigma_hat_for_label(
-                        candidate_label=str(pool[int(pool_index)].label),
-                        sigma_by_label=phase3_sigma_by_label,
-                        phase3_enabled=phase3_enabled,
-                    )
-                    g_lcb_cap = max(
-                        float(grad_magnitudes[int(pool_index)])
-                        - float(phase1_score_cfg.z_alpha) * float(sigma_hat_cap),
-                        0.0,
-                    )
-                    return (
-                        -float(g_lcb_cap),
+                available_sorted = sorted(
+                    list(available_indices),
+                    key=lambda pool_index: (
                         -float(grad_magnitudes[int(pool_index)]),
                         int(pool_index),
-                    )
-
-                available_sorted = (
-                    sorted(list(available_indices), key=_phase1_cap_key)
-                    if phase3_enabled
-                    else sorted(list(available_indices), key=lambda i: -float(grad_magnitudes[i]))
+                    ),
                 )
-                shortlist = available_sorted[: min(len(available_sorted), int(phase1_shortlist_size_val))]
+                shortlist = list(available_sorted)
                 current_active_window_for_probe, _probe_window_name = _resolve_reopt_active_indices(
                     policy=str(adapt_reopt_policy_key),
                     n=int(max(1, append_position)),
@@ -8708,6 +8752,7 @@ def _run_hardcoded_adapt_vqe(
                                     if phase3_enabled and str(phase3_lifetime_cost_mode_key) != "off"
                                     else "none"
                                 ),
+                                controller_snapshot=controller_pre_snapshot_dict,
                                 family_repeat_cost=float(family_repeat_cost),
                             )
                             window_terms, window_labels = _window_terms_for_position(
@@ -8716,13 +8761,13 @@ def _run_hardcoded_adapt_vqe(
                                 position_id=int(pos),
                             )
                             feat = dict(feat_obj.__dict__)
-                            score_val = float(
-                                feat.get("cheap_score", feat.get("simple_score", float("-inf")))
-                            )
+                            score_val = float(feat.get("simple_score", float("-inf")))
                             records_local.append(
                                 {
                                     "feature": feat_obj,
-                                    "cheap_score": float(score_val),
+                                    "cheap_score": float(
+                                        feat.get("cheap_score", feat.get("simple_score", float("-inf")))
+                                    ),
                                     "simple_score": float(feat.get("simple_score", float("-inf"))),
                                     "candidate_pool_index": int(idx),
                                     "position_id": int(pos),
@@ -8756,6 +8801,13 @@ def _run_hardcoded_adapt_vqe(
                         "records": list(records_local),
                     }
 
+                controller_pre_snapshot = phase1_stage.pre_step_snapshot(
+                    depth_local=int(depth),
+                    max_depth=int(max_depth),
+                )
+                controller_pre_snapshot_dict = _controller_snapshot_dict(
+                    controller_pre_snapshot
+                )
                 append_eval = _evaluate_phase1_positions(
                     [int(append_position)],
                     trough_probe_triggered_local=False,
@@ -8766,7 +8818,7 @@ def _run_hardcoded_adapt_vqe(
                 if backend_compile_oracle is not None:
                     finite_phase1_records = [
                         rec for rec in score_eval.get("records", [])
-                        if math.isfinite(float(rec.get("cheap_score", rec.get("simple_score", float("-inf")))))
+                        if math.isfinite(float(rec.get("simple_score", float("-inf"))))
                     ]
                     if not finite_phase1_records:
                         stop_reason = "backend_compile_exhausted"
@@ -8781,10 +8833,6 @@ def _run_hardcoded_adapt_vqe(
                 best_idx = int(score_eval["best_idx"])
                 selected_position = int(score_eval["best_position"])
                 selection_mode = _cheap_selection_mode(best_feat, probe=False)
-                controller_pre_snapshot = phase1_stage.pre_step_snapshot(
-                    depth_local=int(depth),
-                    max_depth=int(max_depth),
-                )
                 phase1_shortlist_score_key = _phase1_shortlist_score_key()
                 controller_snapshot = phase1_stage.finalize_step_snapshot(
                     pre_snapshot=controller_pre_snapshot,
@@ -8961,6 +9009,7 @@ def _run_hardcoded_adapt_vqe(
                                 max_depth=int(max_depth),
                                 lifetime_cost_mode=str(feat_base.lifetime_cost_mode),
                                 remaining_evaluations_proxy_mode=str(feat_base.remaining_evaluations_proxy_mode),
+                                controller_snapshot=feat_base.controller_snapshot,
                                 family_repeat_cost=float(feat_base.family_repeat_cost),
                             )
                             if str(runtime_split_mode_value) != "off":
@@ -9596,7 +9645,7 @@ def _run_hardcoded_adapt_vqe(
                         threshold=_controller_threshold(controller_snapshot, "phase2"),
                         cap=_controller_cap(controller_snapshot, "phase2", phase2_score_cfg.shortlist_size),
                         frontier_ratio=float(phase2_score_cfg.phase2_frontier_ratio),
-                        tie_break_score_key="cheap_score",
+                        tie_break_score_key="simple_score",
                         shortlist_flag="phase2_shortlisted",
                     )
                     phase2_last_geometric_shortlist_records = _candidate_feature_rows(
@@ -9657,7 +9706,7 @@ def _run_hardcoded_adapt_vqe(
                                     full_records,
                                     compat_oracle,
                                     phase2_score_cfg,
-                                    tie_break_score_key="cheap_score",
+                                    tie_break_score_key="simple_score",
                                 )
                         else:
                             if phase3_enabled and phase3_shortlisted_records:
@@ -9918,8 +9967,8 @@ def _run_hardcoded_adapt_vqe(
                                         feat_rescue.full_v2_score
                                         if feat_rescue.full_v2_score is not None
                                         else (
-                                            feat_rescue.cheap_score
-                                            if feat_rescue.cheap_score is not None
+                                            feat_rescue.phase2_raw_score
+                                            if feat_rescue.phase2_raw_score is not None
                                             else feat_rescue.simple_score or float("-inf")
                                         )
                                     )
@@ -12281,6 +12330,11 @@ def _run_hardcoded_adapt_vqe(
             )
         exact_energy_from_final_state, _ = energy_via_one_apply(psi_adapt, h_compiled)
         exact_energy_from_final_state = float(exact_energy_from_final_state)
+        num_particles_payload = (
+            None
+            if problem_key in {"spin_boson", "bose_hubbard", "harmonic_kerr_chain"}
+            else {"n_up": int(num_particles[0]), "n_dn": int(num_particles[1])}
+        )
         final_noise_audit_payload: dict[str, Any] | None = None
         if final_noise_audit_config is not None:
             final_noise_audit_snapshot = FinalNoiseAuditSnapshot(
@@ -12636,7 +12690,11 @@ def _run_hardcoded_adapt_vqe(
             "abs_delta_e": float(abs(energy_current - exact_gs)),
             "exact_delta_e_from_final_state": float(exact_energy_from_final_state - exact_gs),
             "exact_abs_delta_e_from_final_state": float(abs(exact_energy_from_final_state - exact_gs)),
-            "num_particles": {"n_up": int(num_particles[0]), "n_dn": int(num_particles[1])},
+            "num_particles": num_particles_payload,
+            "sector_constraints": [
+                dict(getattr(constraint, "__dict__", {}))
+                for constraint in getattr(resolved_problem.sector, "constraints", ())
+            ],
             "ansatz_depth": int(len(selected_ops)),
             "num_parameters": int(theta.size),
             "logical_num_parameters": int(len(selected_ops)),
@@ -12926,6 +12984,7 @@ def _run_hardcoded_adapt_vqe(
 
 def _simulate_trajectory(
     *,
+    problem_key: str = "hubbard",
     num_sites: int,
     psi0: np.ndarray,
     hmat: np.ndarray,
@@ -12935,8 +12994,12 @@ def _simulate_trajectory(
     t_final: float,
     num_times: int,
     suzuki_order: int,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
+    ordering: str = "blocked",
 ) -> tuple[list[dict[str, float]], list[np.ndarray]]:
     return _simulate_trajectory_runtime(
+        problem_key=str(problem_key),
         num_sites=int(num_sites),
         psi0=psi0,
         hmat=hmat,
@@ -12946,6 +13009,9 @@ def _simulate_trajectory(
         t_final=float(t_final),
         num_times=int(num_times),
         suzuki_order=int(suzuki_order),
+        n_ph_max=int(n_ph_max),
+        boson_encoding=str(boson_encoding),
+        ordering=str(ordering),
         ai_log=_ai_log,
     )
 
@@ -12960,9 +13026,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         adapt_gradient_parity_rtol=_ADAPT_GRADIENT_PARITY_RTOL,
     )
     args = parser.parse_args(argv)
-    if str(args.phase3_runtime_split_mode).strip().lower() != "off":
+    if (
+        str(args.phase3_runtime_split_mode).strip().lower() != "off"
+        and not bool(getattr(args, "allow_archival_phase3_runtime_split", False))
+    ):
         parser.error(
-            "phase3_runtime_split_mode is fixed to 'off' on the current CLI; archival shortlist_pauli_children_v1 is not accepted here."
+            "phase3_runtime_split_mode stays fixed to 'off' on the canonical public CLI unless "
+            "--allow-archival-phase3-runtime-split is provided; archival shortlist_pauli_children_v1 "
+            "remains diagnostic-only."
         )
     return args
 
@@ -13192,6 +13263,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     else:
         trajectory, _exact_states = _simulate_trajectory(
+            problem_key=str(problem_key),
             num_sites=int(args.L),
             psi0=psi0,
             hmat=hmat,
@@ -13201,6 +13273,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             t_final=float(args.t_final),
             num_times=int(args.num_times),
             suzuki_order=int(args.suzuki_order),
+            n_ph_max=int(args.n_ph_max),
+            boson_encoding=str(args.boson_encoding),
+            ordering=str(args.ordering),
         )
 
     # 5) Emit JSON / PDF via canonical artifact helpers
