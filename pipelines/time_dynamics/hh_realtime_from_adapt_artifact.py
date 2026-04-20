@@ -33,6 +33,26 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
 from pipelines.time_dynamics.hh_realtime_measurement import (
     validate_controller_oracle_base_config,
 )
+from pipelines.time_dynamics.hh_realtime_route_defaults import (
+    DRIVE_A_DEFAULT,
+    DRIVE_DEFAULTS_SOURCE,
+    DRIVE_OMEGA_DEFAULT,
+    DRIVE_PATTERN_DEFAULT,
+    DRIVE_PHI_DEFAULT,
+    DRIVE_T0_DEFAULT,
+    DRIVE_TBAR_DEFAULT,
+    DRIVE_TIME_SAMPLING_DEFAULT,
+    ENABLE_DRIVE_DEFAULT,
+    EXACT_STEPS_MULTIPLIER_DEFAULT,
+    INCLUDE_TANGENT_SECANT_PROPOSAL_DEFAULT,
+    NUM_TIMES_DEFAULT,
+    ROUTE_AUTHORITY,
+    ROUTE_LABEL,
+    ROUTE_VERSION,
+    TANGENT_SECANT_SIGNED_ENERGY_LEAD_LIMIT_DEFAULT,
+    TANGENT_SECANT_TRUST_RADIUS_DEFAULT,
+    T_FINAL_DEFAULT,
+)
 from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 
@@ -193,6 +213,21 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         reference_mode=str(reference_mode),
         oracle_selection_policy=str(args.checkpoint_controller_oracle_selection_policy),
         miss_threshold=float(args.checkpoint_controller_miss_threshold),
+        high_miss_no_admit_policy=str(args.checkpoint_controller_high_miss_no_admit_policy),
+        miss_abs_threshold=float(args.checkpoint_controller_miss_abs_threshold),
+        miss_persistence_window=int(args.checkpoint_controller_miss_persistence_window),
+        miss_persistence_count=int(args.checkpoint_controller_miss_persistence_count),
+        integrator_policy=str(args.checkpoint_controller_integrator_policy),
+        integrator_columnarity_threshold=float(
+            args.checkpoint_controller_integrator_columnarity_threshold
+        ),
+        integrator_curvature_threshold=float(
+            args.checkpoint_controller_integrator_curvature_threshold
+        ),
+        integrator_euler_fs_error_threshold=float(
+            args.checkpoint_controller_integrator_euler_fs_error_threshold
+        ),
+        integrator_condition_max=float(args.checkpoint_controller_integrator_condition_max),
         gain_ratio_threshold=float(args.checkpoint_controller_gain_ratio_threshold),
         append_margin_abs=float(args.checkpoint_controller_append_margin_abs),
         confirm_score_mode=str(args.checkpoint_controller_confirm_score_mode),
@@ -386,8 +421,14 @@ def build_drive_config(
     n_sites: int,
     ordering: str,
 ) -> ControllerDriveConfig | None:
-    if bool(args.disable_drive):
+    if not bool(getattr(args, "enable_drive", False)):
         return None
+    exact_steps_multiplier = int(args.exact_steps_multiplier)
+    if exact_steps_multiplier < 1:
+        raise ValueError("--exact-steps-multiplier must be >= 1 when drive is enabled.")
+    custom_weights = _parse_float_tuple(args.drive_custom_weights) or None
+    if str(args.drive_pattern) == "custom" and custom_weights is None:
+        raise ValueError("--drive-pattern custom requires --drive-custom-weights when drive is enabled.")
     return ControllerDriveConfig(
         enabled=True,
         n_sites=int(n_sites),
@@ -397,11 +438,11 @@ def build_drive_config(
         drive_tbar=float(args.drive_tbar),
         drive_phi=float(args.drive_phi),
         drive_pattern=str(args.drive_pattern),
-        drive_custom_weights=_parse_float_tuple(args.drive_custom_weights) or None,
+        drive_custom_weights=custom_weights,
         drive_include_identity=bool(args.drive_include_identity),
         drive_time_sampling=str(args.drive_time_sampling),
         drive_t0=float(args.drive_t0),
-        exact_steps_multiplier=int(args.exact_steps_multiplier),
+        exact_steps_multiplier=exact_steps_multiplier,
     )
 
 
@@ -506,6 +547,19 @@ def build_output_payload(
             "family_terms_count": int(getattr(replay_context, "family_terms_count", 0)),
             "adapt_depth": int(getattr(replay_context, "adapt_depth", 0)),
         },
+        "route_config": {
+            "route_version": ROUTE_VERSION,
+            "route_authority": ROUTE_AUTHORITY,
+            "route_label": ROUTE_LABEL,
+            "drive_enabled": bool(drive_config is not None and drive_config.enabled),
+            "enable_drive_requested": bool(getattr(args, "enable_drive", False)),
+            "disable_drive_requested": bool(getattr(args, "disable_drive", False)),
+            "drive_defaults_source": DRIVE_DEFAULTS_SOURCE,
+            "tangent_secant_default_enabled": bool(
+                INCLUDE_TANGENT_SECANT_PROPOSAL_DEFAULT
+            ),
+            "legacy_secant_lead_defaults_used": False,
+        },
         "controller_config": _to_jsonable(cfg),
         "drive_config": _to_jsonable(drive_config),
         "oracle_config": _to_jsonable(oracle_request),
@@ -571,19 +625,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fallback-family", default="full_meta")
     parser.add_argument("--lock-fixed-manifold", action="store_true")
     parser.add_argument("--allow-repeats", action="store_true")
-    parser.add_argument("--t-final", type=float, default=8.0)
-    parser.add_argument("--num-times", type=int, default=161)
-    parser.add_argument("--disable-drive", action="store_true")
-    parser.add_argument("--drive-A", type=float, default=1.5)
-    parser.add_argument("--drive-omega", type=float, default=1.2)
-    parser.add_argument("--drive-tbar", type=float, default=4.0)
-    parser.add_argument("--drive-phi", type=float, default=0.0)
-    parser.add_argument("--drive-pattern", default="staggered")
+    parser.add_argument("--t-final", type=float, default=T_FINAL_DEFAULT)
+    parser.add_argument("--num-times", type=int, default=NUM_TIMES_DEFAULT)
+    drive_group = parser.add_mutually_exclusive_group()
+    drive_group.add_argument(
+        "--enable-drive",
+        action="store_true",
+        default=ENABLE_DRIVE_DEFAULT,
+        help="Enable the opt-in time-dependent onsite density drive.",
+    )
+    drive_group.add_argument(
+        "--disable-drive",
+        action="store_true",
+        help="Deprecated compatibility flag; no flag is already static/no-drive.",
+    )
+    parser.add_argument("--drive-A", type=float, default=DRIVE_A_DEFAULT)
+    parser.add_argument("--drive-omega", type=float, default=DRIVE_OMEGA_DEFAULT)
+    parser.add_argument("--drive-tbar", type=float, default=DRIVE_TBAR_DEFAULT)
+    parser.add_argument("--drive-phi", type=float, default=DRIVE_PHI_DEFAULT)
+    parser.add_argument("--drive-pattern", default=DRIVE_PATTERN_DEFAULT)
     parser.add_argument("--drive-custom-weights", default="")
     parser.add_argument("--drive-include-identity", action="store_true")
-    parser.add_argument("--drive-time-sampling", default="midpoint")
-    parser.add_argument("--drive-t0", type=float, default=0.0)
-    parser.add_argument("--exact-steps-multiplier", type=int, default=4)
+    parser.add_argument("--drive-time-sampling", default=DRIVE_TIME_SAMPLING_DEFAULT)
+    parser.add_argument("--drive-t0", type=float, default=DRIVE_T0_DEFAULT)
+    parser.add_argument("--exact-steps-multiplier", type=int, default=EXACT_STEPS_MULTIPLIER_DEFAULT)
     parser.add_argument("--checkpoint-controller-mode", default="exact_v1")
     parser.add_argument(
         "--checkpoint-controller-reference-mode",
@@ -631,6 +696,39 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--final-noise-audit-runtime-profile", default=None)
     parser.add_argument("--final-noise-audit-runtime-session-policy", default=None)
     parser.add_argument("--checkpoint-controller-miss-threshold", type=float, default=0.05)
+    parser.add_argument(
+        "--checkpoint-controller-high-miss-no-admit-policy",
+        choices=("legacy_advance_stay", "repair_stop"),
+        default="repair_stop",
+    )
+    parser.add_argument("--checkpoint-controller-miss-abs-threshold", type=float, default=0.0)
+    parser.add_argument("--checkpoint-controller-miss-persistence-window", type=int, default=1)
+    parser.add_argument("--checkpoint-controller-miss-persistence-count", type=int, default=1)
+    parser.add_argument(
+        "--checkpoint-controller-integrator-policy",
+        choices=("euler", "rk4", "auto_euler_rk4"),
+        default="auto_euler_rk4",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-columnarity-threshold",
+        type=float,
+        default=0.80,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-curvature-threshold",
+        type=float,
+        default=0.10,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-euler-fs-error-threshold",
+        type=float,
+        default=1.0e-3,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-condition-max",
+        type=float,
+        default=1.0e10,
+    )
     parser.add_argument("--checkpoint-controller-gain-ratio-threshold", type=float, default=0.02)
     parser.add_argument("--checkpoint-controller-append-margin-abs", type=float, default=1e-6)
     parser.add_argument("--checkpoint-controller-shortlist-size", type=int, default=4)
@@ -686,17 +784,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checkpoint-controller-exact-forecast-include-tangent-secant-proposal",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=INCLUDE_TANGENT_SECANT_PROPOSAL_DEFAULT,
     )
     parser.add_argument(
         "--checkpoint-controller-exact-forecast-tangent-secant-trust-radius",
         type=float,
-        default=0.75,
+        default=TANGENT_SECANT_TRUST_RADIUS_DEFAULT,
     )
     parser.add_argument(
         "--checkpoint-controller-exact-forecast-tangent-secant-signed-energy-lead-limit",
         type=float,
-        default=1.0,
+        default=TANGENT_SECANT_SIGNED_ENERGY_LEAD_LIMIT_DEFAULT,
     )
     parser.add_argument(
         "--checkpoint-controller-exact-forecast-horizon-steps",

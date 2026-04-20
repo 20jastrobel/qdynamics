@@ -12,15 +12,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
-    ControllerDriveConfig,
-    RealtimeCheckpointController,
-)
+from pipelines.hardcoded.hh_realtime_checkpoint_controller import RealtimeCheckpointController
 from pipelines.hardcoded.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
-from pipelines.hardcoded.hh_realtime_from_adapt_artifact import build_parser
-from pipelines.hardcoded.hh_realtime_from_adapt_artifact import build_controller_bundle_from_args
+from pipelines.hardcoded.hh_realtime_from_adapt_artifact import (
+    build_controller_bundle_from_args,
+    build_controller_config,
+    build_drive_config,
+    build_parser,
+)
 from pipelines.hardcoded.hh_realtime_from_adapt_artifact import main as realtime_main
 from pipelines.hardcoded.hh_vqe_from_adapt_family import ReplayScaffoldContext
+from pipelines.time_dynamics.hh_realtime_route_defaults import (
+    ROUTE_AUTHORITY,
+    ROUTE_LABEL,
+    ROUTE_VERSION,
+)
 from src.quantum.ansatz_parameterization import build_parameter_layout
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
 from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial, PauliTerm, hamiltonian_matrix
@@ -75,6 +81,79 @@ def _two_qubit_drive_context(
     return replay_context, h_poly, hmat, psi_initial
 
 
+def _minimal_cli_args(tmp_path: Path | None = None) -> list[str]:
+    artifact = "artifact.json" if tmp_path is None else str(tmp_path / "artifact.json")
+    output = "out.json" if tmp_path is None else str(tmp_path / "out.json")
+    return ["--artifact-json", artifact, "--output-json", output]
+
+
+def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_path: Path) -> None:
+    parser = build_parser()
+    args = parser.parse_args(_minimal_cli_args(tmp_path))
+
+    assert args.enable_drive is False
+    assert args.disable_drive is False
+    assert args.drive_A == pytest.approx(0.0)
+    assert args.drive_omega == pytest.approx(1.0)
+    assert args.drive_tbar == pytest.approx(1.0)
+    assert args.checkpoint_controller_exact_forecast_include_tangent_secant_proposal is False
+    assert args.checkpoint_controller_high_miss_no_admit_policy == "repair_stop"
+    assert args.checkpoint_controller_miss_abs_threshold == pytest.approx(0.0)
+    assert args.checkpoint_controller_miss_persistence_window == 1
+    assert args.checkpoint_controller_miss_persistence_count == 1
+    assert args.checkpoint_controller_integrator_policy == "auto_euler_rk4"
+    assert args.checkpoint_controller_integrator_columnarity_threshold == pytest.approx(0.80)
+    assert args.checkpoint_controller_integrator_curvature_threshold == pytest.approx(0.10)
+    assert args.checkpoint_controller_integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
+    assert args.checkpoint_controller_integrator_condition_max == pytest.approx(1.0e10)
+    assert build_drive_config(args, n_sites=2, ordering="blocked") is None
+    cfg = build_controller_config(args)
+    assert cfg.exact_forecast_include_tangent_secant_proposal is False
+    assert cfg.exact_forecast_tangent_secant_trust_radius == pytest.approx(0.75)
+    assert cfg.exact_forecast_tangent_secant_signed_energy_lead_limit == pytest.approx(1.0)
+    assert cfg.high_miss_no_admit_policy == "repair_stop"
+    assert cfg.miss_abs_threshold == pytest.approx(0.0)
+    assert cfg.miss_persistence_window == 1
+    assert cfg.miss_persistence_count == 1
+    assert cfg.integrator_policy == "auto_euler_rk4"
+    assert cfg.integrator_columnarity_threshold == pytest.approx(0.80)
+    assert cfg.integrator_curvature_threshold == pytest.approx(0.10)
+    assert cfg.integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
+    assert cfg.integrator_condition_max == pytest.approx(1.0e10)
+
+
+def test_hh_realtime_from_adapt_artifact_drive_args_are_inert_without_enable(tmp_path: Path) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + ["--drive-A", "9.0", "--drive-omega", "8.0", "--drive-tbar", "7.0"]
+    )
+
+    assert args.enable_drive is False
+    assert build_drive_config(args, n_sites=2, ordering="blocked") is None
+
+
+def test_hh_realtime_from_adapt_artifact_enable_drive_builds_neutral_config(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(_minimal_cli_args(tmp_path) + ["--enable-drive"])
+    drive_cfg = build_drive_config(args, n_sites=2, ordering="blocked")
+
+    assert drive_cfg is not None
+    assert drive_cfg.enabled is True
+    assert drive_cfg.drive_A == pytest.approx(0.0)
+    assert drive_cfg.drive_omega == pytest.approx(1.0)
+    assert drive_cfg.drive_tbar == pytest.approx(1.0)
+    assert drive_cfg.drive_pattern == "staggered"
+    assert drive_cfg.exact_steps_multiplier == 4
+
+
+def test_hh_realtime_from_adapt_artifact_enable_and_disable_drive_conflict(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            _minimal_cli_args(tmp_path) + ["--enable-drive", "--disable-drive"]
+        )
+
+
 def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defaults(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -114,9 +193,18 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
             append_margin_abs=1e-6,
             candidate_step_scales=(0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0),
             exact_forecast_baseline_blend_weights=(-0.25, -0.125, 0.0, 0.125, 0.25, 0.375, 0.5, 0.75, 1.0),
-            exact_forecast_include_tangent_secant_proposal=True,
+            exact_forecast_include_tangent_secant_proposal=False,
             exact_forecast_tangent_secant_trust_radius=0.75,
             exact_forecast_tangent_secant_signed_energy_lead_limit=1.0,
+            high_miss_no_admit_policy="repair_stop",
+            miss_abs_threshold=0.0,
+            miss_persistence_window=1,
+            miss_persistence_count=1,
+            integrator_policy="auto_euler_rk4",
+            integrator_columnarity_threshold=0.80,
+            integrator_curvature_threshold=0.10,
+            integrator_euler_fs_error_threshold=1.0e-3,
+            integrator_condition_max=1.0e10,
             exact_forecast_tracking_horizon_steps=2,
             exact_forecast_tracking_horizon_weights=(2.0, 1.0),
         ),
@@ -128,26 +216,20 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
         allow_repeats=False,
         t_final=8.0,
         num_times=161,
-        drive_config=ControllerDriveConfig(
-            enabled=True,
-            n_sites=2,
-            ordering="blocked",
-            drive_A=1.5,
-            drive_omega=1.2,
-            drive_tbar=4.0,
-            drive_phi=0.0,
-            drive_pattern="staggered",
-            drive_custom_weights=None,
-            drive_include_identity=False,
-            drive_time_sampling="midpoint",
-            drive_t0=0.0,
-            exact_steps_multiplier=4,
-        ),
+        drive_config=None,
     )
     direct = controller.run()
     payload = json.loads(output_json.read_text(encoding="utf-8"))
 
     assert int(exit_code) == 0
+    assert payload["drive_config"] is None
+    assert payload["route_config"]["route_version"] == ROUTE_VERSION
+    assert payload["route_config"]["route_authority"] == ROUTE_AUTHORITY
+    assert payload["route_config"]["route_label"] == ROUTE_LABEL
+    assert payload["route_config"]["drive_enabled"] is False
+    assert payload["route_config"]["enable_drive_requested"] is False
+    assert payload["route_config"]["legacy_secant_lead_defaults_used"] is False
+    assert payload["controller_config"]["exact_forecast_include_tangent_secant_proposal"] is False
     assert payload["controller_config"]["exact_forecast_tangent_secant_trust_radius"] == pytest.approx(0.75)
     assert payload["controller_config"]["exact_forecast_tracking_horizon_weights"] == pytest.approx([2.0, 1.0])
     assert payload["summary"]["mode"] == direct.summary["mode"]

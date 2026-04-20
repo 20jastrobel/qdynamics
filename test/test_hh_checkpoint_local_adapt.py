@@ -16,6 +16,7 @@ from pipelines.time_dynamics.hh_checkpoint_local_adapt import (
     _fidelity_gradient_components,
     _objective_payload,
     adapt_checkpoint_snapshot,
+    adapt_checkpoint_snapshot_with_state,
     available_candidate_terms,
     resolve_candidate_pool_terms,
     run_checkpoint_local_adapt_from_args,
@@ -212,6 +213,39 @@ def test_adapt_checkpoint_snapshot_adds_operator_and_recovers_high_fidelity() ->
     assert payload["history"][0]["selected_label"] == "op_y"
     assert float(payload["final_metrics"]["fidelity_exact"]) > 0.999
     assert int(payload["final_logical_block_count"]) == 2
+
+
+def test_adapt_checkpoint_snapshot_with_state_preserves_runtime_objects() -> None:
+    snapshot, bundle = _toy_snapshot_and_bundle()
+    adapt_cfg = CheckpointLocalAdaptConfig(
+        objective="fidelity_first",
+        pool_mode="family_pool",
+        target_fidelity=0.999,
+        max_steps=2,
+        gradient_threshold=1.0e-8,
+        probe_scale=0.2,
+        min_fidelity_gain=1.0e-6,
+        plateau_patience=1,
+        candidate_rank_limit=4,
+    )
+    fit_cfg = FrozenScaffoldExactFitConfig(
+        objectives=("fidelity_first",),
+        method="Powell",
+        maxiter=120,
+        restarts=3,
+        seed=5,
+        initial_sigma=0.05,
+    )
+
+    result = adapt_checkpoint_snapshot_with_state(snapshot, bundle=bundle, adapt_cfg=adapt_cfg, fit_cfg=fit_cfg)
+
+    assert result.payload["final_logical_block_count"] == result.state.layout.logical_parameter_count
+    assert result.payload["final_runtime_parameter_count"] == result.state.layout.runtime_parameter_count
+    assert len(result.state.terms) == int(result.state.layout.logical_parameter_count)
+    assert result.state.theta_runtime.shape == (int(result.state.layout.runtime_parameter_count),)
+    assert list(result.state.scaffold_labels) == result.payload["final_scaffold_labels"]
+    psi_fit = result.state.executor.prepare_state(result.state.theta_runtime, snapshot["psi_ref"])
+    assert float(abs(np.vdot(snapshot["psi_exact"], psi_fit)) ** 2) > 0.999
 
 
 def test_resolve_candidate_pool_terms_full_meta_uses_builder(monkeypatch: pytest.MonkeyPatch) -> None:

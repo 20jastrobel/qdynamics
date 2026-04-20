@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import math
 from pathlib import Path
 import sys
 import textwrap
@@ -18,6 +19,7 @@ from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
     build_parser as build_realtime_parser,
 )
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
+from pipelines.time_dynamics.hh_time_dynamics_spectra import render_spectrum_pdf
 import pipelines.time_dynamics.optimization.hh_realtime_optuna as realtime_optuna
 from pipelines.time_dynamics.optimization.hh_realtime_optuna import (
     BaseRunConfig,
@@ -123,6 +125,17 @@ def _synthetic_payload() -> dict[str, object]:
             "final_runtime_parameter_count": 4,
             "max_abs_energy_total_error": 0.15,
             "max_abs_site_occupations_error": 0.2,
+            "oracle_compile_observation": {
+                "compiled_count_2q": 42,
+                "compiled_depth": 99,
+                "compiled_size": 123,
+                "compiled_num_qubits": 6,
+            },
+            "oracle_backend_snapshot": {"backend_name": "FakeMarrakesh"},
+            "oracle_compile_request": {
+                "transpile_seed": 7,
+                "transpile_optimization_level": 2,
+            },
         },
         "trajectory": trajectory,
         "reference": {
@@ -134,10 +147,95 @@ def _synthetic_payload() -> dict[str, object]:
     }
 
 
+def _short_early_stop_payload() -> dict[str, object]:
+    payload = _synthetic_payload()
+    row = dict(list(payload["trajectory"])[0])
+    row.update(
+        {
+            "abs_energy_total_error": 0.25,
+            "site_occupations_abs_error_max": 0.125,
+            "fidelity_exact": 0.8,
+            "runtime_parameter_count": 2,
+            "exact_v1_selection_reason": "high_miss_no_admit_repair_stop",
+            "proposed_action_kind": "stay",
+        }
+    )
+    return {
+        "run_tag": "short_repair_stop_trial",
+        "summary": {
+            "status": "repair_stop",
+            "early_stop_reason": "high_miss_no_admit_repair_stop",
+            "append_count": 0,
+            "final_runtime_parameter_count": 2,
+            "max_abs_energy_total_error": 0.25,
+            "max_abs_site_occupations_error": 0.125,
+        },
+        "trajectory": [row],
+        "reference": payload["reference"],
+    }
+
+
 def test_resolved_pair_auto_uses_l2_default() -> None:
     assert _resolved_pair("auto", num_sites=2) == (0, 1)
     assert _resolved_pair("none", num_sites=2) is None
     assert _resolved_pair("1,2", num_sites=4) == (1, 2)
+
+
+def test_build_realtime_tokens_default_base_is_static_no_drive() -> None:
+    base = BaseRunConfig(artifact_json=Path("artifact.json"))
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=TrialParams(),
+        output_json=Path("out.json"),
+        run_tag="trial_static_default",
+    )
+    assert "--enable-drive" not in tokens
+    assert "--disable-drive" not in tokens
+    assert "--drive-A" not in tokens
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.enable_drive is False
+    assert args.disable_drive is False
+
+
+def test_build_realtime_tokens_enable_drive_emits_neutral_defaults() -> None:
+    base = BaseRunConfig(artifact_json=Path("artifact.json"), enable_drive=True)
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=TrialParams(),
+        output_json=Path("out.json"),
+        run_tag="trial_drive_default",
+    )
+    assert "--enable-drive" in tokens
+    assert tokens[tokens.index("--drive-A") + 1] == "0.0"
+    assert tokens[tokens.index("--drive-omega") + 1] == "1.0"
+    assert tokens[tokens.index("--drive-tbar") + 1] == "1.0"
+    args = build_realtime_parser().parse_args(tokens)
+    assert args.enable_drive is True
+    assert args.drive_A == pytest.approx(0.0)
+    assert args.drive_omega == pytest.approx(1.0)
+    assert args.drive_tbar == pytest.approx(1.0)
+
+
+def test_build_realtime_tokens_rejects_conflicting_drive_controls() -> None:
+    base = BaseRunConfig(
+        artifact_json=Path("artifact.json"),
+        enable_drive=True,
+        disable_drive=True,
+    )
+    with pytest.raises(ValueError):
+        _build_realtime_tokens(
+            base_cfg=base,
+            params=TrialParams(),
+            output_json=Path("out.json"),
+            run_tag="trial_conflict",
+        )
+
+
+def test_optuna_parser_rejects_enable_and_disable_drive() -> None:
+    with pytest.raises(SystemExit):
+        realtime_optuna.build_parser().parse_args(
+            ["--artifact-json", "artifact.json", "--enable-drive", "--disable-drive"]
+        )
 
 
 def test_build_realtime_tokens_keeps_isolated_override_surface() -> None:
@@ -220,6 +318,24 @@ def test_build_controller_config_maps_expanded_knobs_from_parser_args() -> None:
             "pair_difference",
             "--checkpoint-controller-append-margin-abs",
             "1e-5",
+            "--checkpoint-controller-high-miss-no-admit-policy",
+            "repair_stop",
+            "--checkpoint-controller-miss-abs-threshold",
+            "0.125",
+            "--checkpoint-controller-miss-persistence-window",
+            "3",
+            "--checkpoint-controller-miss-persistence-count",
+            "2",
+            "--checkpoint-controller-integrator-policy",
+            "rk4",
+            "--checkpoint-controller-integrator-columnarity-threshold",
+            "0.9",
+            "--checkpoint-controller-integrator-curvature-threshold",
+            "0.2",
+            "--checkpoint-controller-integrator-euler-fs-error-threshold",
+            "0.004",
+            "--checkpoint-controller-integrator-condition-max",
+            "1234.5",
             "--checkpoint-controller-shortlist-size",
             "6",
             "--checkpoint-controller-shortlist-fraction",
@@ -256,6 +372,15 @@ def test_build_controller_config_maps_expanded_knobs_from_parser_args() -> None:
     assert cfg.exact_forecast_baseline_proposal_mode == "anticipatory_drive_basis_v1"
     assert cfg.exact_forecast_primary_density_target_mode == "pair_difference"
     assert cfg.append_margin_abs == pytest.approx(1.0e-5)
+    assert cfg.high_miss_no_admit_policy == "repair_stop"
+    assert cfg.miss_abs_threshold == pytest.approx(0.125)
+    assert cfg.miss_persistence_window == 3
+    assert cfg.miss_persistence_count == 2
+    assert cfg.integrator_policy == "rk4"
+    assert cfg.integrator_columnarity_threshold == pytest.approx(0.9)
+    assert cfg.integrator_curvature_threshold == pytest.approx(0.2)
+    assert cfg.integrator_euler_fs_error_threshold == pytest.approx(0.004)
+    assert cfg.integrator_condition_max == pytest.approx(1234.5)
     assert cfg.shortlist_size == 6
     assert cfg.shortlist_fraction == pytest.approx(0.25)
     assert cfg.active_window_size == 4
@@ -287,6 +412,16 @@ def test_trial_metrics_from_payload_computes_density_and_spectral_metrics(tmp_pa
         ),
     )
     assert analysis["metadata"]["pair_difference"] == [0, 1]
+    manifest = analysis["metadata"]["parameter_manifest"]
+    assert manifest["compiled_count_2q"] == 42
+    assert manifest["compiled_depth"] == 99
+    assert manifest["compiled_size"] == 123
+    assert manifest["compile_backend"] == "FakeMarrakesh"
+    assert manifest["transpile_seed"] == 7
+    assert manifest["transpile_optimization_level"] == 2
+    assert metrics["compiled_count_2q"] == 42
+    assert metrics["compiled_depth"] == 99
+    assert metrics["compile_backend"] == "FakeMarrakesh"
     assert metrics["append_count"] == 1
     assert metrics["final_runtime_parameter_count"] == 4
     assert metrics["min_fidelity_exact"] == pytest.approx(0.9)
@@ -302,6 +437,55 @@ def test_trial_metrics_from_payload_computes_density_and_spectral_metrics(tmp_pa
     assert metrics["mean_tracking_d_excursion_over_response_mean"] == pytest.approx((0.0 + 0.1 + 0.2) / 3.0)
     assert metrics["dominant_peak_abs_omega_error"] >= 0.0
     assert "drive_line_ratio_defect" in metrics
+
+
+def test_trial_metrics_from_payload_short_early_stop_is_penalized_not_failed(tmp_path: Path) -> None:
+    payload = _short_early_stop_payload()
+    output_json = tmp_path / "short_result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    analysis, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), pair="auto"),
+    )
+
+    assert analysis["metadata"]["analysis_status"] == "spectra_unavailable"
+    assert metrics["analysis_status"] == "spectra_unavailable"
+    assert "Need at least two time samples" in str(metrics["analysis_error"])
+    assert metrics["trajectory_row_count"] == 1
+    assert metrics["summary_status"] == "repair_stop"
+    assert metrics["early_stop_reason"] == "high_miss_no_admit_repair_stop"
+    assert metrics["mean_abs_energy_total_error"] == pytest.approx(0.25)
+    assert metrics["final_abs_energy_total_error"] == pytest.approx(0.25)
+    assert metrics["mean_abs_site_occupations_error"] == pytest.approx(0.0)
+    assert metrics["min_fidelity_exact"] == pytest.approx(0.8)
+    assert math.isnan(float(metrics["dominant_peak_abs_omega_error"]))
+    assert math.isnan(float(metrics["drive_line_ratio_defect"]))
+    reasons = _invalid_reasons(metrics)
+    assert metrics["trajectory_reached_final_time"] is False
+    assert metrics["trajectory_reached_expected_rows"] is False
+    assert "missing_or_nonfinite:dominant_peak_abs_omega_error" in reasons
+    assert "trajectory_early_stop:high_miss_no_admit_repair_stop" in reasons
+    assert "trajectory_incomplete:final_time" in reasons
+    assert "trajectory_incomplete:row_count" in reasons
+
+
+def test_render_spectrum_pdf_from_synthetic_analysis(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    output_json = tmp_path / "result_for_pdf.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    analysis, _ = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), pair="auto"),
+    )
+
+    output_pdf = tmp_path / "spectra.pdf"
+    render_spectrum_pdf(analysis, output_pdf=output_pdf, max_harmonic=3)
+
+    assert output_pdf.exists()
+    assert output_pdf.read_bytes().startswith(b"%PDF")
 
 
 def test_trial_metrics_from_payload_supports_objective_window_overlay(tmp_path: Path) -> None:
@@ -441,6 +625,7 @@ def test_objective_value_penalizes_quality_and_cost() -> None:
 def test_baseline_trial_params_match_current_exact_v1_anchor() -> None:
     params = _baseline_trial_params()
     assert params.horizon_mode == "lead2"
+    assert params.include_tangent_secant_proposal is False
     assert params.trust_radius == pytest.approx(0.75)
     assert params.signed_energy_lead_limit == pytest.approx(1.0)
 
@@ -529,6 +714,7 @@ def test_high_amp_baseline_round_trip_through_current_parser() -> None:
     base = BaseRunConfig(
         artifact_json=Path("artifact.json"),
         study_profile="high_amp_d_shape_v1",
+        enable_drive=True,
         drive_A=1.5,
         drive_omega=1.2,
         drive_tbar=4.0,
@@ -696,6 +882,7 @@ def test_guarded_high_amp_baseline_round_trip_through_current_parser() -> None:
     base = BaseRunConfig(
         artifact_json=Path("artifact.json"),
         study_profile="high_amp_guarded_d_shape_v1",
+        enable_drive=True,
         drive_A=1.5,
         drive_omega=1.2,
         drive_tbar=4.0,
@@ -794,6 +981,7 @@ def test_live_guarded_high_amp_baseline_round_trip_through_current_parser() -> N
     base = BaseRunConfig(
         artifact_json=Path("artifact.json"),
         study_profile="high_amp_guarded_d_shape_live_v1",
+        enable_drive=True,
         drive_A=1.5,
         drive_omega=1.2,
         drive_tbar=4.0,
@@ -871,6 +1059,7 @@ def test_turnwindow_baseline_round_trip_through_current_parser() -> None:
     base = BaseRunConfig(
         artifact_json=Path("artifact.json"),
         study_profile="high_amp_guarded_d_shape_turnwindow_v1",
+        enable_drive=True,
         drive_A=1.5,
         drive_omega=1.2,
         drive_tbar=4.0,
@@ -908,6 +1097,7 @@ def test_expanded_baseline_round_trip_through_current_parser() -> None:
     base = BaseRunConfig(
         artifact_json=Path("artifact.json"),
         study_profile="high_amp_guarded_d_shape_expanded_v1",
+        enable_drive=True,
         drive_A=1.5,
         drive_omega=1.2,
         drive_tbar=4.0,
@@ -979,6 +1169,7 @@ def test_full_surface_baseline_round_trip_through_current_parser() -> None:
     base = BaseRunConfig(
         artifact_json=Path("artifact.json"),
         study_profile=_FULL_SURFACE_PROFILE,
+        enable_drive=True,
         drive_A=1.5,
         drive_omega=1.2,
         drive_tbar=4.0,
@@ -1039,6 +1230,7 @@ def test_prefsite_autobaseline_baseline_round_trip_through_current_parser(
     base = BaseRunConfig(
         artifact_json=Path("artifact.json"),
         study_profile=profile,
+        enable_drive=True,
         drive_A=1.5,
         drive_omega=1.2,
         drive_tbar=4.0,
@@ -1172,7 +1364,7 @@ def test_trial_metrics_from_payload_tracks_guarded_admissions(tmp_path: Path) ->
         ),
     )
     assert metrics["summary_status"] == "completed"
-    assert metrics["early_stop_reason"] == "none"
+    assert metrics["early_stop_reason"] is None
     assert metrics["exact_forecast_veto_count"] == 2
     assert metrics["decision_override_count"] == 1
     assert metrics["protected_horizon_selection_count"] == 1
@@ -1208,3 +1400,42 @@ def test_evaluate_trial_converts_system_exit_into_failed_observation(tmp_path: P
     assert obs.status == "failed"
     assert obs.invalid_reasons == ["system_exit"]
     assert obs.error is not None and "SystemExit" in obs.error
+
+
+def test_evaluate_trial_writes_spectra_pdf_and_user_attrs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fake_run(*, args: object, params: TrialParams) -> dict[str, object]:
+        del params
+        payload = _synthetic_payload()
+        output_json = Path(str(getattr(args, "output_json")))
+        output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return payload
+
+    monkeypatch.setattr(
+        realtime_optuna,
+        "_run_realtime_from_args_with_optuna_overrides",
+        _fake_run,
+    )
+
+    obs = _evaluate_trial(
+        trial_number=0,
+        params=TrialParams(),
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), disable_drive=True),
+        objective_weights=ObjectiveWeights(),
+        validity_gates=ValidityGates(),
+        output_dir=tmp_path,
+    )
+
+    assert obs.spectra_json is not None
+    assert obs.spectra_pdf is not None
+    assert Path(obs.spectra_json).exists()
+    spectra_pdf = Path(obs.spectra_pdf)
+    assert spectra_pdf.exists()
+    assert spectra_pdf.read_bytes().startswith(b"%PDF")
+    attrs = realtime_optuna._observation_to_user_attrs(obs)
+    assert attrs["spectra_pdf"] == str(spectra_pdf)
+    summary_path = tmp_path / "trials" / "trial_0000" / "trial_summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["spectra_pdf"] == str(spectra_pdf)

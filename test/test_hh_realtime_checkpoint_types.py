@@ -109,6 +109,15 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
             analytic_noise_bias_staggered=-0.03,
             analytic_noise_metric_scale=1.5,
             analytic_noise_force_psd=False,
+            high_miss_no_admit_policy="repair_stop",
+            miss_abs_threshold=0.125,
+            miss_persistence_window=3,
+            miss_persistence_count=2,
+            integrator_policy="rk4",
+            integrator_columnarity_threshold=0.9,
+            integrator_curvature_threshold=0.2,
+            integrator_euler_fs_error_threshold=0.004,
+            integrator_condition_max=1234.5,
         )
     )
     ledger_payload = dataclass_to_payload(
@@ -119,6 +128,8 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
             candidate_label=None,
             position_id=None,
             rho_miss=0.0,
+            rho_real=0.0,
+            rho_num=0.0,
             gain_ratio_selected=0.0,
             shortlist_size=0,
             tier_reached="scout",
@@ -127,6 +138,14 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
             runtime_parameter_count_before=1,
             runtime_parameter_count_after=1,
             rate_change_l2=None,
+            integrator_policy="rk4",
+            integrator_used="rk4",
+            integrator_columnarity=0.95,
+            integrator_curvature=0.05,
+            integrator_euler_fs_error=0.002,
+            integrator_condition_number=12.0,
+            integrator_condition_pass=True,
+            integrator_rho_miss_pass=False,
             analytic_noise_std=0.25,
             analytic_noise_seed=13,
         )
@@ -145,5 +164,24 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
     assert float(cfg_payload["analytic_noise_bias_staggered"]) == pytest.approx(-0.03)
     assert float(cfg_payload["analytic_noise_metric_scale"]) == pytest.approx(1.5)
     assert bool(cfg_payload["analytic_noise_force_psd"]) is False
+    assert str(cfg_payload["high_miss_no_admit_policy"]) == "repair_stop"
+    assert float(cfg_payload["miss_abs_threshold"]) == pytest.approx(0.125)
+    assert int(cfg_payload["miss_persistence_window"]) == 3
+    assert int(cfg_payload["miss_persistence_count"]) == 2
+    assert str(cfg_payload["integrator_policy"]) == "rk4"
+    assert float(cfg_payload["integrator_columnarity_threshold"]) == pytest.approx(0.9)
+    assert float(cfg_payload["integrator_curvature_threshold"]) == pytest.approx(0.2)
+    assert float(cfg_payload["integrator_euler_fs_error_threshold"]) == pytest.approx(0.004)
+    assert float(cfg_payload["integrator_condition_max"]) == pytest.approx(1234.5)
+    assert float(ledger_payload["rho_real"]) == pytest.approx(0.0)
+    assert float(ledger_payload["rho_num"]) == pytest.approx(0.0)
+    assert str(ledger_payload["integrator_policy"]) == "rk4"
+    assert str(ledger_payload["integrator_used"]) == "rk4"
+    assert float(ledger_payload["integrator_columnarity"]) == pytest.approx(0.95)
+    assert float(ledger_payload["integrator_curvature"]) == pytest.approx(0.05)
+    assert float(ledger_payload["integrator_euler_fs_error"]) == pytest.approx(0.002)
+    assert float(ledger_payload["integrator_condition_number"]) == pytest.approx(12.0)
+    assert bool(ledger_payload["integrator_condition_pass"]) is True
+    assert bool(ledger_payload["integrator_rho_miss_pass"]) is False
     assert float(ledger_payload["analytic_noise_std"]) == pytest.approx(0.25)
     assert int(ledger_payload["analytic_noise_seed"]) == 13

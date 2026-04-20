@@ -172,6 +172,257 @@ def _baseline_geometry_payload(controller: RealtimeCheckpointController) -> dict
     return controller._baseline_geometry(checkpoint_ctx, cache, geometry_memo)
 
 
+def test_realtime_controller_baseline_geometry_persists_real_and_numeric_miss() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+
+    baseline = _baseline_geometry_payload(controller)
+    summary = baseline["summary"]
+    expected_rho_real = float(summary.epsilon_step_sq / max(summary.variance, 1.0e-14))
+    expected_rho_num = float(max(0.0, expected_rho_real - float(summary.rho_miss)))
+
+    assert float(summary.rho_real) == pytest.approx(expected_rho_real)
+    assert float(summary.rho_num) == pytest.approx(expected_rho_num)
+    assert float(baseline["rho_real"]) == pytest.approx(expected_rho_real)
+    assert float(baseline["rho_num"]) == pytest.approx(expected_rho_num)
+
+
+def test_realtime_controller_high_miss_active_uses_abs_threshold_and_persistence() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.2,
+            miss_abs_threshold=0.5,
+            miss_persistence_window=2,
+            miss_persistence_count=2,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    low_abs = {"summary": SimpleNamespace(rho_miss=0.4, epsilon_proj_sq=0.1)}
+    high_abs = {"summary": SimpleNamespace(rho_miss=0.4, epsilon_proj_sq=0.8)}
+
+    assert controller._high_miss_active(baseline=low_abs) is False
+    assert controller._high_miss_active(baseline=high_abs) is True
+    controller._record_high_miss_history(baseline=high_abs)
+    assert controller._high_miss_active(baseline=high_abs) is True
+    assert controller._high_miss_active(baseline=low_abs) is True
+    controller._high_miss_history = [False, False]
+    controller._high_miss_relative_history = [True, True]
+    assert controller._high_miss_active(baseline=low_abs) is True
+
+
+def test_realtime_controller_euler_integrator_helper_matches_legacy_update() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="euler",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    baseline = _baseline_geometry_payload(controller)
+    theta0 = np.asarray(controller.current_theta, dtype=float).copy()
+
+    theta_next, theta_dot, diagnostics = controller._integrate_theta_one_step(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        executor=controller.current_executor,
+        layout=controller.current_layout,
+        theta_runtime=theta0,
+        baseline=baseline,
+        planning_audit=controller._planning_audit,
+        scaffold_labels=controller._current_scaffold_labels(),
+    )
+
+    np.testing.assert_allclose(
+        theta_next,
+        theta0 + 0.1 * np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1),
+    )
+    np.testing.assert_allclose(theta_dot, np.asarray(baseline["theta_dot_step"], dtype=float))
+    assert diagnostics["integrator_policy"] == "euler"
+    assert diagnostics["integrator_used"] == "euler"
+    assert diagnostics["integrator_euler_fs_error"] is None
+
+
+def test_realtime_controller_zero_dt_integrator_reports_no_advance() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="rk4",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    baseline = _baseline_geometry_payload(controller)
+
+    theta_next, _, diagnostics = controller._integrate_theta_one_step(
+        checkpoint_index=0,
+        time_start=0.1,
+        time_stop=None,
+        executor=controller.current_executor,
+        layout=controller.current_layout,
+        theta_runtime=controller.current_theta,
+        baseline=baseline,
+        planning_audit=controller._planning_audit,
+        scaffold_labels=controller._current_scaffold_labels(),
+    )
+
+    np.testing.assert_allclose(theta_next, controller.current_theta)
+    assert diagnostics["integrator_policy"] == "rk4"
+    assert diagnostics["integrator_used"] == "none"
+    assert diagnostics["integrator_euler_fs_error"] is None
+
+
+def test_realtime_controller_auto_integrator_can_select_rk4_from_condition_gate() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="auto_euler_rk4",
+            integrator_condition_max=0.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    baseline = _baseline_geometry_payload(controller)
+
+    theta_next, theta_dot, diagnostics = controller._integrate_theta_one_step(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        executor=controller.current_executor,
+        layout=controller.current_layout,
+        theta_runtime=controller.current_theta,
+        baseline=baseline,
+        planning_audit=controller._planning_audit,
+        scaffold_labels=controller._current_scaffold_labels(),
+    )
+
+    assert theta_next.shape == controller.current_theta.shape
+    assert theta_dot.shape == controller.current_theta.shape
+    assert diagnostics["integrator_policy"] == "auto_euler_rk4"
+    assert diagnostics["integrator_used"] == "rk4"
+    assert diagnostics["integrator_condition_pass"] is False
+    assert float(diagnostics["integrator_euler_fs_error"]) >= 0.0
+
+
+def test_realtime_controller_auto_integrator_does_not_silently_fallback_to_euler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="auto_euler_rk4",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    baseline = _baseline_geometry_payload(controller)
+
+    def _raise_rk4(**kwargs):
+        raise RuntimeError("rk4 unavailable")
+
+    monkeypatch.setattr(controller, "_rk4_integrate_theta_one_step", _raise_rk4)
+
+    with pytest.raises(RuntimeError, match="rk4 unavailable"):
+        controller._integrate_theta_one_step(
+            checkpoint_index=0,
+            time_start=0.0,
+            time_stop=0.1,
+            executor=controller.current_executor,
+            layout=controller.current_layout,
+            theta_runtime=controller.current_theta,
+            baseline=baseline,
+            planning_audit=controller._planning_audit,
+            scaffold_labels=controller._current_scaffold_labels(),
+        )
+
+
+def test_realtime_controller_persists_integrator_diagnostics_in_rows() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="rk4",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+
+    result = controller.run()
+
+    assert result.trajectory[0]["integrator_policy"] == "rk4"
+    assert result.trajectory[0]["integrator_used"] == "rk4"
+    assert result.trajectory[0]["integrator_condition_pass"] is True
+    assert result.trajectory[0]["integrator_euler_fs_error"] is not None
+    assert result.ledger[0]["integrator_policy"] == "rk4"
+    assert result.ledger[0]["integrator_used"] == "rk4"
+    assert result.summary["integrator_policy"] == "rk4"
+    assert result.summary["integrator_rk4_count"] >= 1
+
+
 def _two_block_context(
     theta_x: float = 0.2,
     theta_y: float = 0.01,
@@ -608,7 +859,7 @@ def test_realtime_controller_select_action_scans_past_surrogate_top_candidate_th
     assert str(selected["candidate_label"]) == "candidate_b"
 
 
-def test_exact_v1_select_action_allows_density_first_near_miss_candidate(
+def test_exact_v1_select_action_rejects_candidate_below_gain_threshold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -661,35 +912,10 @@ def test_exact_v1_select_action_allows_density_first_near_miss_candidate(
             ),
         }
 
-    stay_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.40,
-        "abs_primary_density_error_next": 0.40,
-        "tracking_primary_density_slope_error_mean": 0.40,
-        "primary_density_slope_error_next": 0.40,
-        "abs_primary_density_slope_error_next": 0.40,
-        "normalized_energy_total_error_next": 0.10,
-        "abs_energy_total_error_next": 0.10,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-    }
-    selected_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.20,
-        "abs_primary_density_error_next": 0.20,
-        "tracking_primary_density_slope_error_mean": 0.10,
-        "primary_density_slope_error_next": 0.10,
-        "abs_primary_density_slope_error_next": 0.10,
-        "normalized_energy_total_error_next": 0.35,
-        "abs_energy_total_error_next": 0.35,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-    }
-
     monkeypatch.setattr(
         controller,
         "_select_exact_v1_candidate_step_scale",
-        lambda **kwargs: (dict(kwargs["selected"]), dict(selected_forecast)),
+        lambda **kwargs: pytest.fail("live gain gate should reject before forecasting"),
     )
 
     action_kind, selected = controller._select_action_exact_v1(
@@ -708,15 +934,12 @@ def test_exact_v1_select_action_allows_density_first_near_miss_candidate(
         ],
         dt=0.1,
         time_stop=0.1,
-        stay_forecast=stay_forecast,
+        stay_forecast={"local_projective_score_total": 1.0},
     )
 
-    assert str(action_kind) == "append_candidate"
-    assert selected is not None
-    assert str(selected["candidate_label"]) == "candidate_a"
-    assert bool(selected["exact_confirm_near_miss_admitted"]) is True
-    assert str(selected["exact_v1_admission_reason"]) == "near_miss_componentwise_aspiration"
-    assert str(controller._last_exact_v1_selection_reason) == "near_miss_componentwise_aspiration"
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "gain_ratio_below_threshold"
 
 
 def test_exact_v1_componentwise_aspiration_allows_site_win_vs_stay() -> None:
@@ -951,7 +1174,7 @@ def test_exact_v1_select_action_records_postcross_compare_diag(
     ] == pytest.approx([0.05, 0.01])
 
 
-def test_exact_v1_select_action_allows_below_floor_candidate_via_componentwise_aspiration(
+def test_exact_v1_select_action_rejects_missing_confirm_score(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -972,14 +1195,14 @@ def test_exact_v1_select_action_allows_below_floor_candidate_via_componentwise_a
         num_times=2,
     )
 
-    def _record(label: str, *, confirm_score: float, gain_ratio: float, gain_exact: float, pool_index: int) -> dict[str, object]:
+    def _record(label: str, *, gain_ratio: float, gain_exact: float, pool_index: int) -> dict[str, object]:
         return {
             "candidate_label": label,
             "candidate_identity": label,
             "candidate_pool_index": int(pool_index),
             "position_id": int(pool_index),
-            "adjusted_gain": float(confirm_score),
-            "confirm_score": float(confirm_score),
+            "adjusted_gain": 2.0,
+            "confirm_score": None,
             "gain_exact": float(gain_exact),
             "gain_ratio": float(gain_ratio),
             "groups_new": 0.0,
@@ -1004,38 +1227,11 @@ def test_exact_v1_select_action_allows_below_floor_candidate_via_componentwise_a
             ),
         }
 
-    stay_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.40,
-        "abs_primary_density_error_next": 0.40,
-        "tracking_primary_density_slope_error_mean": 0.40,
-        "primary_density_slope_error_next": 0.40,
-        "abs_primary_density_slope_error_next": 0.40,
-        "normalized_energy_total_error_next": 0.008,
-        "abs_energy_total_error_next": 0.008,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.10,
-    }
-    selected_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.20,
-        "abs_primary_density_error_next": 0.20,
-        "tracking_primary_density_slope_error_mean": 0.10,
-        "primary_density_slope_error_next": 0.10,
-        "abs_primary_density_slope_error_next": 0.10,
-        "normalized_energy_total_error_next": 0.007,
-        "abs_energy_total_error_next": 0.007,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.07,
-    }
-
     monkeypatch.setattr(
         controller,
         "_select_exact_v1_candidate_step_scale",
-        lambda **kwargs: (dict(kwargs["selected"]), dict(selected_forecast)),
+        lambda **kwargs: pytest.fail("missing confirm score should reject before forecasting"),
     )
-
-    controller._exact_v1_append_lane_stall_streak = controller._exact_v1_below_floor_probe_stall_threshold()
 
     action_kind, selected = controller._select_action_exact_v1(
         baseline={
@@ -1045,24 +1241,19 @@ def test_exact_v1_select_action_allows_below_floor_candidate_via_componentwise_a
         confirmed=[
             _record(
                 "candidate_a",
-                confirm_score=2.0,
-                gain_ratio=0.005,
-                gain_exact=2.0e-7,
+                gain_ratio=0.05,
+                gain_exact=2.0e-6,
                 pool_index=0,
             )
         ],
         dt=0.1,
         time_stop=0.1,
-        stay_forecast=stay_forecast,
+        stay_forecast={"local_projective_score_total": 1.0},
     )
 
-    assert str(action_kind) == "append_candidate"
-    assert selected is not None
-    assert str(selected["candidate_label"]) == "candidate_a"
-    assert bool(selected["exact_confirm_below_floor_probed"]) is True
-    assert bool(selected["exact_confirm_near_miss_admitted"]) is False
-    assert str(selected["exact_v1_admission_reason"]) == "below_floor_componentwise_aspiration"
-    assert str(controller._last_exact_v1_selection_reason) == "below_floor_componentwise_aspiration"
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "confirm_score_missing"
 
 
 def test_exact_v1_below_floor_energy_safe_window_turn_escape_allows_better_turn_candidate() -> None:
@@ -1455,7 +1646,7 @@ def test_exact_v1_below_floor_energy_safe_window_d_shape_escape_still_respects_e
     assert str(reason) == "fails_energy_curvature_window"
 
 
-def test_exact_v1_select_action_below_floor_requires_stall_streak(
+def test_exact_v1_select_action_rejects_negative_confirm_score(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -1508,35 +1699,10 @@ def test_exact_v1_select_action_below_floor_requires_stall_streak(
             ),
         }
 
-    stay_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.40,
-        "abs_primary_density_error_next": 0.40,
-        "tracking_primary_density_slope_error_mean": 0.40,
-        "primary_density_slope_error_next": 0.40,
-        "abs_primary_density_slope_error_next": 0.40,
-        "normalized_energy_total_error_next": 0.008,
-        "abs_energy_total_error_next": 0.008,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.10,
-    }
-    selected_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.20,
-        "abs_primary_density_error_next": 0.20,
-        "tracking_primary_density_slope_error_mean": 0.10,
-        "primary_density_slope_error_next": 0.10,
-        "abs_primary_density_slope_error_next": 0.10,
-        "normalized_energy_total_error_next": 0.007,
-        "abs_energy_total_error_next": 0.007,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.07,
-    }
-
     monkeypatch.setattr(
         controller,
         "_select_exact_v1_candidate_step_scale",
-        lambda **kwargs: (dict(kwargs["selected"]), dict(selected_forecast)),
+        lambda **kwargs: pytest.fail("negative confirm score should reject before forecasting"),
     )
 
     action_kind, selected = controller._select_action_exact_v1(
@@ -1547,23 +1713,23 @@ def test_exact_v1_select_action_below_floor_requires_stall_streak(
         confirmed=[
             _record(
                 "candidate_a",
-                confirm_score=2.0,
-                gain_ratio=0.005,
-                gain_exact=2.0e-7,
+                confirm_score=-1.0e-3,
+                gain_ratio=0.05,
+                gain_exact=2.0e-6,
                 pool_index=0,
             )
         ],
         dt=0.1,
         time_stop=0.1,
-        stay_forecast=stay_forecast,
+        stay_forecast={"local_projective_score_total": 1.0},
     )
 
     assert str(action_kind) == "stay"
     assert selected is None
-    assert str(controller._last_exact_v1_selection_reason) == "below_near_miss_floor"
+    assert str(controller._last_exact_v1_selection_reason) == "confirm_score_below_threshold"
 
 
-def test_exact_v1_select_action_below_floor_requires_energy_safe_window(
+def test_exact_v1_select_action_keeps_stay_when_append_lacks_local_advantage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -1573,6 +1739,7 @@ def test_exact_v1_select_action_below_floor_requires_energy_safe_window(
             miss_threshold=0.0,
             gain_ratio_threshold=0.02,
             append_margin_abs=1.0e-6,
+            forecast_accept_margin=0.0,
         ),
         replay_context=replay_context,
         h_poly=h_poly,
@@ -1616,38 +1783,14 @@ def test_exact_v1_select_action_below_floor_requires_energy_safe_window(
             ),
         }
 
-    stay_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.40,
-        "abs_primary_density_error_next": 0.40,
-        "tracking_primary_density_slope_error_mean": 0.40,
-        "primary_density_slope_error_next": 0.40,
-        "abs_primary_density_slope_error_next": 0.40,
-        "normalized_energy_total_error_next": 0.02,
-        "abs_energy_total_error_next": 0.02,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.10,
-    }
-    selected_forecast = {
-        "fidelity_exact_next": 0.95,
-        "normalized_primary_density_error_next": 0.20,
-        "abs_primary_density_error_next": 0.20,
-        "tracking_primary_density_slope_error_mean": 0.10,
-        "primary_density_slope_error_next": 0.10,
-        "abs_primary_density_slope_error_next": 0.10,
-        "normalized_energy_total_error_next": 0.007,
-        "abs_energy_total_error_next": 0.007,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.07,
-    }
-
     monkeypatch.setattr(
         controller,
         "_select_exact_v1_candidate_step_scale",
-        lambda **kwargs: (dict(kwargs["selected"]), dict(selected_forecast)),
+        lambda **kwargs: (
+            dict(kwargs["selected"]),
+            {"local_projective_score_total": 1.2, "tracking_score_horizon": 1.2},
+        ),
     )
-
-    controller._exact_v1_append_lane_stall_streak = controller._exact_v1_below_floor_probe_stall_threshold()
 
     action_kind, selected = controller._select_action_exact_v1(
         baseline={
@@ -1658,19 +1801,19 @@ def test_exact_v1_select_action_below_floor_requires_energy_safe_window(
             _record(
                 "candidate_a",
                 confirm_score=2.0,
-                gain_ratio=0.005,
-                gain_exact=2.0e-7,
+                gain_ratio=0.05,
+                gain_exact=2.0e-6,
                 pool_index=0,
             )
         ],
         dt=0.1,
         time_stop=0.1,
-        stay_forecast=stay_forecast,
+        stay_forecast={"local_projective_score_total": 0.8, "tracking_score_horizon": 0.8},
     )
 
     assert str(action_kind) == "stay"
     assert selected is None
-    assert str(controller._last_exact_v1_selection_reason) == "outside_energy_safe_window"
+    assert str(controller._last_exact_v1_selection_reason) == "local_forecast_no_advantage"
 
 
 def test_primary_density_sign_lag_terms_penalize_delayed_reversal() -> None:
@@ -1756,7 +1899,7 @@ def test_exact_v1_componentwise_aspiration_allows_sign_lag_win_when_enabled() ->
     assert reason is None
 
 
-def test_exact_v1_select_action_near_miss_records_no_target_win_reason(
+def test_exact_v1_select_action_low_gain_records_gain_gate_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -1848,7 +1991,7 @@ def test_exact_v1_select_action_near_miss_records_no_target_win_reason(
 
     assert str(action_kind) == "stay"
     assert selected is None
-    assert str(controller._last_exact_v1_selection_reason) == "no_target_win_vs_stay"
+    assert str(controller._last_exact_v1_selection_reason) == "gain_ratio_below_threshold"
 
 
 def test_realtime_controller_analytic_noise_zero_std_matches_exact_baseline() -> None:
@@ -2598,6 +2741,7 @@ def test_realtime_controller_emits_early_stop_progress_and_partial_before_final(
     assert set(early_stop_partial["summary"].keys()) == {
         "append_count",
         "prune_count",
+        "repair_count",
         "stay_count",
         "executed_decision_backends",
         "final_logical_block_count",
@@ -2605,7 +2749,127 @@ def test_realtime_controller_emits_early_stop_progress_and_partial_before_final(
     }
     assert early_stop_partial["summary"]["append_count"] == result.summary["append_count"]
     assert early_stop_partial["summary"]["prune_count"] == result.summary["prune_count"]
+    assert early_stop_partial["summary"]["repair_count"] == result.summary["repair_count"]
     assert early_stop_partial["summary"]["stay_count"] == result.summary["stay_count"]
+
+
+def test_realtime_controller_repair_stop_on_high_miss_no_admit_does_not_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_stop",
+            miss_abs_threshold=0.0,
+            miss_persistence_window=1,
+            miss_persistence_count=1,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    initial_theta = np.asarray(controller.current_theta, dtype=float).copy()
+    original_baseline_geometry = controller._baseline_geometry
+
+    def _baseline_with_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_with_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", lambda **kwargs: [])
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_required_high_miss_no_admit"
+    assert result.summary["repair_count"] == 1
+    assert result.summary["append_count"] == 0
+    assert result.summary["stay_count"] == 0
+    assert result.summary["high_miss_no_admit_policy"] == "repair_stop"
+    assert len(result.trajectory) == 1
+    assert str(result.trajectory[0]["action_kind"]) == "repair_miss"
+    assert str(result.trajectory[0]["proposed_action_kind"]) == "stay"
+    assert str(result.trajectory[0]["controller_lane"]) == "append"
+    assert str(result.trajectory[0]["decision_override_reason"]) == "repair_required_high_miss_no_admit"
+    assert float(result.trajectory[0]["rho_real"]) == pytest.approx(0.6)
+    assert float(result.trajectory[0]["rho_num"]) == pytest.approx(0.1)
+    assert str(result.ledger[0]["action_kind"]) == "repair_miss"
+    assert str(result.ledger[0]["tier_reached"]) == "repair"
+    assert float(result.ledger[0]["rho_real"]) == pytest.approx(0.6)
+    assert float(result.ledger[0]["rho_num"]) == pytest.approx(0.1)
+    np.testing.assert_allclose(controller.current_theta, initial_theta)
+
+
+def test_realtime_controller_repair_stop_on_append_like_no_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_stop",
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+
+    def _baseline_with_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        return baseline
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_with_high_miss)
+    monkeypatch.setattr(
+        controller,
+        "_select_action_exact_v1",
+        lambda **kwargs: ("append_candidate", None),
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_required_high_miss_no_admit"
+    assert str(result.trajectory[0]["action_kind"]) == "repair_miss"
+    assert str(result.trajectory[0]["proposed_action_kind"]) == "append_candidate"
+    assert result.trajectory[0]["proposed_candidate_label"] is None
+    assert str(result.ledger[0]["action_kind"]) == "repair_miss"
 
 
 def test_oracle_commit_override_rejects_bootstrap_negative_noisy_improvement() -> None:
@@ -4069,6 +4333,7 @@ def test_realtime_controller_oracle_v1_shots_uses_direct_measured_geometry_witho
                     "aug_layout": controller.current_layout,
                 },
                 "theta_dot_aug": np.asarray(controller.current_theta, dtype=float) * 0.0,
+            "confirm_score": 1.0,
             }
         ]
 
@@ -4185,6 +4450,7 @@ def test_realtime_controller_oracle_v1_policy_reranks_measured_candidates_by_noi
                 "runtime_block_indices": [],
             },
             "theta_dot_aug": np.asarray(controller.current_theta, dtype=float) * 0.0,
+            "confirm_score": float(adjusted_gain),
         }
 
     def _fake_scout_candidates(**kwargs):
@@ -4986,6 +5252,7 @@ def test_realtime_controller_exact_v1_ignores_benchmark_bounded_defect_veto_in_l
                 "runtime_block_indices": [],
             },
             "theta_dot_aug": np.asarray(controller.current_theta, dtype=float) * 0.0,
+            "confirm_score": float(adjusted_gain),
         }
 
     forecast_calls: list[str] = []
@@ -5036,6 +5303,11 @@ def test_realtime_controller_exact_v1_ignores_benchmark_bounded_defect_veto_in_l
         controller,
         "_confirm_candidates",
         lambda **kwargs: [_candidate_record("candidate_a", adjusted_gain=3.0)],
+    )
+    monkeypatch.setattr(
+        controller,
+        "_select_action_exact_v1",
+        lambda **kwargs: ("append_candidate", _candidate_record("candidate_a", adjusted_gain=3.0)),
     )
     monkeypatch.setattr(controller, "_exact_step_forecast", _fake_exact_step_forecast)
 
@@ -10523,7 +10795,7 @@ def test_exact_v1_d_shape_turn_window_active_requires_exact_turn_signal() -> Non
     assert bool(controller._exact_v1_d_shape_turn_window_active(stay_forecast=active_by_cross)) is True
 
 
-def test_select_action_exact_v1_admits_below_floor_candidate_via_d_shape_barrier_protected_horizon() -> None:
+def test_select_action_exact_v1_appends_when_live_gates_and_forecast_pass() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -10531,21 +10803,7 @@ def test_select_action_exact_v1_admits_below_floor_candidate_via_d_shape_barrier
             miss_threshold=0.05,
             gain_ratio_threshold=0.02,
             append_margin_abs=1.0e-6,
-            exact_forecast_guardrail_mode="d_shape_barrier_v1",
-            exact_v1_d_shape_turn_window_abs_activation=0.04,
-            exact_forecast_tracking_horizon_steps=1,
-            exact_forecast_tracking_fidelity_defect_weight=0.0,
-            exact_forecast_tracking_primary_density_error_weight=0.0,
-            exact_forecast_tracking_doublon_error_weight=0.0,
-            exact_forecast_tracking_site_occupations_error_weight=0.0,
-            exact_forecast_tracking_energy_total_error_weight=0.0,
-            exact_forecast_density_slope_weight=0.0,
-            exact_forecast_density_curvature_weight=10.0,
-            exact_forecast_density_excursion_under_weight=10.0,
-            exact_forecast_density_excursion_over_weight=0.0,
-            exact_forecast_fidelity_loss_tol=0.01,
-            exact_forecast_abs_energy_error_increase_tol=0.02,
-            exact_forecast_total_occupation_error_increase_tol=0.01,
+            forecast_accept_margin=0.0,
         ),
         replay_context=replay_context,
         h_poly=h_poly,
@@ -10556,41 +10814,15 @@ def test_select_action_exact_v1_admits_below_floor_candidate_via_d_shape_barrier
         t_final=0.2,
         num_times=2,
     )
-    stay_forecast = {
-        "fidelity_exact_next": 0.80,
-        "abs_primary_density_error_next": 0.0,
-        "abs_primary_density_slope_error_next": 0.0,
-        "abs_primary_density_sign_lag_next": 0.0,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-        "abs_energy_total_error_next": 0.10,
-        "tracking_d_curvature_abs_error_mean": 0.4,
-        "tracking_d_excursion_under_response_mean": 0.3,
-        "tracking_d_excursion_over_response_mean": 0.0,
-        "tracking_total_occupation_abs_error_next": 0.01,
-        "tracking_total_occupation_abs_error_mean": 0.02,
-        "primary_density_exact_next": 0.08,
-        "tracking_primary_density_exact_abs_min_horizon": 0.02,
-        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
-    }
-    selected_forecast = {
-        "fidelity_exact_next": 0.795,
-        "abs_primary_density_error_next": 0.0,
-        "abs_primary_density_slope_error_next": 0.0,
-        "abs_primary_density_sign_lag_next": 0.0,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-        "abs_energy_total_error_next": 0.11,
-        "tracking_d_curvature_abs_error_mean": 0.1,
-        "tracking_d_excursion_under_response_mean": 0.0,
-        "tracking_d_excursion_over_response_mean": 0.0,
-        "tracking_total_occupation_abs_error_next": 0.015,
-        "tracking_total_occupation_abs_error_mean": 0.021,
-    }
+    stay_forecast = {"local_projective_score_total": 0.8, "tracking_score_horizon": 0.8}
+    selected_forecast = {"local_projective_score_total": 0.4, "tracking_score_horizon": 0.4}
 
     def _fake_select_exact_v1_candidate_step_scale(**kwargs):
         selected = dict(kwargs["selected"])
         return selected, dict(selected_forecast)
+
+    def _unexpected_scale(**kwargs):
+        pytest.fail("live path should reject below-threshold gain before forecast probe logic")
 
     controller._select_exact_v1_candidate_step_scale = _fake_select_exact_v1_candidate_step_scale  # type: ignore[method-assign]
     baseline = {"summary": SimpleNamespace(rho_miss=0.2), "theta_dot_step": np.asarray([0.0], dtype=float)}
@@ -10600,10 +10832,10 @@ def test_select_action_exact_v1_admits_below_floor_candidate_via_d_shape_barrier
             "candidate_identity": "candidate_a",
             "candidate_pool_index": 0,
             "position_id": 0,
-            "gain_exact": 1.0e-12,
-            "gain_ratio": 1.0e-12,
-            "adjusted_gain": -1.0e-3,
-            "confirm_score": -1.0e-3,
+            "gain_exact": 2.0e-6,
+            "gain_ratio": 0.05,
+            "adjusted_gain": 2.0,
+            "confirm_score": 2.0,
             "candidate_summary": SimpleNamespace(
                 position_jump_penalty=0.0,
                 compile_proxy_total=0.0,
@@ -10625,7 +10857,11 @@ def test_select_action_exact_v1_admits_below_floor_candidate_via_d_shape_barrier
     assert str(action_kind) == "append_candidate"
     assert selected is not None
     assert str(selected["candidate_label"]) == "candidate_a"
-    assert str(selected["exact_v1_admission_reason"]) == "d_shape_barrier_protected_horizon"
+    assert bool(selected["exact_confirm_passed"]) is True
+    assert bool(selected["exact_confirm_near_miss_admitted"]) is False
+    assert bool(selected["exact_confirm_below_floor_probed"]) is False
+    assert str(selected["exact_v1_admission_reason"]) == "live_local_gates_passed"
+    assert str(controller._last_exact_v1_selection_reason) == "live_local_gates_passed"
 
 
 def test_exact_v1_componentwise_aspiration_allows_d_shape_turn_window_target_win() -> None:
@@ -11083,7 +11319,7 @@ def test_exact_v1_below_floor_probe_limit_uses_d_shape_outside_turn_override() -
     assert controller._exact_v1_below_floor_probe_limit(stay_forecast=inside_turn_forecast) == 1
 
 
-def test_select_action_exact_v1_delays_below_floor_probe_outside_exact_turn_window_when_configured() -> None:
+def test_select_action_exact_v1_ignores_below_floor_probe_delay_in_live_path() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -11181,7 +11417,7 @@ def test_select_action_exact_v1_delays_below_floor_probe_outside_exact_turn_wind
     )
     assert str(action_kind) == "stay"
     assert selected is None
-    assert str(controller._last_exact_v1_selection_reason) == "outside_exact_turn_window"
+    assert str(controller._last_exact_v1_selection_reason) == "gain_ratio_below_threshold"
 
     controller._exact_v1_append_lane_stall_streak = 7
     action_kind, selected = controller._select_action_exact_v1(
@@ -11193,7 +11429,7 @@ def test_select_action_exact_v1_delays_below_floor_probe_outside_exact_turn_wind
     )
     assert str(action_kind) == "stay"
     assert selected is None
-    assert str(controller._last_exact_v1_selection_reason) == "outside_energy_safe_window"
+    assert str(controller._last_exact_v1_selection_reason) == "gain_ratio_below_threshold"
 
 
 def test_exact_v1_d_shape_turn_window_target_win_allows_pre_turn_shadow_bridge_when_enabled() -> None:
@@ -11279,7 +11515,7 @@ def test_exact_v1_d_shape_turn_window_target_win_allows_pre_turn_shadow_bridge_w
     assert str(reason) == "d_shape_barrier_pre_turn_shadow_bridge"
 
 
-def test_select_action_exact_v1_allows_d_shape_pre_turn_shadow_bridge_when_enabled() -> None:
+def test_select_action_exact_v1_ignores_exact_overlay_rescue_when_live_gain_gate_fails() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
         cfg=RealtimeCheckpointConfig(
@@ -11290,19 +11526,6 @@ def test_select_action_exact_v1_allows_d_shape_pre_turn_shadow_bridge_when_enabl
             exact_forecast_guardrail_mode="d_shape_barrier_v1",
             exact_v1_d_shape_turn_window_abs_activation=0.04,
             exact_v1_d_shape_pre_turn_shadow_bridge=True,
-            exact_forecast_tracking_horizon_steps=1,
-            exact_forecast_tracking_fidelity_defect_weight=0.0,
-            exact_forecast_tracking_primary_density_error_weight=0.0,
-            exact_forecast_tracking_doublon_error_weight=0.0,
-            exact_forecast_tracking_site_occupations_error_weight=0.0,
-            exact_forecast_tracking_energy_total_error_weight=0.0,
-            exact_forecast_density_slope_weight=0.0,
-            exact_forecast_density_curvature_weight=10.0,
-            exact_forecast_density_excursion_under_weight=10.0,
-            exact_forecast_density_excursion_over_weight=0.0,
-            exact_forecast_fidelity_loss_tol=0.01,
-            exact_forecast_abs_energy_error_increase_tol=0.02,
-            exact_forecast_total_occupation_error_increase_tol=0.01,
         ),
         replay_context=replay_context,
         h_poly=h_poly,
@@ -11314,152 +11537,17 @@ def test_select_action_exact_v1_allows_d_shape_pre_turn_shadow_bridge_when_enabl
         num_times=2,
     )
     stay_forecast = {
-        "fidelity_exact_next": 0.80,
-        "abs_primary_density_error_next": 0.0,
-        "abs_primary_density_slope_error_next": 0.0,
-        "abs_primary_density_sign_lag_next": 0.0,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-        "abs_energy_total_error_next": 0.10,
-        "tracking_d_curvature_abs_error_mean": 0.4,
-        "tracking_d_excursion_under_response_mean": 0.3,
-        "tracking_d_excursion_over_response_mean": 0.0,
-        "tracking_total_occupation_abs_error_next": 0.01,
-        "tracking_total_occupation_abs_error_mean": 0.02,
-        "tracking_score_horizon": 7.0,
-        "primary_density_exact_next": 0.20,
-        "tracking_primary_density_exact_abs_min_horizon": 0.08,
-        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
-    }
-    selected_forecast = {
-        "fidelity_exact_next": 0.795,
-        "abs_primary_density_error_next": 0.0,
-        "abs_primary_density_slope_error_next": 0.0,
-        "abs_primary_density_sign_lag_next": 0.0,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-        "abs_energy_total_error_next": 0.11,
-        "tracking_d_curvature_abs_error_mean": 0.1,
-        "tracking_d_excursion_under_response_mean": 0.0,
-        "tracking_d_excursion_over_response_mean": 0.0,
-        "tracking_total_occupation_abs_error_next": 0.01,
-        "tracking_total_occupation_abs_error_mean": 0.02,
-        "tracking_score_horizon": 3.0,
+        "local_projective_score_total": 0.8,
+        "tracking_score_horizon": 0.8,
         "primary_density_exact_next": 0.20,
         "tracking_primary_density_exact_abs_min_horizon": 0.08,
         "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
     }
 
-    def _fake_select_exact_v1_candidate_step_scale(**kwargs):
-        selected = dict(kwargs["selected"])
-        return selected, dict(selected_forecast)
+    def _unexpected_scale(**kwargs):
+        pytest.fail("exact overlay rescue should not bypass live gain gate")
 
-    controller._select_exact_v1_candidate_step_scale = _fake_select_exact_v1_candidate_step_scale  # type: ignore[method-assign]
-    baseline = {"summary": SimpleNamespace(rho_miss=0.2), "theta_dot_step": np.asarray([0.0], dtype=float)}
-    confirmed = [
-        {
-            "candidate_label": "candidate_a",
-            "candidate_identity": "candidate_a",
-            "candidate_pool_index": 0,
-            "position_id": 0,
-            "gain_exact": 1.0e-12,
-            "gain_ratio": 1.0e-12,
-            "adjusted_gain": -1.0e-3,
-            "confirm_score": -1.0e-3,
-            "candidate_summary": SimpleNamespace(
-                position_jump_penalty=0.0,
-                compile_proxy_total=0.0,
-                groups_new=0.0,
-                candidate_pool_index=0,
-                position_id=0,
-            ),
-        }
-    ]
-
-    action_kind, selected = controller._select_action_exact_v1(
-        baseline=baseline,
-        confirmed=confirmed,
-        dt=0.1,
-        time_stop=0.1,
-        stay_forecast=stay_forecast,
-    )
-
-    assert str(action_kind) == "append_candidate"
-    assert selected is not None
-    assert str(selected["candidate_label"]) == "candidate_a"
-    assert str(selected["exact_v1_admission_reason"]) == "d_shape_barrier_protected_horizon"
-
-
-def test_select_action_exact_v1_blocks_d_shape_protected_horizon_outside_exact_turn_window() -> None:
-    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
-    controller = RealtimeCheckpointController(
-        cfg=RealtimeCheckpointConfig(
-            mode="exact_v1",
-            miss_threshold=0.05,
-            gain_ratio_threshold=0.02,
-            append_margin_abs=1.0e-6,
-            exact_forecast_guardrail_mode="d_shape_barrier_v1",
-            exact_v1_d_shape_turn_window_abs_activation=0.04,
-            exact_forecast_tracking_horizon_steps=1,
-            exact_forecast_tracking_fidelity_defect_weight=0.0,
-            exact_forecast_tracking_primary_density_error_weight=0.0,
-            exact_forecast_tracking_doublon_error_weight=0.0,
-            exact_forecast_tracking_site_occupations_error_weight=0.0,
-            exact_forecast_tracking_energy_total_error_weight=0.0,
-            exact_forecast_density_slope_weight=0.0,
-            exact_forecast_density_curvature_weight=10.0,
-            exact_forecast_density_excursion_under_weight=10.0,
-            exact_forecast_density_excursion_over_weight=0.0,
-            exact_forecast_fidelity_loss_tol=0.01,
-            exact_forecast_abs_energy_error_increase_tol=0.02,
-            exact_forecast_total_occupation_error_increase_tol=0.01,
-        ),
-        replay_context=replay_context,
-        h_poly=h_poly,
-        hmat=hmat,
-        psi_initial=psi_initial,
-        best_theta=[0.2],
-        allow_repeats=False,
-        t_final=0.2,
-        num_times=2,
-    )
-    stay_forecast = {
-        "fidelity_exact_next": 0.80,
-        "abs_primary_density_error_next": 0.0,
-        "abs_primary_density_slope_error_next": 0.0,
-        "abs_primary_density_sign_lag_next": 0.0,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-        "abs_energy_total_error_next": 0.10,
-        "tracking_d_curvature_abs_error_mean": 0.4,
-        "tracking_d_excursion_under_response_mean": 0.3,
-        "tracking_d_excursion_over_response_mean": 0.0,
-        "tracking_total_occupation_abs_error_next": 0.01,
-        "tracking_total_occupation_abs_error_mean": 0.02,
-        "primary_density_exact_next": 0.05,
-        "tracking_primary_density_exact_abs_min_horizon": 0.05,
-        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
-    }
-    selected_forecast = {
-        "fidelity_exact_next": 0.795,
-        "abs_primary_density_error_next": 0.0,
-        "abs_primary_density_slope_error_next": 0.0,
-        "abs_primary_density_sign_lag_next": 0.0,
-        "abs_doublon_error_next": 0.0,
-        "site_occupations_abs_error_max_next": 0.0,
-        "abs_energy_total_error_next": 0.11,
-        "tracking_d_curvature_abs_error_mean": 0.1,
-        "tracking_d_excursion_under_response_mean": 0.0,
-        "tracking_d_excursion_over_response_mean": 0.0,
-        "tracking_total_occupation_abs_error_next": 0.015,
-        "tracking_total_occupation_abs_error_mean": 0.021,
-    }
-
-    def _fake_select_exact_v1_candidate_step_scale(**kwargs):
-        selected = dict(kwargs["selected"])
-        return selected, dict(selected_forecast)
-
-    controller._select_exact_v1_candidate_step_scale = _fake_select_exact_v1_candidate_step_scale  # type: ignore[method-assign]
+    controller._select_exact_v1_candidate_step_scale = _unexpected_scale  # type: ignore[method-assign]
     baseline = {"summary": SimpleNamespace(rho_miss=0.2), "theta_dot_step": np.asarray([0.0], dtype=float)}
     confirmed = [
         {
@@ -11491,7 +11579,73 @@ def test_select_action_exact_v1_blocks_d_shape_protected_horizon_outside_exact_t
 
     assert str(action_kind) == "stay"
     assert selected is None
-    assert str(controller._last_exact_v1_selection_reason) == "outside_exact_turn_window"
+    assert str(controller._last_exact_v1_selection_reason) == "gain_ratio_below_threshold"
+
+
+def test_select_action_exact_v1_ignores_exact_turn_window_guard_in_live_path() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=0.05,
+            gain_ratio_threshold=0.02,
+            append_margin_abs=1.0e-6,
+            exact_forecast_guardrail_mode="d_shape_barrier_v1",
+            exact_v1_d_shape_turn_window_abs_activation=0.04,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    stay_forecast = {
+        "local_projective_score_total": 0.8,
+        "tracking_score_horizon": 0.8,
+        "primary_density_exact_next": 0.05,
+        "tracking_primary_density_exact_abs_min_horizon": 0.05,
+        "tracking_primary_density_exact_zero_crossed_horizon": 0.0,
+    }
+
+    def _unexpected_scale(**kwargs):
+        pytest.fail("exact turn-window guard should not control live append admission")
+
+    controller._select_exact_v1_candidate_step_scale = _unexpected_scale  # type: ignore[method-assign]
+    baseline = {"summary": SimpleNamespace(rho_miss=0.2), "theta_dot_step": np.asarray([0.0], dtype=float)}
+    confirmed = [
+        {
+            "candidate_label": "candidate_a",
+            "candidate_identity": "candidate_a",
+            "candidate_pool_index": 0,
+            "position_id": 0,
+            "gain_exact": 2.0e-6,
+            "gain_ratio": 0.05,
+            "adjusted_gain": -1.0e-3,
+            "confirm_score": -1.0e-3,
+            "candidate_summary": SimpleNamespace(
+                position_jump_penalty=0.0,
+                compile_proxy_total=0.0,
+                groups_new=0.0,
+                candidate_pool_index=0,
+                position_id=0,
+            ),
+        }
+    ]
+
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline=baseline,
+        confirmed=confirmed,
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "confirm_score_below_threshold"
 
 
 def test_select_action_exact_v1_prefers_d_shape_candidate_under_d_shape_barrier() -> None:

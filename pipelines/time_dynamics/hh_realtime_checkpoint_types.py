@@ -90,6 +90,15 @@ class RealtimeCheckpointConfig:
     exact_forecast_fidelity_loss_tol: float = 0.0
     exact_forecast_abs_energy_error_increase_tol: float = 0.0
     miss_threshold: float = 0.05
+    high_miss_no_admit_policy: str = "legacy_advance_stay"
+    miss_abs_threshold: float = 0.0
+    miss_persistence_window: int = 1
+    miss_persistence_count: int = 1
+    integrator_policy: str = "euler"
+    integrator_columnarity_threshold: float = 0.80
+    integrator_curvature_threshold: float = 0.10
+    integrator_euler_fs_error_threshold: float = 1.0e-3
+    integrator_condition_max: float = 1.0e10
     gain_ratio_threshold: float = 0.02
     append_margin_abs: float = 1e-6
     shortlist_size: int = 4
@@ -249,6 +258,8 @@ class BaselineGeometrySummary:
     epsilon_proj_sq: float
     epsilon_step_sq: float
     rho_miss: float
+    rho_real: float
+    rho_num: float
     step_objective_value: float
     step_gain_ratio: float
     theta_dot_l2: float
@@ -298,6 +309,8 @@ class CheckpointLedgerEntry:
     candidate_label: str | None
     position_id: int | None
     rho_miss: float
+    rho_real: float
+    rho_num: float
     gain_ratio_selected: float
     shortlist_size: int
     tier_reached: str
@@ -309,6 +322,15 @@ class CheckpointLedgerEntry:
     prune_cached_loss_selected: float | None = None
     prune_stagnation_score_selected: float | None = None
     post_prune_state_jump_l2: float | None = None
+    integrator_policy: str = "euler"
+    integrator_used: str = "euler"
+    integrator_columnarity: float | None = None
+    integrator_curvature: float | None = None
+    integrator_euler_fs_error: float | None = None
+    integrator_condition_number: float | None = None
+    integrator_condition_pass: bool | None = None
+    integrator_rho_miss_pass: bool | None = None
+    integrator_error: str | None = None
     proposed_action_kind: str | None = None
     proposed_candidate_label: str | None = None
     controller_lane: str | None = None

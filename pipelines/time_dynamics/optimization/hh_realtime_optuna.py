@@ -37,10 +37,27 @@ from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E
     build_output_payload,
     build_parser as build_realtime_parser,
 )
+from pipelines.time_dynamics.hh_realtime_route_defaults import (  # noqa: E402
+    DRIVE_A_DEFAULT,
+    DRIVE_OMEGA_DEFAULT,
+    DRIVE_PATTERN_DEFAULT,
+    DRIVE_PHI_DEFAULT,
+    DRIVE_T0_DEFAULT,
+    DRIVE_TBAR_DEFAULT,
+    DRIVE_TIME_SAMPLING_DEFAULT,
+    ENABLE_DRIVE_DEFAULT,
+    EXACT_STEPS_MULTIPLIER_DEFAULT,
+    INCLUDE_TANGENT_SECANT_PROPOSAL_DEFAULT,
+    NUM_TIMES_DEFAULT,
+    TANGENT_SECANT_SIGNED_ENERGY_LEAD_LIMIT_DEFAULT,
+    TANGENT_SECANT_TRUST_RADIUS_DEFAULT,
+    T_FINAL_DEFAULT,
+)
 from pipelines.time_dynamics.hh_time_dynamics_spectra import (  # noqa: E402
     analyze_payload,
     compute_one_sided_amplitude_spectrum,
     load_trajectory_payload,
+    render_spectrum_pdf,
 )
 from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix  # noqa: E402
 
@@ -98,19 +115,20 @@ class BaseRunConfig:
     fallback_family: str = "full_meta"
     lock_fixed_manifold: bool = False
     allow_repeats: bool = False
-    t_final: float = 8.0
-    num_times: int = 161
+    t_final: float = T_FINAL_DEFAULT
+    num_times: int = NUM_TIMES_DEFAULT
+    enable_drive: bool = ENABLE_DRIVE_DEFAULT
     disable_drive: bool = False
-    drive_A: float = 1.5
-    drive_omega: float = 1.2
-    drive_tbar: float = 4.0
-    drive_phi: float = 0.0
-    drive_pattern: str = "staggered"
+    drive_A: float = DRIVE_A_DEFAULT
+    drive_omega: float = DRIVE_OMEGA_DEFAULT
+    drive_tbar: float = DRIVE_TBAR_DEFAULT
+    drive_phi: float = DRIVE_PHI_DEFAULT
+    drive_pattern: str = DRIVE_PATTERN_DEFAULT
     drive_custom_weights: str = ""
     drive_include_identity: bool = False
-    drive_time_sampling: str = "midpoint"
-    drive_t0: float = 0.0
-    exact_steps_multiplier: int = 4
+    drive_time_sampling: str = DRIVE_TIME_SAMPLING_DEFAULT
+    drive_t0: float = DRIVE_T0_DEFAULT
+    exact_steps_multiplier: int = EXACT_STEPS_MULTIPLIER_DEFAULT
     pair: str = "auto"
     objective_window_start: float | None = None
     objective_window_end: float | None = None
@@ -153,14 +171,24 @@ class TrialParams:
     baseline_gain_scales: str | None = None
     horizon_spec: str | None = None
     baseline_step_refine_rounds: int = 0
-    include_tangent_secant_proposal: bool = True
+    forecast_score_gain_weight: float | None = None
+    forecast_score_rho_miss_weight: float | None = None
+    forecast_score_step_residual_weight: float | None = None
+    forecast_score_condition_weight: float | None = None
+    forecast_score_theta_velocity_weight: float | None = None
+    forecast_score_displacement_weight: float | None = None
+    forecast_accept_margin: float | None = None
+    include_tangent_secant_proposal: bool = INCLUDE_TANGENT_SECANT_PROPOSAL_DEFAULT
     baseline_proposal_mode: str | None = None
     primary_density_target_mode: str | None = None
+    high_miss_no_admit_policy: str | None = None
     miss_threshold: float = 0.05
+    miss_abs_threshold: float | None = None
+    miss_persistence_spec: str | None = None
     gain_ratio_threshold: float = 0.02
     append_margin_abs: float | None = None
-    trust_radius: float = 0.75
-    signed_energy_lead_limit: float = 1.0
+    trust_radius: float = TANGENT_SECANT_TRUST_RADIUS_DEFAULT
+    signed_energy_lead_limit: float = TANGENT_SECANT_SIGNED_ENERGY_LEAD_LIMIT_DEFAULT
     shortlist_size: int | None = None
     shortlist_fraction: float | None = None
     active_window_size: int | None = None
@@ -258,6 +286,7 @@ class TrialObservation:
     invalid_reasons: list[str]
     output_json: str | None = None
     spectra_json: str | None = None
+    spectra_pdf: str | None = None
     trial_progress_json: str | None = None
     trial_partial_payload_json: str | None = None
     elapsed_s: float | None = None
@@ -283,6 +312,13 @@ _SITE3_PREFSITE_AUTOBASELINE_GUARDRAIL_MODES = {
 _FULL_SITE3_ALGORITHM_PROFILES = frozenset({"high_amp_guarded_site3_full_surface_v2"})
 
 _HIDDEN_EXACT_V1_CFG_FIELD_MAP: dict[str, str] = {
+    "forecast_score_gain_weight": "forecast_score_gain_weight",
+    "forecast_score_rho_miss_weight": "forecast_score_rho_miss_weight",
+    "forecast_score_step_residual_weight": "forecast_score_step_residual_weight",
+    "forecast_score_condition_weight": "forecast_score_condition_weight",
+    "forecast_score_theta_velocity_weight": "forecast_score_theta_velocity_weight",
+    "forecast_score_displacement_weight": "forecast_score_displacement_weight",
+    "forecast_accept_margin": "forecast_accept_margin",
     "primary_density_scale_floor": "exact_forecast_primary_density_scale_floor",
     "density_slope_scale_floor": "exact_forecast_density_slope_scale_floor",
     "doublon_scale_floor": "exact_forecast_doublon_scale_floor",
@@ -460,8 +496,11 @@ def _site3_full_surface_search_space() -> dict[str, list[Any]]:
         "include_tangent_secant_proposal": [False, True],
         "baseline_proposal_mode": ["norm_locked_blend_v1", "anticipatory_drive_basis_v1"],
         "primary_density_target_mode": ["auto", "pair_difference", "staggered"],
+        "high_miss_no_admit_policy": ["repair_stop", "legacy_advance_stay"],
         "miss_threshold": [0.03, 0.05, 0.08],
-        "gain_ratio_threshold": [0.01, 0.02, 0.03],
+        "miss_abs_threshold": [0.0, 1.0e-4, 1.0e-3, 1.0e-2],
+        "miss_persistence_spec": ["1:1", "3:2", "3:3", "5:3"],
+        "gain_ratio_threshold": [1.0e-6, 1.0e-4, 0.01, 0.02, 0.03],
         "append_margin_abs": [1.0e-6, 1.0e-5, 5.0e-5],
         "trust_radius": [0.85, 1.0, 1.15],
         "signed_energy_lead_limit": [3.0, 3.5, 4.0],
@@ -695,14 +734,30 @@ def _corrcoef(lhs: np.ndarray, rhs: np.ndarray) -> float:
     return float(np.corrcoef(lhs, rhs)[0, 1])
 
 
+def _as_finite_float_or_nan(value: Any) -> float:
+    if value is None:
+        return float("nan")
+    try:
+        out = float(value)
+    except Exception:
+        return float("nan")
+    return out if math.isfinite(out) else float("nan")
+
+
 def _safe_mean(values: Sequence[float]) -> float:
     arr = np.asarray(list(values), dtype=float)
-    return float(np.nanmean(arr)) if arr.size else float("nan")
+    if arr.size == 0:
+        return float("nan")
+    finite = arr[np.isfinite(arr)]
+    return float(np.mean(finite)) if finite.size else float("nan")
 
 
 def _safe_min(values: Sequence[float]) -> float:
     arr = np.asarray(list(values), dtype=float)
-    return float(np.nanmin(arr)) if arr.size else float("nan")
+    if arr.size == 0:
+        return float("nan")
+    finite = arr[np.isfinite(arr)]
+    return float(np.min(finite)) if finite.size else float("nan")
 
 
 def _safe_last(values: Sequence[float]) -> float:
@@ -940,9 +995,18 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
         "step_scale_mode": ["narrow", "default", "wide"],
         "blend_weight_mode": ["off", "default", "positive_only", "tight"],
         "gain_scale_mode": ["off", "mild", "wide"],
-        "baseline_step_refine_rounds": [0, 1],
+        "baseline_step_refine_rounds": [0, 1, 2],
+        "primary_density_target_mode": ["auto", "pair_difference", "staggered"],
+        "high_miss_no_admit_policy": ["repair_stop", "legacy_advance_stay"],
         "miss_threshold": [0.02, 0.03, 0.05, 0.08],
-        "gain_ratio_threshold": [0.01, 0.02, 0.03, 0.05],
+        "miss_abs_threshold": [0.0, 1.0e-4, 1.0e-3, 1.0e-2],
+        "miss_persistence_spec": ["1:1", "3:2", "3:3", "5:3"],
+        "gain_ratio_threshold": [1.0e-6, 1.0e-4, 1.0e-3, 0.01, 0.02],
+        "append_margin_abs": [1.0e-8, 1.0e-6, 1.0e-5],
+        "compile_penalty_weight": [0.0, 0.02, 0.05],
+        "measurement_penalty_weight": [0.0, 0.005, 0.02],
+        "directional_penalty_weight": [0.0, 0.002, 0.01],
+        "confirm_score_mode": ["compressed_whitened_v1", "exact_gain_ratio"],
         "trust_radius": [0.25, 0.5, 0.75, 1.0, 1.25, 1.5],
         "signed_energy_lead_limit": [0.0, 0.5, 1.0, 1.5, 2.0, 2.5],
         "primary_density_weight": [1.0, 2.0, 4.0, 8.0],
@@ -1607,7 +1671,11 @@ def _profile_seed_trials(profile: str = "generic_l2_exact_v1") -> list[TrialPara
 def _trial_to_enqueue_params(params: TrialParams, *, profile: str) -> dict[str, Any]:
     keys = list(_search_space(profile=profile).keys())
     payload = asdict(params)
-    return {key: payload[key] for key in keys if key in payload}
+    return {
+        key: payload[key]
+        for key in keys
+        if key in payload and payload[key] is not None
+    }
 
 
 def _suggest_trial_params(trial: Any, *, profile: str = "generic_l2_exact_v1") -> TrialParams:
@@ -2361,10 +2429,33 @@ def _suggest_trial_params(trial: Any, *, profile: str = "generic_l2_exact_v1") -
         baseline_step_refine_rounds=int(
             trial.suggest_categorical("baseline_step_refine_rounds", list(space["baseline_step_refine_rounds"]))
         ),
+        primary_density_target_mode=str(
+            trial.suggest_categorical("primary_density_target_mode", list(space["primary_density_target_mode"]))
+        ),
+        high_miss_no_admit_policy=str(
+            trial.suggest_categorical("high_miss_no_admit_policy", list(space["high_miss_no_admit_policy"]))
+        ),
         miss_threshold=float(trial.suggest_categorical("miss_threshold", list(space["miss_threshold"]))),
+        miss_abs_threshold=float(
+            trial.suggest_categorical("miss_abs_threshold", list(space["miss_abs_threshold"]))
+        ),
+        miss_persistence_spec=str(
+            trial.suggest_categorical("miss_persistence_spec", list(space["miss_persistence_spec"]))
+        ),
         gain_ratio_threshold=float(
             trial.suggest_categorical("gain_ratio_threshold", list(space["gain_ratio_threshold"]))
         ),
+        append_margin_abs=float(trial.suggest_categorical("append_margin_abs", list(space["append_margin_abs"]))),
+        compile_penalty_weight=float(
+            trial.suggest_categorical("compile_penalty_weight", list(space["compile_penalty_weight"]))
+        ),
+        measurement_penalty_weight=float(
+            trial.suggest_categorical("measurement_penalty_weight", list(space["measurement_penalty_weight"]))
+        ),
+        directional_penalty_weight=float(
+            trial.suggest_categorical("directional_penalty_weight", list(space["directional_penalty_weight"]))
+        ),
+        confirm_score_mode=str(trial.suggest_categorical("confirm_score_mode", list(space["confirm_score_mode"]))),
         trust_radius=float(trial.suggest_categorical("trust_radius", list(space["trust_radius"]))),
         signed_energy_lead_limit=float(
             trial.suggest_categorical(
@@ -2394,6 +2485,7 @@ def _build_base_run_config(args: argparse.Namespace) -> BaseRunConfig:
         allow_repeats=bool(args.allow_repeats),
         t_final=float(args.t_final),
         num_times=int(args.num_times),
+        enable_drive=bool(args.enable_drive),
         disable_drive=bool(args.disable_drive),
         drive_A=float(args.drive_A),
         drive_omega=float(args.drive_omega),
@@ -2542,6 +2634,8 @@ def _build_realtime_tokens(
         str(int(base_cfg.exact_steps_multiplier)),
         "--checkpoint-controller-mode",
         "exact_v1",
+        "--checkpoint-controller-reference-mode",
+        "benchmark_exact",
         "--checkpoint-controller-miss-threshold",
         str(float(params.miss_threshold)),
         "--checkpoint-controller-gain-ratio-threshold",
@@ -2577,6 +2671,7 @@ def _build_realtime_tokens(
             ]
         )
     optional_float_flags = [
+        ("--checkpoint-controller-miss-abs-threshold", params.miss_abs_threshold),
         ("--checkpoint-controller-append-margin-abs", params.append_margin_abs),
         ("--checkpoint-controller-shortlist-fraction", params.shortlist_fraction),
         ("--checkpoint-controller-regularization-lambda", params.regularization_lambda),
@@ -2656,6 +2751,7 @@ def _build_realtime_tokens(
         if value is not None:
             tokens.extend([str(flag), str(int(value))])
     optional_str_flags = [
+        ("--checkpoint-controller-high-miss-no-admit-policy", params.high_miss_no_admit_policy),
         ("--checkpoint-controller-exact-v1-repeat-reopen-mode", params.repeat_reopen_mode),
         ("--checkpoint-controller-exact-forecast-guardrail-mode", params.guardrail_mode),
         ("--checkpoint-controller-prune-mode", params.prune_mode),
@@ -2669,6 +2765,16 @@ def _build_realtime_tokens(
     for flag, value in optional_str_flags:
         if value not in {None, ""}:
             tokens.extend([str(flag), str(value)])
+    if params.miss_persistence_spec not in {None, ""}:
+        raw_window, raw_count = str(params.miss_persistence_spec).split(":", 1)
+        tokens.extend(
+            [
+                "--checkpoint-controller-miss-persistence-window",
+                str(int(raw_window)),
+                "--checkpoint-controller-miss-persistence-count",
+                str(int(raw_count)),
+            ]
+        )
     if bool(params.include_tangent_secant_proposal):
         tokens.append("--checkpoint-controller-exact-forecast-include-tangent-secant-proposal")
     else:
@@ -2700,11 +2806,14 @@ def _build_realtime_tokens(
         tokens.append("--lock-fixed-manifold")
     if bool(base_cfg.allow_repeats):
         tokens.append("--allow-repeats")
+    if bool(base_cfg.enable_drive) and bool(base_cfg.disable_drive):
+        raise ValueError("BaseRunConfig cannot set both enable_drive and disable_drive.")
     if bool(base_cfg.disable_drive):
         tokens.append("--disable-drive")
-    else:
+    elif bool(base_cfg.enable_drive):
         tokens.extend(
             [
+                "--enable-drive",
                 "--drive-A",
                 str(float(base_cfg.drive_A)),
                 "--drive-omega",
@@ -2754,25 +2863,34 @@ def _trial_metrics_from_payload(
         window=str(base_cfg.spectra_window),
         max_peaks=int(base_cfg.max_peaks),
         max_harmonic=int(base_cfg.max_harmonic),
+        allow_short=True,
+    )
+    analysis_metadata = (
+        analysis.get("metadata", {}) if isinstance(analysis.get("metadata", {}), Mapping) else {}
+    )
+    parameter_manifest = (
+        analysis_metadata.get("parameter_manifest", {})
+        if isinstance(analysis_metadata.get("parameter_manifest", {}), Mapping)
+        else {}
     )
 
     trajectory = [dict(row) for row in payload.get("trajectory", [])]
     summary = dict(payload.get("summary", {}))
-    fidelity_vals = [float(row.get("fidelity_exact", float("nan"))) for row in trajectory]
-    energy_err_vals = [float(row.get("abs_energy_total_error", float("nan"))) for row in trajectory]
-    site_err_vals = [float(row.get("site_occupations_abs_error_max", float("nan"))) for row in trajectory]
-    runtime_vals = [float(row.get("runtime_parameter_count", float("nan"))) for row in trajectory]
+    fidelity_vals = [_as_finite_float_or_nan(row.get("fidelity_exact")) for row in trajectory]
+    energy_err_vals = [_as_finite_float_or_nan(row.get("abs_energy_total_error")) for row in trajectory]
+    site_err_vals = [_as_finite_float_or_nan(row.get("site_occupations_abs_error_max")) for row in trajectory]
+    runtime_vals = [_as_finite_float_or_nan(row.get("runtime_parameter_count")) for row in trajectory]
     d_curvature_vals = [
-        float(row.get("tracking_d_curvature_abs_error_mean", float("nan"))) for row in trajectory
+        _as_finite_float_or_nan(row.get("tracking_d_curvature_abs_error_mean")) for row in trajectory
     ]
     d_exc_under_vals = [
-        float(row.get("tracking_d_excursion_under_response_mean", float("nan"))) for row in trajectory
+        _as_finite_float_or_nan(row.get("tracking_d_excursion_under_response_mean")) for row in trajectory
     ]
     d_exc_over_vals = [
-        float(row.get("tracking_d_excursion_over_response_mean", float("nan"))) for row in trajectory
+        _as_finite_float_or_nan(row.get("tracking_d_excursion_over_response_mean")) for row in trajectory
     ]
     tracking_total_occ_vals = [
-        float(row.get("tracking_total_occupation_abs_error_mean", float("nan"))) for row in trajectory
+        _as_finite_float_or_nan(row.get("tracking_total_occupation_abs_error_mean")) for row in trajectory
     ]
     selection_reason_counts = _string_histogram(
         [row.get("exact_v1_selection_reason", None) for row in trajectory]
@@ -2800,8 +2918,30 @@ def _trial_metrics_from_payload(
 
     site_occ = raw_site_occ = None
     site_occ_exact = raw_site_occ_exact = None
+    early_stop_raw = summary.get("early_stop_reason", payload.get("early_stop_reason"))
+    early_stop_reason = None if str(early_stop_raw).strip().lower() in {"", "none", "null"} else early_stop_raw
+    final_time = float(loaded.times[-1]) if loaded.times.size else float("nan")
+    expected_t_final = float(base_cfg.t_final)
+    expected_row_count = int(base_cfg.num_times)
+    trajectory_reached_final_time = bool(
+        math.isfinite(final_time) and final_time >= expected_t_final - 1.0e-9
+    )
+    trajectory_reached_expected_rows = bool(len(trajectory) >= expected_row_count)
     metrics: dict[str, Any] = {
         "trajectory_row_count": int(len(trajectory)),
+        "expected_trajectory_row_count": int(expected_row_count),
+        "final_time": float(final_time),
+        "expected_t_final": float(expected_t_final),
+        "trajectory_reached_final_time": bool(trajectory_reached_final_time),
+        "trajectory_reached_expected_rows": bool(trajectory_reached_expected_rows),
+        "analysis_status": analysis_metadata.get("analysis_status", "ok"),
+        "analysis_error": analysis_metadata.get("analysis_error"),
+        "compiled_count_2q": parameter_manifest.get("compiled_count_2q"),
+        "compiled_count_2q_source": parameter_manifest.get("compiled_count_2q_source"),
+        "compiled_depth": parameter_manifest.get("compiled_depth"),
+        "compiled_depth_source": parameter_manifest.get("compiled_depth_source"),
+        "compile_backend": parameter_manifest.get("compile_backend"),
+        "compile_note": parameter_manifest.get("compile_note"),
         "append_count": int(summary.get("append_count", 0)),
         "final_runtime_parameter_count": int(
             summary.get(
@@ -2817,7 +2957,7 @@ def _trial_metrics_from_payload(
         "mean_abs_site_occupations_error": _safe_mean(site_err_vals),
         "max_abs_site_occupations_error": float(summary.get("max_abs_site_occupations_error", np.nan)),
         "summary_status": summary.get("status", payload.get("status")),
-        "early_stop_reason": summary.get("early_stop_reason", payload.get("early_stop_reason")),
+        "early_stop_reason": early_stop_reason,
         "exact_forecast_veto_count": int(summary.get("exact_forecast_veto_count", 0)),
         "decision_override_count": int(summary.get("decision_override_count", 0)),
         "protected_horizon_selection_count": int(protected_horizon_selection_count),
@@ -3034,6 +3174,13 @@ def _invalid_reasons(metrics: Mapping[str, Any], gates: ValidityGates | None = N
     for key in required:
         if _finite_metric(metrics, key) is None:
             out.append(f"missing_or_nonfinite:{key}")
+    early_stop_reason = metrics.get("early_stop_reason")
+    if early_stop_reason not in {None, "", "none", "None"}:
+        out.append(f"trajectory_early_stop:{early_stop_reason}")
+    if metrics.get("trajectory_reached_final_time") is False:
+        out.append("trajectory_incomplete:final_time")
+    if metrics.get("trajectory_reached_expected_rows") is False:
+        out.append("trajectory_incomplete:row_count")
     if gates is not None and gates.max_mean_abs_energy_total_error is not None:
         mean_energy = _finite_metric(metrics, "mean_abs_energy_total_error")
         if mean_energy is not None and float(mean_energy) > float(gates.max_mean_abs_energy_total_error):
@@ -3111,6 +3258,7 @@ def _observation_to_user_attrs(obs: TrialObservation) -> dict[str, Any]:
         "invalid_reasons": list(obs.invalid_reasons),
         "output_json": obs.output_json,
         "spectra_json": obs.spectra_json,
+        "spectra_pdf": obs.spectra_pdf,
         "trial_progress_json": obs.trial_progress_json,
         "trial_partial_payload_json": obs.trial_partial_payload_json,
         "elapsed_s": obs.elapsed_s,
@@ -3131,6 +3279,7 @@ def _evaluate_trial(
     trial_dir = output_dir / "trials" / f"trial_{int(trial_number):04d}"
     result_json = trial_dir / "result.json"
     spectra_json = trial_dir / "spectra.json"
+    spectra_pdf = trial_dir / "spectra.pdf"
     trial_progress_json = trial_dir / "realtime_progress.json"
     trial_partial_payload_json = trial_dir / "partial_payload.json"
     trial_summary_json = trial_dir / "trial_summary.json"
@@ -3163,6 +3312,11 @@ def _evaluate_trial(
             base_cfg=base_cfg,
         )
         _write_json(spectra_json, analysis)
+        render_spectrum_pdf(
+            analysis,
+            output_pdf=spectra_pdf,
+            max_harmonic=int(base_cfg.max_harmonic),
+        )
         invalid_reasons = _invalid_reasons(metrics, gates=validity_gates)
         objective = _objective_value(metrics, objective_weights)
         status = "invalid" if invalid_reasons else "completed"
@@ -3175,6 +3329,7 @@ def _evaluate_trial(
             invalid_reasons=list(invalid_reasons),
             output_json=str(result_json),
             spectra_json=str(spectra_json),
+            spectra_pdf=str(spectra_pdf),
             trial_progress_json=str(trial_progress_json),
             trial_partial_payload_json=str(trial_partial_payload_json),
             elapsed_s=float(time.time() - started),
@@ -3189,6 +3344,7 @@ def _evaluate_trial(
             invalid_reasons=["system_exit"],
             output_json=str(result_json),
             spectra_json=None,
+            spectra_pdf=None,
             trial_progress_json=str(trial_progress_json),
             trial_partial_payload_json=str(trial_partial_payload_json),
             elapsed_s=float(time.time() - started),
@@ -3204,6 +3360,7 @@ def _evaluate_trial(
             invalid_reasons=["exception"],
             output_json=str(result_json),
             spectra_json=None,
+            spectra_pdf=None,
             trial_progress_json=str(trial_progress_json),
             trial_partial_payload_json=str(trial_partial_payload_json),
             elapsed_s=float(time.time() - started),
@@ -3362,6 +3519,7 @@ def _run_study(
             "invalid_reasons": list(obs.invalid_reasons),
             "output_json": obs.output_json,
             "spectra_json": obs.spectra_json,
+            "spectra_pdf": obs.spectra_pdf,
             "trial_progress_json": obs.trial_progress_json,
             "trial_partial_payload_json": obs.trial_partial_payload_json,
             "elapsed_s": obs.elapsed_s,
@@ -3457,19 +3615,30 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fallback-family", type=str, default="full_meta")
     p.add_argument("--lock-fixed-manifold", action="store_true")
     p.add_argument("--allow-repeats", action="store_true")
-    p.add_argument("--t-final", type=float, default=8.0)
-    p.add_argument("--num-times", type=int, default=161)
-    p.add_argument("--disable-drive", action="store_true")
-    p.add_argument("--drive-A", type=float, default=1.5)
-    p.add_argument("--drive-omega", type=float, default=1.2)
-    p.add_argument("--drive-tbar", type=float, default=4.0)
-    p.add_argument("--drive-phi", type=float, default=0.0)
-    p.add_argument("--drive-pattern", type=str, default="staggered")
+    p.add_argument("--t-final", type=float, default=T_FINAL_DEFAULT)
+    p.add_argument("--num-times", type=int, default=NUM_TIMES_DEFAULT)
+    drive_group = p.add_mutually_exclusive_group()
+    drive_group.add_argument(
+        "--enable-drive",
+        action="store_true",
+        default=ENABLE_DRIVE_DEFAULT,
+        help="Enable the opt-in time-dependent onsite density drive.",
+    )
+    drive_group.add_argument(
+        "--disable-drive",
+        action="store_true",
+        help="Deprecated compatibility flag; no flag is already static/no-drive.",
+    )
+    p.add_argument("--drive-A", type=float, default=DRIVE_A_DEFAULT)
+    p.add_argument("--drive-omega", type=float, default=DRIVE_OMEGA_DEFAULT)
+    p.add_argument("--drive-tbar", type=float, default=DRIVE_TBAR_DEFAULT)
+    p.add_argument("--drive-phi", type=float, default=DRIVE_PHI_DEFAULT)
+    p.add_argument("--drive-pattern", type=str, default=DRIVE_PATTERN_DEFAULT)
     p.add_argument("--drive-custom-weights", type=str, default="")
     p.add_argument("--drive-include-identity", action="store_true")
-    p.add_argument("--drive-time-sampling", type=str, default="midpoint")
-    p.add_argument("--drive-t0", type=float, default=0.0)
-    p.add_argument("--exact-steps-multiplier", type=int, default=4)
+    p.add_argument("--drive-time-sampling", type=str, default=DRIVE_TIME_SAMPLING_DEFAULT)
+    p.add_argument("--drive-t0", type=float, default=DRIVE_T0_DEFAULT)
+    p.add_argument("--exact-steps-multiplier", type=int, default=EXACT_STEPS_MULTIPLIER_DEFAULT)
 
     p.add_argument("--pair", type=str, default="auto")
     p.add_argument("--objective-window-start", type=float, default=None)

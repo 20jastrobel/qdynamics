@@ -61,6 +61,7 @@ def build_partial_payload(
         else {
             "append_count": int(sum(1 for row in ledger if str(row.get("action_kind")) == "append_candidate")),
             "prune_count": int(sum(1 for row in ledger if str(row.get("action_kind")) == "prune_coordinate")),
+            "repair_count": int(sum(1 for row in ledger if str(row.get("action_kind", "")).startswith("repair_"))),
             "stay_count": int(sum(1 for row in ledger if str(row.get("action_kind")) == "stay")),
             "executed_decision_backends": list(executed_backends),
             "final_logical_block_count": int(logical_block_count),

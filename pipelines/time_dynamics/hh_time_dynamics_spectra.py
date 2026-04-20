@@ -23,6 +23,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 
 
@@ -68,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--input-json", type=Path, required=True)
     parser.add_argument("--output-json", type=Path, default=None)
     parser.add_argument("--output-png", type=Path, default=None)
+    parser.add_argument("--output-pdf", type=Path, default=None)
     parser.add_argument(
         "--time-key",
         choices=["time", "physical_time", "auto"],
@@ -452,34 +454,163 @@ def harmonic_regression(
     return results
 
 
-def analyze_payload(
+_MANIFEST_SKIP_KEYS = frozenset({"trajectory", "ledger", "raw_traces", "spectra"})
+
+
+def _find_first_nested_with_path(value: Any, keys: Sequence[str], *, path: str = "") -> tuple[Any, str | None]:
+    wanted = {str(key).lower() for key in keys}
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            current_path = f"{path}.{key}" if path else str(key)
+            if str(key).lower() in wanted and item is not None:
+                return item, current_path
+        for key, item in value.items():
+            if str(key) in _MANIFEST_SKIP_KEYS:
+                continue
+            current_path = f"{path}.{key}" if path else str(key)
+            found, found_path = _find_first_nested_with_path(item, keys, path=current_path)
+            if found is not None:
+                return found, found_path
+    return None, None
+
+
+def _find_first_nested(value: Any, keys: Sequence[str]) -> Any:
+    found, _ = _find_first_nested_with_path(value, keys)
+    return found
+
+
+def _mapping_bool(mapping: Any, *keys: str) -> bool | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return bool(mapping[key])
+    return None
+
+
+def _numeric_manifest_value(raw: Mapping[str, Any], keys: Sequence[str]) -> tuple[Any, str | None]:
+    value, source = _find_first_nested_with_path(raw, keys)
+    if value is None:
+        return None, None
+    try:
+        numeric = float(value)
+    except Exception:
+        return value, source
+    if not math.isfinite(numeric):
+        return None, None
+    if abs(numeric - round(numeric)) <= 1.0e-9:
+        return int(round(numeric)), source
+    return numeric, source
+
+
+def _parameter_manifest_from_payload(payload: LoadedTrajectoryPayload) -> dict[str, Any]:
+    raw = payload.raw_payload if isinstance(payload.raw_payload, Mapping) else {}
+    route_config = raw.get("route_config") if isinstance(raw.get("route_config"), Mapping) else {}
+    drive_config = raw.get("drive_config") if isinstance(raw.get("drive_config"), Mapping) else {}
+    drive_payload = raw.get("drive") if isinstance(raw.get("drive"), Mapping) else {}
+    loader_summary = raw.get("loader_summary") if isinstance(raw.get("loader_summary"), Mapping) else {}
+
+    drive_enabled = _mapping_bool(route_config, "drive_enabled")
+    if drive_enabled is None:
+        drive_enabled = _mapping_bool(drive_config, "enabled")
+    if drive_enabled is None:
+        drive_enabled = _mapping_bool(drive_payload, "enabled")
+    if drive_enabled is None and payload.drive_amplitude is not None:
+        drive_enabled = bool(abs(float(payload.drive_amplitude)) > 0.0)
+
+    ansatz_parts = []
+    for key in ("resolved_family", "generator_family", "fallback_family", "handoff_state_kind"):
+        if isinstance(loader_summary, Mapping) and loader_summary.get(key) not in {None, ""}:
+            ansatz_parts.append(f"{key}={loader_summary[key]}")
+
+    compile_2q, compile_2q_source = _numeric_manifest_value(
+        raw,
+        (
+            "compiled_count_2q",
+            "compiled_two_qubit_count",
+            "transpiled_count_2q",
+            "transpiled_two_qubit_count",
+            "hw_2q",
+        ),
+    )
+    compile_depth, compile_depth_source = _numeric_manifest_value(
+        raw,
+        (
+            "compiled_depth",
+            "transpiled_depth",
+            "circuit_depth",
+        ),
+    )
+    compile_size, compile_size_source = _numeric_manifest_value(
+        raw,
+        (
+            "compiled_size",
+            "transpiled_size",
+            "circuit_size",
+        ),
+    )
+    compile_backend = _find_first_nested(raw, ("backend_name", "transpile_backend", "target_backend"))
+    transpile_seed = _find_first_nested(raw, ("transpile_seed", "seed_transpiler"))
+    transpile_opt_level = _find_first_nested(raw, ("transpile_optimization_level", "optimization_level"))
+
+    model_name = _find_first_nested(raw, ("model_family", "model_name", "problem", "problem_name"))
+    return {
+        "model_family_name": "Hubbard-Holstein" if model_name in {None, ""} else str(model_name),
+        "ansatz_types": ", ".join(ansatz_parts) if ansatz_parts else "unknown/not recorded",
+        "drive_enabled": None if drive_enabled is None else bool(drive_enabled),
+        "t": _find_first_nested(raw, ("t", "hubbard_t", "hopping_t")),
+        "U": _find_first_nested(raw, ("U", "hubbard_U", "onsite_U")),
+        "dv": _find_first_nested(raw, ("dv", "delta_v", "delta_v_ext", "bias_dv")),
+        "omega0": _find_first_nested(raw, ("omega0", "omega_0", "phonon_omega")),
+        "g_ep": _find_first_nested(raw, ("g_ep", "g_ep_coupling", "electron_phonon_g")),
+        "n_ph_max": _find_first_nested(raw, ("n_ph_max", "nph_max", "n_phonon_max")),
+        "drive_A": payload.drive_amplitude,
+        "drive_omega": payload.drive_omega,
+        "compiled_count_2q": compile_2q,
+        "compiled_count_2q_source": compile_2q_source,
+        "compiled_depth": compile_depth,
+        "compiled_depth_source": compile_depth_source,
+        "compiled_size": compile_size,
+        "compiled_size_source": compile_size_source,
+        "compile_backend": compile_backend,
+        "transpile_seed": transpile_seed,
+        "transpile_optimization_level": transpile_opt_level,
+        "compile_note": (
+            "not recorded for this run" if compile_2q is None and compile_depth is None else "recorded in payload"
+        ),
+        "artifact_json": raw.get("artifact_json") if isinstance(raw, Mapping) else None,
+    }
+
+
+def _analysis_trace_components(
     payload: LoadedTrajectoryPayload,
     *,
     pair: tuple[int, int] | None,
-    detrend: str,
-    window: str,
-    max_peaks: int,
-    max_harmonic: int,
-) -> dict[str, Any]:
-    num_sites = int(payload.site_occupations.shape[1])
-    dt = _infer_uniform_dt(payload.times)
-
-    site_fluct = build_site_fluctuation_signals(payload.site_occupations)
-    site_fluct_exact = (
+) -> tuple[int, dict[str, np.ndarray], dict[str, Any]]:
+    site_occupations = np.asarray(payload.site_occupations, dtype=float)
+    if site_occupations.ndim != 2:
+        raise ValueError("site_occupations must be a 2D array.")
+    num_sites = int(site_occupations.shape[1])
+    site_occupations_exact = (
         None
         if payload.site_occupations_exact is None
-        else build_site_fluctuation_signals(payload.site_occupations_exact)
+        else np.asarray(payload.site_occupations_exact, dtype=float)
+    )
+
+    site_fluct = build_site_fluctuation_signals(site_occupations)
+    site_fluct_exact = (
+        None if site_occupations_exact is None else build_site_fluctuation_signals(site_occupations_exact)
     )
 
     staggered = (
-        build_staggered_signal(payload.site_occupations)
+        build_staggered_signal(site_occupations)
         if payload.staggered is None
         else np.asarray(payload.staggered, dtype=float)
     )
     staggered_exact = None
-    if payload.site_occupations_exact is not None:
+    if site_occupations_exact is not None:
         staggered_exact = (
-            build_staggered_signal(payload.site_occupations_exact)
+            build_staggered_signal(site_occupations_exact)
             if payload.staggered_exact is None
             else np.asarray(payload.staggered_exact, dtype=float)
         )
@@ -503,26 +634,26 @@ def analyze_payload(
         )
 
     for site in range(num_sites):
-        signal_map[f"site_occupation_{site}"] = np.asarray(payload.site_occupations[:, site], dtype=float)
-        if payload.site_occupations_exact is not None:
-            signal_map[f"site_occupation_{site}_exact"] = np.asarray(payload.site_occupations_exact[:, site], dtype=float)
+        signal_map[f"site_occupation_{site}"] = np.asarray(site_occupations[:, site], dtype=float)
+        if site_occupations_exact is not None:
+            signal_map[f"site_occupation_{site}_exact"] = np.asarray(
+                site_occupations_exact[:, site],
+                dtype=float,
+            )
         signal_map[f"site_fluctuation_{site}"] = np.asarray(site_fluct[:, site], dtype=float)
         if site_fluct_exact is not None:
             signal_map[f"site_fluctuation_{site}_exact"] = np.asarray(site_fluct_exact[:, site], dtype=float)
 
+    pair_signal = None
+    pair_signal_exact = None
     if pair is not None:
-        signal_map[f"pair_difference_{pair[0]}_{pair[1]}"] = build_pair_difference_signal(
-            payload.site_occupations,
-            pair=pair,
-        )
-        if payload.site_occupations_exact is not None:
-            signal_map[f"pair_difference_{pair[0]}_{pair[1]}_exact"] = build_pair_difference_signal(
-                payload.site_occupations_exact,
-                pair=pair,
-            )
+        pair_signal = build_pair_difference_signal(site_occupations, pair=pair)
+        signal_map[f"pair_difference_{pair[0]}_{pair[1]}"] = pair_signal
+        if site_occupations_exact is not None:
+            pair_signal_exact = build_pair_difference_signal(site_occupations_exact, pair=pair)
+            signal_map[f"pair_difference_{pair[0]}_{pair[1]}_exact"] = pair_signal_exact
             signal_map[f"pair_difference_{pair[0]}_{pair[1]}_error"] = np.asarray(
-                build_pair_difference_signal(payload.site_occupations, pair=pair)
-                - build_pair_difference_signal(payload.site_occupations_exact, pair=pair),
+                pair_signal - pair_signal_exact,
                 dtype=float,
             )
 
@@ -531,92 +662,181 @@ def analyze_payload(
     if payload.doublon_exact is not None:
         signal_map["doublon_exact"] = np.asarray(payload.doublon_exact, dtype=float)
 
-    spectra: dict[str, Any] = {}
-    for name, signal in signal_map.items():
-        result = compute_one_sided_amplitude_spectrum(
-            payload.times,
-            signal,
+    raw_traces = {
+        "times": [float(x) for x in payload.times.tolist()],
+        "site_occupations": [[float(x) for x in row] for row in site_occupations.tolist()],
+        "site_occupations_exact": None
+        if site_occupations_exact is None
+        else [[float(x) for x in row] for row in site_occupations_exact.tolist()],
+        "energy_total": None if payload.energy_total is None else [float(x) for x in payload.energy_total.tolist()],
+        "energy_total_exact": None
+        if payload.energy_total_exact is None
+        else [float(x) for x in payload.energy_total_exact.tolist()],
+        "energy_total_error": None
+        if payload.energy_total is None or payload.energy_total_exact is None
+        else [
+            float(x)
+            for x in (
+                np.asarray(payload.energy_total, dtype=float)
+                - np.asarray(payload.energy_total_exact, dtype=float)
+            ).tolist()
+        ],
+        "staggered": [float(x) for x in staggered.tolist()],
+        "staggered_exact": None if staggered_exact is None else [float(x) for x in staggered_exact.tolist()],
+        "staggered_error": None
+        if staggered_exact is None
+        else [float(x) for x in (np.asarray(staggered, dtype=float) - np.asarray(staggered_exact, dtype=float)).tolist()],
+        "pair_difference": None if pair_signal is None else [float(x) for x in pair_signal.tolist()],
+        "pair_difference_exact": None
+        if pair_signal_exact is None
+        else [float(x) for x in pair_signal_exact.tolist()],
+        "pair_difference_error": None
+        if pair_signal is None or pair_signal_exact is None
+        else [float(x) for x in (pair_signal - pair_signal_exact).tolist()],
+        "doublon": None if payload.doublon is None else [float(x) for x in payload.doublon.tolist()],
+        "doublon_exact": None
+        if payload.doublon_exact is None
+        else [float(x) for x in payload.doublon_exact.tolist()],
+    }
+    return num_sites, signal_map, raw_traces
+
+
+def _analysis_metadata(
+    payload: LoadedTrajectoryPayload,
+    *,
+    num_sites: int,
+    pair: tuple[int, int] | None,
+    detrend: str,
+    window: str,
+    dt: float | None,
+    analysis_status: str,
+    analysis_error: str | None,
+) -> dict[str, Any]:
+    return {
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "input_json": str(payload.input_json),
+        "run_tag": payload.run_tag,
+        "source_schema": payload.source_schema,
+        "time_key": payload.time_key,
+        "num_samples": int(payload.times.size),
+        "num_sites": int(num_sites),
+        "dt": None if dt is None else float(dt),
+        "t_initial": None if payload.times.size == 0 else float(payload.times[0]),
+        "t_final": None if payload.times.size == 0 else float(payload.times[-1]),
+        "window": str(window),
+        "detrend": str(detrend),
+        "drive_omega": None if payload.drive_omega is None else float(payload.drive_omega),
+        "drive_amplitude": None if payload.drive_amplitude is None else float(payload.drive_amplitude),
+        "nyquist_omega": None if dt is None else float(math.pi / dt),
+        "delta_omega_bin": None
+        if dt is None or payload.times.size == 0
+        else float(2.0 * math.pi / (float(payload.times.size) * dt)),
+        "pair_difference": None if pair is None else [int(pair[0]), int(pair[1])],
+        "analysis_status": str(analysis_status),
+        "analysis_error": analysis_error,
+        "parameter_manifest": _parameter_manifest_from_payload(payload),
+    }
+
+
+def build_trace_only_analysis(
+    payload: LoadedTrajectoryPayload,
+    *,
+    pair: tuple[int, int] | None,
+    detrend: str,
+    window: str,
+    analysis_error: str,
+    analysis_status: str = "spectra_unavailable",
+) -> dict[str, Any]:
+    num_sites, _, raw_traces = _analysis_trace_components(payload, pair=pair)
+    return {
+        "metadata": _analysis_metadata(
+            payload,
+            num_sites=num_sites,
+            pair=pair,
             detrend=str(detrend),
             window=str(window),
-            max_peaks=int(max_peaks),
-            drive_omega=payload.drive_omega,
-            max_harmonic=int(max_harmonic),
+            dt=None,
+            analysis_status=str(analysis_status),
+            analysis_error=str(analysis_error),
+        ),
+        "raw_traces": raw_traces,
+        "spectra": {},
+    }
+
+
+def analyze_payload(
+    payload: LoadedTrajectoryPayload,
+    *,
+    pair: tuple[int, int] | None,
+    detrend: str,
+    window: str,
+    max_peaks: int,
+    max_harmonic: int,
+    allow_short: bool = False,
+) -> dict[str, Any]:
+    num_sites, signal_map, raw_traces = _analysis_trace_components(payload, pair=pair)
+    try:
+        dt = _infer_uniform_dt(payload.times)
+    except Exception as exc:
+        if not bool(allow_short):
+            raise
+        return build_trace_only_analysis(
+            payload,
+            pair=pair,
+            detrend=str(detrend),
+            window=str(window),
+            analysis_error=str(exc),
+            analysis_status=(
+                "spectra_unavailable" if int(payload.times.size) < 2 else "spectra_failed"
+            ),
         )
-        spectra[name] = {
-            "dt": float(result.dt),
-            "omega": [float(x) for x in result.omega.tolist()],
-            "frequency": [float(x) for x in result.frequencies.tolist()],
-            "amplitude": [float(x) for x in result.amplitude.tolist()],
-            "detrended_signal": [float(x) for x in result.detrended_signal.tolist()],
-            "windowed_signal": [float(x) for x in result.windowed_signal.tolist()],
-            "top_peaks": result.top_peaks,
-            "harmonic_fit": result.harmonic_fit,
-        }
+
+    spectra: dict[str, Any] = {}
+    try:
+        for name, signal in signal_map.items():
+            result = compute_one_sided_amplitude_spectrum(
+                payload.times,
+                signal,
+                detrend=str(detrend),
+                window=str(window),
+                max_peaks=int(max_peaks),
+                drive_omega=payload.drive_omega,
+                max_harmonic=int(max_harmonic),
+            )
+            spectra[name] = {
+                "dt": float(result.dt),
+                "omega": [float(x) for x in result.omega.tolist()],
+                "frequency": [float(x) for x in result.frequencies.tolist()],
+                "amplitude": [float(x) for x in result.amplitude.tolist()],
+                "detrended_signal": [float(x) for x in result.detrended_signal.tolist()],
+                "windowed_signal": [float(x) for x in result.windowed_signal.tolist()],
+                "top_peaks": result.top_peaks,
+                "harmonic_fit": result.harmonic_fit,
+            }
+    except Exception as exc:
+        if not bool(allow_short):
+            raise
+        return build_trace_only_analysis(
+            payload,
+            pair=pair,
+            detrend=str(detrend),
+            window=str(window),
+            analysis_error=str(exc),
+            analysis_status="spectra_failed",
+        )
 
     return {
-        "metadata": {
-            "generated_utc": datetime.now(timezone.utc).isoformat(),
-            "input_json": str(payload.input_json),
-            "run_tag": payload.run_tag,
-            "source_schema": payload.source_schema,
-            "time_key": payload.time_key,
-            "num_samples": int(payload.times.size),
-            "num_sites": int(num_sites),
-            "dt": float(dt),
-            "t_initial": float(payload.times[0]),
-            "t_final": float(payload.times[-1]),
-            "window": str(window),
-            "detrend": str(detrend),
-            "drive_omega": None if payload.drive_omega is None else float(payload.drive_omega),
-            "drive_amplitude": None if payload.drive_amplitude is None else float(payload.drive_amplitude),
-            "nyquist_omega": float(math.pi / dt),
-            "delta_omega_bin": float(2.0 * math.pi / (float(payload.times.size) * dt)),
-            "pair_difference": None if pair is None else [int(pair[0]), int(pair[1])],
-        },
-        "raw_traces": {
-            "times": [float(x) for x in payload.times.tolist()],
-            "site_occupations": [[float(x) for x in row] for row in payload.site_occupations.tolist()],
-            "site_occupations_exact": None
-            if payload.site_occupations_exact is None
-            else [[float(x) for x in row] for row in payload.site_occupations_exact.tolist()],
-            "energy_total": None if payload.energy_total is None else [float(x) for x in payload.energy_total.tolist()],
-            "energy_total_exact": None
-            if payload.energy_total_exact is None
-            else [float(x) for x in payload.energy_total_exact.tolist()],
-            "energy_total_error": None
-            if payload.energy_total is None or payload.energy_total_exact is None
-            else [
-                float(x)
-                for x in (np.asarray(payload.energy_total, dtype=float) - np.asarray(payload.energy_total_exact, dtype=float)).tolist()
-            ],
-            "staggered": [float(x) for x in staggered.tolist()],
-            "staggered_exact": None if staggered_exact is None else [float(x) for x in staggered_exact.tolist()],
-            "staggered_error": None
-            if staggered_exact is None
-            else [float(x) for x in (np.asarray(staggered, dtype=float) - np.asarray(staggered_exact, dtype=float)).tolist()],
-            "pair_difference": None
-            if pair is None
-            else [float(x) for x in build_pair_difference_signal(payload.site_occupations, pair=pair).tolist()],
-            "pair_difference_exact": None
-            if pair is None or payload.site_occupations_exact is None
-            else [
-                float(x)
-                for x in build_pair_difference_signal(payload.site_occupations_exact, pair=pair).tolist()
-            ],
-            "pair_difference_error": None
-            if pair is None or payload.site_occupations_exact is None
-            else [
-                float(x)
-                for x in (
-                    build_pair_difference_signal(payload.site_occupations, pair=pair)
-                    - build_pair_difference_signal(payload.site_occupations_exact, pair=pair)
-                ).tolist()
-            ],
-            "doublon": None if payload.doublon is None else [float(x) for x in payload.doublon.tolist()],
-            "doublon_exact": None
-            if payload.doublon_exact is None
-            else [float(x) for x in payload.doublon_exact.tolist()],
-        },
+        "metadata": _analysis_metadata(
+            payload,
+            num_sites=num_sites,
+            pair=pair,
+            detrend=str(detrend),
+            window=str(window),
+            dt=float(dt),
+            analysis_status="ok",
+            analysis_error=None,
+        ),
+        "raw_traces": raw_traces,
         "spectra": spectra,
     }
 
@@ -659,32 +879,121 @@ def _resolve_panel_plot_max_omega(
     }
 
 
-def render_spectrum_png(
+def _legend_if_any(ax: Any, *, fontsize: int = 8, loc: str = "best") -> None:
+    handles, labels = ax.get_legend_handles_labels()
+    if handles and labels:
+        ax.legend(fontsize=fontsize, loc=loc)
+
+
+def _no_data_label(metadata: Mapping[str, Any]) -> str:
+    error = metadata.get("analysis_error")
+    if error in {None, ""}:
+        return "No spectral data available"
+    return f"Spectral analysis unavailable\n{str(error)[:180]}"
+
+
+def _mark_no_data(ax: Any, message: str) -> None:
+    ax.text(
+        0.5,
+        0.5,
+        message,
+        transform=ax.transAxes,
+        ha="center",
+        va="center",
+        fontsize=9,
+        color="#666666",
+        wrap=True,
+    )
+
+
+def _plot_trace_series(
+    ax: Any,
+    times: np.ndarray,
+    values: Any,
+    *,
+    label: str,
+    color: Any,
+    linewidth: float,
+    linestyle: str = "-",
+) -> bool:
+    if values is None:
+        return False
+    arr = np.asarray(values, dtype=float).reshape(-1)
+    if arr.size == 0:
+        return False
+    x_axis = times if times.size == arr.size else np.arange(arr.size, dtype=float)
+    ax.plot(x_axis, arr, color=color, linewidth=linewidth, linestyle=linestyle, label=label)
+    return True
+
+
+def _plot_spectrum_keys(
+    ax: Any,
+    spectra: Mapping[str, Any],
+    keys: Sequence[str],
+    *,
+    max_harmonic: int,
+    drive_omega: float | None,
+    no_data_message: str,
+) -> None:
+    ymax = 0.0
+    plotted = False
+    for key in keys:
+        if key not in spectra or not isinstance(spectra.get(key), Mapping):
+            continue
+        spec = spectra[key]
+        omega = np.asarray(spec.get("omega", []), dtype=float)
+        amplitude = np.asarray(spec.get("amplitude", []), dtype=float)
+        if omega.size == 0 or amplitude.size == 0:
+            continue
+        ymax = max(ymax, float(np.max(amplitude)) if amplitude.size > 0 else 0.0)
+        linestyle = "--" if str(key).endswith("_exact") else "-"
+        ax.plot(omega, amplitude, linewidth=1.8, linestyle=linestyle, label=key)
+        plotted = True
+    if plotted:
+        _plot_drive_harmonics(
+            ax,
+            drive_omega=drive_omega,
+            max_harmonic=int(max_harmonic),
+            ymax=max(ymax, 1.0e-12),
+        )
+        _legend_if_any(ax)
+    else:
+        _mark_no_data(ax, no_data_message)
+
+
+def _build_spectrum_figure(
     analysis: Mapping[str, Any],
     *,
-    output_png: Path,
     max_harmonic: int,
     plot_max_omega: float | None = None,
     plot_max_omega_energy: float | None = None,
     plot_max_omega_primary: float | None = None,
     plot_max_omega_error: float | None = None,
-) -> None:
-    metadata = analysis["metadata"]
-    traces = analysis["raw_traces"]
-    spectra = analysis["spectra"]
-    times = np.asarray(traces["times"], dtype=float)
-    site_occ = np.asarray(traces["site_occupations"], dtype=float)
+) -> Any:
+    metadata = analysis.get("metadata", {}) if isinstance(analysis.get("metadata", {}), Mapping) else {}
+    traces = analysis.get("raw_traces", {}) if isinstance(analysis.get("raw_traces", {}), Mapping) else {}
+    spectra = analysis.get("spectra", {}) if isinstance(analysis.get("spectra", {}), Mapping) else {}
+    times = np.asarray(traces.get("times", []), dtype=float).reshape(-1)
+    site_occ = np.asarray(traces.get("site_occupations", []), dtype=float)
+    if site_occ.ndim == 1:
+        site_occ = site_occ.reshape((-1, 1)) if site_occ.size else np.empty((0, 0), dtype=float)
+    if times.size == 0 and site_occ.shape[0] > 0:
+        times = np.arange(site_occ.shape[0], dtype=float)
     site_occ_exact = (
         None
         if traces.get("site_occupations_exact") is None
-        else np.asarray(traces["site_occupations_exact"], dtype=float)
+        else np.asarray(traces.get("site_occupations_exact"), dtype=float)
     )
+    if site_occ_exact is not None and site_occ_exact.ndim == 1:
+        site_occ_exact = site_occ_exact.reshape((-1, 1))
     panel_plot_max_omega = _resolve_panel_plot_max_omega(
         common=plot_max_omega,
         energy=plot_max_omega_energy,
         primary=plot_max_omega_primary,
         error=plot_max_omega_error,
     )
+    time_label = str(metadata.get("time_key", "time"))
+    no_data_message = _no_data_label(metadata)
 
     fig, axes = plt.subplots(3, 2, figsize=(14.0, 13.0))
     (
@@ -696,99 +1005,120 @@ def render_spectrum_png(
         ax_spec_error,
     ) = axes.reshape(-1)
 
-    if traces.get("energy_total") is not None:
-        ax_energy.plot(
-            times,
-            np.asarray(traces["energy_total"], dtype=float),
-            color="#2ca02c",
-            linewidth=2.0,
-            label="energy_total",
-        )
-    if traces.get("energy_total_exact") is not None:
-        ax_energy.plot(
-            times,
-            np.asarray(traces["energy_total_exact"], dtype=float),
-            color="#2ca02c",
-            linewidth=1.2,
-            linestyle="--",
-            label="energy_total_exact",
-        )
+    energy_plotted = False
+    energy_plotted |= _plot_trace_series(
+        ax_energy,
+        times,
+        traces.get("energy_total"),
+        label="energy_total",
+        color="#2ca02c",
+        linewidth=2.0,
+    )
+    energy_plotted |= _plot_trace_series(
+        ax_energy,
+        times,
+        traces.get("energy_total_exact"),
+        label="energy_total_exact",
+        color="#2ca02c",
+        linewidth=1.2,
+        linestyle="--",
+    )
+    if not energy_plotted:
+        _mark_no_data(ax_energy, "No total-energy trace available")
     ax_energy.set_title("Raw total energy")
-    ax_energy.set_xlabel(metadata["time_key"])
+    ax_energy.set_xlabel(time_label)
     ax_energy.set_ylabel("energy")
     ax_energy.grid(alpha=0.25)
-    ax_energy.legend(fontsize=8, loc="best")
+    _legend_if_any(ax_energy)
 
     colors = plt.cm.tab10.colors
-    for site in range(site_occ.shape[1]):
-        ax_occ.plot(times, site_occ[:, site], color=colors[site % len(colors)], linewidth=1.8, label=f"n_{site}")
-        if site_occ_exact is not None:
-            ax_occ.plot(
+    if site_occ.size:
+        for site in range(site_occ.shape[1]):
+            color = colors[site % len(colors)]
+            _plot_trace_series(
+                ax_occ,
                 times,
-                site_occ_exact[:, site],
-                color=colors[site % len(colors)],
-                linewidth=1.2,
-                linestyle="--",
-                label=f"n_{site} exact",
+                site_occ[:, site],
+                label=f"n_{site}",
+                color=color,
+                linewidth=1.8,
             )
+            if site_occ_exact is not None and site_occ_exact.shape == site_occ.shape:
+                _plot_trace_series(
+                    ax_occ,
+                    times,
+                    site_occ_exact[:, site],
+                    label=f"n_{site} exact",
+                    color=color,
+                    linewidth=1.2,
+                    linestyle="--",
+                )
+    else:
+        _mark_no_data(ax_occ, "No site-occupation trace available")
     ax_occ.set_title("Raw site occupations")
-    ax_occ.set_xlabel(metadata["time_key"])
+    ax_occ.set_xlabel(time_label)
     ax_occ.set_ylabel("occupation")
     ax_occ.grid(alpha=0.25)
-    ax_occ.legend(fontsize=8, loc="best")
+    _legend_if_any(ax_occ)
 
-    staggered = np.asarray(traces["staggered"], dtype=float)
-    ax_primary.plot(times, staggered, color="#1f77b4", linewidth=2.0, label="staggered")
-    if traces.get("staggered_exact") is not None:
-        ax_primary.plot(
-            times,
-            np.asarray(traces["staggered_exact"], dtype=float),
-            color="#1f77b4",
-            linewidth=1.2,
-            linestyle="--",
-            label="staggered exact",
-        )
+    primary_plotted = False
+    primary_plotted |= _plot_trace_series(
+        ax_primary,
+        times,
+        traces.get("staggered"),
+        label="staggered",
+        color="#1f77b4",
+        linewidth=2.0,
+    )
+    primary_plotted |= _plot_trace_series(
+        ax_primary,
+        times,
+        traces.get("staggered_exact"),
+        label="staggered exact",
+        color="#1f77b4",
+        linewidth=1.2,
+        linestyle="--",
+    )
     pair = metadata.get("pair_difference")
     if pair is not None:
         key = f"pair_difference_{pair[0]}_{pair[1]}"
-        pair_signal = traces.get("pair_difference")
-        if pair_signal is not None:
-            ax_primary.plot(times, np.asarray(pair_signal, dtype=float), color="#ff7f0e", linewidth=1.6, label=key)
-        if traces.get("pair_difference_exact") is not None:
-            ax_primary.plot(
-                times,
-                np.asarray(traces["pair_difference_exact"], dtype=float),
-                color="#ff7f0e",
-                linewidth=1.1,
-                linestyle="--",
-                label=f"{key} exact",
-            )
+        primary_plotted |= _plot_trace_series(
+            ax_primary,
+            times,
+            traces.get("pair_difference"),
+            label=key,
+            color="#ff7f0e",
+            linewidth=1.6,
+        )
+        primary_plotted |= _plot_trace_series(
+            ax_primary,
+            times,
+            traces.get("pair_difference_exact"),
+            label=f"{key} exact",
+            color="#ff7f0e",
+            linewidth=1.1,
+            linestyle="--",
+        )
+    if not primary_plotted:
+        _mark_no_data(ax_primary, "No primary imbalance trace available")
     ax_primary.set_title("Primary imbalance traces")
-    ax_primary.set_xlabel(metadata["time_key"])
+    ax_primary.set_xlabel(time_label)
     ax_primary.set_ylabel("signal")
     ax_primary.grid(alpha=0.25)
-    ax_primary.legend(fontsize=8, loc="best")
+    _legend_if_any(ax_primary)
 
-    energy_keys = [key for key in ["energy_total", "energy_total_exact"] if key in spectra]
-    ymax_energy = 0.0
-    for key in energy_keys:
-        spec = spectra[key]
-        omega = np.asarray(spec["omega"], dtype=float)
-        amplitude = np.asarray(spec["amplitude"], dtype=float)
-        ymax_energy = max(ymax_energy, float(np.max(amplitude)) if amplitude.size > 0 else 0.0)
-        linestyle = "--" if key.endswith("_exact") else "-"
-        ax_spec_energy.plot(omega, amplitude, linewidth=1.8, linestyle=linestyle, label=key)
-    _plot_drive_harmonics(
+    _plot_spectrum_keys(
         ax_spec_energy,
-        drive_omega=metadata.get("drive_omega"),
+        spectra,
+        ["energy_total", "energy_total_exact"],
         max_harmonic=int(max_harmonic),
-        ymax=max(ymax_energy, 1.0e-12),
+        drive_omega=metadata.get("drive_omega"),
+        no_data_message=no_data_message,
     )
     ax_spec_energy.set_title("Energy one-sided amplitude spectra")
     ax_spec_energy.set_xlabel("angular frequency ω")
     ax_spec_energy.set_ylabel("amplitude")
     ax_spec_energy.grid(alpha=0.25)
-    ax_spec_energy.legend(fontsize=8, loc="best")
     if panel_plot_max_omega["energy"] is not None:
         ax_spec_energy.set_xlim(0.0, float(panel_plot_max_omega["energy"]))
 
@@ -797,69 +1127,185 @@ def render_spectrum_png(
         primary_keys.append("staggered_exact")
     if pair is not None:
         primary_keys.append(f"pair_difference_{pair[0]}_{pair[1]}")
-        if f"pair_difference_{pair[0]}_{pair[1]}_exact" in spectra:
-            primary_keys.append(f"pair_difference_{pair[0]}_{pair[1]}_exact")
-
-    ymax_primary = 0.0
-    for idx, key in enumerate(primary_keys):
-        spec = spectra[key]
-        omega = np.asarray(spec["omega"], dtype=float)
-        amplitude = np.asarray(spec["amplitude"], dtype=float)
-        ymax_primary = max(ymax_primary, float(np.max(amplitude)) if amplitude.size > 0 else 0.0)
-        linestyle = "--" if key.endswith("_exact") else "-"
-        ax_spec_primary.plot(omega, amplitude, linewidth=1.8, linestyle=linestyle, label=key)
-    _plot_drive_harmonics(
+        primary_keys.append(f"pair_difference_{pair[0]}_{pair[1]}_exact")
+    _plot_spectrum_keys(
         ax_spec_primary,
-        drive_omega=metadata.get("drive_omega"),
+        spectra,
+        primary_keys,
         max_harmonic=int(max_harmonic),
-        ymax=max(ymax_primary, 1.0e-12),
+        drive_omega=metadata.get("drive_omega"),
+        no_data_message=no_data_message,
     )
     ax_spec_primary.set_title("Primary one-sided amplitude spectra")
     ax_spec_primary.set_xlabel("angular frequency ω")
     ax_spec_primary.set_ylabel("amplitude")
     ax_spec_primary.grid(alpha=0.25)
-    ax_spec_primary.legend(fontsize=8, loc="best")
     if panel_plot_max_omega["primary"] is not None:
         ax_spec_primary.set_xlim(0.0, float(panel_plot_max_omega["primary"]))
 
-    error_keys = [key for key in ["energy_total_error", "staggered_error"] if key in spectra]
-    if pair is not None and f"pair_difference_{pair[0]}_{pair[1]}_error" in spectra:
+    error_keys = ["energy_total_error", "staggered_error"]
+    if pair is not None:
         error_keys.append(f"pair_difference_{pair[0]}_{pair[1]}_error")
-    ymax_error = 0.0
-    for key in error_keys:
-        spec = spectra[key]
-        omega = np.asarray(spec["omega"], dtype=float)
-        amplitude = np.asarray(spec["amplitude"], dtype=float)
-        ymax_error = max(ymax_error, float(np.max(amplitude)) if amplitude.size > 0 else 0.0)
-        ax_spec_error.plot(omega, amplitude, linewidth=1.8, label=key)
-    _plot_drive_harmonics(
+    _plot_spectrum_keys(
         ax_spec_error,
-        drive_omega=metadata.get("drive_omega"),
+        spectra,
+        error_keys,
         max_harmonic=int(max_harmonic),
-        ymax=max(ymax_error, 1.0e-12),
+        drive_omega=metadata.get("drive_omega"),
+        no_data_message=no_data_message,
     )
     ax_spec_error.set_title("Controller-minus-exact error spectra")
     ax_spec_error.set_xlabel("angular frequency ω")
     ax_spec_error.set_ylabel("amplitude")
     ax_spec_error.grid(alpha=0.25)
-    ax_spec_error.legend(fontsize=8, loc="best")
     if panel_plot_max_omega["error"] is not None:
         ax_spec_error.set_xlim(0.0, float(panel_plot_max_omega["error"]))
 
+    manifest = (
+        metadata.get("parameter_manifest", {})
+        if isinstance(metadata.get("parameter_manifest", {}), Mapping)
+        else {}
+    )
+    compiled_2q = _manifest_value(manifest.get("compiled_count_2q"))
+    compiled_depth = _manifest_value(manifest.get("compiled_depth"))
+    compile_backend = _manifest_value(manifest.get("compile_backend"))
+    compile_line = f"2Q={compiled_2q} | depth={compiled_depth} | backend={compile_backend}"
+    input_name = Path(str(metadata.get("input_json", "input.json"))).name
     fig.suptitle(
-        f"HH time-dynamics spectra | {metadata['input_json'].split('/')[-1]} | "
-        f"{metadata['window']} window, {metadata['detrend']} detrend",
+        f"HH time-dynamics spectra | {input_name} | "
+        f"{metadata.get('window', 'unknown')} window, {metadata.get('detrend', 'unknown')} detrend | "
+        f"{metadata.get('analysis_status', 'ok')} | {compile_line}",
         fontsize=12,
     )
-    fig.tight_layout(rect=(0.0, 0.02, 1.0, 0.97))
+    fig.text(
+        0.01,
+        0.006,
+        f"Circuit cost: {compile_line}; source 2Q={_manifest_value(manifest.get('compiled_count_2q_source'))}; "
+        f"source depth={_manifest_value(manifest.get('compiled_depth_source'))}; note={_manifest_value(manifest.get('compile_note'))}",
+        ha="left",
+        va="bottom",
+        fontsize=8,
+        color="#444444",
+    )
+    fig.tight_layout(rect=(0.0, 0.025, 1.0, 0.965))
+    return fig
+
+
+def _manifest_value(value: Any) -> str:
+    if value is None:
+        return "unknown/not recorded"
+    if isinstance(value, str) and value == "":
+        return "unknown/not recorded"
+    return str(value)
+
+
+def _render_pdf_manifest_page(pdf: PdfPages, analysis: Mapping[str, Any]) -> None:
+    metadata = analysis.get("metadata", {}) if isinstance(analysis.get("metadata", {}), Mapping) else {}
+    manifest = (
+        metadata.get("parameter_manifest", {})
+        if isinstance(metadata.get("parameter_manifest", {}), Mapping)
+        else {}
+    )
+    rows = [
+        ("Model family/name", manifest.get("model_family_name")),
+        ("Ansatz type(s) used", manifest.get("ansatz_types")),
+        ("Drive enabled (--enable-drive)", manifest.get("drive_enabled")),
+        ("t", manifest.get("t")),
+        ("U", manifest.get("U")),
+        ("dv", manifest.get("dv")),
+        ("omega0", manifest.get("omega0")),
+        ("g_ep", manifest.get("g_ep")),
+        ("n_ph_max", manifest.get("n_ph_max")),
+        ("drive_A", manifest.get("drive_A")),
+        ("drive_omega", manifest.get("drive_omega")),
+        ("compiled 2Q gates", manifest.get("compiled_count_2q")),
+        ("compiled 2Q source", manifest.get("compiled_count_2q_source")),
+        ("circuit depth", manifest.get("compiled_depth")),
+        ("circuit depth source", manifest.get("compiled_depth_source")),
+        ("compiled size", manifest.get("compiled_size")),
+        ("compile backend", manifest.get("compile_backend")),
+        ("transpile seed", manifest.get("transpile_seed")),
+        ("transpile optimization level", manifest.get("transpile_optimization_level")),
+        ("compile note", manifest.get("compile_note")),
+        ("run_tag", metadata.get("run_tag")),
+        ("input_json", metadata.get("input_json")),
+        ("artifact_json", manifest.get("artifact_json")),
+        ("analysis_status", metadata.get("analysis_status")),
+        ("analysis_error", metadata.get("analysis_error")),
+    ]
+    lines = [
+        "HH time-dynamics spectra PDF",
+        "Parameter manifest",
+        "",
+        *[f"- {label}: {_manifest_value(value)}" for label, value in rows],
+    ]
+    fig = plt.figure(figsize=(8.5, 11.0))
+    fig.text(
+        0.08,
+        0.95,
+        "\n".join(lines),
+        ha="left",
+        va="top",
+        fontsize=10,
+        family="monospace",
+        wrap=True,
+    )
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
+def render_spectrum_png(
+    analysis: Mapping[str, Any],
+    *,
+    output_png: Path,
+    max_harmonic: int,
+    plot_max_omega: float | None = None,
+    plot_max_omega_energy: float | None = None,
+    plot_max_omega_primary: float | None = None,
+    plot_max_omega_error: float | None = None,
+) -> None:
+    fig = _build_spectrum_figure(
+        analysis,
+        max_harmonic=int(max_harmonic),
+        plot_max_omega=plot_max_omega,
+        plot_max_omega_energy=plot_max_omega_energy,
+        plot_max_omega_primary=plot_max_omega_primary,
+        plot_max_omega_error=plot_max_omega_error,
+    )
     output_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_png, dpi=180)
     plt.close(fig)
 
 
+def render_spectrum_pdf(
+    analysis: Mapping[str, Any],
+    *,
+    output_pdf: Path,
+    max_harmonic: int,
+    plot_max_omega: float | None = None,
+    plot_max_omega_energy: float | None = None,
+    plot_max_omega_primary: float | None = None,
+    plot_max_omega_error: float | None = None,
+) -> None:
+    output_pdf.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(output_pdf) as pdf:
+        _render_pdf_manifest_page(pdf, analysis)
+        fig = _build_spectrum_figure(
+            analysis,
+            max_harmonic=int(max_harmonic),
+            plot_max_omega=plot_max_omega,
+            plot_max_omega_energy=plot_max_omega_energy,
+            plot_max_omega_primary=plot_max_omega_primary,
+            plot_max_omega_error=plot_max_omega_error,
+        )
+        pdf.savefig(fig)
+        plt.close(fig)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     output_json, output_png = _default_output_paths(args.input_json)
+    output_pdf = None if args.output_pdf is None else Path(args.output_pdf)
     if args.output_json is not None:
         output_json = Path(args.output_json)
     if args.output_png is not None:
@@ -888,9 +1334,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         plot_max_omega_primary=args.plot_max_omega_primary,
         plot_max_omega_error=args.plot_max_omega_error,
     )
+    if output_pdf is not None:
+        render_spectrum_pdf(
+            analysis,
+            output_pdf=output_pdf,
+            max_harmonic=int(args.max_harmonic),
+            plot_max_omega=args.plot_max_omega,
+            plot_max_omega_energy=args.plot_max_omega_energy,
+            plot_max_omega_primary=args.plot_max_omega_primary,
+            plot_max_omega_error=args.plot_max_omega_error,
+        )
 
     print(f"Wrote spectrum JSON: {output_json}")
     print(f"Wrote spectrum PNG:  {output_png}")
+    if output_pdf is not None:
+        print(f"Wrote spectrum PDF:  {output_pdf}")
     return 0
 
 

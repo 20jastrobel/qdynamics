@@ -490,6 +490,10 @@ class RealtimeCheckpointController:
             reference_mode=normalize_reference_mode(
                 getattr(cfg, "reference_mode", "off")
             ),
+            high_miss_no_admit_policy=str(
+                getattr(cfg, "high_miss_no_admit_policy", "legacy_advance_stay")
+            ).strip().lower(),
+            integrator_policy=str(getattr(cfg, "integrator_policy", "euler")).strip().lower(),
         )
         validate_controller_tiers_mean_only(cfg.tiers)
         self.cfg = cfg
@@ -584,6 +588,8 @@ class RealtimeCheckpointController:
         self._ledger: list[dict[str, Any]] = []
         self._previous_theta_dot: np.ndarray | None = None
         self._theta_dot_history: list[np.ndarray] = []
+        self._high_miss_history: list[bool] = []
+        self._high_miss_relative_history: list[bool] = []
         self._previous_append_position: int | None = None
         self._block_birth_checkpoint: dict[str, int] = {}
         self._block_cooldown: dict[str, int] = {}
@@ -665,6 +671,34 @@ class RealtimeCheckpointController:
         mode = str(cfg.mode)
         if mode not in {"off", "exact_v1", "oracle_v1"}:
             raise ValueError(f"Unsupported realtime checkpoint controller mode {mode!r}.")
+        high_miss_policy = str(getattr(cfg, "high_miss_no_admit_policy", "legacy_advance_stay"))
+        if high_miss_policy not in {"legacy_advance_stay", "repair_stop"}:
+            raise ValueError(
+                "high_miss_no_admit_policy must be one of legacy_advance_stay or repair_stop."
+            )
+        miss_abs_threshold = float(getattr(cfg, "miss_abs_threshold", 0.0))
+        if (not np.isfinite(miss_abs_threshold)) or miss_abs_threshold < 0.0:
+            raise ValueError("miss_abs_threshold must be finite and nonnegative.")
+        miss_persistence_window = int(getattr(cfg, "miss_persistence_window", 1))
+        miss_persistence_count = int(getattr(cfg, "miss_persistence_count", 1))
+        if miss_persistence_window < 1:
+            raise ValueError("miss_persistence_window must be >= 1.")
+        if miss_persistence_count < 1:
+            raise ValueError("miss_persistence_count must be >= 1.")
+        if miss_persistence_count > miss_persistence_window:
+            raise ValueError("miss_persistence_count must be <= miss_persistence_window.")
+        integrator_policy = str(getattr(cfg, "integrator_policy", "euler"))
+        if integrator_policy not in {"euler", "rk4", "auto_euler_rk4"}:
+            raise ValueError("integrator_policy must be one of euler, rk4, or auto_euler_rk4.")
+        for field_name in (
+            "integrator_columnarity_threshold",
+            "integrator_curvature_threshold",
+            "integrator_euler_fs_error_threshold",
+            "integrator_condition_max",
+        ):
+            raw_value = float(getattr(cfg, field_name))
+            if (not np.isfinite(raw_value)) or raw_value < 0.0:
+                raise ValueError(f"{field_name} must be finite and nonnegative.")
         if self._analytic_noise_model not in {"iid_gaussian_legacy", "hybrid_qpu_proxy_v1"}:
             raise ValueError(
                 f"Unsupported analytic noise model {self._analytic_noise_model!r}."
@@ -5258,16 +5292,55 @@ class RealtimeCheckpointController:
             motion=motion,
         )
 
+    def _high_miss_relative(self, *, baseline: Mapping[str, Any]) -> bool:
+        summary = baseline["summary"]
+        rho_miss = float(getattr(summary, "rho_miss"))
+        return bool(rho_miss > float(self.cfg.miss_threshold))
+
+    def _high_miss_current(self, *, baseline: Mapping[str, Any]) -> bool:
+        summary = baseline["summary"]
+        epsilon_proj_sq_raw = getattr(summary, "epsilon_proj_sq", None)
+        epsilon_proj_sq = (
+            float("inf") if epsilon_proj_sq_raw is None else float(epsilon_proj_sq_raw)
+        )
+        return bool(
+            self._high_miss_relative(baseline=baseline)
+            and epsilon_proj_sq > float(getattr(self.cfg, "miss_abs_threshold", 0.0))
+        )
+
+    def _high_miss_active(self, *, baseline: Mapping[str, Any]) -> bool:
+        current_high = bool(self._high_miss_current(baseline=baseline))
+        window = max(1, int(getattr(self.cfg, "miss_persistence_window", 1)))
+        count_required = max(1, int(getattr(self.cfg, "miss_persistence_count", 1)))
+        recent_relative = (
+            list(self._high_miss_relative_history)
+            + [self._high_miss_relative(baseline=baseline)]
+        )[-window:]
+        persistent_high = bool(
+            sum(1 for item in recent_relative if bool(item)) >= count_required
+        )
+        return bool(current_high or persistent_high)
+
+    def _record_high_miss_history(self, *, baseline: Mapping[str, Any]) -> None:
+        window = max(1, int(getattr(self.cfg, "miss_persistence_window", 1)))
+        self._high_miss_history.append(bool(self._high_miss_current(baseline=baseline)))
+        self._high_miss_history = list(self._high_miss_history[-window:])
+        self._high_miss_relative_history.append(
+            bool(self._high_miss_relative(baseline=baseline))
+        )
+        self._high_miss_relative_history = list(self._high_miss_relative_history[-window:])
+
     """
     lane_k =
-    append, if time_stop exists and rho_miss_k > tau_miss;
+    append, if time_stop exists and Chapter 17A high-miss is active;
+    prune,  if low-miss prune candidates are available;
     stay,   otherwise.
     """
     def _controller_lane(
         self,
         *,
         time_stop: float | None,
-        rho_miss: float,
+        baseline: Mapping[str, Any],
         prune_candidates_available: bool = False,
         prune_reason: str | None = None,
     ) -> tuple[str, str]:
@@ -5275,7 +5348,7 @@ class RealtimeCheckpointController:
             return "stay", "terminal_checkpoint"
         if str(self.cfg.mode) == "off":
             return "stay", "controller_disabled"
-        if float(rho_miss) > float(self.cfg.miss_threshold):
+        if self._high_miss_active(baseline=baseline):
             return "append", "exact_rho_miss_above_threshold"
         if bool(prune_candidates_available):
             return "prune", str(prune_reason or "prune_candidates_available")
@@ -6593,12 +6666,16 @@ class RealtimeCheckpointController:
             geometry = dict(measured["geometry"])
             step_objective_value = float(measured.get("step_objective_value", 0.0))
             norm_b_sq = float(geometry["variance"])
+            rho_real = float(float(geometry["epsilon_step_sq"]) / max(norm_b_sq, 1.0e-14))
+            rho_num = float(max(0.0, rho_real - float(geometry["rho_miss"])))
             summary = BaselineGeometrySummary(
                 energy=float(geometry["energy"]),
                 variance=float(geometry["variance"]),
                 epsilon_proj_sq=float(geometry["epsilon_proj_sq"]),
                 epsilon_step_sq=float(geometry["epsilon_step_sq"]),
                 rho_miss=float(geometry["rho_miss"]),
+                rho_real=float(rho_real),
+                rho_num=float(rho_num),
                 step_objective_value=float(step_objective_value),
                 step_gain_ratio=float(step_objective_value / max(norm_b_sq, 1.0e-14)),
                 theta_dot_l2=float(np.linalg.norm(np.asarray(geometry["theta_dot_step"], dtype=float))),
@@ -6613,6 +6690,8 @@ class RealtimeCheckpointController:
             )
             return {
                 **geometry,
+                "rho_real": float(rho_real),
+                "rho_num": float(rho_num),
                 "summary": summary,
                 "backend_info": dict(measured.get("backend_info", {})),
                 "observable_estimates": dict(measured.get("observable_estimates", {})),
@@ -7318,6 +7397,8 @@ class RealtimeCheckpointController:
                 max(0.0, np.real(np.vdot(residual_step, residual_step)))
             )
             rho_miss = float(epsilon_proj_sq / max(norm_b_sq, 1e-14))
+            rho_real = float(epsilon_step_sq / max(norm_b_sq, 1e-14))
+            rho_num = float(max(0.0, rho_real - rho_miss))
             rank = (
                 int(np.linalg.matrix_rank(K, tol=float(self.cfg.pinv_rcond)))
                 if K.size
@@ -7333,12 +7414,17 @@ class RealtimeCheckpointController:
                 "theta_dot_proj": theta_dot_proj,
                 "theta_dot_step": theta_dot_step,
                 "residual_step": residual_step,
+                "rho_miss": float(rho_miss),
+                "rho_real": float(rho_real),
+                "rho_num": float(rho_num),
                 "summary": BaselineGeometrySummary(
                     energy=float(energy),
                     variance=float(variance),
                     epsilon_proj_sq=float(epsilon_proj_sq),
                     epsilon_step_sq=float(epsilon_step_sq),
                     rho_miss=float(rho_miss),
+                    rho_real=float(rho_real),
+                    rho_num=float(rho_num),
                     step_objective_value=float(step_objective_value),
                     step_gain_ratio=float(step_objective_value / max(norm_b_sq, 1.0e-14)),
                     theta_dot_l2=float(theta_dot_l2),
@@ -7363,6 +7449,8 @@ class RealtimeCheckpointController:
                 np.isfinite(float(summary.epsilon_proj_sq))
                 and np.isfinite(float(summary.epsilon_step_sq))
                 and np.isfinite(float(summary.rho_miss))
+                and np.isfinite(float(summary.rho_real))
+                and np.isfinite(float(summary.rho_num))
                 and np.isfinite(float(summary.theta_dot_l2))
                 and np.isfinite(float(summary.condition_number))
             )
@@ -7432,6 +7520,257 @@ class RealtimeCheckpointController:
 
         baseline_payload.update(noisy_payload)
         return baseline_payload
+
+    def _integrator_policy(self) -> str:
+        return str(getattr(self.cfg, "integrator_policy", "euler")).strip().lower()
+
+    def _integrator_vector_diagnostics(
+        self,
+        theta_dot: np.ndarray | Sequence[float],
+    ) -> tuple[float, float]:
+        current = np.asarray(theta_dot, dtype=float).reshape(-1)
+        previous = self._previous_theta_dot
+        if previous is None:
+            return 1.0, 0.0
+        prev = np.asarray(previous, dtype=float).reshape(-1)
+        size = max(int(current.size), int(prev.size))
+        if size <= 0:
+            return 1.0, 0.0
+        current_pad = np.zeros(size, dtype=float)
+        prev_pad = np.zeros(size, dtype=float)
+        current_pad[: int(current.size)] = current
+        prev_pad[: int(prev.size)] = prev
+        current_norm = float(np.linalg.norm(current_pad))
+        prev_norm = float(np.linalg.norm(prev_pad))
+        if current_norm <= 1.0e-14 or prev_norm <= 1.0e-14:
+            columnarity = 1.0
+        else:
+            columnarity = float(np.dot(current_pad, prev_pad) / (current_norm * prev_norm))
+        curvature = float(
+            np.linalg.norm(current_pad - prev_pad) / max(current_norm, prev_norm, 1.0e-14)
+        )
+        return float(columnarity), float(curvature)
+
+    def _theta_fs_distance(
+        self,
+        delta_theta: np.ndarray | Sequence[float],
+        *,
+        baseline: Mapping[str, Any],
+    ) -> float:
+        delta = np.asarray(delta_theta, dtype=float).reshape(-1)
+        if delta.size <= 0:
+            return 0.0
+        G = np.asarray(baseline.get("G", np.zeros((0, 0), dtype=float)), dtype=float)
+        if G.shape == (int(delta.size), int(delta.size)):
+            quad = float(delta @ G @ delta)
+        else:
+            quad = float(delta @ delta)
+        return float(np.sqrt(max(quad, 0.0)))
+
+    def _integrator_stage_baseline(
+        self,
+        *,
+        checkpoint_index: int,
+        stage_time: float,
+        executor: CompiledAnsatzExecutor,
+        layout: AnsatzParameterLayout,
+        theta_runtime: np.ndarray | Sequence[float],
+        planning_audit: MeasurementCacheAudit,
+        scaffold_labels: Sequence[str],
+    ) -> dict[str, Any]:
+        theta_arr = np.asarray(theta_runtime, dtype=float).reshape(-1)
+        psi_stage = executor.prepare_state(theta_arr, self.replay_context.psi_ref)
+        stage_ctx = make_checkpoint_context(
+            checkpoint_index=int(checkpoint_index),
+            time_start=float(stage_time),
+            time_stop=float(stage_time),
+            scaffold_labels=[str(label) for label in scaffold_labels],
+            theta=theta_arr,
+            psi=psi_stage,
+            logical_count=int(layout.logical_parameter_count),
+            runtime_count=int(layout.runtime_parameter_count),
+            resolved_family=str(self.replay_context.family_info.get("resolved", "unknown")),
+            grouping_mode=str(self.cfg.grouping_mode),
+            structure_locked=False,
+        )
+        stage_cache = ExactCheckpointValueCache(
+            checkpoint_id=str(stage_ctx.checkpoint_id),
+            grouping_mode=str(self.cfg.grouping_mode),
+        )
+        step_hamiltonian = self._step_hamiltonian_artifacts(float(stage_time))
+        return self._compute_baseline_geometry_for_runtime_state(
+            checkpoint_ctx=stage_ctx,
+            cache=stage_cache,
+            executor=executor,
+            layout=layout,
+            theta_runtime=theta_arr,
+            planning_audit=planning_audit,
+            step_hamiltonian=step_hamiltonian,
+        )
+
+    def _rk4_integrate_theta_one_step(
+        self,
+        *,
+        checkpoint_index: int,
+        time_start: float,
+        time_stop: float,
+        executor: CompiledAnsatzExecutor,
+        layout: AnsatzParameterLayout,
+        theta_runtime: np.ndarray | Sequence[float],
+        planning_audit: MeasurementCacheAudit,
+        scaffold_labels: Sequence[str],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        theta0 = np.asarray(theta_runtime, dtype=float).reshape(-1)
+        dt = float(time_stop) - float(time_start)
+        if theta0.size <= 0 or abs(dt) <= 0.0:
+            return np.asarray(theta0, dtype=float), np.zeros_like(theta0, dtype=float)
+        t0 = float(time_start)
+        tm = float(time_start) + 0.5 * float(dt)
+        t1 = float(time_stop)
+        k1 = np.asarray(
+            self._integrator_stage_baseline(
+                checkpoint_index=int(checkpoint_index),
+                stage_time=t0,
+                executor=executor,
+                layout=layout,
+                theta_runtime=theta0,
+                planning_audit=planning_audit,
+                scaffold_labels=scaffold_labels,
+            )["theta_dot_step"],
+            dtype=float,
+        ).reshape(-1)
+        k2 = np.asarray(
+            self._integrator_stage_baseline(
+                checkpoint_index=int(checkpoint_index),
+                stage_time=tm,
+                executor=executor,
+                layout=layout,
+                theta_runtime=theta0 + 0.5 * float(dt) * k1,
+                planning_audit=planning_audit,
+                scaffold_labels=scaffold_labels,
+            )["theta_dot_step"],
+            dtype=float,
+        ).reshape(-1)
+        k3 = np.asarray(
+            self._integrator_stage_baseline(
+                checkpoint_index=int(checkpoint_index),
+                stage_time=tm,
+                executor=executor,
+                layout=layout,
+                theta_runtime=theta0 + 0.5 * float(dt) * k2,
+                planning_audit=planning_audit,
+                scaffold_labels=scaffold_labels,
+            )["theta_dot_step"],
+            dtype=float,
+        ).reshape(-1)
+        k4 = np.asarray(
+            self._integrator_stage_baseline(
+                checkpoint_index=int(checkpoint_index),
+                stage_time=t1,
+                executor=executor,
+                layout=layout,
+                theta_runtime=theta0 + float(dt) * k3,
+                planning_audit=planning_audit,
+                scaffold_labels=scaffold_labels,
+            )["theta_dot_step"],
+            dtype=float,
+        ).reshape(-1)
+        theta_dot_rk4 = np.asarray((k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0, dtype=float).reshape(-1)
+        theta_next = np.asarray(theta0 + float(dt) * theta_dot_rk4, dtype=float).reshape(-1)
+        return theta_next, theta_dot_rk4
+
+    def _integrate_theta_one_step(
+        self,
+        *,
+        checkpoint_index: int,
+        time_start: float,
+        time_stop: float | None,
+        executor: CompiledAnsatzExecutor,
+        layout: AnsatzParameterLayout,
+        theta_runtime: np.ndarray | Sequence[float],
+        baseline: Mapping[str, Any],
+        planning_audit: MeasurementCacheAudit,
+        scaffold_labels: Sequence[str],
+        forced_policy: str | None = None,
+        euler_theta_dot: np.ndarray | Sequence[float] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        theta0 = np.asarray(theta_runtime, dtype=float).reshape(-1)
+        dt = 0.0 if time_stop is None else float(float(time_stop) - float(time_start))
+        theta_dot_euler = np.asarray(
+            baseline.get("theta_dot_step") if euler_theta_dot is None else euler_theta_dot,
+            dtype=float,
+        ).reshape(-1)
+        policy = str(self._integrator_policy() if forced_policy is None else forced_policy).strip().lower()
+        summary = baseline.get("summary", None)
+        condition_number = float(getattr(summary, "condition_number", 1.0))
+        rho_miss = float(getattr(summary, "rho_miss", 0.0))
+        columnarity, curvature = self._integrator_vector_diagnostics(theta_dot_euler)
+        condition_pass = bool(condition_number <= float(getattr(self.cfg, "integrator_condition_max", 1.0e10)))
+        rho_miss_pass = bool(rho_miss <= float(getattr(self.cfg, "miss_threshold", 0.05)))
+        theta_next_euler = np.asarray(theta0 + float(dt) * theta_dot_euler, dtype=float).reshape(-1)
+        diagnostics: dict[str, Any] = {
+            "integrator_policy": str(policy),
+            "integrator_used": "euler",
+            "integrator_columnarity": float(columnarity),
+            "integrator_curvature": float(curvature),
+            "integrator_euler_fs_error": None,
+            "integrator_condition_number": float(condition_number),
+            "integrator_condition_pass": bool(condition_pass),
+            "integrator_rho_miss_pass": bool(rho_miss_pass),
+            "integrator_error": None,
+        }
+        if time_stop is None or abs(float(dt)) <= 0.0:
+            diagnostics["integrator_used"] = "none"
+            return theta_next_euler, theta_dot_euler, diagnostics
+        if policy == "euler":
+            return theta_next_euler, theta_dot_euler, diagnostics
+        try:
+            theta_next_rk4, theta_dot_rk4 = self._rk4_integrate_theta_one_step(
+                checkpoint_index=int(checkpoint_index),
+                time_start=float(time_start),
+                time_stop=float(time_stop),
+                executor=executor,
+                layout=layout,
+                theta_runtime=theta0,
+                planning_audit=planning_audit,
+                scaffold_labels=scaffold_labels,
+            )
+            euler_fs_error = self._theta_fs_distance(
+                theta_next_rk4 - theta_next_euler,
+                baseline=baseline,
+            )
+            diagnostics["integrator_euler_fs_error"] = float(euler_fs_error)
+        except Exception as exc:
+            diagnostics["integrator_error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        if policy == "rk4":
+            diagnostics["integrator_used"] = "rk4"
+            return theta_next_rk4, theta_dot_rk4, diagnostics
+        use_euler = bool(
+            float(columnarity) >= float(getattr(self.cfg, "integrator_columnarity_threshold", 0.80))
+            and float(curvature) <= float(getattr(self.cfg, "integrator_curvature_threshold", 0.10))
+            and float(diagnostics["integrator_euler_fs_error"]) <= float(getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3))
+            and bool(condition_pass)
+            and bool(rho_miss_pass)
+        )
+        if use_euler:
+            diagnostics["integrator_used"] = "euler"
+            return theta_next_euler, theta_dot_euler, diagnostics
+        diagnostics["integrator_used"] = "rk4"
+        return theta_next_rk4, theta_dot_rk4, diagnostics
+
+    def _no_advance_integrator_diagnostics(self) -> dict[str, Any]:
+        return {
+            "integrator_policy": str(self._integrator_policy()),
+            "integrator_used": "none",
+            "integrator_columnarity": None,
+            "integrator_curvature": None,
+            "integrator_euler_fs_error": None,
+            "integrator_condition_number": None,
+            "integrator_condition_pass": None,
+            "integrator_rho_miss_pass": None,
+            "integrator_error": None,
+        }
 
     def _energy_hpsi_variance(self, psi: np.ndarray, *, compiled_h: Any | None = None) -> tuple[float, np.ndarray, float]:
         psi_vec = np.asarray(psi, dtype=complex).reshape(-1)
@@ -8071,6 +8410,41 @@ class RealtimeCheckpointController:
             return False
         return True
 
+    def _exact_v1_live_confirm_score_threshold(self) -> float:
+        return 0.0
+
+    def _exact_v1_live_append_gate_failure_reason(
+        self,
+        rec: Mapping[str, Any],
+    ) -> str | None:
+        if not self._passes_exact_confirm_thresholds(rec):
+            gain_ratio = rec.get("gain_ratio")
+            gain_exact = rec.get("gain_exact")
+            if gain_ratio is None:
+                return "gain_ratio_missing"
+            if gain_exact is None:
+                return "gain_exact_missing"
+            gain_ratio_value = float(gain_ratio)
+            gain_exact_value = float(gain_exact)
+            if not np.isfinite(gain_ratio_value):
+                return "gain_ratio_missing"
+            if not np.isfinite(gain_exact_value):
+                return "gain_exact_missing"
+            if float(gain_ratio_value) < float(self.cfg.gain_ratio_threshold):
+                return "gain_ratio_below_threshold"
+            if float(gain_exact_value) < float(self.cfg.append_margin_abs):
+                return "gain_exact_below_threshold"
+            return "gain_gate_failed"
+        confirm_score = rec.get("confirm_score")
+        if confirm_score is None:
+            return "confirm_score_missing"
+        confirm_score_value = float(confirm_score)
+        if not np.isfinite(confirm_score_value):
+            return "confirm_score_missing"
+        if float(confirm_score_value) < float(self._exact_v1_live_confirm_score_threshold()):
+            return "confirm_score_below_threshold"
+        return None
+
     def _exact_v1_near_miss_confirm_thresholds(self, rec: Mapping[str, Any]) -> bool:
         gain_ratio = rec.get("gain_ratio")
         gain_exact = rec.get("gain_exact")
@@ -8555,93 +8929,36 @@ class RealtimeCheckpointController:
         anchor_summary: BaselineGeometrySummary | None = None,
         anchor_predicted_displacement: float | None = None,
     ) -> dict[str, Any]:
-        scaled_record, forecast = self._select_exact_v1_candidate_step_scale(
-            checkpoint_index=checkpoint_index,
-            baseline_theta_dot=np.asarray(baseline_theta_dot, dtype=float).reshape(-1),
-            selected=record,
-            dt=float(dt),
-            time_stop=float(time_stop),
-            anchor_summary=anchor_summary,
-            anchor_predicted_displacement=anchor_predicted_displacement,
-        )
-        score = float(self._forecast_score_total(forecast))
-        admission_reason = "exact_confirm_pass"
-        rejection_reason: str | None = None
+        del rank_index
+        rejection_reason = self._exact_v1_live_append_gate_failure_reason(record)
         passes_exact_gate = self._passes_exact_confirm_thresholds(record)
-        near_miss_gate = False
-        below_floor_probe = False
-        protected_horizon_admit = False
-        protected_horizon_reason: str | None = None
-        has_exact_supervision = bool(
-            self._forecast_has_exact_supervision_signals(stay_forecast_payload)
-            and self._forecast_has_exact_supervision_signals(forecast)
-        )
-        if not passes_exact_gate:
-            near_miss_gate = self._exact_v1_near_miss_confirm_thresholds(record)
-            if has_exact_supervision and stay_forecast_payload is not None:
-                protected_horizon_admit, protected_horizon_reason = (
-                    self._exact_v1_d_shape_barrier_protected_horizon_result(
-                        stay_forecast=stay_forecast_payload,
-                        selected_forecast=forecast,
-                    )
-                )
-            if not near_miss_gate and not protected_horizon_admit:
-                below_floor_probe = int(rank_index) < int(
-                    self._exact_v1_below_floor_probe_limit(stay_forecast=stay_forecast_payload)
-                )
-                if not below_floor_probe:
-                    rejection_reason = str(protected_horizon_reason or "below_near_miss_floor")
-        if rejection_reason is None and protected_horizon_admit:
-            admission_reason = self._exact_v1_guarded_protected_horizon_admission_reason()
-        elif rejection_reason is None and (near_miss_gate or below_floor_probe):
-            if stay_forecast_payload is None:
-                rejection_reason = "missing_stay_forecast"
-            elif has_exact_supervision:
-                aspiration_pass, aspiration_reason = self._exact_v1_componentwise_aspiration_result(
-                    stay_forecast=stay_forecast_payload,
-                    selected_forecast=forecast,
-                    below_floor_probe=bool(below_floor_probe),
-                )
-                if not aspiration_pass:
-                    rejection_reason = str(aspiration_reason or "fails_componentwise_aspiration")
-                else:
-                    admission_reason = (
-                        self._exact_v1_fidelity_first_turn_local_target_admission_reason(
-                            stay_forecast=stay_forecast_payload,
-                            selected_forecast=forecast,
-                            below_floor_probe=bool(below_floor_probe),
-                        )
-                        or (
-                            "near_miss_componentwise_aspiration"
-                            if near_miss_gate
-                            else "below_floor_componentwise_aspiration"
-                        )
-                    )
-            else:
-                local_override_reason = self._local_forecast_override_reason(
-                    stay_forecast=stay_forecast_payload,
-                    selected_forecast=forecast,
-                )
-                if local_override_reason is not None:
-                    rejection_reason = str(local_override_reason)
-                else:
-                    admission_reason = (
-                        "near_miss_local_projective_aspiration"
-                        if near_miss_gate
-                        else "below_floor_local_projective_aspiration"
-                    )
+        scaled_record = dict(record)
+        forecast: dict[str, Any] = {}
+        score = float("inf")
+        admission_reason = "live_local_gates_passed"
+        if rejection_reason is None:
+            scaled_record, forecast = self._select_exact_v1_candidate_step_scale(
+                checkpoint_index=checkpoint_index,
+                baseline_theta_dot=np.asarray(baseline_theta_dot, dtype=float).reshape(-1),
+                selected=record,
+                dt=float(dt),
+                time_stop=float(time_stop),
+                anchor_summary=anchor_summary,
+                anchor_predicted_displacement=anchor_predicted_displacement,
+            )
+            score = float(self._forecast_score_total(forecast))
         admitted = rejection_reason is None
         candidate_diag_entry = (
             None
-            if not diag_enabled
+            if not diag_enabled or not admitted
             else self._exact_v1_postcross_candidate_compare_entry(
                 record=scaled_record,
                 forecast=forecast,
                 score_total=float(score),
                 stay_summary=stay_diag_summary,
-                admitted=bool(admitted),
-                admission_reason=(None if not admitted else str(admission_reason)),
-                rejection_reason=(None if admitted else str(rejection_reason)),
+                admitted=True,
+                admission_reason=str(admission_reason),
+                rejection_reason=None,
             )
         )
         return {
@@ -8652,12 +8969,10 @@ class RealtimeCheckpointController:
             "admission_reason": str(admission_reason),
             "rejection_reason": (None if rejection_reason is None else str(rejection_reason)),
             "passes_exact_gate": bool(passes_exact_gate),
-            "near_miss_gate": bool(near_miss_gate),
-            "below_floor_probe": bool(below_floor_probe),
-            "protected_horizon_admit": bool(protected_horizon_admit),
-            "protected_horizon_reason": (
-                None if protected_horizon_reason is None else str(protected_horizon_reason)
-            ),
+            "near_miss_gate": False,
+            "below_floor_probe": False,
+            "protected_horizon_admit": False,
+            "protected_horizon_reason": None,
             "candidate_diag_entry": (
                 None if candidate_diag_entry is None else dict(candidate_diag_entry)
             ),
@@ -8849,8 +9164,12 @@ class RealtimeCheckpointController:
             else:
                 self._last_exact_v1_selection_reason = "no_admitted_candidates"
             return "stay", None
-        if float(best_score) >= float(stay_score) - float(getattr(self.cfg, "forecast_accept_margin", 0.0)):
-            self._last_exact_v1_selection_reason = "local_forecast_no_advantage"
+        local_override_reason = self._local_forecast_override_reason(
+            stay_forecast=stay_forecast_payload,
+            selected_forecast=best_record["forecast_payload"],
+        )
+        if local_override_reason is not None:
+            self._last_exact_v1_selection_reason = str(local_override_reason)
             return "stay", None
         self._last_exact_v1_selection_reason = str(
             best_record.get("exact_v1_admission_reason", "append_selected")
@@ -9186,7 +9505,7 @@ class RealtimeCheckpointController:
             else:
                 controller_lane, controller_lane_reason = self._controller_lane(
                     time_stop=time_stop,
-                    rho_miss=float(baseline_exact["summary"].rho_miss),
+                    baseline=baseline_exact,
                     prune_candidates_available=False,
                     prune_reason="exact_rho_miss_below_threshold",
                 )
@@ -9659,10 +9978,11 @@ class RealtimeCheckpointController:
                 else:
                     controller_lane, controller_lane_reason = self._controller_lane(
                         time_stop=time_stop,
-                        rho_miss=float(baseline_exact["summary"].rho_miss),
+                        baseline=baseline_exact,
                         prune_candidates_available=bool(prune_candidates),
                         prune_reason=str(prune_reason),
                     )
+                self._record_high_miss_history(baseline=baseline_exact)
                 base_refresh_pressure = self._temporal_ledger.refresh_pressure(
                     predicted_displacement=float(predicted_displacement),
                     rho_miss=float(baseline_exact["summary"].rho_miss),
@@ -10069,6 +10389,20 @@ class RealtimeCheckpointController:
                     action_kind = str(proposed_action_kind)
                     selected = proposed_selected
 
+                no_admit = str(proposed_action_kind) == "stay" or proposed_selected is None
+                if (
+                    time_stop is not None
+                    and str(controller_lane) == "append"
+                    and bool(no_admit)
+                    and str(getattr(self.cfg, "high_miss_no_admit_policy", "legacy_advance_stay"))
+                    == "repair_stop"
+                ):
+                    action_kind, selected = "repair_miss", None
+                    decision_override_reason = "repair_required_high_miss_no_admit"
+                    early_stop_reason = "repair_required_high_miss_no_admit"
+                    early_stop_checkpoint_index = int(checkpoint_index)
+                    early_stop_time = float(time_value)
+
                 forecast_mode = None
                 if isinstance(forecast_selected, Mapping):
                     forecast_mode = forecast_selected.get("forecast_mode", None)
@@ -10131,6 +10465,79 @@ class RealtimeCheckpointController:
                 )
                 tier_reached = "scout"
                 rate_change_l2 = _overlap_l2(np.asarray(baseline_for_decision["theta_dot_step"], dtype=float), self._previous_theta_dot)
+                commit_theta_next: np.ndarray | None = None
+                commit_theta_dot: np.ndarray | None = None
+                integrator_diagnostics = self._no_advance_integrator_diagnostics()
+                if str(action_kind) == "append_candidate" and selected is not None:
+                    candidate_data_for_integrator = dict(selected["candidate_data"])
+                    append_baseline_for_integrator = dict(baseline_for_decision)
+                    append_baseline_for_integrator["theta_dot_step"] = np.asarray(
+                        selected["theta_dot_aug"], dtype=float
+                    ).reshape(-1)
+                    (
+                        commit_theta_next,
+                        commit_theta_dot,
+                        integrator_diagnostics,
+                    ) = self._integrate_theta_one_step(
+                        checkpoint_index=int(checkpoint_index),
+                        time_start=float(time_value),
+                        time_stop=time_stop,
+                        executor=candidate_data_for_integrator["aug_executor"],
+                        layout=candidate_data_for_integrator["aug_layout"],
+                        theta_runtime=np.asarray(
+                            candidate_data_for_integrator["theta_aug"], dtype=float
+                        ).reshape(-1),
+                        baseline=append_baseline_for_integrator,
+                        planning_audit=self._build_planning_audit_for_terms(
+                            candidate_data_for_integrator["aug_terms"]
+                        ),
+                        scaffold_labels=[
+                            str(carrier.label)
+                            for carrier in candidate_data_for_integrator["aug_terms"]
+                        ],
+                        euler_theta_dot=np.asarray(
+                            selected["theta_dot_aug"], dtype=float
+                        ).reshape(-1),
+                    )
+                elif str(action_kind) == "prune_coordinate" and selected is not None:
+                    reduced_state_for_integrator = dict(selected["reduced_state"])
+                    reduced_baseline_for_integrator = dict(selected["pruned_baseline"])
+                    (
+                        commit_theta_next,
+                        commit_theta_dot,
+                        integrator_diagnostics,
+                    ) = self._integrate_theta_one_step(
+                        checkpoint_index=int(checkpoint_index),
+                        time_start=float(time_value),
+                        time_stop=time_stop,
+                        executor=reduced_state_for_integrator["reduced_executor"],
+                        layout=reduced_state_for_integrator["reduced_layout"],
+                        theta_runtime=np.asarray(
+                            reduced_state_for_integrator["reduced_theta"], dtype=float
+                        ).reshape(-1),
+                        baseline=reduced_baseline_for_integrator,
+                        planning_audit=reduced_state_for_integrator["reduced_planning_audit"],
+                        scaffold_labels=[
+                            str(carrier.label)
+                            for carrier in reduced_state_for_integrator["reduced_terms"]
+                        ],
+                    )
+                elif str(action_kind) != "repair_miss":
+                    (
+                        commit_theta_next,
+                        commit_theta_dot,
+                        integrator_diagnostics,
+                    ) = self._integrate_theta_one_step(
+                        checkpoint_index=int(checkpoint_index),
+                        time_start=float(time_value),
+                        time_stop=time_stop,
+                        executor=self.current_executor,
+                        layout=self.current_layout,
+                        theta_runtime=self.current_theta,
+                        baseline=baseline_for_decision,
+                        planning_audit=self._planning_audit,
+                        scaffold_labels=self._current_scaffold_labels(),
+                    )
 
                 energy_controller = float(baseline_for_decision["summary"].energy)
                 controller_obs = self._observable_snapshot(
@@ -10477,10 +10884,21 @@ class RealtimeCheckpointController:
                         "motion_direction_reversal": bool(motion_telemetry.direction_reversal),
                         "motion_curvature_sign_flip": bool(motion_telemetry.curvature_sign_flip),
                         "motion_kink_score": float(motion_telemetry.kink_score),
+                        "integrator_policy": str(integrator_diagnostics["integrator_policy"]),
+                        "integrator_used": str(integrator_diagnostics["integrator_used"]),
+                        "integrator_columnarity": integrator_diagnostics.get("integrator_columnarity"),
+                        "integrator_curvature": integrator_diagnostics.get("integrator_curvature"),
+                        "integrator_euler_fs_error": integrator_diagnostics.get("integrator_euler_fs_error"),
+                        "integrator_condition_number": integrator_diagnostics.get("integrator_condition_number"),
+                        "integrator_condition_pass": integrator_diagnostics.get("integrator_condition_pass"),
+                        "integrator_rho_miss_pass": integrator_diagnostics.get("integrator_rho_miss_pass"),
+                        "integrator_error": integrator_diagnostics.get("integrator_error"),
                         "temporal_refresh_pressure": str(refresh_pressure),
                         "oracle_confirm_limit": int(oracle_confirm_limit),
                         "oracle_budget_scale": float(oracle_budget_scale),
                         "rho_miss": float(baseline_for_decision["summary"].rho_miss),
+                        "rho_real": float(baseline_for_decision["summary"].rho_real),
+                        "rho_num": float(baseline_for_decision["summary"].rho_num),
                         "epsilon_proj_sq": float(baseline_for_decision["summary"].epsilon_proj_sq),
                         "epsilon_step_sq": float(baseline_for_decision["summary"].epsilon_step_sq),
                         "energy_total": float(energy_controller),
@@ -10581,10 +10999,9 @@ class RealtimeCheckpointController:
                     self.current_terms = list(candidate_data["aug_terms"])
                     self.current_layout = candidate_data["aug_layout"]
                     self.current_executor = candidate_data["aug_executor"]
-                    self.current_theta = np.asarray(
-                        candidate_data["theta_aug"] + float(dt) * np.asarray(selected["theta_dot_aug"], dtype=float),
-                        dtype=float,
-                    ).reshape(-1)
+                    if commit_theta_next is None or commit_theta_dot is None:
+                        raise RuntimeError("append integrator plan was not prepared")
+                    self.current_theta = np.asarray(commit_theta_next, dtype=float).reshape(-1)
                     self._append_counter += 1
                     self._previous_append_position = int(selected_position_id)
                     self._planning_audit.commit(planning_group_keys_for_term(selected["candidate_term"]))
@@ -10600,8 +11017,10 @@ class RealtimeCheckpointController:
                     self._block_motion_history.setdefault(appended_label, [])
                     self._block_fit_history.setdefault(appended_label, [])
                     self._record_theta_dot_history(
-                        np.asarray(selected["theta_dot_aug"], dtype=float).reshape(-1)
+                        np.asarray(commit_theta_dot, dtype=float).reshape(-1)
                     )
+                elif str(action_kind) == "repair_miss":
+                    tier_reached = "repair"
                 elif str(action_kind) == "prune_coordinate" and selected is not None:
                     tier_reached = "commit"
                     reduced_state = dict(selected["reduced_state"])
@@ -10628,11 +11047,9 @@ class RealtimeCheckpointController:
                     self.current_terms = list(reduced_state["reduced_terms"])
                     self.current_layout = reduced_state["reduced_layout"]
                     self.current_executor = reduced_state["reduced_executor"]
-                    self.current_theta = np.asarray(
-                        np.asarray(reduced_state["reduced_theta"], dtype=float).reshape(-1)
-                        + float(dt) * np.asarray(reduced_baseline["theta_dot_step"], dtype=float).reshape(-1),
-                        dtype=float,
-                    ).reshape(-1)
+                    if commit_theta_next is None or commit_theta_dot is None:
+                        raise RuntimeError("prune integrator plan was not prepared")
+                    self.current_theta = np.asarray(commit_theta_next, dtype=float).reshape(-1)
                     self._planning_audit = reduced_state["reduced_planning_audit"]
                     self._block_birth_checkpoint.pop(removed_label, None)
                     self._block_cooldown.pop(removed_label, None)
@@ -10641,15 +11058,14 @@ class RealtimeCheckpointController:
                     self._block_fit_history.pop(removed_label, None)
                     self._previous_block_theta_snapshot.pop(removed_label, None)
                     self._record_theta_dot_history(
-                        np.asarray(reduced_baseline["theta_dot_step"], dtype=float).reshape(-1)
+                        np.asarray(commit_theta_dot, dtype=float).reshape(-1)
                     )
                 else:
-                    self.current_theta = np.asarray(
-                        self.current_theta + float(dt) * np.asarray(baseline_for_decision["theta_dot_step"], dtype=float),
-                        dtype=float,
-                    ).reshape(-1)
+                    if commit_theta_next is None or commit_theta_dot is None:
+                        raise RuntimeError("stay integrator plan was not prepared")
+                    self.current_theta = np.asarray(commit_theta_next, dtype=float).reshape(-1)
                     self._record_theta_dot_history(
-                        np.asarray(baseline_for_decision["theta_dot_step"], dtype=float).reshape(-1)
+                        np.asarray(commit_theta_dot, dtype=float).reshape(-1)
                     )
                     if shortlist or prune_candidates:
                         tier_reached = "confirm"
@@ -10669,10 +11085,21 @@ class RealtimeCheckpointController:
                     controller_lane_reason=str(controller_lane_reason),
                     position_id=selected_position_id,
                     rho_miss=float(baseline_for_decision["summary"].rho_miss),
+                    rho_real=float(baseline_for_decision["summary"].rho_real),
+                    rho_num=float(baseline_for_decision["summary"].rho_num),
                     gain_ratio_selected=float(selected_gain_ratio),
                     prune_cached_loss_selected=(None if selected_prune_cached_loss is None else float(selected_prune_cached_loss)),
                     prune_stagnation_score_selected=(None if selected_prune_stagnation_score is None else float(selected_prune_stagnation_score)),
                     post_prune_state_jump_l2=(None if selected_post_prune_state_jump_l2 is None else float(selected_post_prune_state_jump_l2)),
+                    integrator_policy=str(integrator_diagnostics["integrator_policy"]),
+                    integrator_used=str(integrator_diagnostics["integrator_used"]),
+                    integrator_columnarity=integrator_diagnostics.get("integrator_columnarity"),
+                    integrator_curvature=integrator_diagnostics.get("integrator_curvature"),
+                    integrator_euler_fs_error=integrator_diagnostics.get("integrator_euler_fs_error"),
+                    integrator_condition_number=integrator_diagnostics.get("integrator_condition_number"),
+                    integrator_condition_pass=integrator_diagnostics.get("integrator_condition_pass"),
+                    integrator_rho_miss_pass=integrator_diagnostics.get("integrator_rho_miss_pass"),
+                    integrator_error=integrator_diagnostics.get("integrator_error"),
                     shortlist_size=int(len(shortlist)),
                     tier_reached=str(tier_reached),
                     logical_block_count_before=int(logical_before),
@@ -10916,9 +11343,10 @@ class RealtimeCheckpointController:
                     degraded_reason=(None if degraded_reason is None else str(degraded_reason)),
                 )
                 self._write_partial_payload(stage="checkpoint_done")
-                early_stop_reason = self._progress_early_stop_reason(
-                    checkpoint_index=int(checkpoint_index)
-                )
+                if early_stop_reason is None:
+                    early_stop_reason = self._progress_early_stop_reason(
+                        checkpoint_index=int(checkpoint_index)
+                    )
                 if early_stop_reason is not None:
                     early_stop_checkpoint_index = int(checkpoint_index)
                     early_stop_time = float(time_value)
@@ -10938,6 +11366,7 @@ class RealtimeCheckpointController:
 
             append_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "append_candidate"))
             prune_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "prune_coordinate"))
+            repair_count = int(sum(1 for row in self._ledger if str(row.get("action_kind", "")).startswith("repair_")))
             stay_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "stay"))
             exact_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "exact"))
             oracle_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "oracle"))
@@ -10953,6 +11382,11 @@ class RealtimeCheckpointController:
                 )
             )
             exact_forecast_veto_count = int(forecast_override_count)
+            integrator_used_values = [
+                str(row.get("integrator_used"))
+                for row in self._ledger
+                if row.get("integrator_used", None) not in {None, ""}
+            ]
             executed_backends = sorted({str(row.get("decision_backend", "exact")) for row in self._ledger}) or ["exact"]
             final_row = self._trajectory[-1] if self._trajectory else {}
             staggered_error_vals = [
@@ -11050,6 +11484,32 @@ class RealtimeCheckpointController:
                 "oracle_selection_policy": str(self.cfg.oracle_selection_policy),
                 "confirm_score_mode": str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio")),
                 "prune_mode": str(getattr(self.cfg, "prune_mode", "off")),
+                "high_miss_no_admit_policy": str(
+                    getattr(self.cfg, "high_miss_no_admit_policy", "legacy_advance_stay")
+                ),
+                "miss_abs_threshold": float(getattr(self.cfg, "miss_abs_threshold", 0.0)),
+                "miss_persistence_window": int(getattr(self.cfg, "miss_persistence_window", 1)),
+                "miss_persistence_count": int(getattr(self.cfg, "miss_persistence_count", 1)),
+                "integrator_policy": str(self._integrator_policy()),
+                "integrator_columnarity_threshold": float(
+                    getattr(self.cfg, "integrator_columnarity_threshold", 0.80)
+                ),
+                "integrator_curvature_threshold": float(
+                    getattr(self.cfg, "integrator_curvature_threshold", 0.10)
+                ),
+                "integrator_euler_fs_error_threshold": float(
+                    getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3)
+                ),
+                "integrator_condition_max": float(
+                    getattr(self.cfg, "integrator_condition_max", 1.0e10)
+                ),
+                "integrator_used_values": sorted(set(integrator_used_values)),
+                "integrator_euler_count": int(
+                    sum(1 for value in integrator_used_values if str(value) == "euler")
+                ),
+                "integrator_rk4_count": int(
+                    sum(1 for value in integrator_used_values if str(value) == "rk4")
+                ),
                 "candidate_step_scales": [float(x) for x in self._candidate_step_scales()],
                 "exact_forecast_baseline_step_refine_rounds": int(
                     self._exact_forecast_baseline_step_refine_rounds()
@@ -11134,6 +11594,7 @@ class RealtimeCheckpointController:
                 "exact_forecast_veto_count": int(exact_forecast_veto_count),
                 "append_count": int(append_count),
                 "prune_count": int(prune_count),
+                "repair_count": int(repair_count),
                 "stay_count": int(stay_count),
                 "exact_decision_checkpoints": int(exact_decision_checkpoints),
                 "oracle_decision_checkpoints": int(oracle_decision_checkpoints),

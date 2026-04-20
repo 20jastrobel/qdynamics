@@ -26,7 +26,8 @@ Use this section first. Sections 1-6 remain the narrow Marrakesh 7-term line; th
 | Intent | Preferred entrypoint | Invocation note | Scope |
 |--------|-----------------------|-----------------|-------|
 | canonical direct HH ADAPT | `pipelines/static_adapt/adapt_pipeline.py` | direct CLI; HH omission defaults to `phase3_v1` (per `adaptive_selection_staged_continuation.tex`); use reduced winning pools from `Math.md` for L=2, L=3. | current default |
-| secant / checkpoint-controller time dynamics | `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` | current artifact-seeded controller execution surface; use this instead of the removed legacy secant module | definitive standard |
+| projective McLachlan hybrid checkpoint-controller time dynamics | `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` | Chapter 17A artifact-seeded controller surface; no flag is static/no-drive, and driven runs require `--enable-drive`; `secant_lead*` artifacts are archival/non-default | definitive standard |
+| periodic oracle-retarget ADAPT/McLachlan diagnostic | `python -m pipelines.time_dynamics.hh_periodic_oracle_retarget_adapt` | cheating exact-target diagnostic; retargets the scaffold to `psi_exact(t_k)` on a schedule, then uses fixed-scaffold McLachlan between retargets | diagnostic |
 | staged HH compatibility workflow | `pipelines/hardcoded/hh_staged_noiseless.py` | historical wrapper | compatibility |
 | staged HH noisy/import-side follow-ons | `pipelines/hardcoded/hh_staged_noise.py` | local noisy extension and imported fixed-scaffold routes | current |
 | HH noise validation / parity | `pipelines/exact_bench/hh_noise_hardware_validation.py` | structured JSON/PDF validator | current |
@@ -40,10 +41,25 @@ Use this section first. Sections 1-6 remain the narrow Marrakesh 7-term line; th
 Quick commands:
 
 ```bash
-# Artifact-seeded checkpoint-controller time dynamics run
+# Artifact-seeded Chapter 17A checkpoint-controller time dynamics run (static/no-drive by default)
 python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
   --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
   --output-json artifacts/json/time_dynamics_from_adapt_L2.json
+
+# Same route with an explicit neutral drive safe-test shape
+python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-json artifacts/json/time_dynamics_from_adapt_L2_drive_A0_safe.json \
+  --enable-drive --drive-A 0.0 --drive-omega 1.0 --drive-tbar 1.0
+
+# Periodic oracle-retarget ADAPT/McLachlan diagnostic
+python -m pipelines.time_dynamics.hh_periodic_oracle_retarget_adapt \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-json artifacts/json/periodic_oracle_retarget_smoke.json \
+  --t-final 1.0 --num-times 9 \
+  --oracle-retarget-period-checkpoints 2 \
+  --checkpoint-adapt-max-steps 2 --fit-maxiter 40 --fit-restarts 1 \
+  --checkpoint-controller-reference-mode benchmark_exact
 
 # Canonical direct HH ADAPT (phase3_v1 logic with reduced pools)
 python pipelines/static_adapt/adapt_pipeline.py \
@@ -71,6 +87,7 @@ python -m pipelines.time_dynamics.hh_l2_driven_realtime_pareto_sweep
 
 Notes:
 - Use `python -m` for the newer fixed-manifold / realtime sweep modules; direct file-path invocation can fail on imports.
+- For `hh_realtime_from_adapt_artifact`, drive parameters are explicit physics choices. They are inert unless `--enable-drive` is supplied and must not be inferred from archival `secant_lead*` runs.
 - `pipelines/hardcoded/` remains the compatibility layer for older CLI/import paths, but the canonical surfaces listed here now live under `pipelines/static_adapt/` and `pipelines/time_dynamics/`.
 - `hh_fixed_manifold_measured.py` currently supports only `noise_mode=ideal`, `oracle_repeats=1`, and mean aggregation.
 - For driven fixed-manifold JSON, `time` is the checkpoint time while `physical_time` is the sampled Hamiltonian time (`midpoint`/`left`/`right` plus `drive_t0`, with final-checkpoint endpoint fallback).

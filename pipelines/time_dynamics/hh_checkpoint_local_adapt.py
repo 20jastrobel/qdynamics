@@ -57,6 +57,23 @@ class CheckpointLocalAdaptConfig:
     joint_opt_mode: str = "fidelity_fit_joint_rank"
 
 
+@dataclass(frozen=True)
+class CheckpointLocalAdaptRuntimeState:
+    terms: tuple[Any, ...]
+    layout: AnsatzParameterLayout
+    executor: CompiledAnsatzExecutor
+    theta_runtime: np.ndarray
+    metrics: dict[str, Any]
+    scaffold_labels: tuple[str, ...]
+    source_labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CheckpointLocalAdaptRuntimeResult:
+    payload: dict[str, Any]
+    state: CheckpointLocalAdaptRuntimeState
+
+
 def _parse_int_tuple(raw: str | None) -> tuple[int, ...]:
     if raw is None:
         return ()
@@ -548,13 +565,13 @@ def _phase3_joint_candidate_records(
     }
 
 
-def adapt_checkpoint_snapshot(
+def adapt_checkpoint_snapshot_with_state(
     base_snapshot: Mapping[str, Any],
     *,
     bundle: Mapping[str, Any],
     adapt_cfg: CheckpointLocalAdaptConfig,
     fit_cfg: FrozenScaffoldExactFitConfig,
-) -> dict[str, Any]:
+) -> CheckpointLocalAdaptRuntimeResult:
     strategy_key = str(adapt_cfg.strategy).strip().lower()
     if strategy_key not in {"gradient_local_v1", "phase3_joint_rescue_v1"}:
         raise ValueError(f"Unknown checkpoint-local ADAPT strategy {adapt_cfg.strategy!r}.")
@@ -802,7 +819,7 @@ def adapt_checkpoint_snapshot(
                 stop_reason = "fidelity_plateau"
                 break
 
-    return {
+    payload = {
         "checkpoint_index": int(base_snapshot["checkpoint_index"]),
         "time": float(base_snapshot["time"]),
         "physical_time": float(base_snapshot["physical_time"]),
@@ -828,18 +845,35 @@ def adapt_checkpoint_snapshot(
         "requested_target_fidelity": float(adapt_cfg.target_fidelity),
         "objective": str(adapt_cfg.objective),
     }
+    state = CheckpointLocalAdaptRuntimeState(
+        terms=tuple(current_terms),
+        layout=current_layout,
+        executor=current_executor,
+        theta_runtime=np.asarray(current_theta, dtype=float).reshape(-1).copy(),
+        metrics=dict(current_metrics),
+        scaffold_labels=tuple(_current_scaffold_labels(current_terms)),
+        source_labels=tuple(sorted(_current_source_labels(current_terms))),
+    )
+    return CheckpointLocalAdaptRuntimeResult(payload=payload, state=state)
 
 
-def run_checkpoint_local_adapt_from_args(args: argparse.Namespace) -> dict[str, Any]:
-    checkpoints = sorted(
-        {int(x) for x in _parse_int_tuple(getattr(args, "checkpoint_adapt_checkpoints", None))}
-    )
-    if not checkpoints:
-        raise ValueError("--checkpoint-adapt-checkpoints must be non-empty")
-    force_stay_checkpoints = tuple(
-        int(x) for x in _parse_int_tuple(getattr(args, "force_stay_checkpoints", None))
-    )
-    adapt_cfg = CheckpointLocalAdaptConfig(
+def adapt_checkpoint_snapshot(
+    base_snapshot: Mapping[str, Any],
+    *,
+    bundle: Mapping[str, Any],
+    adapt_cfg: CheckpointLocalAdaptConfig,
+    fit_cfg: FrozenScaffoldExactFitConfig,
+) -> dict[str, Any]:
+    return adapt_checkpoint_snapshot_with_state(
+        base_snapshot,
+        bundle=bundle,
+        adapt_cfg=adapt_cfg,
+        fit_cfg=fit_cfg,
+    ).payload
+
+
+def checkpoint_local_adapt_config_from_args(args: argparse.Namespace) -> CheckpointLocalAdaptConfig:
+    return CheckpointLocalAdaptConfig(
         strategy=str(getattr(args, "checkpoint_adapt_strategy", "gradient_local_v1")),
         objective=str(getattr(args, "checkpoint_adapt_objective", "fidelity_first")),
         pool_mode=str(getattr(args, "checkpoint_adapt_pool_mode", "family_pool")),
@@ -856,8 +890,16 @@ def run_checkpoint_local_adapt_from_args(args: argparse.Namespace) -> dict[str, 
         joint_min_gain=float(getattr(args, "checkpoint_adapt_joint_min_gain", 1.0e-6)),
         joint_opt_mode=str(getattr(args, "checkpoint_adapt_joint_opt_mode", "fidelity_fit_joint_rank")),
     )
-    fit_cfg = FrozenScaffoldExactFitConfig(
-        objectives=(str(adapt_cfg.objective),),
+
+
+def frozen_fit_config_from_checkpoint_adapt_args(
+    args: argparse.Namespace,
+    *,
+    adapt_cfg: CheckpointLocalAdaptConfig | None = None,
+) -> FrozenScaffoldExactFitConfig:
+    resolved_adapt_cfg = adapt_cfg or checkpoint_local_adapt_config_from_args(args)
+    return FrozenScaffoldExactFitConfig(
+        objectives=(str(resolved_adapt_cfg.objective),),
         method=str(getattr(args, "fit_method", "Powell")),
         maxiter=int(getattr(args, "fit_maxiter", 400)),
         restarts=int(getattr(args, "fit_restarts", 4)),
@@ -866,6 +908,63 @@ def run_checkpoint_local_adapt_from_args(args: argparse.Namespace) -> dict[str, 
         balanced_energy_weight=float(getattr(args, "fit_balanced_energy_weight", 1.0)),
         balanced_site_weight=float(getattr(args, "fit_balanced_site_weight", 1.0)),
     )
+
+
+def add_checkpoint_local_adapt_config_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--checkpoint-adapt-strategy",
+        choices=["gradient_local_v1", "phase3_joint_rescue_v1"],
+        default="gradient_local_v1",
+        help="gradient_local_v1 keeps the current append/refit path; phase3_joint_rescue_v1 widens to insertion-aware shortlist + joint ranking.",
+    )
+    parser.add_argument(
+        "--checkpoint-adapt-objective",
+        default="fidelity_first",
+        help="Checkpoint-local reoptimization objective: fidelity_first, energy_only, site_only, balanced.",
+    )
+    parser.add_argument(
+        "--checkpoint-adapt-pool-mode",
+        choices=["family_pool", "full_meta"],
+        default="family_pool",
+        help="Stage A uses the replay/controller family pool; Stage B widens to the HH full_meta analogue.",
+    )
+    parser.add_argument("--checkpoint-adapt-target-fidelity", type=float, default=0.99)
+    parser.add_argument("--checkpoint-adapt-max-steps", type=int, default=8)
+    parser.add_argument("--checkpoint-adapt-gradient-threshold", type=float, default=1.0e-6)
+    parser.add_argument("--checkpoint-adapt-probe-scale", type=float, default=0.15)
+    parser.add_argument("--checkpoint-adapt-min-fidelity-gain", type=float, default=1.0e-4)
+    parser.add_argument("--checkpoint-adapt-plateau-patience", type=int, default=2)
+    parser.add_argument("--checkpoint-adapt-candidate-rank-limit", type=int, default=8)
+    parser.add_argument("--checkpoint-adapt-joint-site-weight", type=float, default=1.0)
+    parser.add_argument("--checkpoint-adapt-joint-energy-weight", type=float, default=1.0)
+    parser.add_argument("--checkpoint-adapt-joint-energy-norm-floor", type=float, default=1.0e-8)
+    parser.add_argument("--checkpoint-adapt-joint-min-gain", type=float, default=1.0e-6)
+    parser.add_argument(
+        "--checkpoint-adapt-joint-opt-mode",
+        choices=["fidelity_fit_joint_rank", "joint_fit_joint_rank"],
+        default="fidelity_fit_joint_rank",
+        help="Use fidelity/objective-local reopt then joint ranking, or balanced joint reopt then joint ranking.",
+    )
+    parser.add_argument("--fit-method", type=str, default="Powell")
+    parser.add_argument("--fit-maxiter", type=int, default=400)
+    parser.add_argument("--fit-restarts", type=int, default=4)
+    parser.add_argument("--fit-seed", type=int, default=7)
+    parser.add_argument("--fit-initial-sigma", type=float, default=0.15)
+    parser.add_argument("--fit-balanced-energy-weight", type=float, default=1.0)
+    parser.add_argument("--fit-balanced-site-weight", type=float, default=1.0)
+
+
+def run_checkpoint_local_adapt_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    checkpoints = sorted(
+        {int(x) for x in _parse_int_tuple(getattr(args, "checkpoint_adapt_checkpoints", None))}
+    )
+    if not checkpoints:
+        raise ValueError("--checkpoint-adapt-checkpoints must be non-empty")
+    force_stay_checkpoints = tuple(
+        int(x) for x in _parse_int_tuple(getattr(args, "force_stay_checkpoints", None))
+    )
+    adapt_cfg = checkpoint_local_adapt_config_from_args(args)
+    fit_cfg = frozen_fit_config_from_checkpoint_adapt_args(args, adapt_cfg=adapt_cfg)
     exact_reference_cache: dict[str, object] = {}
     bootstrap_bundle = build_controller_bundle_from_args(
         args,
@@ -916,47 +1015,7 @@ def build_parser() -> argparse.ArgumentParser:
         "Checkpoint-local ADAPT-style scaffold growth against the exact HH target state."
     )
     parser.add_argument("--checkpoint-adapt-checkpoints", required=True)
-    parser.add_argument(
-        "--checkpoint-adapt-strategy",
-        choices=["gradient_local_v1", "phase3_joint_rescue_v1"],
-        default="gradient_local_v1",
-        help="gradient_local_v1 keeps the current append/refit path; phase3_joint_rescue_v1 widens to insertion-aware shortlist + joint ranking.",
-    )
-    parser.add_argument(
-        "--checkpoint-adapt-objective",
-        default="fidelity_first",
-        help="Checkpoint-local reoptimization objective: fidelity_first, energy_only, site_only, balanced.",
-    )
-    parser.add_argument(
-        "--checkpoint-adapt-pool-mode",
-        choices=["family_pool", "full_meta"],
-        default="family_pool",
-        help="Stage A uses the replay/controller family pool; Stage B widens to the HH full_meta analogue.",
-    )
-    parser.add_argument("--checkpoint-adapt-target-fidelity", type=float, default=0.99)
-    parser.add_argument("--checkpoint-adapt-max-steps", type=int, default=8)
-    parser.add_argument("--checkpoint-adapt-gradient-threshold", type=float, default=1.0e-6)
-    parser.add_argument("--checkpoint-adapt-probe-scale", type=float, default=0.15)
-    parser.add_argument("--checkpoint-adapt-min-fidelity-gain", type=float, default=1.0e-4)
-    parser.add_argument("--checkpoint-adapt-plateau-patience", type=int, default=2)
-    parser.add_argument("--checkpoint-adapt-candidate-rank-limit", type=int, default=8)
-    parser.add_argument("--checkpoint-adapt-joint-site-weight", type=float, default=1.0)
-    parser.add_argument("--checkpoint-adapt-joint-energy-weight", type=float, default=1.0)
-    parser.add_argument("--checkpoint-adapt-joint-energy-norm-floor", type=float, default=1.0e-8)
-    parser.add_argument("--checkpoint-adapt-joint-min-gain", type=float, default=1.0e-6)
-    parser.add_argument(
-        "--checkpoint-adapt-joint-opt-mode",
-        choices=["fidelity_fit_joint_rank", "joint_fit_joint_rank"],
-        default="fidelity_fit_joint_rank",
-        help="Use fidelity/objective-local reopt then joint ranking, or balanced joint reopt then joint ranking.",
-    )
-    parser.add_argument("--fit-method", type=str, default="Powell")
-    parser.add_argument("--fit-maxiter", type=int, default=400)
-    parser.add_argument("--fit-restarts", type=int, default=4)
-    parser.add_argument("--fit-seed", type=int, default=7)
-    parser.add_argument("--fit-initial-sigma", type=float, default=0.15)
-    parser.add_argument("--fit-balanced-energy-weight", type=float, default=1.0)
-    parser.add_argument("--fit-balanced-site-weight", type=float, default=1.0)
+    add_checkpoint_local_adapt_config_args(parser)
     return parser
 
 
