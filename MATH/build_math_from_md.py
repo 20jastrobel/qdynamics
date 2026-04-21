@@ -22,12 +22,15 @@ DEFAULT_TMP_MD = REPO_MATH_DIR / ".Math.build.normalized.md"
 DEFAULT_CONTINUATION_TEX = REPO_MATH_DIR / "adaptive_selection_staged_continuation.tex"
 DEFAULT_CONTINUATION_PDF = REPO_MATH_DIR / "adaptive_selection_staged_continuation.pdf"
 DEFAULT_CONTINUATION_TMP_MD = REPO_MATH_DIR / ".adaptive_selection_staged_continuation.build.normalized.md"
-CONTINUATION_HEADINGS = [
+REQUIRED_CONTINUATION_HEADINGS = [
     "# 11. Adaptive Selection and Staged Continuation",
-    "# 17A. Projective McLachlan Real-Time Dynamics and Exact-Forecast Checkpoint-Adaptive Snake Control",
+    "# 17A. Projective McLachlan Real-Time Dynamics and Hybrid Checkpoint-Adaptive Snake Control",
+]
+OPTIONAL_CONTINUATION_HEADINGS = [
     "# 17B. Projective McLachlan Real-Time Dynamics and Checkpoint-Adaptive Snake Control",
     "# 17C. Projective McLachlan Real-Time Geometry and Piecewise Beam-Adaptive Control",
 ]
+CONTINUATION_HEADINGS = REQUIRED_CONTINUATION_HEADINGS + OPTIONAL_CONTINUATION_HEADINGS
 
 
 # Built-in symbolic description: prose' = Normalize(prose),  code' = code
@@ -94,7 +97,12 @@ def extract_named_top_level_sections(markdown_text: str, headings: list[str]) ->
 
 def extract_continuation_markdown(markdown_text: str) -> str:
     """Build the standalone continuation extract from the canonical manuscript."""
-    return extract_named_top_level_sections(markdown_text, CONTINUATION_HEADINGS)
+    sections = split_top_level_sections(markdown_text)
+    missing_required = [heading for heading in REQUIRED_CONTINUATION_HEADINGS if heading not in sections]
+    if missing_required:
+        raise KeyError(f"Missing required continuation headings: {missing_required}")
+    present_headings = [heading for heading in CONTINUATION_HEADINGS if heading in sections]
+    return "\n\n".join(sections[heading].rstrip() for heading in present_headings) + "\n"
 
 
 # Built-in symbolic description: tmp_md = Normalize(markdown_text)
@@ -235,7 +243,7 @@ def main() -> int:
             normalized_md_path=continuation_normalized_md_path,
             tex_path=continuation_tex_path,
             pdf_path=continuation_pdf_path,
-            source_label="MATH/Math.md (sections 11, 17A, 17B, 17C)",
+            source_label="MATH/Math.md (continuation extract)",
             tex_only=args.tex_only,
             keep_normalized_md=args.keep_normalized_md,
         )

@@ -180,6 +180,124 @@ def test_load_and_analyze_payload_from_synthetic_json(tmp_path: Path) -> None:
     assert "staggered_error" in analysis["spectra"]
 
 
+def test_spectra_filters_duplicate_time_repair_event_rows(tmp_path: Path) -> None:
+    input_json = tmp_path / "repair_rows_controller.json"
+    _write_synthetic_controller_json(input_json, omega=1.5)
+    payload = json.loads(input_json.read_text(encoding="utf-8"))
+    repair_row = dict(payload["trajectory"][0])
+    repair_row.update(
+        {
+            "action_kind": "repair_miss",
+            "trajectory_sample_kind": "repair_event",
+            "advances_time": False,
+            "repair_retry_next": True,
+        }
+    )
+    payload["trajectory"].insert(1, repair_row)
+    input_json.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = load_trajectory_payload(input_json, time_key="time")
+    analysis = analyze_payload(
+        loaded,
+        pair=(0, 1),
+        detrend="constant",
+        window="hann",
+        max_peaks=4,
+        max_harmonic=3,
+    )
+
+    assert loaded.raw_trajectory_row_count == 402
+    assert loaded.repair_event_row_count == 1
+    assert loaded.trajectory_state_sample_count == 401
+    assert loaded.times.size == 401
+    assert np.all(np.diff(loaded.times) > 0.0)
+    assert analysis["metadata"]["raw_trajectory_row_count"] == 402
+    assert analysis["metadata"]["repair_event_row_count"] == 1
+    assert analysis["metadata"]["trajectory_state_sample_count"] == 401
+
+
+def test_spectra_repair_only_payload_falls_back_to_raw_rows(tmp_path: Path) -> None:
+    input_json = tmp_path / "repair_only_controller.json"
+    payload = {
+        "run_tag": "repair_only",
+        "summary": {"status": "stopped_early"},
+        "trajectory": [
+            {
+                "time": 0.0,
+                "physical_time": 0.0,
+                "action_kind": "repair_miss",
+                "trajectory_sample_kind": "repair_event",
+                "advances_time": False,
+                "site_occupations": [1.0, 1.0],
+                "site_occupations_exact": [1.0, 1.0],
+                "energy_total": 0.2,
+                "energy_total_exact": 0.2,
+                "staggered": 0.0,
+                "staggered_exact": 0.0,
+                "doublon": 0.1,
+                "doublon_exact": 0.1,
+            }
+        ],
+    }
+    input_json.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = load_trajectory_payload(input_json, time_key="time")
+    analysis = analyze_payload(
+        loaded,
+        pair=(0, 1),
+        detrend="constant",
+        window="hann",
+        max_peaks=4,
+        max_harmonic=3,
+        allow_short=True,
+    )
+
+    assert loaded.raw_trajectory_row_count == 1
+    assert loaded.repair_event_row_count == 1
+    assert loaded.trajectory_state_sample_count == 0
+    assert loaded.times.tolist() == [0.0]
+    assert analysis["metadata"]["analysis_status"] == "spectra_unavailable"
+
+
+def test_spectra_manifest_discovers_realtime_compile_audit_fields(tmp_path: Path) -> None:
+    input_json = tmp_path / "audited_controller.json"
+    _write_synthetic_controller_json(input_json, omega=1.5)
+    payload = json.loads(input_json.read_text(encoding="utf-8"))
+    payload["summary"] = {
+        "oracle_compile_observation": {
+            "compiled_count_2q": 42,
+            "compiled_depth": 99,
+            "compiled_size": 123,
+            "compiled_num_qubits": 6,
+        },
+        "oracle_backend_snapshot": {"backend_name": "FakeMarrakesh"},
+        "oracle_compile_request": {
+            "transpile_seed": 7,
+            "transpile_optimization_level": 2,
+        },
+    }
+    input_json.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = load_trajectory_payload(input_json, time_key="time")
+    analysis = analyze_payload(
+        loaded,
+        pair=(0, 1),
+        detrend="constant",
+        window="hann",
+        max_peaks=4,
+        max_harmonic=3,
+    )
+    manifest = analysis["metadata"]["parameter_manifest"]
+
+    assert manifest["compiled_count_2q"] == 42
+    assert manifest["compiled_depth"] == 99
+    assert manifest["compiled_size"] == 123
+    assert manifest["compile_backend"] == "FakeMarrakesh"
+    assert manifest["transpile_seed"] == 7
+    assert manifest["transpile_optimization_level"] == 2
+    assert manifest["compile_note"] == "recorded in payload"
+
+
 def test_load_nested_staged_payload_uses_reference_drive_profile(tmp_path: Path) -> None:
     times = np.linspace(0.0, 4.0, 81)
     omega = 1.25

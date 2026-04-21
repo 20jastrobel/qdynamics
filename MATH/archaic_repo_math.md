@@ -9007,6 +9007,1777 @@ The symbolic substitution chain is linear and closed:
 
 This is the point of the symbolic duplicate: the same mathematical skeleton remains, but implementation labels are stripped away so the document can serve as a clean theory-facing reference.
 
+## Archived from Math.md on 2026-04-19
+
+The live manuscript removed former sections 17B and 17C on 2026-04-19. They are preserved verbatim below.
+
+# 17B. Projective McLachlan Real-Time Dynamics and Checkpoint-Adaptive Snake Control
+
+This chapter is the real-time analogue of §11. The governing surface is the same staged-controller picture: fixed local geometry on the current scaffold, checkpoint-local structural search over candidate-position records \(r=(m,p)\), scout/confirm/commit screening for append actions, and checkpoint-local scaffold pruning to keep the tangent plane small. The intended snake doctrine is:
+\[
+\text{McLachlan}=\text{continuous within-scaffold motion law},
+\qquad
+\text{controller}=\text{discrete append/prune law at checkpoints}.
+\]
+Thus the scaffold is piecewise constant in physical time, and may change only at checkpoint events. Ordinary McLachlan dynamics is a local projection law on a fixed scaffold: at the current state it asks for the parameter-velocity vector whose tangent combination best matches the physical Schr\"odinger drift after removal of the physically irrelevant global-phase direction. Equivalently,
+\[
+\dot\theta_\lambda\in\arg\min_{v\in\mathbb R^{n_\theta}}
+\Bigl\{
+\|\bar T v-\bar b\|^2+v^\top\Lambda v
+\Bigr\}.
+\]
+Its practical outputs are the tangent metric \(\bar G\), the force vector \(\bar f\), and the projected residual \(\bar r\); this residual is the correct local inadequacy signal for the current scaffold, and its natural normalization scale is the energy variance \(\operatorname{Var}_\psi(H)\). Therefore McLachlan is treated here as the continuous within-scaffold motion oracle, while the checkpoint controller alone decides when the scaffold should expand or contract.
+The live controller-defining expressions are
+\[
+\rho_{\mathrm{miss},k},
+\qquad
+\Gamma_k^{\mathrm{live}},
+\qquad
+\Sigma_{\mathrm{scout}}(r;k),
+\qquad
+\Delta_{\mathrm{McL}}(r;\tau_k),
+\qquad
+\Sigma_{\mathrm{conf}}(r;k),
+\qquad
+P_j^{\mathrm{pr}}(k),
+\]
+and the displays below isolate these quantities in terms of the primitive projective objects \(Q_\psi\), \(\bar b\), \(\bar T\), \(K\), and \(\bar r\). The older branch-level rollout and beam doctrine is retained only as a future extension, not as the canonical live runtime surface.
+
+## 17B.1 Fixed-scaffold projective geometry
+
+Fix a scaffold \(\mathcal O\), state family \(|\psi(\theta;\mathcal O)\rangle\) with \(\theta\in\mathbb R^{n_\theta}\), and Hamiltonian \(H(\tau)\). At the current state, let \(d:=\dim\mathcal H\), let
+\[
+Q_\psi:=I-|\psi\rangle\langle\psi|,
+\qquad
+E_\psi:=\langle\psi|H|\psi\rangle,
+\]
+and define the projected Schr\"odinger drift vector by
+\[
+\bar b
+:=
+Q_\psi(-iH\psi)
+=
+\left[
+\begin{array}{c}
+\bigl(Q_\psi(-iH\psi)\bigr)_1\\
+\vdots\\
+\bigl(Q_\psi(-iH\psi)\bigr)_d
+\end{array}
+\right]
+=
+\left[
+\begin{array}{c}
+\bigl(-i(H-E_\psi)\psi\bigr)_1\\
+\vdots\\
+\bigl(-i(H-E_\psi)\psi\bigr)_d
+\end{array}
+\right]
+\in\mathbb C^d.
+\]
+Define the projected tangent matrix by
+\[
+\bar T
+:=
+\left[
+\begin{array}{ccc}
+\bigl(Q_\psi\,\partial_{\theta_1}|\psi(\theta;\mathcal O)\rangle\bigr)_1
+&
+\cdots
+&
+\bigl(Q_\psi\,\partial_{\theta_{n_\theta}}|\psi(\theta;\mathcal O)\rangle\bigr)_1
+\\
+\vdots & \ddots & \vdots\\
+\bigl(Q_\psi\,\partial_{\theta_1}|\psi(\theta;\mathcal O)\rangle\bigr)_d
+&
+\cdots
+&
+\bigl(Q_\psi\,\partial_{\theta_{n_\theta}}|\psi(\theta;\mathcal O)\rangle\bigr)_d
+\end{array}
+\right]
+\in\mathbb C^{d\times n_\theta}.
+\]
+Define the regularizer by
+\[
+\Lambda
+:=
+\left[
+\begin{array}{ccc}
+\Lambda_{11} & \cdots & \Lambda_{1n_\theta}\\
+\vdots & \ddots & \vdots\\
+\Lambda_{n_\theta 1} & \cdots & \Lambda_{n_\theta n_\theta}
+\end{array}
+\right]
+\in\mathbb R^{n_\theta\times n_\theta},
+\qquad
+\Lambda^\top=\Lambda,
+\qquad
+\Lambda\succeq 0,
+\]
+with simplest default \(\Lambda=\lambda_{\mathrm{ridge}}I\). Then the real McLachlan metric, force, and regularized system are
+\[
+\bar G:=\Re(\bar T^\dagger\bar T)
+=
+\left[
+\begin{array}{ccc}
+\Re\!\bigl(\sum_{a=1}^{d}(\bar T)_{a1}^*(\bar T)_{a1}\bigr)
+&
+\cdots
+&
+\Re\!\bigl(\sum_{a=1}^{d}(\bar T)_{a1}^*(\bar T)_{a n_\theta}\bigr)
+\\
+\vdots & \ddots & \vdots\\
+\Re\!\bigl(\sum_{a=1}^{d}(\bar T)_{a n_\theta}^*(\bar T)_{a1}\bigr)
+&
+\cdots
+&
+\Re\!\bigl(\sum_{a=1}^{d}(\bar T)_{a n_\theta}^*(\bar T)_{a n_\theta}\bigr)
+\end{array}
+\right],
+\]
+\[
+\bar f
+:=
+\Re(\bar T^\dagger\bar b)
+=
+\left[
+\begin{array}{c}
+\Re\!\bigl(\sum_{a=1}^{d}(\bar T)_{a1}^*\,\bar b_a\bigr)\\
+\vdots\\
+\Re\!\bigl(\sum_{a=1}^{d}(\bar T)_{a n_\theta}^*\,\bar b_a\bigr)
+\end{array}
+\right],
+\qquad
+K:=\bar G+\Lambda,
+\qquad
+K\dot\theta_\lambda=\bar f.
+\]
+Equivalently, on the fixed scaffold \(\mathcal O\), ordinary McLachlan dynamics solves
+\[
+\dot\theta_\lambda\in\arg\min_{v\in\mathbb R^{n_\theta}}
+\Bigl\{
+\|\bar T v-\bar b\|^2+v^\top\Lambda v
+\Bigr\},
+\]
+so the only role of the current scaffold is to define the available tangent plane. The solve itself is therefore a within-scaffold motion law, not a scaffold-construction law.
+On a fixed scaffold \(\mathcal O_k\), the runtime first solves \(K\dot\theta_\lambda=\bar f\) and propagates \(\theta(\tau)\) over the next checkpoint segment; it then measures \(\rho_{\mathrm{miss},k}\), and only if that miss is too large does the discrete checkpoint controller open the structural action set \(\{\mathrm{stay},\mathrm{append}(r),\mathrm{prune}(j)\}\).
+The baseline miss telemetry is
+\[
+\epsilon_{\mathrm{proj}}^2:=\|\bar b\|^2-\bar f^\top\bar G^+\bar f,
+\qquad
+\epsilon_{\mathrm{step}}^2:=\|\bar T\dot\theta_\lambda-\bar b\|^2,
+\qquad
+\rho_{\mathrm{miss}}:=\frac{\epsilon_{\mathrm{proj}}^2}{\|\bar b\|^2+\varepsilon}
+=\frac{\epsilon_{\mathrm{proj}}^2}{\operatorname{Var}_\psi(H)+\varepsilon}.
+\]
+So the miss statistic itself may be read as
+\[
+\begin{aligned}
+\epsilon_{\mathrm{proj}}^2
+&=
+\|\bar b\|^2-\bar f^\top\bar G^+\bar f\\
+&=
+\|Q_\psi(-iH\psi)\|^2
+-
+\bigl(\Re(\bar T^\dagger\bar b)\bigr)^\top
+\bigl(\Re(\bar T^\dagger\bar T)\bigr)^+
+\Re(\bar T^\dagger\bar b),\\
+\rho_{\mathrm{miss}}
+&=
+\frac{\epsilon_{\mathrm{proj}}^2}{\operatorname{Var}_\psi(H)+\varepsilon}.
+\end{aligned}
+\]
+For any admissible checkpoint-local tangent baseline \(A\) with basis matrix \(\bar T_{k,A}\) (for example a coordinate subset of the current scaffold tangents, or any chosen real tangent subspace with an explicit basis), define
+\[
+\bar G_{k,A}:=\Re(\bar T_{k,A}^\dagger \bar T_{k,A}),
+\qquad
+\bar f_{k,A}:=\Re(\bar T_{k,A}^\dagger \bar b_k),
+\]
+and the intrinsic reduced-space projective miss
+\[
+\epsilon_{\mathrm{proj},k}^2(A)
+:=
+\|\bar b_k\|^2-\bar f_{k,A}^\top \bar G_{k,A}^+\bar f_{k,A},
+\qquad
+\rho_{\mathrm{miss},k}(A)
+:=
+\frac{\epsilon_{\mathrm{proj},k}^2(A)}{\|\bar b_k\|^2+\varepsilon}.
+\]
+This quantity is exact for the reduced tangent space \(\operatorname{span}_{\mathbb R}(\bar T_{k,A})\). If \(A\subseteq A'\) as tangent subspaces, then
+\[
+\epsilon_{\mathrm{proj},k}^2(A')\le \epsilon_{\mathrm{proj},k}^2(A),
+\qquad
+\rho_{\mathrm{miss},k}(A')\le \rho_{\mathrm{miss},k}(A),
+\]
+because enlarging the tangent baseline can only decrease the orthogonal projection distance of \(\bar b_k\). In particular, if \(A_k^{\mathrm{sc}}\subseteq A_k^{\mathrm{cm}}\), then
+\[
+\rho_{\mathrm{miss},k}(A_k^{\mathrm{cm}})
+\le
+\rho_{\mathrm{miss},k}(A_k^{\mathrm{sc}}),
+\]
+so the scout-baseline miss is conservative for the larger shared commit baseline.
+The projective and raw residuals are
+\[
+\bar r:=\bar T\dot\theta_\lambda-\bar b,
+\qquad
+r_{\mathrm{raw}}:=T\dot\theta_\lambda+iH\psi,
+\qquad
+\bar r=Q_\psi r_{\mathrm{raw}}.
+\]
+Thus \(\bar r\) is the local defect after the best available tangent velocity has been chosen on the current scaffold, and \(\rho_{\mathrm{miss}}\) is the corresponding local inadequacy ratio relative to exact projective drift. So, for \(\tau\in[\tau_k,\tau_{k+1})\), the live controller holds \(\mathcal O(\tau)=\mathcal O_k\) fixed and uses McLachlan only to evolve \(\theta(\tau)\) on that scaffold.
+
+## 17B.2 Checkpoint miss test and telemetry-driven controller outputs
+
+At checkpoint \(k\), with physical time \(\tau_k\), the controller baseline summary is
+\[
+\Xi_k^{\mathrm{base}}
+:=
+\bigl(
+E_k,\,
+\operatorname{Var}_k,\,
+\epsilon_{\mathrm{proj},k}^2,\,
+\epsilon_{\mathrm{step},k}^2,\,
+\rho_{\mathrm{miss},k},\,
+\|\dot\theta_{\lambda,k}\|_2,\,
+\operatorname{rank}(K_k),\,
+\operatorname{cond}(K_k)
+\bigr).
+\]
+Let
+\[
+A_k^{\mathrm{sc}}\subseteq A_k^{\mathrm{cm}}\subseteq\{1,\dots,n_{\theta,k}\}
+\]
+denote the scout and shared commit baselines at checkpoint \(k\). Unless decorated otherwise, the live checkpoint shorthand is
+\[
+\epsilon_{\mathrm{proj},k}^2:=\epsilon_{\mathrm{proj},k}^2(A_k^{\mathrm{sc}}),
+\qquad
+\rho_{\mathrm{miss},k}:=\rho_{\mathrm{miss},k}(A_k^{\mathrm{sc}}).
+\]
+The clean rule is
+\[
+\text{stay on }\mathcal O_k\text{ if }\rho_{\mathrm{miss},k}\le \tau_{\mathrm{miss}},
+\qquad
+\text{open structural search otherwise.}
+\]
+The \texttt{fullclone\_3} runtime enriches this baseline with checkpoint cadence and telemetry-driven controller outputs. If \(\dot\theta_k,\dot\theta_{k-1},\dot\theta_{k-2}\) denote the aligned recent solved steps, define
+\[
+\delta_k:=\dot\theta_k-\dot\theta_{k-1},
+\qquad
+\alpha_k:=\delta_k-\delta_{k-1},
+\qquad
+\rho_k^{\mathrm{rate}}
+:=
+\frac{\|\delta_k\|_2}{\max(\|\dot\theta_k\|_2,\|\dot\theta_{k-1}\|_2,\varepsilon)},
+\]
+\[
+c_k^{\mathrm{dir}}
+:=
+\cos(\dot\theta_k,\dot\theta_{k-1}),
+\qquad
+c_k^{\mathrm{curv}}
+:=
+\cos(\alpha_k,\alpha_{k-1}),
+\qquad
+d_k^{\mathrm{pred}}:=\text{predicted displacement at checkpoint }k.
+\]
+Then the controller uses the indicators
+\[
+\mathbf 1_k^{\mathrm{rev}}
+:=
+\mathbf 1\!\bigl[
+c_k^{\mathrm{dir}}\le \tau_{\mathrm{rev}}
+\ \wedge\
+\rho_k^{\mathrm{rate}}\ge \tau_{\mathrm{calm}}^{\mathrm{rate}}
+\ \wedge\
+\|\delta_k\|_2\ge \tau_{\mathrm{acc}}
+\bigr],
+\]
+\[
+\mathbf 1_k^{\mathrm{flip}}
+:=
+\mathbf 1\!\bigl[
+c_k^{\mathrm{curv}}\le \tau_{\mathrm{flip}}
+\ \wedge\
+\|\alpha_k\|_2\ge \tau_{\mathrm{acc}}
+\ \wedge\
+\|\alpha_{k-1}\|_2\ge \tau_{\mathrm{acc}}
+\bigr],
+\]
+\[
+\mathbf 1_k^{\mathrm{kink}}
+:=
+\mathbf 1\!\bigl[
+\mathbf 1_k^{\mathrm{rev}}=1
+\ \vee\
+\mathbf 1_k^{\mathrm{flip}}=1
+\ \vee\
+\bigl(\|\delta_k\|_2\ge \tau_{\mathrm{acc}}
+\ \wedge\
+\rho_k^{\mathrm{rate}}\ge \tau_{\mathrm{kink}}^{\mathrm{rate}}\bigr)
+\bigr],
+\]
+\[
+\mathbf 1_k^{\mathrm{calm}}
+:=
+\mathbf 1\!\bigl[
+k>0
+\ \wedge\
+c_k^{\mathrm{dir}}\ge \tau_{\mathrm{calm}}^{\mathrm{dir}}
+\ \wedge\
+\rho_k^{\mathrm{rate}}\le \tau_{\mathrm{calm}}^{\mathrm{rate}}
+\ \wedge\
+\mathbf 1_k^{\mathrm{rev}}=0
+\ \wedge\
+\mathbf 1_k^{\mathrm{flip}}=0
+\ \wedge\
+d_k^{\mathrm{pred}}\le 0.05
+\bigr].
+\]
+If \(N_{\mathrm{short}}^0\) and \(f_{\mathrm{short}}^0\) are the base shortlist size and fraction, then
+\[
+N_{\mathrm{short}}(k)=
+\begin{cases}
+\max\!\bigl(1,N_{\mathrm{short}}^0+b_{\mathrm{kink}}^{\mathrm{short}}\bigr),&\mathbf 1_k^{\mathrm{kink}}=1,\\
+\max\!\bigl(1,\lceil s_{\mathrm{calm}}^{\mathrm{short}}N_{\mathrm{short}}^0\rceil\bigr),&\mathbf 1_k^{\mathrm{calm}}=1,\\
+N_{\mathrm{short}}^0,&\text{otherwise,}
+\end{cases}
+\]
+\[
+f_{\mathrm{short}}(k)=
+\begin{cases}
+\min\!\bigl(1,1.5\,f_{\mathrm{short}}^0\bigr),&\mathbf 1_k^{\mathrm{kink}}=1,\\
+\max\!\bigl(0.05,s_{\mathrm{calm}}^{\mathrm{short}}f_{\mathrm{short}}^0\bigr),&\mathbf 1_k^{\mathrm{calm}}=1,\\
+f_{\mathrm{short}}^0,&\text{otherwise,}
+\end{cases}
+\]
+while the effective refresh pressure is
+\[
+\pi_k:=\max_{\mathrm{ord}}\!\bigl(\pi_k^{\mathrm{base}},\pi_k^{\mathrm{tele}}\bigr),
+\qquad
+\pi_k^{\mathrm{tele}}
+=
+\begin{cases}
+\mathrm{medium},&k=0,\\
+\mathrm{high},&\mathbf 1_k^{\mathrm{kink}}=1,\\
+\mathrm{low},&\text{otherwise.}
+\end{cases}
+\]
+The oracle-budget multiplier is then
+\[
+\beta_{\mathrm{orc}}(k)=
+\begin{cases}
+\max\!\bigl(1,s_{\mathrm{kink}}^{\mathrm{orc}}\bigr),&\mathbf 1_k^{\mathrm{kink}}=1\ \vee\ \pi_k=\mathrm{high},\\
+\max\!\bigl(0.25,s_{\mathrm{calm}}^{\mathrm{orc}}\bigr),&\mathbf 1_k^{\mathrm{calm}}=1\ \wedge\ \pi_k=\mathrm{low},\\
+1,&\text{otherwise.}
+\end{cases}
+\]
+
+## 17B.3 Live checkpoint controller: stay, append, and prune
+
+At each checkpoint, the discrete structural controller applies
+\[
+\Gamma_k^{\mathrm{live}}:
+(\mathcal O_k,\theta_k^-,\Xi_k^{\mathrm{base}})
+\longmapsto
+(\mathcal O_{k+1},\theta_{k+1}^+),
+\]
+with action set
+\[
+\mathcal U_k^{\mathrm{live}}
+:=
+\{\mathrm{stay}\}
+\cup
+\{\mathrm{append}(r):r\in\mathcal R_k^{\mathrm{probe}}\}
+\cup
+\{\mathrm{prune}(j):j\in\mathcal D_k^{\mathrm{prune}}\}.
+\]
+Thus the live controller separates the continuous within-scaffold McLachlan motion from the discrete checkpoint-local scaffold edits. The append surface is the candidate-position record set from the current checkpoint, while the prune surface is the mature scaffold-coordinate set selected by the local prune controller. Only one discrete action is committed per checkpoint.
+The controller is lane-ordered rather than symmetric:
+\[
+\operatorname{lane}_k
+:=
+\begin{cases}
+\mathrm{append},&\rho_{\mathrm{miss},k}>\tau_{\mathrm{miss}},\\[2mm]
+\mathrm{prune},&\rho_{\mathrm{miss},k}\le \tau_{\mathrm{miss}}\ \wedge\ \Gamma_k^{\mathrm{prune,perm}}=1,\\[2mm]
+\mathrm{stay},&\text{otherwise.}
+\end{cases}
+\]
+Hence a large miss opens the append lane, pruning is visible only in the calm low-miss regime, and failed append confirmation falls back to \(\mathrm{stay}\), not to prune at the same checkpoint.
+
+## 17B.4 Append broad screen over candidate-position records
+
+Candidate append is position-aware:
+\[
+r=(m,p),
+\qquad
+\mathcal O_r^+:=\mathcal O_k\oplus_p m,
+\qquad
+\theta_r^+:=\theta_k\oplus_p 0.
+\]
+The probed positions are restricted to a capped active set built from a fixed active suffix window,
+\[
+W_k^{\mathrm{act}}
+:=
+\bigl\{\max(0,n_{\theta,k}-\omega_{\mathrm{act}}),\dots,n_{\theta,k}-1\bigr\},
+\]
+\[
+\mathcal P_k
+:=
+\operatorname{AllowedPositions}\!\bigl(
+n_{\theta,k},\,
+\mathrm{append}=n_{\theta,k},\,
+W_k^{\mathrm{act}},\,
+N_{\mathrm{probe}}^{\max}
+\bigr)
+\subseteq
+\{0,\dots,n_{\theta,k}\},
+\qquad
+|\mathcal P_k|\le N_{\mathrm{probe}}^{\max}.
+\]
+At zero initialization,
+\[
+|\psi_r^+(\theta_k,0)\rangle=|\psi_k\rangle,
+\qquad
+Q_{\psi_r^+}=Q_{\psi_k},
+\]
+and the old tangent columns transport exactly. If \(r=(m,p)\) inserts a \(q_r\)-parameter candidate block at position \(p\), define the old-index transport
+\[
+I_{r,p}(j)
+:=
+\begin{cases}
+j,& j\le p,\\
+j+q_r,& j>p.
+\end{cases}
+\]
+Then
+\[
+\bar\tau_{k,r,I_{r,p}(j)}^+=\bar\tau_{k,j},
+\]
+hence for every old tangent baseline \(A\),
+\[
+\bar G_{k,I_{r,p}(A),I_{r,p}(A)}^+
+=
+\bar G_{k,A},
+\qquad
+\bar f_{k,I_{r,p}(A)}^+
+=
+\bar f_{k,A},
+\qquad
+K_{k,I_{r,p}(A),I_{r,p}(A)}^+
+=
+K_{k,A}.
+\]
+Thus zero-init append transports the full old-old geometry exactly and requires no remeasurement of old-old blocks.
+
+At checkpoint \(k\), let \(x_k\in\mathbb R^{M_k}\) collect the measurement bank already available on the current scaffold. Then every current old-old block is a fixed linear image of \(x_k\):
+\[
+\operatorname{vec}(\bar G_{k,A})=L_{G,A}x_k,
+\qquad
+\bar f_{k,A}=L_{f,A}x_k,
+\qquad
+\|\bar b_k\|^2=\ell_{b,k}^\top x_k.
+\]
+For a candidate \(r\), let
+\[
+x_{k,r}^{\mathrm{aug}}
+:=
+\begin{bmatrix}
+x_k\\
+y_{k,r}
+\end{bmatrix}
+\]
+augment the bank only by those candidate-local observables not already present. Then scout, confirm, and commit are nested linear images of this common candidate-local augmentation bank:
+\[
+w_{r,k}^{\mathrm{cm}}=L_{w,r}^{\mathrm{sc}}x_{k,r}^{\mathrm{aug}},
+\qquad
+\operatorname{vec}(B_{r,k}^{\mathrm{cm}})=L_{B,r}^{\mathrm{cm}}x_{k,r}^{\mathrm{aug}},
+\qquad
+\operatorname{vec}(C_{r,k})=L_{C,r}x_{k,r}^{\mathrm{aug}}.
+\]
+Scout therefore needs only \(w_{r,k}^{\mathrm{cm}}\) and \(C_{r,k}\); confirm requests only selected \(K_k^{\mathrm{cm}}\)-whitened rows of \(B_{r,k}^{\mathrm{cm}}\); commit may materialize the full old-new block.
+
+Now fix the shared commit baseline \(A_k^{\mathrm{cm}}\). Write
+\[
+\bar T_k^{\mathrm{cm}}:=\bar T_{k,A_k^{\mathrm{cm}}},
+\qquad
+\bar G_k^{\mathrm{cm}}:=\bar G_{k,A_k^{\mathrm{cm}}},
+\qquad
+\bar f_k^{\mathrm{cm}}:=\bar f_{k,A_k^{\mathrm{cm}}},
+\qquad
+K_k^{\mathrm{cm}}:=\bar G_k^{\mathrm{cm}}+\Lambda_k^{\mathrm{cm}},
+\]
+and let
+\[
+K_k^{\mathrm{cm}}\dot\theta_{k,\lambda}^{\mathrm{cm}}=\bar f_k^{\mathrm{cm}},
+\qquad
+\bar r_k^{\mathrm{cm}}:=\bar T_k^{\mathrm{cm}}\dot\theta_{k,\lambda}^{\mathrm{cm}}-\bar b_k.
+\]
+The tangent space still gains a new column
+\[
+u_r:=\left.\partial_{\vartheta_r}|\psi_r^+(\theta_k,\vartheta_r)\rangle\right|_{\vartheta_r=0},
+\qquad
+\bar u_r:=Q_\psi u_r.
+\]
+For the candidate block \(\bar U_r\in\mathbb C^{d\times q_r}\), define
+\[
+B_{r,k}^{\mathrm{cm}}
+:=
+\Re\!\bigl((\bar T_k^{\mathrm{cm}})^\dagger \bar U_r\bigr),
+\qquad
+C_{r,k}
+:=
+\Re(\bar U_r^\dagger \bar U_r),
+\qquad
+q_{r,k}
+:=
+\Re(\bar U_r^\dagger \bar b_k),
+\]
+and the residualized force on the shared commit baseline
+\[
+w_{r,k}^{\mathrm{cm}}
+:=
+q_{r,k}-(B_{r,k}^{\mathrm{cm}})^\top (K_k^{\mathrm{cm}})^{-1}\bar f_k^{\mathrm{cm}}
+=
+-\Re(\bar U_r^\dagger \bar r_k^{\mathrm{cm}}).
+\]
+The scout-safe lower-bound Schur gain is
+\[
+\underline\Delta_{\mathrm{McL}}(r;\tau_k)
+:=
+(w_{r,k}^{\mathrm{cm}})^\top (C_{r,k}+\Lambda_r)^+ w_{r,k}^{\mathrm{cm}}
+=
+\max_{\eta\in\mathbb R^{q_r}}
+\left\{
+2\eta^\top w_{r,k}^{\mathrm{cm}}
+-\eta^\top(C_{r,k}+\Lambda_r)\eta
+\right\}.
+\]
+This is a conservative lower bound to the exact commit-grade gain because
+\[
+S_{r,k}^{\mathrm{cm}}
+:=
+C_{r,k}+\Lambda_r-(B_{r,k}^{\mathrm{cm}})^\top (K_k^{\mathrm{cm}})^{-1} B_{r,k}^{\mathrm{cm}}
+\preceq
+C_{r,k}+\Lambda_r.
+\]
+The normalized scout score is therefore
+\[
+\underline\rho_{\mathrm{gain}}(r;k)
+:=
+\frac{\underline\Delta_{\mathrm{McL}}(r;\tau_k)}{\|\bar b_k\|^2+\varepsilon},
+\]
+\[
+\Sigma_{\mathrm{scout}}(r;k)
+:=
+\underline\rho_{\mathrm{gain}}(r;k)
++b_{\mathrm{temp}}(r;k)
+-\beta_{\mathrm{comp}}\,C_{\mathrm{comp}}(r;k)
+-\beta_{\mathrm{meas}}\,G_{\mathrm{new}}(r;k)
+-\beta_{\mathrm{jump}}\,J_{\mathrm{jump}}(r;k).
+\]
+Hence scout is already written on the same McLachlan geometry as commit, but uses only the residualized force and the candidate self-block rather than the full old-new Schur data.
+
+## 17B.5 Append confirm, compressed rerank, and exact commit
+
+The runtime remains organized in three tiers,
+\[
+\mathrm{scout},
+\qquad
+\mathrm{confirm},
+\qquad
+\mathrm{commit},
+\]
+but confirm now enriches the same candidate on the shared commit baseline by a monotone family of \(K_k^{\mathrm{cm}}\)-whitened old-mode responses.
+
+Let
+\[
+K_k^{\mathrm{cm}}=V_k\Sigma_k^2V_k^\top
+\]
+be the spectral factorization of the shared commit baseline on its numerical support, and define the corresponding \(K_k^{\mathrm{cm}}\)-whitened coordinates
+\[
+z_k:=\Sigma_k^{-1}V_k^\top \bar f_k^{\mathrm{cm}},
+\qquad
+\Gamma_{r,k}:=\Sigma_k^{-1}V_k^\top B_{r,k}^{\mathrm{cm}}.
+\]
+Then
+\[
+w_{r,k}^{\mathrm{cm}}
+=
+q_{r,k}-\Gamma_{r,k}^\top z_k,
+\qquad
+S_{r,k}^{\mathrm{cm}}
+=
+C_{r,k}+\Lambda_r-\Gamma_{r,k}^\top \Gamma_{r,k}.
+\]
+
+Let
+\[
+J_r^{(0)}\subseteq J_r^{(1)}\subseteq \cdots \subseteq J_r^{(m_{\max})}
+\subseteq
+\{1,\dots,\operatorname{rank}(K_k^{\mathrm{cm}})\}
+\]
+be any nested candidate-local family of whitened baseline mode sets, and let \(\Pi_{J_r^{(m)}}\) denote the coordinate projector onto \(J_r^{(m)}\). A deterministic implementation may, for example, order the modes by decreasing row norm of \(\Gamma_{r,k}\), but the ladder below does not depend on the chosen ordering. Define the compressed Schur family
+\[
+\widetilde S_{r,k}^{(m)}
+:=
+C_{r,k}+\Lambda_r-\Gamma_{r,k}^\top \Pi_{J_r^{(m)}}\Gamma_{r,k},
+\]
+and the corresponding confirm-grade lower-bound gains
+\[
+\widetilde\Delta_{\mathrm{McL}}^{(m)}(r;\tau_k,J_r)
+:=
+(w_{r,k}^{\mathrm{cm}})^\top
+(\widetilde S_{r,k}^{(m)})^+
+w_{r,k}^{\mathrm{cm}}.
+\]
+Equivalently,
+\[
+\widetilde\Delta_{\mathrm{McL}}^{(m)}(r;\tau_k,J_r)
+=
+\max_{\eta\in\mathbb R^{q_r},\;\zeta\in\operatorname{range}(\Pi_{J_r^{(m)}})}
+\left\{
+2\eta^\top w_{r,k}^{\mathrm{cm}}
+-\eta^\top(C_{r,k}+\Lambda_r)\eta
+-2\zeta^\top\Gamma_{r,k}\eta
+-\|\zeta\|_2^2
+\right\}.
+\]
+Thus the confirm ladder is monotone:
+\[
+\underline\Delta_{\mathrm{McL}}(r;\tau_k)
+=
+\widetilde\Delta_{\mathrm{McL}}^{(0)}(r;\tau_k,J_r)
+\le
+\widetilde\Delta_{\mathrm{McL}}^{(1)}(r;\tau_k,J_r)
+\le
+\cdots
+\le
+\widetilde\Delta_{\mathrm{McL}}^{(m_{\max})}(r;\tau_k,J_r)
+\le
+\Delta_{\mathrm{McL}}(r;\tau_k,A_k^{\mathrm{cm}}),
+\]
+where the exact commit-grade gain on the shared baseline is
+\[
+\Delta_{\mathrm{McL}}(r;\tau_k,A_k^{\mathrm{cm}})
+:=
+(w_{r,k}^{\mathrm{cm}})^\top (S_{r,k}^{\mathrm{cm}})^+ w_{r,k}^{\mathrm{cm}}.
+\]
+
+The normalized confirm and commit gains are
+\[
+\widetilde\rho_{\mathrm{gain}}^{(m)}(r;k)
+:=
+\frac{\widetilde\Delta_{\mathrm{McL}}^{(m)}(r;\tau_k,J_r)}{\|\bar b_k\|^2+\varepsilon},
+\qquad
+\rho_{\mathrm{gain}}^{\mathrm{cm}}(r;k)
+:=
+\frac{\Delta_{\mathrm{McL}}(r;\tau_k,A_k^{\mathrm{cm}})}{\|\bar b_k\|^2+\varepsilon}.
+\]
+Scout keeps
+\[
+\mathcal S_k^{\mathrm{scout}}
+:=
+\operatorname{Top}_{N_{\mathrm{short}}(k)}
+\bigl(\Sigma_{\mathrm{scout}}(r;k);\,r\in\mathcal R_k^{\mathrm{probe}}\bigr).
+\]
+Confirm evaluates one chosen compressed level \(m_r\) for each scout survivor and ranks with
+\[
+\Sigma_{\mathrm{conf}}(r;k)
+:=
+\widetilde\rho_{\mathrm{gain}}^{(m_r)}(r;k)
+-\beta_{\mathrm{meas}}\,G_{\mathrm{new}}(r;k)
+-\beta_{\mathrm{dir}}\,D_{\mathrm{dir}}(r;k).
+\]
+The confirm shortlist is therefore
+\[
+\mathcal S_k^{\mathrm{conf}}
+:=
+\operatorname{Top}_{\max\{1,\lceil f_{\mathrm{short}}(k)\,|\mathcal S_k^{\mathrm{scout}}|\rceil\}}
+\bigl(\Sigma_{\mathrm{conf}}(r;k);\,r\in\mathcal S_k^{\mathrm{scout}}\bigr).
+\]
+The selected append record is
+\[
+r_k^\star
+:=
+\arg\max_{r\in\mathcal S_k^{\mathrm{conf}}}\Sigma_{\mathrm{conf}}(r;k).
+\]
+The clean commit rule is
+\[
+\text{append }r_k^\star
+\iff
+\rho_{\mathrm{miss},k}(A_k^{\mathrm{cm}})>\tau_{\mathrm{miss}},
+\quad
+\rho_{\mathrm{gain}}^{\mathrm{cm}}(r_k^\star;k)\ge \tau_{\mathrm{gain}},
+\quad
+\Delta_{\mathrm{McL}}(r_k^\star;\tau_k,A_k^{\mathrm{cm}})\ge \delta_{\mathrm{append}}.
+\]
+Otherwise the controller stays on \(\mathcal O_k\). Thus scout, confirm, and commit all remain inside the same McLachlan geometry, but use a staged Schur family that narrows measurement effort from residualized force, to selected old-mode responses, to the exact shared-baseline Schur complement.
+
+## 17B.6 Local scaffold pruning and rollback
+
+Pruning acts on scaffold coordinates, not on branch objects. Let the current scaffold be \(\mathcal O_k=(m_1,\dots,m_{n_k})\) with \(n_k:=|\mathcal O_k|\), and let each coordinate carry the metadata \((\iota_j,\kappa_j,c_j)\), where \(\iota_j\) is the checkpoint at which coordinate \(j\) was appended, \(\kappa_j\) is its stored append-time burden, and \(c_j(k)\in\{0,1,\dots,c_{\mathrm{cool}}\}\) is its prune-cooldown counter. The hard protection set is
+\[
+\mathcal P_{\mathrm{protect}}(k)
+:=
+\{\,j:\ k-\iota_j<\ell_{\mathrm{protect}}\,\},
+\]
+so coordinates inside \(\mathcal P_{\mathrm{protect}}(k)\) are never considered for pruning. For the recent-history stagnation window, let
+\[
+\mathcal I_j^{\mathrm{stag}}(k)
+:=
+\{\,\ell:\max(\iota_j+1,k-L_{\mathrm{stag}}+1)\le \ell\le k\,\},
+\qquad
+\Delta\theta_{j,\ell}
+:=
+\theta_j(\tau_\ell^-)-\theta_j(\tau_{\ell-1}^+),
+\qquad
+\bar f_{j,\ell}
+:=
+\bigl(\bar f_\ell\bigr)_j.
+\]
+Then the normalized recent-motion and fit-contribution summaries are
+\[
+m_j^{\mathrm{mov}}(k)
+:=
+\frac{1}{|\mathcal I_j^{\mathrm{stag}}(k)|}
+\sum_{\ell\in\mathcal I_j^{\mathrm{stag}}(k)}
+\frac{|\Delta\theta_{j,\ell}|}{\|\Delta\theta_\ell\|_\infty+\varepsilon_\theta},
+\]
+\[
+m_j^{\mathrm{fit}}(k)
+:=
+\frac{1}{|\mathcal I_j^{\mathrm{stag}}(k)|}
+\sum_{\ell\in\mathcal I_j^{\mathrm{stag}}(k)}
+\frac{|\Delta\theta_{j,\ell}|\,|\bar f_{j,\ell}|}{\sum_i |\Delta\theta_{i,\ell}|\,|\bar f_{i,\ell}|+\varepsilon_f}.
+\]
+The hybrid checkpoint-local stagnation score is
+\[
+s_j^{\mathrm{stag}}(k)
+:=
+\alpha_{\mathrm{stag}}
+\Bigl(1-\operatorname{clip}(m_j^{\mathrm{mov}}(k),0,1)\Bigr)
++
+(1-\alpha_{\mathrm{stag}})
+\Bigl(1-\operatorname{clip}(m_j^{\mathrm{fit}}(k),0,1)\Bigr),
+\qquad
+0\le \alpha_{\mathrm{stag}}\le 1,
+\]
+so larger values mean less recent motion and less recent contribution to local drift tracking. For coordinates outside the hard protection window, the optional soft early-removal penalty is
+\[
+\Pi_j^{\mathrm{age}}(k)
+:=
+1+\lambda_{\mathrm{age}}^{\mathrm{pr}}
+\exp\!\left(
+-\frac{k-\iota_j-\ell_{\mathrm{protect}}}{\ell_{\mathrm{age}}}
+\right),
+\qquad
+j\notin\mathcal P_{\mathrm{protect}}(k).
+\]
+The mature eligible set is
+\[
+\mathcal E_k^{\mathrm{prune}}
+:=
+\{\,j:\ j\notin\mathcal P_{\mathrm{protect}}(k),\ c_j(k)=0,\ |\mathcal I_j^{\mathrm{stag}}(k)|\ge 1,\ s_j^{\mathrm{stag}}(k)\ge s_{\mathrm{stale}}\,\}.
+\]
+Pruning is opened only when the current scaffold is already tracking the drift adequately. The permissibility gate is
+\[
+\Gamma_k^{\mathrm{prune,perm}}
+:=
+\mathbf 1[\rho_{\mathrm{miss},k}\le \tau_{\mathrm{prune}}^{\mathrm{miss}}]\,
+\mathbf 1[c_k^{\mathrm{dir}}\ge \tau_{\mathrm{calm}}^{\mathrm{dir}}]\,
+\mathbf 1[\rho_k^{\mathrm{rate}}\le \tau_{\mathrm{calm}}^{\mathrm{rate}}]\,
+\mathbf 1[n_k\ge 2],
+\qquad
+\tau_{\mathrm{prune}}^{\mathrm{miss}}\le \tau_{\mathrm{miss}}.
+\]
+Once the current baseline geometry \((\bar G_k^{\mathrm{cm}},\bar f_k^{\mathrm{cm}})\) is cached, broad prune nomination is shot-free. For each \(j\in\mathcal E_k^{\mathrm{prune}}\cap A_k^{\mathrm{cm}}\), let
+\[
+A_{k,-j}^{\mathrm{cm}}
+:=
+A_k^{\mathrm{cm}}\setminus\{j\},
+\qquad
+\bar G_{k,-j}
+:=
+\bar G_{k,A_{k,-j}^{\mathrm{cm}}},
+\qquad
+\bar f_{k,-j}
+:=
+\bar f_{k,A_{k,-j}^{\mathrm{cm}}}.
+\]
+Define the cached frozen-ablation miss increase
+\[
+L_{j,\mathrm{frz}}^{\mathrm{cache}}(k)
+:=
+\left[
+\frac{
+\epsilon_{\mathrm{proj},k}^2(A_{k,-j}^{\mathrm{cm}})
+-
+\epsilon_{\mathrm{proj},k}^2(A_k^{\mathrm{cm}})
+}{\|\bar b_k\|^2+\varepsilon}
+\right]_+
+=
+\left[
+\frac{
+(\bar f_k^{\mathrm{cm}})^\top (\bar G_k^{\mathrm{cm}})^+\bar f_k^{\mathrm{cm}}
+-
+\bar f_{k,-j}^\top \bar G_{k,-j}^+\bar f_{k,-j}
+}{\|\bar b_k\|^2+\varepsilon}
+\right]_+.
+\]
+This quantity depends only on cached submatrices and subvectors of the current geometry and therefore requires no new shots. The local prune probe set is then
+\[
+\mathcal D_k^{\mathrm{prune}}
+:=
+\begin{cases}
+\operatorname{Top}_{K_{\mathrm{pr}}}\!\left(-L_{j,\mathrm{frz}}^{\mathrm{cache}}(k);\,j\in\mathcal E_k^{\mathrm{prune}}\cap A_k^{\mathrm{cm}}\right),&\Gamma_k^{\mathrm{prune,perm}}=1,\\[2mm]
+\varnothing,&\Gamma_k^{\mathrm{prune,perm}}=0.
+\end{cases}
+\]
+When cached losses tie numerically, ties are broken in favor of larger stored burden \(\kappa_j\). Inside the nominated set, use the cheap shot-free prune score
+\[
+P_j^{\mathrm{pr}}(k)
+:=
+L_{j,\mathrm{frz}}^{\mathrm{cache}}(k),
+\qquad
+j_k^\star
+:=
+\arg\min_{j\in\mathcal D_k^{\mathrm{prune}}}
+P_j^{\mathrm{pr}}(k).
+\]
+Thus broad prune ranking is geometry-exact on the cached baseline and requires no new measurements; the later remove-and-reintegrate test remains the authoritative prune accept/reject stage.
+The short local prune horizon is fixed as
+\[
+\Delta\tau_{\mathrm{pr}}
+:=
+\eta_{\mathrm{pr}}(\tau_{k+1}-\tau_k),
+\qquad
+0<\eta_{\mathrm{pr}}\le 1.
+\]
+The authoritative prune test removes \(j_k^\star\), resolves McLachlan on the reduced scaffold over the short local probe segment \([\tau_k,\tau_k+\Delta\tau_{\mathrm{pr}}]\), and compares the reduced run against the incumbent by
+\[
+J_{\mathrm{seg},k}
+:=
+\int_{\tau_k}^{\tau_k+\Delta\tau_{\mathrm{pr}}}\|\bar r(\tau)\|^2\,d\tau,
+\]
+\[
+\Delta\rho_j^{\mathrm{pr}}(k)
+:=
+\rho_{\mathrm{miss},k}^{(-j)}-\rho_{\mathrm{miss},k},
+\qquad
+\Delta J_j^{\mathrm{pr}}(k)
+:=
+\int_{\tau_k}^{\tau_k+\Delta\tau_{\mathrm{pr}}}
+\Bigl(\|\bar r^{(-j)}(\tau)\|^2-\|\bar r(\tau)\|^2\Bigr)\,d\tau.
+\]
+Accept the prune iff
+\[
+\Delta\rho_{j_k^\star}^{\mathrm{pr}}(k)
+\le
+\Delta_{\mathrm{safe}}^{\mathrm{miss}},
+\qquad
+\Delta J_{j_k^\star}^{\mathrm{pr}}(k)
+\le
+\Delta_{\mathrm{safe}}^{\mathrm{seg}}.
+\]
+Otherwise rollback to the pre-prune scaffold and set \(c_{j_k^\star}(k^+)\leftarrow c_{\mathrm{cool}}\). Thus the live checkpoint action is
+\[
+\Gamma_k^{\mathrm{live}}\in\{\mathrm{stay},\mathrm{append}(r_k^\star),\mathrm{prune}(j_k^\star)\},
+\]
+where append is selected by the shortlist/confirm/commit controller above, and prune is selected by the local remove-and-reintegrate controller above. Between checkpoints, the scaffold is fixed; at checkpoints, only one discrete append or prune action is committed.
+
+## 17B.7 Future branch-level rollout and beam extension
+
+If one later lifts the local stay/append/prune controller to a branch controller, a natural future extension is to compare short rollout alternatives by segment residual cost. On a fixed scaffold over a segment \([\tau_a,\tau_b]\), the raw and projective segment costs are
+\[
+J_{\mathrm{seg}}^{\mathrm{raw}}
+:=
+\int_{\tau_a}^{\tau_b}\|r_{\mathrm{raw}}(\tau)\|^2\,d\tau,
+\qquad
+J_{\mathrm{seg}}^{\mathrm{proj}}
+:=
+\int_{\tau_a}^{\tau_b}\|\bar r(\tau)\|^2\,d\tau.
+\]
+A clean scalar branch objective is
+\[
+J_{\mathrm{dyn}}(\mathfrak b)
+:=
+\sum_{k=0}^{K-1}J_{\mathrm{seg},k}
++\beta\,C_{\mathrm{hw}}(\mathfrak b)
++\gamma\,N_{\mathrm{adapt}}(\mathfrak b).
+\]
+The associated residual ledgers may be summarized by
+\[
+\Delta J^{\epsilon}
+:=
+\int \epsilon_{\mathrm{step}}^2,
+\qquad
+\Delta J^{\mathrm{model}}
+:=
+\int \epsilon_{\mathrm{proj}}^2,
+\qquad
+\Delta J^{\mathrm{damp}}
+:=
+\int \max\!\bigl(\epsilon_{\mathrm{step}}^2-\epsilon_{\mathrm{proj}}^2,0\bigr),
+\]
+then culls rollout alternatives lexicographically after deduplicating by checkpoint index, scaffold labels, and rounded parameters.
+Thus the branch objective may be read as the integrated residual ledger plus explicit hardware and adaptation penalties:
+\[
+\begin{aligned}
+J_{\mathrm{dyn}}(\mathfrak b)
+&=
+\sum_{k=0}^{K-1}J_{\mathrm{seg},k}
++\beta\,C_{\mathrm{hw}}(\mathfrak b)
++\gamma\,N_{\mathrm{adapt}}(\mathfrak b),\\
+J_{\mathrm{seg},k}
+&\sim
+\int_{\tau_k}^{\tau_{k+1}}\|\bar r(\tau)\|^2\,d\tau,\\
+\Delta J^{\epsilon}
+&=
+\int \|\bar T\dot\theta_\lambda-\bar b\|^2,\\
+\Delta J^{\mathrm{model}}
+&=
+\int \bigl(\|\bar b\|^2-\bar f^\top\bar G^+\bar f\bigr),\\
+\Delta J^{\mathrm{damp}}
+&=
+\int \max\!\bigl(\epsilon_{\mathrm{step}}^2-\epsilon_{\mathrm{proj}}^2,0\bigr).
+\end{aligned}
+\]
+This branch-level rollout and beam surface is retained only as a future extension. It is not the canonical live runtime surface of \texttt{fullclone\_3}.
+\medskip
+
+\noindent\textbf{Implementation status.} The repo surface in \texttt{fullclone\_3} is already more structured than the original long-form derivation. It already implements checkpoint-local geometry caches, three measurement tiers, active-window and probe-position caps, position-aware zero-initialized single-parameter growth, and compile/measurement/directional/temporal-prior controller modifiers. The condensed doctrine is therefore:
+\begin{quote}
+Propagate on the current scaffold by projective McLachlan. Measure miss at each checkpoint. If the miss is large, open a position-aware append search over records \(r=(m,p)\). Scout by residual overlap and hardware penalties, confirm by local Schur-complement gain, and append only if the miss and gain thresholds are passed. If the scaffold is already calm and well fit, prune stale scaffold generators by a local remove-and-reintegrate test with rollback. Treat branch-level rollout and beam competition only as a future extension.
+\end{quote}
+
+# 17C. Projective McLachlan Real-Time Geometry and Piecewise Beam-Adaptive Control
+
+
+Below is the cleanest mathematical story for what the projected real-time implementation is doing. It is most naturally written as a \textbf{piecewise-smooth control problem on a family of variational manifolds}, with $\hbar=1$, normalized pure states, and real parameters. The two geometric facts underneath everything are:
+
+\begin{enumerate}
+\item the McLachlan principle projects the exact Schrödinger velocity onto a \textbf{real-linear} tangent space using the real inner product $g(u,v)=\Re\langle u,v\rangle$, and
+\item physical pure states are rays, so the natural state space is \textbf{projective Hilbert space}, which means global-phase directions should be removed from the local scoring geometry.
+
+\end{enumerate}
+
+## 17C.1 What problem is being solved?
+
+
+Fix a Hilbert space $\mathcal H\cong\mathbb C^d$, a Hamiltonian $H(\tau)$, and a current ansatz scaffold $\mathcal O$. That scaffold defines a parameterized family of states
+\[
+|\psi(\theta;\mathcal O)\rangle,
+\qquad
+\theta\in\mathbb R^{n_\theta}.
+\]
+
+At physical time $\tau$, the exact Schrödinger equation asks for the state velocity
+\[
+\frac{d}{d\tau}|\psi_{\mathrm{ex}}(\tau)\rangle
+=
+-iH(\tau)|\psi_{\mathrm{ex}}(\tau)\rangle.
+\]
+
+The local projected-dynamics question is therefore:
+
+\begin{quote}
+\textbf{At the current state, how closely can the current ansatz manifold reproduce the exact instantaneous quantum velocity?}
+\end{quote}
+
+
+This is the local question answered by real-time McLachlan dynamics. It is also the quantity that drives adaptive manifold growth: enlarge the ansatz when the instantaneous projected defect becomes too large.
+
+## 17C.2 Why projective Hilbert space is the right setting
+
+
+A normalized ket $|\psi\rangle$ and $e^{i\phi}|\psi\rangle$ represent the same physical state. So the physical state space is projective Hilbert space $\mathbb P(\mathcal H)$ rather than the unit sphere itself. At a normalized state $|\psi\rangle$, define the horizontal projector
+\[
+Q_\psi:=I-|\psi\rangle\langle\psi|.
+\]
+
+For each parameter $\theta_j$, the raw tangent vector is
+\[
+\tau_j:=\partial_{\theta_j}|\psi(\theta;\mathcal O)\rangle,
+\]
+and the horizontal tangent is
+\[
+\bar\tau_j:=Q_\psi\tau_j.
+\]
+
+Collect the horizontal tangents as columns:
+\[
+\bar T:=[\bar\tau_1,\dots,\bar\tau_{n_\theta}]\in\mathbb C^{d\times n_\theta}.
+\]
+
+The exact Schrödinger drift is
+\[
+b:=-iH\psi,
+\]
+but the physically relevant local velocity is its horizontal part
+\[
+\bar b:=Q_\psi b
+=
+-i(H-E_\psi)\psi,
+\qquad
+E_\psi:=\langle\psi|H|\psi\rangle.
+\]
+
+Its squared norm is
+\[
+\|\bar b\|^2
+=
+\langle\psi|(H-E_\psi)^2|\psi\rangle
+=
+\operatorname{Var}_\psi(H).
+\]
+
+So the squared norm of the exact projective Schrödinger velocity is the energy variance. This is why $\operatorname{Var}_\psi(H)$ is the natural normalization scale for projected McLachlan defects.
+
+## 17C.3 The current manifold and its allowed velocities
+
+
+Because the parameters are real, the attainable instantaneous velocities form the \textbf{real-linear} tangent cone
+\[
+T_\psi\mathcal M_{\mathcal O}
+=
+\left\{
+\bar T\dot\theta:\dot\theta\in\mathbb R^{n_\theta}
+\right\}.
+\]
+
+This is not a complex-linear subspace in general. So the correct local geometry is built from the real inner product
+\[
+g(u,v):=\Re\langle u,v\rangle.
+\]
+
+The variational velocity associated with parameter rates $\dot\theta$ is
+\[
+v(\dot\theta)=\bar T\dot\theta.
+\]
+
+## 17C.4 The fixed-structure McLachlan step
+
+
+The fixed-structure local problem is
+\[
+\dot\theta_0=\arg\min_{\dot\theta\in\mathbb R^{n_\theta}}\|\bar T\dot\theta-\bar b\|^2.
+\]
+Its quadratic form, projective metric, force vector, and solved stationarity system close to
+\[
+\begin{aligned}
+\|\bar T\dot\theta-\bar b\|^2
+&=\|\bar b\|^2-2\Re\langle \bar T\dot\theta,\bar b\rangle+\dot\theta^\top\Re(\bar T^\dagger\bar T)\dot\theta,\\
+(\bar G)_{ij}&=\Re\langle \bar\tau_i,\bar\tau_j\rangle=\Re\langle \partial_{\theta_i}\psi|Q_\psi|\partial_{\theta_j}\psi\rangle,\\
+\bar f_i&=\Re\langle \bar\tau_i,\bar b\rangle=\Re\langle Q_\psi\partial_{\theta_i}\psi,-i(H-E_\psi)|\psi\rangle,\\
+\mathcal L_0(\dot\theta)&=\|\bar b\|^2-2\bar f^\top\dot\theta+\dot\theta^\top\bar G\dot\theta,\\
+\bar G\dot\theta_0&=\bar f,\\
+\dot\theta_0&=\bar G^+\bar f\qquad\text{if }\bar G\text{ is singular or rank-deficient},\\
+0&=\Re\langle \bar\tau_i,\bar T\dot\theta_0-\bar b\rangle\qquad \forall i.
+\end{aligned}
+\]
+
+## 17C.5 What regularization means
+
+
+A stabilized runtime step solves
+\[
+\dot\theta_\lambda=\arg\min_{\dot\theta\in\mathbb R^{n_\theta}}\left(\|\bar T\dot\theta-\bar b\|^2+\dot\theta^\top\Lambda\dot\theta\right),
+\qquad
+\Lambda\succeq 0.
+\]
+With
+\[
+K:=\bar G+\Lambda,
+\]
+the regularized geometry closes to
+\[
+\begin{aligned}
+K\dot\theta_\lambda&=\bar f,\\
+\epsilon_{\mathrm{proj}}^2&:=\min_{\dot\theta}\|\bar T\dot\theta-\bar b\|^2=\|\bar b\|^2-\bar f^\top\bar G^+\bar f,\\
+\epsilon_{\mathrm{step}}^2&:=\|\bar T\dot\theta_\lambda-\bar b\|^2,\\
+\mathcal L_\lambda^\star&:=\min_{\dot\theta}\left(\|\bar T\dot\theta-\bar b\|^2+\dot\theta^\top\Lambda\dot\theta\right)=\|\bar b\|^2-\bar f^\top K^{-1}\bar f\qquad (K\text{ invertible}),\\
+\mathcal L_\lambda^\star&=\epsilon_{\mathrm{step}}^2+\dot\theta_\lambda^\top\Lambda\dot\theta_\lambda.
+\end{aligned}
+\]
+So $\epsilon_{\mathrm{proj}}^2$ measures intrinsic model inadequacy, $\epsilon_{\mathrm{step}}^2$ measures the actual mismatch of the damped runtime step, and $\mathcal L_\lambda^\star$ is the stabilized solver objective.
+
+## 17C.6 Why the residual is the right local error quantity
+
+
+Choose a local gauge in which the representatives are horizontal at the current physical time $\tau$. Then the exact and variational projective velocities are
+\[
+\bar b
+\qquad\text{and}\qquad
+\bar T\dot\theta.
+\]
+
+Define the horizontal residual
+\[
+\bar r:=\bar T\dot\theta-\bar b.
+\]
+
+Then, for a short step $h$,
+\[
+|\psi_{\mathrm{ex}}(\tau+h)\rangle
+=
+|\psi\rangle+h\,\bar b+O(h^2),
+\]
+\[
+|\psi_{\mathrm{var}}(\tau+h)\rangle
+=
+|\psi\rangle+h\,\bar T\dot\theta+O(h^2),
+\]
+so
+\[
+|\psi_{\mathrm{var}}(\tau+h)\rangle-|\psi_{\mathrm{ex}}(\tau+h)\rangle
+=
+h\,\bar r+O(h^2).
+\]
+
+So the correct local score is an \textbf{instantaneous derivative-mismatch score}. Static energy scores or novelty scores can help in secondary ranking, but they are not the primary real-time control quantity.
+
+## 17C.7 The geometric projector behind the formulas
+
+
+Because the tangent space is real-linear, the correct projector is
+\[
+P_{\bar T}^{\mathbb R}v
+=
+\bar T\,\bar G^+\,\Re(\bar T^\dagger v).
+\]
+
+The unregularized optimal residual is therefore
+\[
+\bar r_0
+=
+\bar T\dot\theta_0-\bar b
+=
+\left(P_{\bar T}^{\mathbb R}-I\right)\bar b.
+\]
+
+So the ansatz follows the component of the exact projective Schrödinger vector field that lies in the current real tangent plane, and the residual is the orthogonal complement.
+
+## 17C.8 What a candidate generator really is
+
+
+Suppose the current scaffold is an ordered product ansatz
+\[
+|\psi(\theta;\mathcal O)\rangle
+=
+e^{-i\theta_{n_\theta} a_{n_\theta}}\cdots e^{-i\theta_1 a_1}|\phi_0\rangle.
+\]
+
+Now fix a candidate-position record $r=(m,p)$, insert the candidate generator $A_m$ at position $p$, and let the new parameter $\vartheta_r$ be initialized at zero:
+\[
+|\psi_r^+(\theta,\vartheta_r)\rangle
+=
+e^{-i\theta_{n_\theta} a_{n_\theta}}\cdots e^{-i\theta_p a_p}
+e^{-i\vartheta_r A_m}
+e^{-i\theta_{p-1}a_{p-1}}\cdots e^{-i\theta_1 a_1}|\phi_0\rangle.
+\]
+
+At $\vartheta_r=0$,
+\[
+|\psi_r^+(\theta,0)\rangle=|\psi(\theta)\rangle.
+\]
+So the state is continuous, but the tangent space changes immediately. The new tangent column is
+\[
+u_r:=\left.\partial_{\vartheta_r}|\psi_r^+(\theta,\vartheta_r)\rangle\right|_{\vartheta_r=0},
+\qquad
+\bar u_r:=Q_\psi u_r.
+\]
+So a candidate is not merely “a promising operator.” It is a \textbf{new tangent direction that becomes available at the current state without moving the state}. For a block candidate carrying $q$ new real parameters, collect the new columns into
+\[
+\bar U_r\in\mathbb C^{d\times q}.
+\]
+
+## 17C.9 The exact local gain formula
+
+
+Now augment the local problem:
+\[
+\min_{\dot\theta,\eta}\Big(\|\bar T\dot\theta+\bar U_r\eta-\bar b\|^2+\dot\theta^\top\Lambda\dot\theta+\eta^\top\Lambda_r\eta\Big),
+\qquad
+\Lambda_r\succeq 0.
+\]
+With the mixed overlaps
+\[
+\begin{aligned}
+B_{r,ia}&=\Re\langle \bar\tau_i,\bar u_{r,a}\rangle,&
+B_r&=\Re(\bar T^\dagger\bar U_r)\in\mathbb R^{n_\theta\times q},\\
+C_{r,ab}&=\Re\langle \bar u_{r,a},\bar u_{r,b}\rangle,&
+C_r&=\Re(\bar U_r^\dagger\bar U_r)\in\mathbb R^{q\times q},\\
+q_{r,a}&=\Re\langle \bar u_{r,a},\bar b\rangle,&
+q_r&=\Re(\bar U_r^\dagger\bar b)\in\mathbb R^q,
+\end{aligned}
+\]
+the augmented normal equations, Schur complement, and gain reduce to
+\[
+\begin{aligned}
+\begin{bmatrix}K&B_r\\B_r^\top&C_r+\Lambda_r\end{bmatrix}\begin{bmatrix}\dot\theta\\\eta\end{bmatrix}&=\begin{bmatrix}\bar f\\q_r\end{bmatrix},\\
+\dot\theta(\eta)&=K^{-1}(\bar f-B_r\eta),\\
+\mathcal L_{\mathrm{aug},\lambda}^\star(\eta)&=\mathcal L_\lambda^\star-2\eta^\top w_r+\eta^\top S_r\eta,\\
+S_r&=C_r+\Lambda_r-B_r^\top K^{-1}B_r,\\
+w_r&=q_r-B_r^\top K^{-1}\bar f,\\
+\eta_\star&=S_r^+w_r,\\
+\Delta_{\mathrm{McL}}(r;\tau)&:=\mathcal L_\lambda^\star-\mathcal L_{\mathrm{aug},\lambda}^\star=w_r^\top S_r^+w_r\\
+&=\bigl(q_r-B_r^\top K^{-1}\bar f\bigr)^\top\bigl(C_r+\Lambda_r-B_r^\top K^{-1}B_r\bigr)^+\bigl(q_r-B_r^\top K^{-1}\bar f\bigr).
+\end{aligned}
+\]
+For a single real candidate direction ($q=1$), this reduces to
+\[
+\Delta_{\mathrm{McL}}(r;\tau)=\frac{w_r^2}{S_r}.
+\]
+
+## 17C.10 What $S$ and $w$ mean
+
+
+The Schur-complement pair and resulting score may be read in one chain:
+\[
+\begin{aligned}
+S_r&=C_r+\Lambda_r-B_r^\top K^{-1}B_r,\\
+w_r&=q_r-B_r^\top K^{-1}\bar f,\\
+\Delta_{\mathrm{McL}}(r;\tau)&=w_r^\top S_r^+w_r\\
+&=\bigl(q_r-B_r^\top K^{-1}\bar f\bigr)^\top\bigl(C_r+\Lambda_r-B_r^\top K^{-1}B_r\bigr)^+\bigl(q_r-B_r^\top K^{-1}\bar f\bigr).
+\end{aligned}
+\]
+So $S_r$ is the metric of the new block after removing the part already explainable by the old tangent space, $w_r$ is the residualized overlap with the exact projective drift, and $\Delta_{\mathrm{McL}}(r;\tau)$ is residualized force squared divided by residualized norm.
+
+## 17C.11 The unregularized geometric meaning
+
+
+Set $\Lambda=\Lambda_c=0$. For a single real candidate direction $\bar u$, define
+\[
+\bar u_\perp:=(I-P_{\bar T}^{\mathbb R})\bar u,
+\qquad
+\bar r_0:=(I-P_{\bar T}^{\mathbb R})\bar b.
+\]
+Then the exact one-direction gain closes to
+\[
+\begin{aligned}
+\Delta_0
+&=\frac{\bigl(\Re\langle \bar u_\perp,\bar r_0\rangle\bigr)^2}{\|\bar u_\perp\|^2}\\
+&=\frac{\bigl(\Re\langle (I-P_{\bar T}^{\mathbb R})\bar u,(I-P_{\bar T}^{\mathbb R})\bar b\rangle\bigr)^2}{\|(I-P_{\bar T}^{\mathbb R})\bar u\|^2}.
+\end{aligned}
+\]
+The numerator uses $\Re\langle \bar u_\perp,\bar r_0\rangle$ rather than $|\langle \bar u_\perp,\bar r_0\rangle|$ because one is adding \textbf{one real parameter}, not an arbitrary complex tangent line.
+
+## 17C.12 When should the ansatz adapt?
+
+
+The intrinsic normalized miss closes to
+\[
+\begin{aligned}
+\rho_{\mathrm{miss}}
+&:=\frac{\epsilon_{\mathrm{proj}}^2}{\|\bar b\|^2+\varepsilon}
+=\frac{\|\bar b\|^2-\bar f^\top\bar G^+\bar f}{\|\bar b\|^2+\varepsilon}\\
+&=\frac{\operatorname{Var}_\psi(H)-\bar f^\top\bar G^+\bar f}{\operatorname{Var}_\psi(H)+\varepsilon}
+=\frac{\langle \psi|(H-E_\psi)^2|\psi\rangle-\bar f^\top\bar G^+\bar f}{\langle \psi|(H-E_\psi)^2|\psi\rangle+\varepsilon}.
+\end{aligned}
+\]
+Interpretation:
+
+\begin{itemize}
+\item $\rho_{\mathrm{miss}}\approx 0$: the current manifold already captures the projective velocity well,
+\item $\rho_{\mathrm{miss}}$ large: the manifold is missing important directions.
+
+\end{itemize}
+
+A clean rule is therefore
+\[
+\text{adapt if }\rho_{\mathrm{miss}}>\tau_{\mathrm{miss}}.
+\]
+
+One may also adapt for numerical unreliability or after a maximum interval without any structural update.
+
+## 17C.13 Which candidates should be admissible?
+
+
+A candidate may have nonzero gain and still be numerically poor because it is nearly redundant. So before ranking by $\Delta_\lambda$, one should inspect the residualized geometry:
+
+\begin{itemize}
+\item compute singular values of $S$, or of the corresponding whitened residualized block,
+\item reject candidates whose retained support is too ill-conditioned.
+
+\end{itemize}
+
+An invariant way to do this is to whiten the old tangent metric. If
+\[
+\bar G\approx V\Sigma^2V^\top
+\]
+on its numerical support, define whitened coordinates
+\[
+z:=\Sigma V^\top\dot\theta.
+\]
+
+Then penalizing $\|z\|^2$ is a penalty on \textbf{physical tangent speed} rather than coordinate speed. This is the least chart-dependent way to stabilize an overparameterized manifold.
+
+## 17C.14 Two different residuals should be tracked
+
+
+The projective residual is
+\[
+\bar r:=\bar T\dot\theta_\lambda-\bar b.
+\]
+
+This is the correct gauge-invariant quantity for local candidate scoring and local manifold-growth decisions.
+
+The raw Hilbert-space residual is
+\[
+r_{\mathrm{raw}}
+:=
+T\dot\theta_\lambda-(-iH\psi)
+=
+T\dot\theta_\lambda+iH\psi.
+\]
+
+These are related by
+\[
+\bar r=Q_\psi r_{\mathrm{raw}}.
+\]
+
+So:
+
+\begin{itemize}
+\item use $\bar r$ for \textbf{local structure growth},
+\item use $r_{\mathrm{raw}}$ when a rigorous Hilbert-space accumulated-error bound is desired.
+
+\end{itemize}
+
+## 17C.15 Why integrated residual is the right branch-pruning quantity
+
+
+Let a branch be propagated on a fixed scaffold over a segment $[\tau_a,\tau_b]$. Let $|\psi_{\mathrm{ex}}\rangle$ be the exact state and $|\psi_{\mathrm{var}}\rangle$ the variational state with the same initial condition at $\tau_a$, and define
+\[
+e(\tau):=|\psi_{\mathrm{var}}(\tau)\rangle-|\psi_{\mathrm{ex}}(\tau)\rangle.
+\]
+Then the error evolution, Duhamel representation, norm bound, and segment cost close to
+\[
+\begin{aligned}
+\dot\psi_{\mathrm{ex}}&=-iH\psi_{\mathrm{ex}},&
+\dot\psi_{\mathrm{var}}&=T\dot\theta_\lambda,&
+r_{\mathrm{raw}}&=T\dot\theta_\lambda+iH\psi,\\
+\dot e&=-iHe+r_{\mathrm{raw}},\\
+e(\tau)&=\int_{\tau_a}^\tau U(\tau,s)\,r_{\mathrm{raw}}(s)\,ds,\\
+\|e(\tau)\|&\le\int_{\tau_a}^\tau\|r_{\mathrm{raw}}(s)\|\,ds\le\sqrt{\tau-\tau_a}\left(\int_{\tau_a}^\tau\|r_{\mathrm{raw}}(s)\|^2\,ds\right)^{1/2},\\
+J_{\mathrm{seg}}^{\mathrm{raw}}&:=\int_{\tau_a}^{\tau_b}\|r_{\mathrm{raw}}(\tau)\|^2\,d\tau=\int_{\tau_a}^{\tau_b}\|T\dot\theta_\lambda(\tau)+iH(\tau)\psi(\tau)\|^2\,d\tau.
+\end{aligned}
+\]
+So $J_{\mathrm{seg}}^{\mathrm{raw}}$ is a natural upper-bound surrogate for accumulated state-vector error. If one wants a fully gauge-invariant pruning metric instead, replace $\|r_{\mathrm{raw}}(\tau)\|^2$ by $\|\bar r(\tau)\|^2=\|Q_\psi r_{\mathrm{raw}}(\tau)\|^2$ and interpret the result as a ray/projective error surrogate.
+
+## 17C.16 The branch objective
+
+
+A branch $\mathfrak b$ is a sequence of scaffolds $\mathcal O_0,\mathcal O_1,\dots,\mathcal O_J$ used over consecutive checkpoint segments, and the cumulative objective closes as
+\[
+\begin{aligned}
+J_{\mathrm{dyn}}(\mathfrak b)
+&=
+\sum_{j=0}^{J-1}J_{\mathrm{seg},j}
++\beta\,C_{\mathrm{hw}}
++\gamma\,N_{\mathrm{adapt}}
++\mu_E\sum_{j=0}^{J-1}\int_{\tau_j}^{\tau_{j+1}}
+\left|
+\frac{d}{d\tau}\langle H(\tau)\rangle_j-\langle\partial_\tau H(\tau)\rangle_j
+\right|^2d\tau\\
+&=
+\sum_{j=0}^{J-1}\int_{\tau_j}^{\tau_{j+1}}\|r_{\mathrm{raw}}^{(j)}(\tau)\|^2\,d\tau
++\beta\,C_{\mathrm{hw}}
++\gamma\,N_{\mathrm{adapt}}
++\mu_E\sum_{j=0}^{J-1}\int_{\tau_j}^{\tau_{j+1}}
+\left|
+\frac{d}{d\tau}\langle H(\tau)\rangle_j-\langle\partial_\tau H(\tau)\rangle_j
+\right|^2d\tau\\
+&=
+\sum_{j=0}^{J-1}\int_{\tau_j}^{\tau_{j+1}}
+\bigl\|T^{(j)}(\tau)\dot\theta_\lambda^{(j)}(\tau)+iH(\tau)\psi^{(j)}(\tau)\bigr\|^2\,d\tau
++\beta\,C_{\mathrm{hw}}
++\gamma\,N_{\mathrm{adapt}}
++\mu_E\sum_{j=0}^{J-1}\int_{\tau_j}^{\tau_{j+1}}
+\left|
+\frac{d}{d\tau}\langle H(\tau)\rangle_j-\langle\partial_\tau H(\tau)\rangle_j
+\right|^2d\tau.
+\end{aligned}
+\]
+If one wants a fully gauge-invariant branch surrogate instead, replace $\|r_{\mathrm{raw}}^{(j)}(\tau)\|^2$ by $\|\bar r^{(j)}(\tau)\|^2=\|Q_{\psi^{(j)}}r_{\mathrm{raw}}^{(j)}(\tau)\|^2$.
+
+## 17C.17 The full process, in one coherent sequence
+
+
+At each physical time $\tau$, with current scaffold $\mathcal O$, the full loop can be written compactly as
+\[
+\begin{aligned}
+\text{A: }&
+|\psi\rangle=|\psi(\theta;\mathcal O)\rangle,
+\qquad
+Q_\psi=I-|\psi\rangle\langle\psi|,
+\qquad
+\bar T=Q_\psi T,
+\qquad
+\bar b=Q_\psi(-iH\psi)=-i(H-E_\psi)\psi,\\
+\text{B: }&
+\bar G=\Re(\bar T^\dagger\bar T),
+\qquad
+\bar f=\Re(\bar T^\dagger\bar b),
+\qquad
+K=\bar G+\Lambda,
+\qquad
+\dot\theta_\lambda=K^+\bar f,\\
+&
+\epsilon_{\mathrm{proj}}^2=\|\bar b\|^2-\bar f^\top\bar G^+\bar f,
+\qquad
+\epsilon_{\mathrm{step}}^2=\|\bar T\dot\theta_\lambda-\bar b\|^2,
+\qquad
+\bar r=\bar T\dot\theta_\lambda-\bar b,
+\qquad
+r_{\mathrm{raw}}=T\dot\theta_\lambda+iH\psi,\\
+\text{C: }&
+\rho_{\mathrm{miss}}
+=
+\frac{\epsilon_{\mathrm{proj}}^2}{\|\bar b\|^2+\varepsilon}
+=
+\frac{\epsilon_{\mathrm{proj}}^2}{\operatorname{Var}_\psi(H)+\varepsilon},
+\qquad
+\text{adapt iff }\rho_{\mathrm{miss}}>\tau_{\mathrm{miss}},\\
+\text{D: }&
+B_r=\Re(\bar T^\dagger\bar U_r),
+\qquad
+C_r=\Re(\bar U_r^\dagger\bar U_r),
+\qquad
+q_r=\Re(\bar U_r^\dagger\bar b),\\
+&
+S_r=C_r+\Lambda_r-B_r^\top K^+B_r,
+\qquad
+w_r=q_r-B_r^\top K^+\bar f,
+\qquad
+\Delta_{\mathrm{McL}}(r;\tau)=w_r^\top S_r^+w_r.
+\end{aligned}
+\]
+For each shortlisted admissible candidate-position record $r=(m,p)$, one then creates a zero-initialized child, propagates it over the next probe segment, and prunes on the accumulated branch objective:
+\[
+\begin{aligned}
+\text{E: }&
+\mathcal O\mapsto\mathcal O_r^+,
+\qquad
+|\psi(\theta,0;\mathcal O_r^+)\rangle=|\psi(\theta;\mathcal O)\rangle,\\
+\text{F: }&
+J_{\mathrm{seg},r}^{\mathrm{raw}}
+=
+\int_{\tau_a}^{\tau_b}\|r_{\mathrm{raw},r}(\tau)\|^2\,d\tau
+=
+\int_{\tau_a}^{\tau_b}\bigl\|T_r(\tau)\dot\theta_{\lambda,r}(\tau)+iH(\tau)\psi_r(\tau)\bigr\|^2\,d\tau,\\
+\text{G: }&
+J_{\mathrm{dyn}}^{\mathrm{new}}(r;\mathfrak b)
+=
+J_{\mathrm{dyn}}^{\mathrm{old}}(\mathfrak b)
++
+J_{\mathrm{seg},r}^{\mathrm{raw}}
++
+\beta\,C_{\mathrm{hw},r}
++
+\gamma\,N_{\mathrm{adapt},r},
+\qquad
+\mathfrak B_{\mathrm{next}}
+=
+\operatorname{Prune}\!\left(\{(\mathcal O_r^+,J_{\mathrm{dyn}}^{\mathrm{new}}(r;\mathfrak b))\}_r\right).
+\end{aligned}
+\]
+That is the whole piecewise-manifold control loop.
+
+## 17C.18 One concise interpretation
+
+
+The method is doing this:
+
+\begin{quote}
+The exact quantum dynamics asks for a projective velocity $\bar b$. \\
+The current ansatz only provides a real tangent plane. \\
+McLachlan chooses the closest available tangent velocity. \\
+If the miss is too large, the algorithm enlarges the tangent plane by adding zero-initialized candidate directions. \\
+The local gain formula tells us which candidate most reduces the current miss. \\
+Short probe rollouts then decide which structural choices remain best after actual propagation.
+\end{quote}
+
+
+## 17C.19 Explicit symbolic--mathematical differences between the clean story and the current implementation
+
+
+The clean story above is the right mathematical idealization. The current implementation differs from that idealization in a few explicit ways:
+
+\begin{enumerate}
+\item \textbf{Sign convention.} The clean story uses
+\end{enumerate}
+
+\[
+   \bar b=-iQ_\psi H\psi,
+   \qquad
+   \bar r=\bar T\dot\theta-\bar b.
+\]
+   The implementation instead uses
+\[
+   r=\bar T\dot\theta+iQ_\psi H\psi,
+   \qquad
+   f_i=\Im\langle \bar\tau_i|H|\psi\rangle,
+   \qquad
+   \Re\langle \bar\tau_i,-iH\psi\rangle=\Im\langle \bar\tau_i,H\psi\rangle.
+\]
+
+\begin{enumerate}
+\item \textbf{Regularization surface.} Rather than a general positive-semidefinite penalty $\Lambda$ or $\Lambda_c$, the implementation uses a scalar $\lambda\ge 0$ on either chart coordinates or whitened metric coordinates:
+\end{enumerate}
+
+\[
+   \begin{aligned}
+   K_{\mathrm{chart}}&=\bar G+\lambda I,\\
+   \bar G&\approx V\Sigma^2V^\top,
+   \qquad
+   z=\Sigma V^\top\dot\theta,
+   \qquad
+   (I+\lambda I)z=\Sigma^{-1}V^\top\bar f,
+   \qquad
+   \dot\theta=V\Sigma^{-1}z.
+   \end{aligned}
+\]
+
+\begin{enumerate}
+\item \textbf{Propagation solve versus policy solve.} The clean story presents one stabilized local solve, whereas the implementation may separate the propagated step from the policy/telemetry step:
+\end{enumerate}
+
+\[
+   (\dot\theta_{\mathrm{prop}},\epsilon_{\mathrm{step}}^{2,\mathrm{prop}})
+   \neq
+   (\dot\theta_{\mathrm{policy}},\epsilon_{\mathrm{step}}^{2,\mathrm{policy}})
+   \quad\text{in general},
+\]
+   even when both are derived from the same local geometry.
+
+\begin{enumerate}
+\item \textbf{Variance normalization and guards.} The clean story writes
+\end{enumerate}
+
+\[
+   \rho_{\mathrm{miss}}=\frac{\epsilon_{\mathrm{proj}}^2}{\operatorname{Var}_\psi(H)+\varepsilon}.
+\]
+   The implemented ratio surface is closer to
+\[
+   \rho_{\mathrm{miss}}
+   =
+   \begin{cases}
+   \epsilon_{\mathrm{proj}}^2/(\operatorname{Var}_\psi(H)+\varepsilon),&\operatorname{Var}_\psi(H)\ge \nu_{\min},\\
+   \text{suppressed},&\operatorname{Var}_\psi(H)<\nu_{\min},
+   \end{cases}
+\]
+   with an auxiliary guard flag recording the suppressed regime.
+
+\begin{enumerate}
+\item \textbf{Active-parameter windows.} The clean story is written on the full tangent space, but the implementation may restrict to an active suffix or oracle-supplied index set:
+\end{enumerate}
+
+\[
+   T\mapsto T_{W_{\mathrm{act}}},
+   \qquad
+   \dot\theta\mapsto(\dot\theta_{W_{\mathrm{act}}},0),
+   \qquad
+   \bar G\mapsto \bar G_{W_{\mathrm{act}}W_{\mathrm{act}}},
+\]
+   so inactive coordinates are frozen.
+
+\begin{enumerate}
+\item \textbf{Candidate gain evaluation.} The clean story and the live scout/confirm/commit surface now agree again on a Schur-complement gain formulation. Let $B_{r,k}$ be the old--new cross block, $C_{r,k}$ the candidate self block, $q_{r,k}$ the candidate force block, $\Lambda_r$ the candidate regularizer, and $\widetilde S_{r,k}^{(m)}$ the compressed-whitened confirm matrix at measurement tier $m$. Then the residualized candidate force and full candidate Schur matrix are
+\end{enumerate}
+
+\[
+   w_{r,k}
+   =
+   q_{r,k}-B_{r,k}^{\top}K_k^{+}f_k,
+   \qquad
+   S_{r,k}
+   =
+   C_{r,k}+\Lambda_r-B_{r,k}^{\top}K_k^{+}B_{r,k}.
+\]
+   The scout lower bound, compressed confirm score, and full commit gain are
+\[
+   \underline{\Delta}_{\mathrm{McL}}(r;k)
+   =
+   w_{r,k}^{\top}(C_{r,k}+\Lambda_r)^{+}w_{r,k},
+\]
+\[
+   \widetilde{\Delta}_{\mathrm{McL}}^{(m)}(r;k)
+   =
+   w_{r,k}^{\top}\bigl(\widetilde S_{r,k}^{(m)}\bigr)^{+}w_{r,k},
+\]
+\[
+   \Delta_{\mathrm{McL}}(r;k)
+   =
+   w_{r,k}^{\top}S_{r,k}^{+}w_{r,k}.
+\]
+
+\begin{enumerate}
+\item \textbf{Position-aware current branch growth.} The clean story allows arbitrary insertion positions and multi-parameter blocks. The helper layer now supports position-aware insertion and position-centered post-insert refit windows,
+\end{enumerate}
+
+\[
+   \mathcal T(\mathfrak b,m,p)=\mathfrak b',
+   \qquad
+   \mathcal O_{b'}=\mathcal O_b\oplus_p m,
+   \qquad
+   \theta_{b'}=\theta_b\oplus_p 0,
+\]
+   and the active probe set is built from the append slot, the left boundary, and the active reoptimization window. Hence, when the active window is made maximally large and the probe-position cap is also made large enough, the implementation can evaluate the full insertion set $p\in\{0,\dots,|\theta|\}$ rather than append only. The live surface still remains zero-initialized \textbf{single-parameter} growth, but not append-only growth.
+
+\begin{enumerate}
+\item \textbf{Checkpoint-trigger logic.} The clean story says “adapt when $\rho_{\mathrm{miss}}$ is too large.” The implemented trigger surface is richer:
+\end{enumerate}
+
+\[
+   \mathbf 1_{\mathrm{checkpoint}}
+   =
+   \mathbf 1_{\mathrm{cadence}}
+   \lor
+   \mathbf 1\!\bigl(\epsilon_{\mathrm{proj}}^2>\tau_{\mathrm{proj}}\bigr)
+   \lor
+   \mathbf 1\!\bigl(\epsilon_{\mathrm{step}}^2>\tau_{\mathrm{step}}\bigr)
+   \lor
+   \mathbf 1\!\bigl(\rho_{\mathrm{miss}}>\tau_{\mathrm{miss}}\text{ when defined}\bigr),
+\]
+   together with a model-versus-damping failure classification.
+
+\begin{enumerate}
+\item \textbf{Branch objective surface.} The clean story uses a scalar objective such as
+\end{enumerate}
+
+\[
+   J_{\mathrm{scalar}}=\sum J_{\mathrm{seg}}+\beta C_{\mathrm{hw}}+\gamma N_{\mathrm{adapt}}.
+\]
+   The implementation instead prunes by the lexicographic key
+\[
+   \kappa_{\mathrm{prune}}
+   =
+   \bigl(J^{\mathrm{rt}},J^{\mathrm{res}},J^{\mathrm{model}},J^{\mathrm{damp}},J^{\mathrm{cons}},|\mathcal O|,k,\operatorname{labels}(\mathcal O),\operatorname{round}_{10}(\theta),\operatorname{id}\bigr),
+\]
+   after deduplicating by time index, selected-operator labels, and rounded parameter values.
+
+\begin{enumerate}
+\item \textbf{Projective versus raw residual accumulation.} The clean story distinguishes a projective residual $\bar r$ from a raw Hilbert-space residual $r_{\mathrm{raw}}$. The implemented rollout telemetry is closer to
+\end{enumerate}
+
+\[
+   \bigl(\Delta J^{\epsilon},\Delta J^{\mathrm{model}},\Delta J^{\mathrm{damp}}\bigr)
+   =
+   \left(
+   \int\epsilon_{\mathrm{step}}^2,
+   \int\epsilon_{\mathrm{proj}}^2,
+   \int\max\!\bigl(\epsilon_{\mathrm{step}}^2-\epsilon_{\mathrm{proj}}^2,0\bigr)
+   \right),
+\]
+   rather than a separately stored raw Hilbert-space residual bound.
+
+\begin{enumerate}
+\item \textbf{Geometry source.} The clean story is written as if the tangent vectors and $H\psi$ are assembled directly every time. The implementation may instead start from externally supplied local data:
+\end{enumerate}
+
+\[
+   (\bar G,\bar f,\operatorname{Var}_\psi(H))
+   =
+   \mathcal O_{\mathrm{geom}}(\psi,H,\mathcal O),
+\]
+   after which the host solves the McLachlan system on that returned geometry.
+
+So the mathematical backbone is the same, but the implemented restricted surface closes schematically to
+\[
+\begin{aligned}
+\text{projective policy geometry}
+&+\text{ scalar chart/whitened damping}
++\text{ append-only zero-init growth}\\
+&+\text{ checkpointed short-horizon rollout}
++\text{ lexicographic prune key}
++\text{ optional oracle-supplied local geometry}.
+\end{aligned}
+\]
+
+
+
+## 17C.20 Discrete spectra and density-sector observables for HH checkpoint dynamics
+A controller trajectory row $r_n$ (index $n=0,\dots,N-1$) carries either \texttt{time} or \texttt{physical\_time}, and stores raw lattice observables under keys such as \texttt{site\_occupations}, \texttt{site\_occupations\_exact}, \texttt{staggered}, \texttt{doublon}, and \texttt{doublon\_exact}.  The spectral stack in the repository works directly on these rows and does not re-simulate dynamics.
+
+\[
+t_n := \text{row}_n[\text{time}_\star],\qquad
+\text{time}_\star \in \{\texttt{time},\texttt{physical\_time}\}.
+\]
+For each site $j\in\{0,\dots,L-1\}$, define spin-resolved occupations
+\[
+n^{\uparrow}_{j}(t_n)=\langle \psi(t_n)|\hat n_{j,\uparrow}|\psi(t_n)\rangle,\quad
+n^{\downarrow}_{j}(t_n)=\langle \psi(t_n)|\hat n_{j,\downarrow}|\psi(t_n)\rangle,\quad
+n_{j}(t_n)=n^{\uparrow}_{j}(t_n)+n^{\downarrow}_{j}(t_n),
+\]
+with $\hat n_{j,\sigma}=(I-\hat Z_{j,\sigma})/2$ under this codebase's convention.  Equivalently, in the statevector path used by \texttt{hh\_realtime\_checkpoint\_controller.py}, these are evaluated as
+\[
+n^{\sigma}_{j}(t_n)=\sum_{s}p_s\,b^{\sigma}_{j}(s),\qquad
+D(t_n)=\sum_{s}p_s\sum_{j=0}^{L-1} b^{\uparrow}_{j}(s)b^{\downarrow}_{j}(s),
+\]
+where $p_s=|\psi_s|^2$ in the computational basis and $b^{\sigma}_{j}(s)\in\{0,1\}$ are basis bits.  The repository therefore records
+\[
+\texttt{site\_occupations}[n,j]=n_j(t_n),\qquad
+\texttt{staggered}[n]=\frac1L\sum_{j=0}^{L-1}(-1)^j n_j(t_n),\qquad
+\texttt{doublon}[n]=D(t_n),
+\]
+and the corresponding \texttt{\_exact} fields for the driven exact trajectory.
+\[
+D(t_n)=\sum_{j=0}^{L-1} n^{\uparrow}_{j}(t_n)n^{\downarrow}_{j}(t_n).
+\]
+Here $j$ denotes the lattice-site index, while $n$ denotes the discrete time-sample index.
+
+From $\{n_j(t_n)\}$ one obtains the secondary diagnostics used in the spectrum module:
+\[
+\delta n_j(t_n):=n_j(t_n)-\frac1L\sum_{m=0}^{L-1}n_m(t_n),
+\qquad
+d_{ij}(t_n):=n_i(t_n)-n_j(t_n),
+\qquad
+m(t_n):=\frac1L\sum_{j=0}^{L-1}(-1)^j n_j(t_n).
+\]
+(For $L=2$, $\delta n_0=\frac12\,d_{01}$ and $\delta n_1=-\frac12\,d_{01}$.)
+
+For spectral post-processing, let $x_n:=x(t_n)$ denote any sampled scalar observable.  The implemented V1 pipeline first infers or assumes a uniform step $t_{n+1}-t_n=\Delta t$, then detrends and re-centers the trace, applies either no window or a Hann window, and finally evaluates the one-sided real FFT.  In this notation, $\tilde x_n$ denotes the detrended and re-centered signal: for constant detrending it is $x_n$ with its sample mean removed, whereas for linear detrending it is the residual after subtracting the least-squares line in $t_n$, re-centered exactly as in the code path.  The windowed sequence is $y_n:=w_n\tilde x_n$, with $w_n=1$ for no window and $w_n$ equal to the standard Hann taper for Hann windowing.
+
+\[
+Y_k = \sum_{n=0}^{N-1} y_n e^{-i2\pi kn/N},\qquad
+k=0,\dots,\lfloor N/2\rfloor,
+\]
+which is the one-sided coefficient returned by the real-FFT stage (implemented with \texttt{np.fft.rfft}) for a real sampled trace.  The associated frequency grid is
+\[
+\omega_k=\frac{2\pi k}{N\Delta t},\qquad
+f_k=\frac{k}{N\Delta t},\qquad
+\omega_{\mathrm{Ny}}=\frac{\pi}{\Delta t},\qquad
+\Delta\omega=\frac{2\pi}{N\Delta t}.
+\]
+
+The reported one-sided amplitude $A_k$ is obtained from $|Y_k|$ by normalizing with the window-weight sum and doubling positive-frequency bins away from DC and Nyquist:
+\[
+A_k=
+\begin{cases}
+\dfrac{|Y_k|}{\sum_{n=0}^{N-1} w_n}, & k=0,\\
+\dfrac{2|Y_k|}{\sum_{n=0}^{N-1} w_n}, & 1\le k< N/2,\\
+\dfrac{|Y_k|}{\sum_{n=0}^{N-1} w_n}, & k=N/2 \text{ when } N \text{ is even}.
+\end{cases}
+\]
+
+Error-time signals are also treated as observables:
+\[
+x^{\mathrm{err}}_n=x^{\mathrm{ctrl}}_n-x^{\mathrm{exact}}_n
+\quad\Rightarrow\quad
+\text{apply the same FFT-processing machinery to }x^{\mathrm{err}}_n.
+\]
+
+When the drive frequency $\omega_d$ is known, the same centered trace is also fit to drive-locked harmonics:
+\[
+x(t)\approx c_0+\sum_{\ell=1}^{K_{\max}}\!\bigl(a_\ell\cos(\ell\omega_d t)+b_\ell\sin(\ell\omega_d t)\bigr),
+\quad
+R_\ell=\sqrt{a_\ell^2+b_\ell^2},\ \phi_\ell=\operatorname{atan2}(b_\ell,a_\ell).
+\]
+Here $R_\ell$ is the amplitude of the $\ell$-th drive-locked harmonic and $\phi_\ell$ is its phase.
+
+The spectral stack is therefore a full transform layer on top of trajectory observables: raw site-resolved occupations, staggered density, doublon, and pair imbalance are each converted to sampled series, then detrend-window-FFT processed in the same one-sided-amplitude form, with controller-versus-exact residuals using the same operators.
+
+
 # 19. Data
 
 This final chapter records empirical evidence for the selector and pruning claims developed in the main body. The goal is not to replace the symbolic formulas above, but to show that the live Phase-3 HH selector surfaces described in §§11 and 17 materially change the observed outcomes on matched runs.

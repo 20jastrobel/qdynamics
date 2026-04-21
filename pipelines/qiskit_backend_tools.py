@@ -280,6 +280,7 @@ def resolve_backend_targets(
     preferred_fake_backends: Sequence[str] = ("FakeNighthawk", "FakeFez", "FakeMarrakesh"),
     allow_preferred_fallback: bool = True,
     fallback_mode: str = "single",
+    allow_runtime_lookup: bool = True,
 ) -> tuple[tuple[ResolvedBackendTarget, ...], list[dict[str, Any]]]:
     requested_unique: list[str] = []
     seen_requested: set[str] = set()
@@ -296,7 +297,8 @@ def resolve_backend_targets(
     available_fake = set(list_local_fake_backend_names())
     runtime_service: Any | None = None
     runtime_error: str | None = None
-    runtime_lookup_needed = any(not str(name).lower().startswith("fake") for name in requested_unique)
+    non_fake_requested = any(not str(name).lower().startswith("fake") for name in requested_unique)
+    runtime_lookup_needed = bool(allow_runtime_lookup) and bool(non_fake_requested)
     if runtime_lookup_needed:
         try:
             from qiskit_ibm_runtime import QiskitRuntimeService
@@ -415,6 +417,9 @@ def resolve_backend_targets(
         elif runtime_lookup_needed:
             runtime_attempted = True
             local_runtime_error = runtime_error
+        elif not bool(allow_runtime_lookup) and not requested_lower.startswith("fake"):
+            runtime_attempted = False
+            local_runtime_error = "runtime_lookup_disabled"
 
         resolved_exact = False
         for cand in _candidate_fake_names(requested):

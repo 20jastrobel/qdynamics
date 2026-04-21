@@ -30,6 +30,10 @@ from pipelines.hardcoded.hh_fixed_manifold_mclachlan import (  # noqa: E402
 from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (  # noqa: E402
     RealtimeCheckpointController,
 )
+from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
+    physical_trajectory_rows,
+    trajectory_repair_counts,
+)
 from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E402
     build_controller_config,
     build_drive_config,
@@ -182,6 +186,11 @@ class TrialParams:
     baseline_proposal_mode: str | None = None
     primary_density_target_mode: str | None = None
     high_miss_no_admit_policy: str | None = None
+    repair_retry_max_attempts: int | None = None
+    repair_retry_escalation_mode: str | None = None
+    repair_retry_admission_policy: str | None = None
+    repair_retry_rescue_min_gain_ratio: float | None = None
+    repair_retry_rescue_attempt: str | None = None
     miss_threshold: float = 0.05
     miss_abs_threshold: float | None = None
     miss_persistence_spec: str | None = None
@@ -2672,6 +2681,10 @@ def _build_realtime_tokens(
         )
     optional_float_flags = [
         ("--checkpoint-controller-miss-abs-threshold", params.miss_abs_threshold),
+        (
+            "--checkpoint-controller-repair-retry-rescue-min-gain-ratio",
+            params.repair_retry_rescue_min_gain_ratio,
+        ),
         ("--checkpoint-controller-append-margin-abs", params.append_margin_abs),
         ("--checkpoint-controller-shortlist-fraction", params.shortlist_fraction),
         ("--checkpoint-controller-regularization-lambda", params.regularization_lambda),
@@ -2736,6 +2749,7 @@ def _build_realtime_tokens(
             tokens.extend([str(flag), str(float(value))])
     optional_int_flags = [
         ("--checkpoint-controller-shortlist-size", params.shortlist_size),
+        ("--checkpoint-controller-repair-retry-max-attempts", params.repair_retry_max_attempts),
         ("--checkpoint-controller-active-window-size", params.active_window_size),
         ("--checkpoint-controller-max-probe-positions", params.max_probe_positions),
         ("--checkpoint-controller-confirm-compress-min-modes", params.confirm_compress_min_modes),
@@ -2752,6 +2766,9 @@ def _build_realtime_tokens(
             tokens.extend([str(flag), str(int(value))])
     optional_str_flags = [
         ("--checkpoint-controller-high-miss-no-admit-policy", params.high_miss_no_admit_policy),
+        ("--checkpoint-controller-repair-retry-escalation-mode", params.repair_retry_escalation_mode),
+        ("--checkpoint-controller-repair-retry-admission-policy", params.repair_retry_admission_policy),
+        ("--checkpoint-controller-repair-retry-rescue-attempt", params.repair_retry_rescue_attempt),
         ("--checkpoint-controller-exact-v1-repeat-reopen-mode", params.repeat_reopen_mode),
         ("--checkpoint-controller-exact-forecast-guardrail-mode", params.guardrail_mode),
         ("--checkpoint-controller-prune-mode", params.prune_mode),
@@ -2874,7 +2891,9 @@ def _trial_metrics_from_payload(
         else {}
     )
 
-    trajectory = [dict(row) for row in payload.get("trajectory", [])]
+    raw_trajectory = [dict(row) for row in payload.get("trajectory", []) if isinstance(row, Mapping)]
+    repair_counts = trajectory_repair_counts(raw_trajectory)
+    trajectory = physical_trajectory_rows(raw_trajectory)
     summary = dict(payload.get("summary", {}))
     fidelity_vals = [_as_finite_float_or_nan(row.get("fidelity_exact")) for row in trajectory]
     energy_err_vals = [_as_finite_float_or_nan(row.get("abs_energy_total_error")) for row in trajectory]
@@ -2928,7 +2947,8 @@ def _trial_metrics_from_payload(
     )
     trajectory_reached_expected_rows = bool(len(trajectory) >= expected_row_count)
     metrics: dict[str, Any] = {
-        "trajectory_row_count": int(len(trajectory)),
+        "trajectory_row_count": int(len(raw_trajectory)),
+        **repair_counts,
         "expected_trajectory_row_count": int(expected_row_count),
         "final_time": float(final_time),
         "expected_t_final": float(expected_t_final),

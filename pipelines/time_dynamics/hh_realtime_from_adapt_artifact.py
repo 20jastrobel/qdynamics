@@ -33,6 +33,11 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
 from pipelines.time_dynamics.hh_realtime_measurement import (
     validate_controller_oracle_base_config,
 )
+from pipelines.time_dynamics.hh_realtime_compile_audit import (
+    build_compile_audit_config_from_args,
+    compile_audit_summary_mirrors,
+    run_final_scaffold_compile_audit,
+)
 from pipelines.time_dynamics.hh_realtime_route_defaults import (
     DRIVE_A_DEFAULT,
     DRIVE_DEFAULTS_SOURCE,
@@ -214,6 +219,13 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         oracle_selection_policy=str(args.checkpoint_controller_oracle_selection_policy),
         miss_threshold=float(args.checkpoint_controller_miss_threshold),
         high_miss_no_admit_policy=str(args.checkpoint_controller_high_miss_no_admit_policy),
+        repair_retry_max_attempts=int(args.checkpoint_controller_repair_retry_max_attempts),
+        repair_retry_escalation_mode=str(args.checkpoint_controller_repair_retry_escalation_mode),
+        repair_retry_admission_policy=str(args.checkpoint_controller_repair_retry_admission_policy),
+        repair_retry_rescue_min_gain_ratio=float(
+            args.checkpoint_controller_repair_retry_rescue_min_gain_ratio
+        ),
+        repair_retry_rescue_attempt=str(args.checkpoint_controller_repair_retry_rescue_attempt),
         miss_abs_threshold=float(args.checkpoint_controller_miss_abs_threshold),
         miss_persistence_window=int(args.checkpoint_controller_miss_persistence_window),
         miss_persistence_count=int(args.checkpoint_controller_miss_persistence_count),
@@ -527,6 +539,7 @@ def build_output_payload(
     drive_config: ControllerDriveConfig | None,
     oracle_config: OracleConfig | None,
     result: Any,
+    compile_audit: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     replay_context = loaded.replay_context
     oracle_request = (
@@ -535,7 +548,10 @@ def build_output_payload(
     oracle_capability = (
         None if oracle_config is None else assess_oracle_execution_capability(oracle_config)
     )
-    return {
+    summary = dict(result.summary)
+    if compile_audit is not None:
+        summary.update(compile_audit_summary_mirrors(compile_audit))
+    payload = {
         "run_tag": str(args.run_tag),
         "artifact_json": str(Path(args.artifact_json).resolve()),
         "loader_mode": str(args.loader_mode),
@@ -559,6 +575,8 @@ def build_output_payload(
                 INCLUDE_TANGENT_SECANT_PROPOSAL_DEFAULT
             ),
             "legacy_secant_lead_defaults_used": False,
+            "compile_audit_mode": str(getattr(args, "compile_audit_mode", "off")),
+            "compile_audit_local_fake_only": True,
         },
         "controller_config": _to_jsonable(cfg),
         "drive_config": _to_jsonable(drive_config),
@@ -576,11 +594,14 @@ def build_output_payload(
                 else str(Path(str(args.partial_payload_json)).expanduser().resolve())
             ),
         },
-        "summary": _to_jsonable(dict(result.summary)),
+        "summary": _to_jsonable(summary),
         "trajectory": _to_jsonable([dict(row) for row in result.trajectory]),
         "ledger": _to_jsonable([dict(row) for row in result.ledger]),
         "reference": _to_jsonable(dict(result.reference)),
     }
+    if compile_audit is not None:
+        payload["compile_audit"] = _to_jsonable(compile_audit)
+    return payload
 
 
 "Built Math: H_mat = matrix(H_poly), theta*(t) = Controller(H_mat, psi_0, theta_0), payload = {summary, trajectory, ledger}."
@@ -598,6 +619,13 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         if exact_helper is None
         else run_controller_with_exact_audit(controller, exact_helper)
     )
+    compile_audit_config = build_compile_audit_config_from_args(args)
+    compile_audit = None
+    if str(compile_audit_config.mode) != "off":
+        compile_audit = run_final_scaffold_compile_audit(
+            controller=controller,
+            config=compile_audit_config,
+        )
     payload = build_output_payload(
         args=args,
         loaded=loaded,
@@ -605,6 +633,7 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         drive_config=resolved_drive_config,
         oracle_config=oracle_config,
         result=result,
+        compile_audit=compile_audit,
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -678,6 +707,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--seed-transpiler", type=int, default=0)
     parser.add_argument("--transpile-optimization-level", type=int, default=2)
+    parser.add_argument(
+        "--compile-audit-mode",
+        choices=("off", "final_scaffold"),
+        default="off",
+        help="Opt-in local fake-backend compile audit for the final realtime scaffold.",
+    )
+    parser.add_argument("--compile-audit-backend-name", default="FakeMarrakesh")
+    parser.add_argument("--compile-audit-seed-transpiler", type=int, default=7)
+    parser.add_argument("--compile-audit-optimization-level", type=int, default=2)
+    parser.add_argument(
+        "--compile-audit-preferred-fake-backends",
+        default="FakeMarrakesh,FakeNighthawk,FakeFez",
+        help="Comma-separated local fake fallback shortlist. Runtime lookup is disabled for this audit.",
+    )
     parser.add_argument("--checkpoint-controller-runtime-profile", default=None)
     parser.add_argument("--checkpoint-controller-runtime-raw-profile", default=None)
     parser.add_argument("--checkpoint-controller-runtime-session-policy", default=None)
@@ -698,8 +741,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-controller-miss-threshold", type=float, default=0.05)
     parser.add_argument(
         "--checkpoint-controller-high-miss-no-admit-policy",
-        choices=("legacy_advance_stay", "repair_stop"),
+        choices=("legacy_advance_stay", "repair_stop", "repair_retry"),
         default="repair_stop",
+    )
+    parser.add_argument("--checkpoint-controller-repair-retry-max-attempts", type=int, default=2)
+    parser.add_argument(
+        "--checkpoint-controller-repair-retry-escalation-mode",
+        choices=("append_budget_then_stabilize_v1",),
+        default="append_budget_then_stabilize_v1",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-repair-retry-admission-policy",
+        choices=("strict", "rescue_best_confirmed_append_v1"),
+        default="strict",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-repair-retry-rescue-min-gain-ratio",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-repair-retry-rescue-attempt",
+        choices=("terminal_attempt_only",),
+        default="terminal_attempt_only",
     )
     parser.add_argument("--checkpoint-controller-miss-abs-threshold", type=float, default=0.0)
     parser.add_argument("--checkpoint-controller-miss-persistence-window", type=int, default=1)

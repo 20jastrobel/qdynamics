@@ -15,25 +15,26 @@ Editing contract:
 
 **Target QPU:** `ibm_marrakesh` (Heron r2, CZ-native, heavy-hex 156q).
 
-**Current state:** This guide still contains the detailed 20260323 Marrakesh 7-term lane, but the checkout now also has newer fixed-manifold / realtime sweep surfaces (20260325-20260326) plus the canonical direct HH `phase3_v1` ADAPT path.
+**Current state:** This guide is the operational default for HH agents. Direct HH `phase3_v1` ADAPT remains the static ground-state route; artifact-seeded Chapter 17A projective McLachlan hybrid checkpoint control is the default realtime route. Older Marrakesh, fixed-manifold, and sweep lanes remain compatibility/control references.
 
 ---
 
-## 0. Current surface map (2026-03-26)
+## 0. Current surface map (2026-04-21)
 
-Use this section first. Sections 1-6 remain the narrow Marrakesh 7-term line; they are not the whole active run surface.
+Use this section first. Sections 1-6 remain the narrow Marrakesh 7-term line; they are not the whole active run surface and must not override the Chapter 17A realtime default.
 
 | Intent | Preferred entrypoint | Invocation note | Scope |
 |--------|-----------------------|-----------------|-------|
 | canonical direct HH ADAPT | `pipelines/static_adapt/adapt_pipeline.py` | direct CLI; HH omission defaults to `phase3_v1` (per `adaptive_selection_staged_continuation.tex`); use reduced winning pools from `Math.md` for L=2, L=3. | current default |
 | projective McLachlan hybrid checkpoint-controller time dynamics | `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` | Chapter 17A artifact-seeded controller surface; no flag is static/no-drive, and driven runs require `--enable-drive`; `secant_lead*` artifacts are archival/non-default | definitive standard |
+| deterministic Math17A HH L=2,nph1 robustness matrix | `python -m pipelines.time_dynamics.hh_realtime_robustness_matrix` | fixed Stage 0/1 drive matrix, not Optuna; writes per-case realtime JSON, spectra JSON/PDF, progress/partial paths, and `summary.json`; Stage 2 is opt-in via `--stage2-mode if-miss` or `--stage2-mode all` | current HH L=2,n_ph_max=1 |
 | periodic oracle-retarget ADAPT/McLachlan diagnostic | `python -m pipelines.time_dynamics.hh_periodic_oracle_retarget_adapt` | cheating exact-target diagnostic; retargets the scaffold to `psi_exact(t_k)` on a schedule, then uses fixed-scaffold McLachlan between retargets | diagnostic |
 | staged HH compatibility workflow | `pipelines/hardcoded/hh_staged_noiseless.py` | historical wrapper | compatibility |
 | staged HH noisy/import-side follow-ons | `pipelines/hardcoded/hh_staged_noise.py` | local noisy extension and imported fixed-scaffold routes | current |
 | HH noise validation / parity | `pipelines/exact_bench/hh_noise_hardware_validation.py` | structured JSON/PDF validator | current |
 | HH exact cross-check matrix | `pipelines/exact_bench/cross_check_suite.py` | current CLI only; older seed-surface flags are absent here | current |
-| fixed-manifold exact compare | `python -m pipelines.time_dynamics.hh_fixed_manifold_mclachlan --enable-drive --drive-A 0.6 --exact-steps-multiplier 2` | use `-m`; drive flags now supported here too | current saved-artifact exact compare |
-| fixed-manifold measured/oracle run | `python -m pipelines.time_dynamics.hh_fixed_manifold_measured --manifold locked_7term --enable-drive --drive-A 0.6 --exact-steps-multiplier 2` | use `-m`; currently `noise_mode=ideal` only | current |
+| fixed-manifold exact compare | `python -m pipelines.time_dynamics.hh_fixed_manifold_mclachlan --enable-drive --drive-A 0.6 --exact-steps-multiplier 2` | use `-m`; drive flags now supported here too | control / saved-artifact exact compare |
+| fixed-manifold measured/oracle run | `python -m pipelines.time_dynamics.hh_fixed_manifold_measured --manifold locked_7term --enable-drive --drive-A 0.6 --exact-steps-multiplier 2` | use `-m`; currently `noise_mode=ideal` only | control |
 | L=2 static realtime sweep | `python -m pipelines.time_dynamics.hh_l2_static_realtime_pareto_sweep` | use `-m`; writes `summary.json` + `progress.json` | current L=2-only |
 | L=2 driven realtime sweep | `python -m pipelines.time_dynamics.hh_l2_driven_realtime_pareto_sweep` | use `-m`; writes `summary.json` + `progress.json` + PNG | current L=2-only |
 | literal legacy shorthand | `bash pipelines/shell/run_drive_accurate.sh --L <L>` | legacy helper; script gate is `1e-7`, not AGENTS `1e-4` | legacy |
@@ -51,6 +52,46 @@ python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
   --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
   --output-json artifacts/json/time_dynamics_from_adapt_L2_drive_A0_safe.json \
   --enable-drive --drive-A 0.0 --drive-omega 1.0 --drive-tbar 1.0
+
+# Optional final-scaffold compile audit (off by default; local fake backend only)
+python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-json artifacts/json/time_dynamics_from_adapt_L2_compile_audited.json \
+  --compile-audit-mode final_scaffold \
+  --compile-audit-backend-name FakeMarrakesh \
+  --compile-audit-seed-transpiler 7 \
+  --compile-audit-optimization-level 2
+
+# Deterministic Math17A HH L=2,n_ph_max=1 robustness matrix (Stage 0/1 only by default)
+python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-dir artifacts/time_dynamics/hh_realtime_robustness_matrix \
+  --tag hh_l2_nph1_math17a_matrix
+
+# Same matrix with conditional Stage 2 escalation if Stage 1 has no completed high-signal case
+python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-dir artifacts/time_dynamics/hh_realtime_robustness_matrix \
+  --tag hh_l2_nph1_math17a_matrix_stage2 \
+  --stage2-mode if-miss
+
+# Experimental explicit high-miss/no-admit repair retry for the same Stage 0/1 matrix
+python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-dir artifacts/time_dynamics/hh_realtime_robustness_matrix \
+  --tag hh_l2_nph1_math17a_matrix_repair_retry \
+  --checkpoint-controller-high-miss-no-admit-policy repair_retry \
+  --checkpoint-controller-repair-retry-max-attempts 2
+
+# Experimental explicit terminal rescue append policy on top of repair_retry.
+# Rescue can only append a confirmed candidate on the terminal retry attempt; it cannot silently stay.
+python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-dir artifacts/time_dynamics/hh_realtime_robustness_matrix \
+  --tag hh_l2_nph1_math17a_matrix_repair_rescue \
+  --checkpoint-controller-high-miss-no-admit-policy repair_retry \
+  --checkpoint-controller-repair-retry-max-attempts 2 \
+  --checkpoint-controller-repair-retry-admission-policy rescue_best_confirmed_append_v1
 
 # Periodic oracle-retarget ADAPT/McLachlan diagnostic
 python -m pipelines.time_dynamics.hh_periodic_oracle_retarget_adapt \
@@ -88,6 +129,11 @@ python -m pipelines.time_dynamics.hh_l2_driven_realtime_pareto_sweep
 Notes:
 - Use `python -m` for the newer fixed-manifold / realtime sweep modules; direct file-path invocation can fail on imports.
 - For `hh_realtime_from_adapt_artifact`, drive parameters are explicit physics choices. They are inert unless `--enable-drive` is supplied and must not be inferred from archival `secant_lead*` runs.
+- `hh_realtime_from_adapt_artifact` compile audit flags are opt-in only: `--compile-audit-mode final_scaffold`, `--compile-audit-backend-name`, `--compile-audit-seed-transpiler`, `--compile-audit-optimization-level`, and `--compile-audit-preferred-fake-backends`. The audit is local-fake-only and does not instantiate IBM Runtime; non-`Fake*` backend names are resolved through installed local `Fake*` mapping/fallback only.
+- Useful compile-audited regression reference (do not regenerate unless asked): `artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1/result.json` and `output/pdf/20260421_hh_l2_t8_good_trial_compile_audit_regression.pdf` cover HH `L=2`, `n_ph_max=1`, `t_final=8` on the Chapter 17A route with final-scaffold compile audit.
+- `hh_realtime_robustness_matrix.py` is deterministic and HH-only (`L=2`, `n_ph_max=1`); it defaults to Stage 0/1 only, `t_final=8.0`, `num_times=161`, controller `exact_v1`, reference `benchmark_exact`, `repair_stop`, and final-scaffold compile audit on `FakeMarrakesh` with local fake fallback. It does not run Optuna, noisy guardrails, scaffold adapters, or real QPU/Runtime.
+- `repair_retry` is experimental and explicit opt-in only via `--checkpoint-controller-high-miss-no-admit-policy repair_retry`; defaults remain `repair_stop`. Retry reuses the same physical checkpoint, emits diagnostic repair-event rows, and stops with `repair_retry_exhausted_high_miss_no_admit` if the bounded retry ladder does not admit a real candidate/state decision.
+- `repair_retry` rescue admission is a second explicit opt-in: `--checkpoint-controller-repair-retry-admission-policy rescue_best_confirmed_append_v1`. The default is `strict`. Rescue is terminal-attempt-only, append-lane-only, requires an already confirmed append candidate satisfying `--checkpoint-controller-repair-retry-rescue-min-gain-ratio`, obeys hard forecast vetoes, and either appends a real candidate or terminally exhausts; it never converts no-admit into hidden `stay`. Real QPU/runtime, noisy guardrails, and scaffold-adapter follow-ons remain deferred.
 - `pipelines/hardcoded/` remains the compatibility layer for older CLI/import paths, but the canonical surfaces listed here now live under `pipelines/static_adapt/` and `pipelines/time_dynamics/`.
 - `hh_fixed_manifold_measured.py` currently supports only `noise_mode=ideal`, `oracle_repeats=1`, and mean aggregation.
 - For driven fixed-manifold JSON, `time` is the checkpoint time while `physical_time` is the sampled Hamiltonian time (`midpoint`/`left`/`right` plus `drive_t0`, with final-checkpoint endpoint fallback).

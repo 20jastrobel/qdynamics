@@ -14,6 +14,8 @@ def build_progress_payload(
     mode: str,
     append_count: int,
     prune_count: int,
+    repair_count: int,
+    repair_retry_attempt_count: int,
     trajectory_points: int,
     ledger_entries: int,
     logical_block_count: int,
@@ -29,6 +31,8 @@ def build_progress_payload(
         "mode": str(mode),
         "append_count": int(append_count),
         "prune_count": int(prune_count),
+        "repair_count": int(repair_count),
+        "repair_retry_attempt_count": int(repair_retry_attempt_count),
         "trajectory_points": int(trajectory_points),
         "ledger_entries": int(ledger_entries),
         "logical_block_count": int(logical_block_count),
@@ -62,6 +66,22 @@ def build_partial_payload(
             "append_count": int(sum(1 for row in ledger if str(row.get("action_kind")) == "append_candidate")),
             "prune_count": int(sum(1 for row in ledger if str(row.get("action_kind")) == "prune_coordinate")),
             "repair_count": int(sum(1 for row in ledger if str(row.get("action_kind", "")).startswith("repair_"))),
+            "repair_retry_attempt_count": int(
+                sum(
+                    1
+                    for row in ledger
+                    if str(row.get("action_kind")) == "repair_miss"
+                    and row.get("repair_max_attempts") is not None
+                )
+            ),
+            "repair_retry_exhausted_count": int(
+                sum(
+                    1
+                    for row in ledger
+                    if str(row.get("repair_failure_reason", ""))
+                    == "repair_retry_exhausted_high_miss_no_admit"
+                )
+            ),
             "stay_count": int(sum(1 for row in ledger if str(row.get("action_kind")) == "stay")),
             "executed_decision_backends": list(executed_backends),
             "final_logical_block_count": int(logical_block_count),

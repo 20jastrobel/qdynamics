@@ -34,6 +34,8 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     make_checkpoint_context,
     normalize_reference_mode,
     normalize_realtime_controller_mode,
+    physical_trajectory_rows,
+    trajectory_repair_counts,
 )
 from pipelines.time_dynamics.hh_realtime_measurement import (
     BackendScheduledRawGroupPool,
@@ -146,6 +148,13 @@ class StepHamiltonianArtifacts:
     compiled_h: Any
     oracle_observable: Any | None
     drive_term_count: int
+
+
+@dataclass(frozen=True)
+class RepairAttemptState:
+    attempt_index: int
+    max_attempts: int | None
+    escalation_kind: str | None
 
 
 @dataclass(frozen=True)
@@ -491,7 +500,7 @@ class RealtimeCheckpointController:
                 getattr(cfg, "reference_mode", "off")
             ),
             high_miss_no_admit_policy=str(
-                getattr(cfg, "high_miss_no_admit_policy", "legacy_advance_stay")
+                getattr(cfg, "high_miss_no_admit_policy", "repair_stop")
             ).strip().lower(),
             integrator_policy=str(getattr(cfg, "integrator_policy", "euler")).strip().lower(),
         )
@@ -671,11 +680,34 @@ class RealtimeCheckpointController:
         mode = str(cfg.mode)
         if mode not in {"off", "exact_v1", "oracle_v1"}:
             raise ValueError(f"Unsupported realtime checkpoint controller mode {mode!r}.")
-        high_miss_policy = str(getattr(cfg, "high_miss_no_admit_policy", "legacy_advance_stay"))
-        if high_miss_policy not in {"legacy_advance_stay", "repair_stop"}:
+        high_miss_policy = str(getattr(cfg, "high_miss_no_admit_policy", "repair_stop"))
+        if high_miss_policy not in {"legacy_advance_stay", "repair_stop", "repair_retry"}:
             raise ValueError(
-                "high_miss_no_admit_policy must be one of legacy_advance_stay or repair_stop."
+                "high_miss_no_admit_policy must be one of legacy_advance_stay, repair_stop, or repair_retry."
             )
+        retry_max_attempts = int(getattr(cfg, "repair_retry_max_attempts", 2))
+        if retry_max_attempts < 0 or retry_max_attempts > 2:
+            raise ValueError("repair_retry_max_attempts must satisfy 0 <= value <= 2.")
+        retry_mode = str(getattr(cfg, "repair_retry_escalation_mode", "append_budget_then_stabilize_v1")).strip().lower()
+        if retry_mode != "append_budget_then_stabilize_v1":
+            raise ValueError("repair_retry_escalation_mode must be append_budget_then_stabilize_v1.")
+        retry_admission_policy = str(getattr(cfg, "repair_retry_admission_policy", "strict")).strip().lower()
+        if retry_admission_policy not in {"strict", "rescue_best_confirmed_append_v1"}:
+            raise ValueError(
+                "repair_retry_admission_policy must be strict or rescue_best_confirmed_append_v1."
+            )
+        rescue_min_gain_ratio = float(getattr(cfg, "repair_retry_rescue_min_gain_ratio", 0.0))
+        if (not np.isfinite(rescue_min_gain_ratio)) or rescue_min_gain_ratio < 0.0:
+            raise ValueError("repair_retry_rescue_min_gain_ratio must be finite and nonnegative.")
+        rescue_attempt = str(getattr(cfg, "repair_retry_rescue_attempt", "terminal_attempt_only")).strip().lower()
+        if rescue_attempt != "terminal_attempt_only":
+            raise ValueError("repair_retry_rescue_attempt must be terminal_attempt_only.")
+        self._repair_attempt_state = RepairAttemptState(
+            attempt_index=0,
+            max_attempts=(retry_max_attempts if high_miss_policy == "repair_retry" else None),
+            escalation_kind="base",
+        )
+        self._repair_effective_cfg = cfg
         miss_abs_threshold = float(getattr(cfg, "miss_abs_threshold", 0.0))
         if (not np.isfinite(miss_abs_threshold)) or miss_abs_threshold < 0.0:
             raise ValueError("miss_abs_threshold must be finite and nonnegative.")
@@ -1050,6 +1082,108 @@ class RealtimeCheckpointController:
     def _reference_enabled(self) -> bool:
         return False
 
+    def _active_cfg(self) -> RealtimeCheckpointConfig:
+        return getattr(self, "_repair_effective_cfg", self.cfg)
+
+    def _cfg_float(self, field_name: str) -> float:
+        return float(getattr(self._active_cfg(), str(field_name)))
+
+    def _cfg_int(self, field_name: str) -> int:
+        return int(getattr(self._active_cfg(), str(field_name)))
+
+    def _logical_insertion_position_cap(self) -> int:
+        return max(1, int(getattr(self.current_layout, "logical_parameter_count", 0)) + 1)
+
+    def _repair_retry_effective_config(self, attempt_index: int) -> tuple[RealtimeCheckpointConfig, str | None]:
+        attempt = int(attempt_index)
+        base = self.cfg
+        if attempt <= 0 or str(getattr(base, "high_miss_no_admit_policy", "")) != "repair_retry":
+            return base, "base"
+        mode = str(getattr(base, "repair_retry_escalation_mode", "append_budget_then_stabilize_v1")).strip().lower()
+        if mode != "append_budget_then_stabilize_v1":
+            raise ValueError("Unsupported repair retry escalation mode.")
+        cap = int(self._logical_insertion_position_cap())
+        factor = 2 if attempt == 1 else 4
+        shortlist_floor = 0.30 if attempt == 1 else 0.50
+        fields: dict[str, Any] = {
+            "shortlist_size": max(1, int(getattr(base, "shortlist_size", 4)) * int(factor)),
+            "shortlist_fraction": max(float(getattr(base, "shortlist_fraction", 0.15)), float(shortlist_floor)),
+            "max_probe_positions": min(cap, max(1, int(getattr(base, "max_probe_positions", 4)) * int(factor))),
+        }
+        kind = "expand_append_budget"
+        if attempt >= 2:
+            reg = float(getattr(base, "regularization_lambda", 0.0))
+            cand_reg = float(getattr(base, "candidate_regularization_lambda", 0.0))
+            pinv = float(getattr(base, "pinv_rcond", 0.0))
+            if not np.isfinite(reg) or reg < 0.0:
+                reg = 0.0
+            if not np.isfinite(cand_reg) or cand_reg < 0.0:
+                cand_reg = 0.0
+            if not np.isfinite(pinv) or pinv < 0.0:
+                pinv = 0.0
+            fields.update(
+                {
+                    "regularization_lambda": float(reg * 10.0),
+                    "candidate_regularization_lambda": float(cand_reg * 10.0),
+                    "pinv_rcond": float(min(float(pinv * 10.0), 1.0e-6)),
+                }
+            )
+            kind = "expand_append_budget_stabilize_solve"
+        return replace(base, **fields), kind
+
+    def _set_repair_attempt_state(self, attempt_index: int) -> RepairAttemptState:
+        cfg, kind = self._repair_retry_effective_config(int(attempt_index))
+        max_attempts = (
+            int(getattr(self.cfg, "repair_retry_max_attempts", 2))
+            if str(getattr(self.cfg, "high_miss_no_admit_policy", "")) == "repair_retry"
+            else None
+        )
+        state = RepairAttemptState(
+            attempt_index=int(attempt_index),
+            max_attempts=max_attempts,
+            escalation_kind=kind,
+        )
+        self._repair_attempt_state = state
+        self._repair_effective_cfg = cfg
+        self._shortlist_cfg = FullScoreConfig(
+            shortlist_fraction=float(getattr(cfg, "shortlist_fraction", 0.15)),
+            shortlist_size=int(getattr(cfg, "shortlist_size", 4)),
+        )
+        return state
+
+    def _repair_noadvance_state_snapshot(self) -> dict[str, Any]:
+        return {
+            "high_miss_history": list(self._high_miss_history),
+            "high_miss_relative_history": list(self._high_miss_relative_history),
+            "block_cooldown": dict(self._block_cooldown),
+            "block_motion_history": {
+                str(label): list(values)
+                for label, values in self._block_motion_history.items()
+            },
+            "block_fit_history": {
+                str(label): list(values)
+                for label, values in self._block_fit_history.items()
+            },
+        }
+
+    def _restore_repair_noadvance_state(self, snapshot: Mapping[str, Any]) -> None:
+        self._high_miss_history = [bool(x) for x in snapshot.get("high_miss_history", [])]
+        self._high_miss_relative_history = [
+            bool(x) for x in snapshot.get("high_miss_relative_history", [])
+        ]
+        self._block_cooldown = {
+            str(label): int(value)
+            for label, value in dict(snapshot.get("block_cooldown", {})).items()
+        }
+        self._block_motion_history = {
+            str(label): [float(x) for x in values]
+            for label, values in dict(snapshot.get("block_motion_history", {})).items()
+        }
+        self._block_fit_history = {
+            str(label): [float(x) for x in values]
+            for label, values in dict(snapshot.get("block_fit_history", {})).items()
+        }
+
     def _progress_observable_window(self) -> int:
         return max(1, int(getattr(self.cfg, "progress_observable_window", 16)))
 
@@ -1073,9 +1207,22 @@ class RealtimeCheckpointController:
                 "rolling_site_occupations_abs_error_max_mean": None,
                 "rolling_abs_primary_density_error_mean": None,
             }
-        latest = self._trajectory[-1]
-        window = int(min(self._progress_observable_window(), len(self._trajectory)))
-        rows = self._trajectory[-window:]
+        physical_rows = physical_trajectory_rows(self._trajectory, fallback_to_raw=False)
+        if not physical_rows:
+            return {
+                "latest_fidelity_exact": None,
+                "latest_abs_energy_total_error": None,
+                "latest_site_occupations_abs_error_max": None,
+                "latest_abs_primary_density_error": None,
+                "progress_observable_window": int(self._progress_observable_window()),
+                "rolling_fidelity_exact_mean": None,
+                "rolling_abs_energy_total_error_mean": None,
+                "rolling_site_occupations_abs_error_max_mean": None,
+                "rolling_abs_primary_density_error_mean": None,
+            }
+        latest = physical_rows[-1]
+        window = int(min(self._progress_observable_window(), len(physical_rows)))
+        rows = physical_rows[-window:]
 
         def _rolling_mean(values: list[float]) -> float | None:
             if not values:
@@ -1178,6 +1325,15 @@ class RealtimeCheckpointController:
             prune_count=int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "prune_coordinate")),
             trajectory_points=int(len(self._trajectory)),
             ledger_entries=int(len(self._ledger)),
+            repair_count=int(sum(1 for row in self._ledger if str(row.get("action_kind", "")).startswith("repair_"))),
+            repair_retry_attempt_count=int(
+                sum(
+                    1
+                    for row in self._ledger
+                    if str(row.get("action_kind")) == "repair_miss"
+                    and row.get("repair_max_attempts") is not None
+                )
+            ),
             logical_block_count=int(self.current_layout.logical_parameter_count),
             runtime_parameter_count=int(self.current_layout.runtime_parameter_count),
             total_checkpoints=int(len(self.times)),
@@ -1284,7 +1440,7 @@ class RealtimeCheckpointController:
         arr = np.asarray(value, dtype=float)
         sym = 0.5 * (arr + arr.T)
         eigvals, eigvecs = np.linalg.eigh(sym)
-        floor = float(max(1.0e-10, float(self.cfg.regularization_lambda)))
+        floor = float(max(1.0e-10, self._cfg_float("regularization_lambda")))
         eigvals = np.maximum(np.asarray(eigvals, dtype=float), floor)
         rebuilt = eigvecs @ np.diag(eigvals) @ np.asarray(eigvecs, dtype=float).T
         return np.asarray(0.5 * (rebuilt + rebuilt.T), dtype=float)
@@ -5053,7 +5209,7 @@ class RealtimeCheckpointController:
             G_red = np.asarray(G[np.ix_(keep, keep)], dtype=float)
             f_red = np.asarray(f_vec[keep], dtype=float).reshape(-1)
             G_red_pinv = (
-                np.linalg.pinv(G_red, rcond=float(self.cfg.pinv_rcond))
+                np.linalg.pinv(G_red, rcond=self._cfg_float("pinv_rcond"))
                 if G_red.size
                 else np.zeros((0, 0), dtype=float)
             )
@@ -5261,9 +5417,14 @@ class RealtimeCheckpointController:
         )
 
     def _shortlist_cfg_for_motion(self, motion: MotionSchedulerTelemetry) -> FullScoreConfig:
+        cfg = self._active_cfg()
+        base_shortlist_cfg = FullScoreConfig(
+            shortlist_fraction=float(getattr(cfg, "shortlist_fraction", 0.15)),
+            shortlist_size=int(getattr(cfg, "shortlist_size", 4)),
+        )
         return _realtime_motion.shortlist_cfg_for_motion(
-            cfg=self.cfg,
-            base_shortlist_cfg=self._shortlist_cfg,
+            cfg=cfg,
+            base_shortlist_cfg=base_shortlist_cfg,
             motion=motion,
         )
 
@@ -5287,7 +5448,7 @@ class RealtimeCheckpointController:
         motion: MotionSchedulerTelemetry,
     ) -> float:
         return _realtime_motion.oracle_budget_scale_for_motion(
-            cfg=self.cfg,
+            cfg=self._active_cfg(),
             refresh_pressure=str(refresh_pressure),
             motion=motion,
         )
@@ -5393,8 +5554,8 @@ class RealtimeCheckpointController:
         )
 
         return FixedManifoldMeasuredConfig(
-            regularization_lambda=float(self.cfg.regularization_lambda),
-            pinv_rcond=float(self.cfg.pinv_rcond),
+            regularization_lambda=self._cfg_float("regularization_lambda"),
+            pinv_rcond=self._cfg_float("pinv_rcond"),
         )
 
     def _measurement_state_key(
@@ -5739,7 +5900,7 @@ class RealtimeCheckpointController:
         f_drive = np.asarray(f[idx], dtype=float).reshape(-1)
         if K_drive.size == 0 or f_drive.size == 0:
             return None
-        K_drive_pinv = np.linalg.pinv(K_drive, rcond=float(self.cfg.pinv_rcond))
+        K_drive_pinv = np.linalg.pinv(K_drive, rcond=self._cfg_float("pinv_rcond"))
         theta_dot_drive_block = np.asarray(K_drive_pinv @ f_drive, dtype=float).reshape(-1)
         theta_dot_drive = np.zeros_like(theta_dot_step, dtype=float)
         theta_dot_drive[idx] = theta_dot_drive_block
@@ -6681,7 +6842,7 @@ class RealtimeCheckpointController:
                 theta_dot_l2=float(np.linalg.norm(np.asarray(geometry["theta_dot_step"], dtype=float))),
                 matrix_rank=int(geometry["matrix_rank"]),
                 condition_number=float(geometry["condition_number"]),
-                regularization_lambda=float(self.cfg.regularization_lambda),
+                regularization_lambda=self._cfg_float("regularization_lambda"),
                 solve_mode="grouped_raw_measured",
                 logical_block_count=int(self.current_layout.logical_parameter_count),
                 runtime_parameter_count=int(self.current_layout.runtime_parameter_count),
@@ -6747,8 +6908,8 @@ class RealtimeCheckpointController:
                 candidate_runtime_indices=tuple(candidate_data["runtime_block_indices"]),
                 runtime_insert_position=int(candidate_data["runtime_insert_position"]),
                 geom_cfg=self._measured_geometry_config(),
-                candidate_regularization_lambda=float(self.cfg.candidate_regularization_lambda),
-                pinv_rcond=float(self.cfg.pinv_rcond),
+                candidate_regularization_lambda=self._cfg_float("candidate_regularization_lambda"),
+                pinv_rcond=self._cfg_float("pinv_rcond"),
                 observable_family_prefix="candidate_incremental_block",
                 candidate_label=str(candidate_identity),
                 position_id=int(position_id),
@@ -7356,17 +7517,17 @@ class RealtimeCheckpointController:
             G_eval = np.asarray(G_now, dtype=float)
             f_eval = np.asarray(f_now, dtype=float).reshape(-1)
             G_pinv = (
-                np.linalg.pinv(G_eval, rcond=float(self.cfg.pinv_rcond))
+                np.linalg.pinv(G_eval, rcond=self._cfg_float("pinv_rcond"))
                 if G_eval.size
                 else np.zeros((0, 0), dtype=float)
             )
             K = np.asarray(
                 G_eval
-                + float(self.cfg.regularization_lambda) * np.eye(int(G_eval.shape[0])),
+                + self._cfg_float("regularization_lambda") * np.eye(int(G_eval.shape[0])),
                 dtype=float,
             )
             K_pinv = (
-                np.linalg.pinv(K, rcond=float(self.cfg.pinv_rcond))
+                np.linalg.pinv(K, rcond=self._cfg_float("pinv_rcond"))
                 if K.size
                 else np.zeros((0, 0), dtype=float)
             )
@@ -7400,7 +7561,7 @@ class RealtimeCheckpointController:
             rho_real = float(epsilon_step_sq / max(norm_b_sq, 1e-14))
             rho_num = float(max(0.0, rho_real - rho_miss))
             rank = (
-                int(np.linalg.matrix_rank(K, tol=float(self.cfg.pinv_rcond)))
+                int(np.linalg.matrix_rank(K, tol=self._cfg_float("pinv_rcond")))
                 if K.size
                 else 0
             )
@@ -7430,7 +7591,7 @@ class RealtimeCheckpointController:
                     theta_dot_l2=float(theta_dot_l2),
                     matrix_rank=int(rank),
                     condition_number=float(cond),
-                    regularization_lambda=float(self.cfg.regularization_lambda),
+                    regularization_lambda=self._cfg_float("regularization_lambda"),
                     solve_mode="pinv_reg",
                     logical_block_count=int(layout.logical_parameter_count),
                     runtime_parameter_count=int(layout.runtime_parameter_count),
@@ -7844,12 +8005,12 @@ class RealtimeCheckpointController:
 
     def _candidate_positions(self) -> list[int]:
         logical_count = int(self.current_layout.logical_parameter_count)
-        active_window = range(max(0, logical_count - int(self.cfg.active_window_size)), logical_count)
+        active_window = range(max(0, logical_count - self._cfg_int("active_window_size")), logical_count)
         return allowed_positions(
             n_params=int(logical_count),
             append_position=int(logical_count),
             active_window_indices=active_window,
-            max_positions=int(self.cfg.max_probe_positions),
+            max_positions=self._cfg_int("max_probe_positions"),
         )
 
     def _candidate_executor_data(
@@ -8092,7 +8253,7 @@ class RealtimeCheckpointController:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         records: list[dict[str, Any]] = []
         current_terms_window = self.current_terms[
-            max(0, len(self.current_terms) - int(self.cfg.active_window_size)) :
+            max(0, len(self.current_terms) - self._cfg_int("active_window_size")) :
         ]
         for candidate_pool_index, candidate_term in self._candidate_pool_terms(
             baseline=baseline,
@@ -8118,11 +8279,11 @@ class RealtimeCheckpointController:
                 residual_overlap_l2 = float(np.linalg.norm(residual_overlap_vec))
                 C = np.asarray(np.real(u_block.conj().T @ u_block), dtype=float)
                 C_reg = np.asarray(
-                    C + float(self.cfg.candidate_regularization_lambda) * np.eye(int(C.shape[0])),
+                    C + self._cfg_float("candidate_regularization_lambda") * np.eye(int(C.shape[0])),
                     dtype=float,
                 )
                 C_reg_pinv = (
-                    np.linalg.pinv(C_reg, rcond=float(self.cfg.pinv_rcond))
+                    np.linalg.pinv(C_reg, rcond=self._cfg_float("pinv_rcond"))
                     if C_reg.size
                     else np.zeros((0, 0), dtype=float)
                 )
@@ -8255,7 +8416,7 @@ class RealtimeCheckpointController:
         B_mat = np.asarray(B, dtype=float)
         C_mat = np.asarray(C, dtype=float)
         if str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio")) != "compressed_whitened_v1":
-            gain = float(max(0.0, fallback @ (np.linalg.pinv(C_mat + float(self.cfg.candidate_regularization_lambda) * np.eye(int(C_mat.shape[0])), rcond=float(self.cfg.pinv_rcond)) @ fallback))) if C_mat.size else 0.0
+            gain = float(max(0.0, fallback @ (np.linalg.pinv(C_mat + self._cfg_float("candidate_regularization_lambda") * np.eye(int(C_mat.shape[0])), rcond=self._cfg_float("pinv_rcond")) @ fallback))) if C_mat.size else 0.0
             ratio = float(gain / max(float(baseline.get("norm_b_sq", 0.0)), 1.0e-14))
             return float(gain), float(ratio), 0, 0
         if K.size == 0 or q_vec.size == 0:
@@ -8263,14 +8424,14 @@ class RealtimeCheckpointController:
         evals, evecs = np.linalg.eigh(K)
         if evals.size == 0:
             return 0.0, 0.0, 0, 0
-        tol = max(1.0e-12, float(self.cfg.pinv_rcond) * float(np.max(np.abs(evals))))
+        tol = max(1.0e-12, self._cfg_float("pinv_rcond") * float(np.max(np.abs(evals))))
         support = np.flatnonzero(evals > tol)
         if support.size <= 0:
             S_tilde = np.asarray(
-                C_mat + float(self.cfg.candidate_regularization_lambda) * np.eye(int(C_mat.shape[0])),
+                C_mat + self._cfg_float("candidate_regularization_lambda") * np.eye(int(C_mat.shape[0])),
                 dtype=float,
             )
-            gain = float(max(0.0, fallback @ (np.linalg.pinv(S_tilde, rcond=float(self.cfg.pinv_rcond)) @ fallback))) if fallback.size else 0.0
+            gain = float(max(0.0, fallback @ (np.linalg.pinv(S_tilde, rcond=self._cfg_float("pinv_rcond")) @ fallback))) if fallback.size else 0.0
             ratio = float(gain / max(float(baseline.get("norm_b_sq", 0.0)), 1.0e-14))
             return float(gain), float(ratio), 0, 0
         V = np.asarray(evecs[:, support], dtype=float)
@@ -8281,10 +8442,10 @@ class RealtimeCheckpointController:
         rank = int(Gamma.shape[0])
         if rank <= 0:
             S_tilde = np.asarray(
-                C_mat + float(self.cfg.candidate_regularization_lambda) * np.eye(int(C_mat.shape[0])),
+                C_mat + self._cfg_float("candidate_regularization_lambda") * np.eye(int(C_mat.shape[0])),
                 dtype=float,
             )
-            gain = float(max(0.0, w_vec @ (np.linalg.pinv(S_tilde, rcond=float(self.cfg.pinv_rcond)) @ w_vec))) if w_vec.size else 0.0
+            gain = float(max(0.0, w_vec @ (np.linalg.pinv(S_tilde, rcond=self._cfg_float("pinv_rcond")) @ w_vec))) if w_vec.size else 0.0
             ratio = float(gain / max(float(baseline.get("norm_b_sq", 0.0)), 1.0e-14))
             return float(gain), float(ratio), 0, 0
         requested = int(np.ceil(float(self.cfg.confirm_compress_fraction) * float(rank)))
@@ -8298,11 +8459,11 @@ class RealtimeCheckpointController:
         Gamma_selected = np.asarray(Gamma[selected_rows, :], dtype=float) if selected_rows.size > 0 else np.zeros((0, int(q_vec.size)), dtype=float)
         S_tilde = np.asarray(
             C_mat
-            + float(self.cfg.candidate_regularization_lambda) * np.eye(int(C_mat.shape[0]))
+            + self._cfg_float("candidate_regularization_lambda") * np.eye(int(C_mat.shape[0]))
             - Gamma_selected.T @ Gamma_selected,
             dtype=float,
         )
-        S_tilde_pinv = np.linalg.pinv(S_tilde, rcond=float(self.cfg.pinv_rcond)) if S_tilde.size else np.zeros((0, 0), dtype=float)
+        S_tilde_pinv = np.linalg.pinv(S_tilde, rcond=self._cfg_float("pinv_rcond")) if S_tilde.size else np.zeros((0, 0), dtype=float)
         gain = float(max(0.0, w_vec @ (S_tilde_pinv @ w_vec))) if w_vec.size else 0.0
         ratio = float(gain / max(float(baseline.get("norm_b_sq", 0.0)), 1.0e-14))
         return float(gain), float(ratio), int(modes_used), int(rank)
@@ -8409,6 +8570,308 @@ class RealtimeCheckpointController:
         if float(gain_exact) < float(self.cfg.append_margin_abs):
             return False
         return True
+
+    def _finite_float_or_none(self, value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            return None
+        return out if np.isfinite(out) else None
+
+    def _repair_retry_admission_policy(self) -> str:
+        return str(getattr(self.cfg, "repair_retry_admission_policy", "strict")).strip().lower()
+
+    def _repair_retry_rescue_attempt_policy(self) -> str:
+        return str(getattr(self.cfg, "repair_retry_rescue_attempt", "terminal_attempt_only")).strip().lower()
+
+    def _repair_retry_rescue_candidate_rejection_reason(
+        self,
+        rec: Mapping[str, Any],
+        *,
+        min_gain_ratio: float,
+    ) -> str | None:
+        summary = rec.get("candidate_summary", None)
+        if summary is None:
+            return "candidate_summary_missing"
+        if bool(getattr(summary, "admissible", True)) is False:
+            reason = getattr(summary, "rejection_reason", None)
+            return "candidate_summary_not_admissible" if reason in {None, ""} else str(reason)
+        if "candidate_data" not in rec or not isinstance(rec.get("candidate_data"), Mapping):
+            return "candidate_data_missing"
+        if rec.get("theta_dot_aug", None) is None:
+            return "theta_dot_aug_missing"
+        gain_ratio = self._finite_float_or_none(rec.get("gain_ratio"))
+        if gain_ratio is None:
+            return "gain_ratio_missing"
+        gain_exact = self._finite_float_or_none(rec.get("gain_exact"))
+        if gain_exact is None:
+            return "gain_exact_missing"
+        raw_score = rec.get("confirm_score", None)
+        if raw_score is None:
+            raw_score = rec.get("adjusted_gain", None)
+        score = self._finite_float_or_none(raw_score)
+        if score is None:
+            return "candidate_score_missing"
+        if float(gain_ratio) < float(min_gain_ratio):
+            return "gain_ratio_below_rescue_min"
+        if not bool(self.allow_repeats):
+            identity = str(rec.get("candidate_identity", rec.get("candidate_label", "")))
+            label = str(rec.get("candidate_label", ""))
+            current_labels = {str(item) for item in self._current_scaffold_labels()}
+            current_source_labels = {str(item) for item in self._current_source_labels()}
+            if identity in current_labels or label in current_source_labels:
+                return "repeat_candidate"
+        return None
+
+    def _best_confirmed_candidate_for_repair_rescue(
+        self,
+        confirmed_candidates: Sequence[Mapping[str, Any]],
+        *,
+        min_gain_ratio: float,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        rejection_counts: dict[str, int] = {}
+        for rec in self._sorted_confirmed_by_gain(confirmed_candidates):
+            reason = self._repair_retry_rescue_candidate_rejection_reason(
+                rec,
+                min_gain_ratio=float(min_gain_ratio),
+            )
+            if reason is None:
+                return dict(rec), None
+            rejection_counts[str(reason)] = int(rejection_counts.get(str(reason), 0)) + 1
+        if not confirmed_candidates:
+            return None, "no_confirmed_candidates"
+        if rejection_counts:
+            reason = max(rejection_counts.items(), key=lambda item: (int(item[1]), str(item[0])))[0]
+            return None, str(reason)
+        return None, "no_rescue_candidate"
+
+    def _forecast_veto_reason_for_repair_rescue(
+        self,
+        *,
+        checkpoint_index: int,
+        baseline: Mapping[str, Any],
+        candidate: Mapping[str, Any],
+        dt: float,
+        time_stop: float,
+        stay_forecast: Mapping[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+        try:
+            anchor_predicted_displacement = self._predicted_displacement(
+                dt=float(dt),
+                baseline=baseline,
+            )
+            if stay_forecast is None:
+                stay_theta_forecast = np.asarray(
+                    self.current_theta + float(dt) * np.asarray(baseline["theta_dot_step"], dtype=float),
+                    dtype=float,
+                ).reshape(-1)
+                stay_payload = self._local_projective_forecast_rollout(
+                    checkpoint_index=int(checkpoint_index),
+                    time_stop=float(time_stop),
+                    executor=self.current_executor,
+                    layout=self.current_layout,
+                    theta_runtime_start=stay_theta_forecast,
+                    theta_dot_step=np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1),
+                    planning_audit=self._planning_audit,
+                    scaffold_labels=self._current_scaffold_labels(),
+                    immediate_gain_ratio=float(getattr(baseline["summary"], "step_gain_ratio", 0.0)),
+                    anchor_summary=baseline["summary"],
+                    anchor_predicted_displacement=float(anchor_predicted_displacement),
+                )[0]
+            else:
+                stay_payload = dict(stay_forecast)
+            if str(self.cfg.mode) == "exact_v1":
+                scaled_candidate, selected_payload = self._select_exact_v1_candidate_step_scale(
+                    checkpoint_index=int(checkpoint_index),
+                    baseline_theta_dot=np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1),
+                    selected=candidate,
+                    dt=float(dt),
+                    time_stop=float(time_stop),
+                    anchor_summary=baseline["summary"],
+                    anchor_predicted_displacement=float(anchor_predicted_displacement),
+                )
+                candidate_out = dict(scaled_candidate)
+            else:
+                selected_theta_forecast = np.asarray(
+                    candidate["candidate_data"]["theta_aug"]
+                    + float(dt) * np.asarray(candidate["theta_dot_aug"], dtype=float),
+                    dtype=float,
+                ).reshape(-1)
+                selected_payload = self._local_projective_forecast_rollout(
+                    checkpoint_index=int(checkpoint_index),
+                    time_stop=float(time_stop),
+                    executor=candidate["candidate_data"]["aug_executor"],
+                    layout=candidate["candidate_data"]["aug_layout"],
+                    theta_runtime_start=selected_theta_forecast,
+                    theta_dot_step=np.asarray(candidate["theta_dot_aug"], dtype=float).reshape(-1),
+                    planning_audit=self._build_planning_audit_for_terms(candidate["candidate_data"]["aug_terms"]),
+                    scaffold_labels=[str(carrier.label) for carrier in candidate["candidate_data"]["aug_terms"]],
+                    immediate_gain_ratio=float(candidate.get("gain_ratio", 0.0)),
+                    anchor_summary=baseline["summary"],
+                    anchor_predicted_displacement=float(anchor_predicted_displacement),
+                )[0]
+                candidate_out = dict(candidate)
+            if str(self.cfg.mode) == "exact_v1":
+                try:
+                    exact_v1_veto_reason = self._exact_v1_forecast_override_reason(
+                        stay_forecast=stay_payload,
+                        selected_forecast=selected_payload,
+                        action_kind="append_candidate",
+                        selected=candidate_out,
+                    )
+                except KeyError as exc:
+                    missing_key = "" if not exc.args else str(exc.args[0])
+                    if missing_key not in {
+                        "fidelity_exact_next",
+                        "abs_doublon_error_next",
+                        "site_occupations_abs_error_max_next",
+                        "abs_energy_total_error_next",
+                    }:
+                        raise
+                    exact_v1_veto_reason = None
+                if exact_v1_veto_reason is not None:
+                    return dict(candidate_out), dict(selected_payload), str(exact_v1_veto_reason)
+            veto_reason = self._local_forecast_override_reason(
+                stay_forecast=stay_payload,
+                selected_forecast=selected_payload,
+            )
+            if veto_reason is not None:
+                return dict(candidate_out), dict(selected_payload), str(veto_reason)
+            return dict(candidate_out), dict(selected_payload), None
+        except Exception as exc:
+            return None, None, f"local_forecast_error: {type(exc).__name__}: {exc}"
+
+    def _select_repair_rescue_candidate(
+        self,
+        *,
+        confirmed_candidates: Sequence[Mapping[str, Any]],
+        scout_records: Sequence[Mapping[str, Any]],
+        baseline: Mapping[str, Any],
+        repair_attempt: RepairAttemptState,
+        controller_lane: str,
+        proposed_action_kind: str,
+        proposed_selected: Mapping[str, Any] | None,
+        checkpoint_index: int,
+        dt: float,
+        time_stop: float | None,
+        stay_forecast: Mapping[str, Any] | None = None,
+    ) -> tuple[str | None, Mapping[str, Any] | None, str | None, Mapping[str, Any] | None]:
+        del scout_records
+        if self._repair_retry_admission_policy() == "strict":
+            return None, None, "rescue_policy_strict", None
+        if self._repair_retry_admission_policy() != "rescue_best_confirmed_append_v1":
+            return None, None, "unsupported_rescue_policy", None
+        if str(getattr(self.cfg, "high_miss_no_admit_policy", "repair_stop")) != "repair_retry":
+            return None, None, "not_repair_retry", None
+        if str(controller_lane) != "append":
+            return None, None, "not_append_lane", None
+        if not (str(proposed_action_kind) == "stay" or proposed_selected is None):
+            return None, None, "strict_selection_admitted", None
+        if self._repair_retry_rescue_attempt_policy() != "terminal_attempt_only":
+            return None, None, "unsupported_rescue_attempt_policy", None
+        if repair_attempt.max_attempts is None or int(repair_attempt.attempt_index) < int(repair_attempt.max_attempts):
+            return None, None, "not_terminal_retry_attempt", None
+        if time_stop is None:
+            return None, None, "terminal_checkpoint_has_no_append_step", None
+        min_gain_ratio = float(getattr(self.cfg, "repair_retry_rescue_min_gain_ratio", 0.0))
+        candidate, reason = self._best_confirmed_candidate_for_repair_rescue(
+            confirmed_candidates,
+            min_gain_ratio=float(min_gain_ratio),
+        )
+        if candidate is None:
+            return None, None, reason, None
+        candidate, forecast_payload, veto_reason = self._forecast_veto_reason_for_repair_rescue(
+            checkpoint_index=int(checkpoint_index),
+            baseline=baseline,
+            candidate=candidate,
+            dt=float(dt),
+            time_stop=float(time_stop),
+            stay_forecast=stay_forecast,
+        )
+        if veto_reason is not None:
+            return None, None, str(veto_reason), forecast_payload
+        if candidate is None:
+            return None, None, "rescue_candidate_forecast_failed", forecast_payload
+        candidate_out = dict(candidate)
+        candidate_out["repair_rescue_admission_reason"] = "repair_retry_rescue_best_confirmed_append_v1"
+        return (
+            "append_candidate",
+            candidate_out,
+            "repair_retry_rescue_best_confirmed_append_v1",
+            forecast_payload,
+        )
+
+    def _repair_no_admit_diagnostics(
+        self,
+        *,
+        controller_lane: str,
+        repair_attempt: RepairAttemptState,
+        scout_records: Sequence[Mapping[str, Any]],
+        confirmed_candidates: Sequence[Mapping[str, Any]],
+        proposed_action_kind: str,
+        proposed_selected: Mapping[str, Any] | None,
+        strict_no_admit_reason: str | None,
+        forecast_veto_reason: str | None,
+    ) -> dict[str, Any]:
+        del proposed_selected
+        best_candidate = None
+        if confirmed_candidates:
+            best_candidate = self._sorted_confirmed_by_gain(confirmed_candidates)[0]
+        admissible_count = int(
+            sum(1 for rec in confirmed_candidates if self._passes_exact_confirm_thresholds(rec))
+        )
+        best_gain_ratio = (
+            None
+            if best_candidate is None
+            else self._finite_float_or_none(best_candidate.get("gain_ratio"))
+        )
+        best_score = (
+            None
+            if best_candidate is None
+            else self._finite_float_or_none(best_candidate.get("confirm_score", best_candidate.get("adjusted_gain")))
+        )
+        reason = strict_no_admit_reason
+        if reason in {None, ""}:
+            if not confirmed_candidates:
+                reason = "no_confirmed_candidates"
+            elif str(proposed_action_kind) == "stay":
+                reason = "strict_selected_stay"
+            else:
+                reason = "strict_no_selected_candidate"
+        return {
+            "controller_lane": str(controller_lane),
+            "repair_attempt_index": int(repair_attempt.attempt_index),
+            "repair_escalation_kind": repair_attempt.escalation_kind,
+            "scout_candidate_count": int(len(scout_records)),
+            "confirmed_candidate_count": int(len(confirmed_candidates)),
+            "admissible_candidate_count": int(admissible_count),
+            "best_candidate_label": (
+                None if best_candidate is None else str(best_candidate.get("candidate_label"))
+            ),
+            "best_candidate_identity": (
+                None
+                if best_candidate is None
+                else str(best_candidate.get("candidate_identity", best_candidate.get("candidate_label")))
+            ),
+            "best_candidate_gain_ratio": best_gain_ratio,
+            "best_candidate_score": best_score,
+            "strict_no_admit_reason": str(reason),
+            "forecast_veto_reason": (None if forecast_veto_reason in {None, ""} else str(forecast_veto_reason)),
+            "selection_policy": str(getattr(self.cfg, "oracle_selection_policy", "measured_gain_commit_veto")),
+            "repair_retry_admission_policy": self._repair_retry_admission_policy(),
+            "thresholds": {
+                "gain_ratio_threshold": float(getattr(self.cfg, "gain_ratio_threshold", 0.0)),
+                "append_margin_abs": float(getattr(self.cfg, "append_margin_abs", 0.0)),
+                "repair_retry_rescue_min_gain_ratio": float(
+                    getattr(self.cfg, "repair_retry_rescue_min_gain_ratio", 0.0)
+                ),
+                "shortlist_size": int(getattr(self._active_cfg(), "shortlist_size", 0)),
+                "shortlist_fraction": float(getattr(self._active_cfg(), "shortlist_fraction", 0.0)),
+                "max_probe_positions": int(getattr(self._active_cfg(), "max_probe_positions", 0)),
+            },
+        }
 
     def _exact_v1_live_confirm_score_threshold(self) -> float:
         return 0.0
@@ -8757,11 +9220,11 @@ class RealtimeCheckpointController:
         q = np.asarray(np.real(U.conj().T @ b_bar), dtype=float).reshape(-1)
         S = np.asarray(
             C
-            + float(self.cfg.candidate_regularization_lambda) * np.eye(int(C.shape[0]))
+            + self._cfg_float("candidate_regularization_lambda") * np.eye(int(C.shape[0]))
             - B.T @ K_pinv @ B,
             dtype=float,
         )
-        S_pinv = np.linalg.pinv(S, rcond=float(self.cfg.pinv_rcond)) if S.size else np.zeros((0, 0), dtype=float)
+        S_pinv = np.linalg.pinv(S, rcond=self._cfg_float("pinv_rcond")) if S.size else np.zeros((0, 0), dtype=float)
         w = np.asarray(q - B.T @ theta_dot_step, dtype=float).reshape(-1)
         eta_dot = np.asarray(S_pinv @ w, dtype=float).reshape(-1) if S.size else np.zeros(0, dtype=float)
         gain_exact = float(max(0.0, float(w @ eta_dot))) if w.size else 0.0
@@ -9844,7 +10307,12 @@ class RealtimeCheckpointController:
         try:
             self._write_progress(stage="run_start", force=True)
             self._write_partial_payload(stage="run_start")
-            for checkpoint_index, time_value in enumerate(self.times):
+            checkpoint_index = 0
+            repair_retry_attempts: dict[int, int] = {}
+            while int(checkpoint_index) < int(len(self.times)):
+                time_value = float(self.times[int(checkpoint_index)])
+                repair_attempt_index = int(repair_retry_attempts.get(int(checkpoint_index), 0))
+                repair_attempt = self._set_repair_attempt_state(repair_attempt_index)
                 time_stop = None
                 if int(checkpoint_index) + 1 < int(len(self.times)):
                     time_stop = float(self.times[int(checkpoint_index) + 1])
@@ -9857,6 +10325,9 @@ class RealtimeCheckpointController:
                     time=float(time_value),
                     physical_time=float(step_hamiltonian.physical_time),
                     drive_term_count=int(step_hamiltonian.drive_term_count),
+                    repair_attempt_index=int(repair_attempt.attempt_index),
+                    repair_max_attempts=repair_attempt.max_attempts,
+                    repair_escalation_kind=repair_attempt.escalation_kind,
                 )
                 psi_current = self.current_executor.prepare_state(self.current_theta, self.replay_context.psi_ref)
                 checkpoint_ctx = make_checkpoint_context(
@@ -9953,6 +10424,7 @@ class RealtimeCheckpointController:
                     theta_dot=np.asarray(baseline_for_decision["theta_dot_step"], dtype=float).reshape(-1),
                     predicted_displacement=float(predicted_displacement),
                 )
+                repair_noadvance_snapshot = self._repair_noadvance_state_snapshot()
                 self._decrement_prune_cooldowns()
                 self._record_prune_histories(baseline=baseline_for_decision)
                 prune_candidates: list[dict[str, Any]] = []
@@ -10389,19 +10861,99 @@ class RealtimeCheckpointController:
                     action_kind = str(proposed_action_kind)
                     selected = proposed_selected
 
-                no_admit = str(proposed_action_kind) == "stay" or proposed_selected is None
+                no_admit = str(action_kind) == "stay" or selected is None
+                selection_reason = getattr(self, "_last_exact_v1_selection_reason", None)
+                repair_retry_next = False
+                repair_terminal = False
+                repair_failure_reason: str | None = None
+                repair_no_admit_diagnostics: dict[str, Any] | None = None
+                repair_rescue_candidate_label: str | None = None
+                repair_rescue_reason: str | None = None
+                repair_rescue_admitted = False
+                strict_no_admit_reason = (
+                    str(decision_override_reason)
+                    if decision_override_reason not in {None, ""}
+                    else (None if selection_reason in {None, ""} else str(selection_reason))
+                )
+                forecast_veto_reason = None
+                if strict_no_admit_reason not in {None, ""} and str(strict_no_admit_reason).startswith(
+                    ("local_forecast_", "exact_forecast_")
+                ):
+                    forecast_veto_reason = str(strict_no_admit_reason)
+                if decision_override_reason not in {None, ""} and str(decision_override_reason).startswith(
+                    ("local_forecast_", "exact_forecast_")
+                ):
+                    forecast_veto_reason = str(decision_override_reason)
+                high_miss_policy = str(getattr(self.cfg, "high_miss_no_admit_policy", "repair_stop"))
                 if (
                     time_stop is not None
                     and str(controller_lane) == "append"
                     and bool(no_admit)
-                    and str(getattr(self.cfg, "high_miss_no_admit_policy", "legacy_advance_stay"))
-                    == "repair_stop"
+                    and high_miss_policy in {"repair_stop", "repair_retry"}
                 ):
-                    action_kind, selected = "repair_miss", None
-                    decision_override_reason = "repair_required_high_miss_no_admit"
-                    early_stop_reason = "repair_required_high_miss_no_admit"
-                    early_stop_checkpoint_index = int(checkpoint_index)
-                    early_stop_time = float(time_value)
+                    if high_miss_policy == "repair_retry":
+                        max_attempts = int(getattr(self.cfg, "repair_retry_max_attempts", 2))
+                        if int(repair_attempt.attempt_index) < int(max_attempts):
+                            action_kind, selected = "repair_miss", None
+                            decision_override_reason = "repair_required_high_miss_no_admit"
+                            repair_retry_next = True
+                        else:
+                            (
+                                rescue_action_kind,
+                                rescue_selected,
+                                rescue_reason,
+                                rescue_forecast,
+                            ) = self._select_repair_rescue_candidate(
+                                confirmed_candidates=confirmed,
+                                scout_records=shortlist,
+                                baseline=baseline_for_decision,
+                                repair_attempt=repair_attempt,
+                                controller_lane=str(controller_lane),
+                                proposed_action_kind=str(proposed_action_kind),
+                                proposed_selected=proposed_selected,
+                                checkpoint_index=int(checkpoint_index),
+                                dt=float(dt),
+                                time_stop=time_stop,
+                                stay_forecast=forecast_stay,
+                            )
+                            repair_rescue_reason = rescue_reason
+                            if rescue_reason not in {None, ""} and str(rescue_reason).startswith(
+                                ("local_forecast_", "exact_forecast_")
+                            ):
+                                forecast_veto_reason = str(rescue_reason)
+                            if isinstance(rescue_forecast, Mapping):
+                                forecast_selected = dict(rescue_forecast)
+                            if str(rescue_action_kind) == "append_candidate" and rescue_selected is not None:
+                                action_kind, selected = "append_candidate", dict(rescue_selected)
+                                repair_rescue_admitted = True
+                                repair_rescue_candidate_label = str(selected.get("candidate_label"))
+                                decision_override_reason = None
+                            else:
+                                action_kind, selected = "repair_miss", None
+                                decision_override_reason = "repair_required_high_miss_no_admit"
+                                repair_terminal = True
+                                repair_failure_reason = "repair_retry_exhausted_high_miss_no_admit"
+                                early_stop_reason = str(repair_failure_reason)
+                                early_stop_checkpoint_index = int(checkpoint_index)
+                                early_stop_time = float(time_value)
+                    else:
+                        action_kind, selected = "repair_miss", None
+                        decision_override_reason = "repair_required_high_miss_no_admit"
+                        repair_terminal = True
+                        repair_failure_reason = "repair_required_high_miss_no_admit"
+                        early_stop_reason = "repair_required_high_miss_no_admit"
+                        early_stop_checkpoint_index = int(checkpoint_index)
+                        early_stop_time = float(time_value)
+                    repair_no_admit_diagnostics = self._repair_no_admit_diagnostics(
+                        controller_lane=str(controller_lane),
+                        repair_attempt=repair_attempt,
+                        scout_records=shortlist,
+                        confirmed_candidates=confirmed,
+                        proposed_action_kind=str(proposed_action_kind),
+                        proposed_selected=proposed_selected,
+                        strict_no_admit_reason=strict_no_admit_reason,
+                        forecast_veto_reason=forecast_veto_reason,
+                    )
 
                 forecast_mode = None
                 if isinstance(forecast_selected, Mapping):
@@ -10431,9 +10983,13 @@ class RealtimeCheckpointController:
                 )
 
                 if str(self.cfg.mode) == "exact_v1":
-                    if str(controller_lane) == "append" and str(proposed_action_kind) == "stay":
+                    if (
+                        str(action_kind) == "stay"
+                        and str(controller_lane) == "append"
+                        and str(proposed_action_kind) == "stay"
+                    ):
                         self._exact_v1_append_lane_stall_streak = int(self._exact_v1_append_lane_stall_streak) + 1
-                    else:
+                    elif str(action_kind) != "repair_miss":
                         self._exact_v1_append_lane_stall_streak = 0
 
                 if degraded_reason is not None:
@@ -10670,6 +11226,24 @@ class RealtimeCheckpointController:
                         "time": float(time_value),
                         "physical_time": float(step_hamiltonian.physical_time),
                         "action_kind": str(action_kind),
+                        "trajectory_sample_kind": (
+                            "repair_event" if str(action_kind) == "repair_miss" else "state_sample"
+                        ),
+                        "advances_time": bool(str(action_kind) != "repair_miss"),
+                        "repair_attempt_index": int(repair_attempt.attempt_index),
+                        "repair_max_attempts": repair_attempt.max_attempts,
+                        "repair_escalation_kind": repair_attempt.escalation_kind,
+                        "repair_retry_next": bool(repair_retry_next),
+                        "repair_terminal": bool(repair_terminal),
+                        "repair_failure_reason": repair_failure_reason,
+                        "accepted_after_repair": bool(
+                            (str(action_kind) != "repair_miss" and int(repair_attempt.attempt_index) > 0)
+                            or bool(repair_rescue_admitted)
+                        ),
+                        "repair_no_admit_diagnostics": repair_no_admit_diagnostics,
+                        "repair_rescue_candidate_label": repair_rescue_candidate_label,
+                        "repair_rescue_reason": repair_rescue_reason,
+                        "repair_rescue_admitted": bool(repair_rescue_admitted),
                         "candidate_label": selected_candidate_label,
                         "proposed_action_kind": str(proposed_action_kind),
                         "proposed_candidate_label": proposed_candidate_label,
@@ -11078,6 +11652,24 @@ class RealtimeCheckpointController:
                     time=float(time_value),
                     physical_time=float(step_hamiltonian.physical_time),
                     action_kind=str(action_kind),
+                    trajectory_sample_kind=(
+                        "repair_event" if str(action_kind) == "repair_miss" else "state_sample"
+                    ),
+                    advances_time=bool(str(action_kind) != "repair_miss"),
+                    repair_attempt_index=int(repair_attempt.attempt_index),
+                    repair_max_attempts=repair_attempt.max_attempts,
+                    repair_escalation_kind=repair_attempt.escalation_kind,
+                    repair_retry_next=bool(repair_retry_next),
+                    repair_terminal=bool(repair_terminal),
+                    repair_failure_reason=repair_failure_reason,
+                    accepted_after_repair=bool(
+                        (str(action_kind) != "repair_miss" and int(repair_attempt.attempt_index) > 0)
+                        or bool(repair_rescue_admitted)
+                    ),
+                    repair_no_admit_diagnostics=repair_no_admit_diagnostics,
+                    repair_rescue_candidate_label=repair_rescue_candidate_label,
+                    repair_rescue_reason=repair_rescue_reason,
+                    repair_rescue_admitted=bool(repair_rescue_admitted),
                     candidate_label=selected_candidate_label,
                     proposed_action_kind=str(proposed_action_kind),
                     proposed_candidate_label=proposed_candidate_label,
@@ -11316,17 +11908,20 @@ class RealtimeCheckpointController:
                         ledger_update = observer_result.get("ledger_update")
                         if isinstance(ledger_update, Mapping) and self._ledger:
                             self._ledger[-1].update(dict(ledger_update))
-                self._temporal_ledger.record_checkpoint(
-                    checkpoint_index=int(checkpoint_index),
-                    selected_candidate_identity=(
-                        None if selected is None else str(selected.get("candidate_identity", selected_candidate_label))
-                    ),
-                    selected_position_id=selected_position_id,
-                    selected_groups_new=float(selected_groups_new),
-                    selected_gain_ratio=float(selected_gain_ratio),
-                    predicted_displacement=float(predicted_displacement),
-                    refresh_pressure=str(refresh_pressure),
-                )
+                if str(action_kind) != "repair_miss":
+                    self._temporal_ledger.record_checkpoint(
+                        checkpoint_index=int(checkpoint_index),
+                        selected_candidate_identity=(
+                            None if selected is None else str(selected.get("candidate_identity", selected_candidate_label))
+                        ),
+                        selected_position_id=selected_position_id,
+                        selected_groups_new=float(selected_groups_new),
+                        selected_gain_ratio=float(selected_gain_ratio),
+                        predicted_displacement=float(predicted_displacement),
+                        refresh_pressure=str(refresh_pressure),
+                    )
+                if bool(repair_retry_next):
+                    self._restore_repair_noadvance_state(repair_noadvance_snapshot)
                 self._write_progress(
                     stage="checkpoint_done",
                     force=True,
@@ -11341,8 +11936,32 @@ class RealtimeCheckpointController:
                     oracle_confirm_limit=int(oracle_confirm_limit),
                     oracle_budget_scale=float(oracle_budget_scale),
                     degraded_reason=(None if degraded_reason is None else str(degraded_reason)),
+                    trajectory_sample_kind=(
+                        "repair_event" if str(action_kind) == "repair_miss" else "state_sample"
+                    ),
+                    advances_time=bool(str(action_kind) != "repair_miss"),
+                    repair_attempt_index=int(repair_attempt.attempt_index),
+                    repair_max_attempts=repair_attempt.max_attempts,
+                    repair_escalation_kind=repair_attempt.escalation_kind,
+                    repair_retry_next=bool(repair_retry_next),
+                    repair_terminal=bool(repair_terminal),
+                    repair_failure_reason=repair_failure_reason,
                 )
                 self._write_partial_payload(stage="checkpoint_done")
+                if bool(repair_retry_next):
+                    repair_retry_attempts[int(checkpoint_index)] = int(repair_attempt.attempt_index) + 1
+                    self._write_progress(
+                        stage="repair_retry",
+                        force=True,
+                        checkpoint_index=int(checkpoint_index),
+                        time=float(time_value),
+                        repair_attempt_index=int(repair_attempt.attempt_index),
+                        repair_next_attempt_index=int(repair_attempt.attempt_index) + 1,
+                        repair_max_attempts=repair_attempt.max_attempts,
+                        repair_escalation_kind=repair_attempt.escalation_kind,
+                    )
+                    self._write_partial_payload(stage="repair_retry")
+                    continue
                 if early_stop_reason is None:
                     early_stop_reason = self._progress_early_stop_reason(
                         checkpoint_index=int(checkpoint_index)
@@ -11363,10 +11982,42 @@ class RealtimeCheckpointController:
                         stage="early_stop",
                     )
                     break
+                repair_retry_attempts.pop(int(checkpoint_index), None)
+                checkpoint_index = int(checkpoint_index) + 1
 
+            self._set_repair_attempt_state(0)
             append_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "append_candidate"))
             prune_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "prune_coordinate"))
             repair_count = int(sum(1 for row in self._ledger if str(row.get("action_kind", "")).startswith("repair_")))
+            repair_retry_attempt_count = int(
+                sum(
+                    1
+                    for row in self._ledger
+                    if str(row.get("action_kind")) == "repair_miss"
+                    and row.get("repair_max_attempts") is not None
+                )
+            )
+            repair_retry_terminal_count = int(
+                sum(1 for row in self._ledger if bool(row.get("repair_terminal", False)))
+            )
+            repair_retry_exhausted_count = int(
+                sum(
+                    1
+                    for row in self._ledger
+                    if str(row.get("repair_failure_reason", ""))
+                    == "repair_retry_exhausted_high_miss_no_admit"
+                )
+            )
+            repair_rescue_admitted_count = int(
+                sum(1 for row in self._ledger if bool(row.get("repair_rescue_admitted", False)))
+            )
+            repair_escalation_kinds_used = sorted(
+                {
+                    str(row.get("repair_escalation_kind"))
+                    for row in self._ledger
+                    if row.get("repair_escalation_kind") not in {None, ""}
+                }
+            )
             stay_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "stay"))
             exact_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "exact"))
             oracle_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "oracle"))
@@ -11388,45 +12039,47 @@ class RealtimeCheckpointController:
                 if row.get("integrator_used", None) not in {None, ""}
             ]
             executed_backends = sorted({str(row.get("decision_backend", "exact")) for row in self._ledger}) or ["exact"]
-            final_row = self._trajectory[-1] if self._trajectory else {}
+            physical_rows = physical_trajectory_rows(self._trajectory)
+            repair_row_counts = trajectory_repair_counts(self._trajectory)
+            final_row = physical_rows[-1] if physical_rows else {}
             staggered_error_vals = [
                 float(row["abs_staggered_error"])
-                for row in self._trajectory
+                for row in physical_rows
                 if row.get("abs_staggered_error") is not None
             ]
             doublon_error_vals = [
                 float(row["abs_doublon_error"])
-                for row in self._trajectory
+                for row in physical_rows
                 if row.get("abs_doublon_error") is not None
             ]
             site_occupation_error_vals = [
                 float(row["site_occupations_abs_error_max"])
-                for row in self._trajectory
+                for row in physical_rows
                 if row.get("site_occupations_abs_error_max") is not None
             ]
             baseline_step_scale_vals = [
                 float(row.get("baseline_step_scale"))
-                for row in self._trajectory
+                for row in physical_rows
                 if row.get("baseline_step_scale", None) is not None
             ]
             baseline_blend_weight_vals = [
                 float(row.get("baseline_blend_weight"))
-                for row in self._trajectory
+                for row in physical_rows
                 if row.get("baseline_blend_weight", None) is not None
             ]
             baseline_gain_scale_vals = [
                 float(row.get("baseline_gain_scale"))
-                for row in self._trajectory
+                for row in physical_rows
                 if row.get("baseline_gain_scale", None) is not None
             ]
             baseline_proposal_kind_vals = [
                 str(row.get("baseline_proposal_kind"))
-                for row in self._trajectory
+                for row in physical_rows
                 if row.get("baseline_proposal_kind", None) not in {None, ""}
             ]
             final_ledger_row = self._ledger[-1] if self._ledger else {}
             oracle_backend_infos: list[dict[str, Any]] = []
-            for row in self._trajectory:
+            for row in physical_rows:
                 for key in (
                     "selected_noisy_backend_info",
                     "stay_noisy_backend_info",
@@ -11485,7 +12138,20 @@ class RealtimeCheckpointController:
                 "confirm_score_mode": str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio")),
                 "prune_mode": str(getattr(self.cfg, "prune_mode", "off")),
                 "high_miss_no_admit_policy": str(
-                    getattr(self.cfg, "high_miss_no_admit_policy", "legacy_advance_stay")
+                    getattr(self.cfg, "high_miss_no_admit_policy", "repair_stop")
+                ),
+                "repair_retry_max_attempts": int(getattr(self.cfg, "repair_retry_max_attempts", 2)),
+                "repair_retry_escalation_mode": str(
+                    getattr(self.cfg, "repair_retry_escalation_mode", "append_budget_then_stabilize_v1")
+                ),
+                "repair_retry_admission_policy": str(
+                    getattr(self.cfg, "repair_retry_admission_policy", "strict")
+                ),
+                "repair_retry_rescue_min_gain_ratio": float(
+                    getattr(self.cfg, "repair_retry_rescue_min_gain_ratio", 0.0)
+                ),
+                "repair_retry_rescue_attempt": str(
+                    getattr(self.cfg, "repair_retry_rescue_attempt", "terminal_attempt_only")
                 ),
                 "miss_abs_threshold": float(getattr(self.cfg, "miss_abs_threshold", 0.0)),
                 "miss_persistence_window": int(getattr(self.cfg, "miss_persistence_window", 1)),
@@ -11595,6 +12261,12 @@ class RealtimeCheckpointController:
                 "append_count": int(append_count),
                 "prune_count": int(prune_count),
                 "repair_count": int(repair_count),
+                "repair_retry_attempt_count": int(repair_retry_attempt_count),
+                "repair_retry_terminal_count": int(repair_retry_terminal_count),
+                "repair_retry_exhausted_count": int(repair_retry_exhausted_count),
+                "repair_rescue_admitted_count": int(repair_rescue_admitted_count),
+                "repair_escalation_kinds_used": list(repair_escalation_kinds_used),
+                **repair_row_counts,
                 "stay_count": int(stay_count),
                 "exact_decision_checkpoints": int(exact_decision_checkpoints),
                 "oracle_decision_checkpoints": int(oracle_decision_checkpoints),

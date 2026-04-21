@@ -110,6 +110,9 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
             analytic_noise_metric_scale=1.5,
             analytic_noise_force_psd=False,
             high_miss_no_admit_policy="repair_stop",
+            repair_retry_admission_policy="rescue_best_confirmed_append_v1",
+            repair_retry_rescue_min_gain_ratio=0.25,
+            repair_retry_rescue_attempt="terminal_attempt_only",
             miss_abs_threshold=0.125,
             miss_persistence_window=3,
             miss_persistence_count=2,
@@ -148,6 +151,10 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
             integrator_rho_miss_pass=False,
             analytic_noise_std=0.25,
             analytic_noise_seed=13,
+            repair_no_admit_diagnostics={"confirmed_candidate_count": 0},
+            repair_rescue_candidate_label="op_y",
+            repair_rescue_reason="no_confirmed_candidates",
+            repair_rescue_admitted=False,
         )
     )
     assert float(cfg_payload["analytic_noise_std"]) == pytest.approx(0.25)
@@ -165,6 +172,9 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
     assert float(cfg_payload["analytic_noise_metric_scale"]) == pytest.approx(1.5)
     assert bool(cfg_payload["analytic_noise_force_psd"]) is False
     assert str(cfg_payload["high_miss_no_admit_policy"]) == "repair_stop"
+    assert str(cfg_payload["repair_retry_admission_policy"]) == "rescue_best_confirmed_append_v1"
+    assert float(cfg_payload["repair_retry_rescue_min_gain_ratio"]) == pytest.approx(0.25)
+    assert str(cfg_payload["repair_retry_rescue_attempt"]) == "terminal_attempt_only"
     assert float(cfg_payload["miss_abs_threshold"]) == pytest.approx(0.125)
     assert int(cfg_payload["miss_persistence_window"]) == 3
     assert int(cfg_payload["miss_persistence_count"]) == 2
@@ -177,6 +187,10 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
     assert float(ledger_payload["rho_num"]) == pytest.approx(0.0)
     assert str(ledger_payload["integrator_policy"]) == "rk4"
     assert str(ledger_payload["integrator_used"]) == "rk4"
+    assert ledger_payload["repair_no_admit_diagnostics"] == {"confirmed_candidate_count": 0}
+    assert str(ledger_payload["repair_rescue_candidate_label"]) == "op_y"
+    assert str(ledger_payload["repair_rescue_reason"]) == "no_confirmed_candidates"
+    assert bool(ledger_payload["repair_rescue_admitted"]) is False
     assert float(ledger_payload["integrator_columnarity"]) == pytest.approx(0.95)
     assert float(ledger_payload["integrator_curvature"]) == pytest.approx(0.05)
     assert float(ledger_payload["integrator_euler_fs_error"]) == pytest.approx(0.002)

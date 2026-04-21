@@ -2,14 +2,15 @@
 
 This path is the canonical repository onboarding document.
 
-## Active checkout snapshot (2026-04-10)
+## Active checkout snapshot (2026-04-21)
 
 This README reflects the active non-archived toolchain in this repository:
 
 - canonical direct HH ADAPT: `pipelines/static_adapt/adapt_pipeline.py`
 - historical regression anchor: `pipelines/static_adapt/adapt_pipeline_legacy_20260322.py`
 - post-processed scaffold follow-on / exact-bench surfaces: `pipelines/scaffold/hh_vqe_from_adapt_family.py`, `pipelines/exact_bench/cross_check_suite.py`, `pipelines/exact_bench/hh_noise_hardware_validation.py`
-- fixed-manifold / realtime sweep surfaces: `pipelines/time_dynamics/hh_fixed_manifold_mclachlan.py`, `pipelines/time_dynamics/hh_fixed_manifold_measured.py`, `pipelines/time_dynamics/hh_l2_static_realtime_pareto_sweep.py`, `pipelines/time_dynamics/hh_l2_driven_realtime_pareto_sweep.py`
+- Chapter 17A realtime default: `pipelines/time_dynamics/hh_realtime_from_adapt_artifact.py`
+- fixed-manifold / realtime sweep controls: `pipelines/time_dynamics/hh_fixed_manifold_mclachlan.py`, `pipelines/time_dynamics/hh_fixed_manifold_measured.py`, `pipelines/time_dynamics/hh_l2_static_realtime_pareto_sweep.py`, `pipelines/time_dynamics/hh_l2_driven_realtime_pareto_sweep.py`
 - legacy shorthand helper: `pipelines/shell/run_drive_accurate.sh`
 
 Some older README examples below had drifted toward removed scripts. This pass keeps only surfaces that exist in this checkout and marks legacy-only seams explicitly.
@@ -34,8 +35,9 @@ Standard repo workflow: first solve the **static / undriven** HH ground state, t
 - Best current fullhorse-style line: `artifacts/agent_runs/20260410_hh_l2_current_fullhorse_recovery_v1/cases/fullhorse_spliton_norepeats_motif/`, which reaches `|\Delta E|=5.7102730821e-05` at `193` transpiled two-qubit gates.
 - Best current diagnostic native recovery line: `artifacts/agent_runs/20260409_hh_l2_children_repeat_bridge_diag_v1/cases/d10_children_off_repeats_off_hist/`, which reaches `|\Delta E|=5.6178241861e-05` at `160` transpiled two-qubit gates.
 - Public / deployment anchor: direct `pipelines/static_adapt/adapt_pipeline.py` on the validated `pareto_lean + phase3_v1 + SPSA` raw-HF-start route. This is the current rerunnable real-QPU-facing anchor described at the top of `MATH/Math.md`, with `|\Delta E|=1.0822209459e-04` at `218` transpiled two-qubit gates.
-- Driven / time-dynamics anchor: the `secant_lead100` controller result at the top of `MATH/Math.md`.
-- Control pathways: keep Suzuki and standard fixed-scaffold/projective McLachlan pathways as controls and baselines for adaptive McLachlan, not as the headline winner surfaces.
+- Realtime / time-dynamics anchor: `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact`, implementing the `MATH/Math.md` Chapter 17A projective McLachlan hybrid checkpoint controller. Drive is opt-in via `--enable-drive`; no flag is static/no-drive.
+- Archival driven calibration: `secant_lead*` results are historical evidence only; do not use them as route identity, defaults, or agent route selectors.
+- Control pathways: keep Suzuki, fixed-scaffold, fixed-manifold, and sweep pathways as controls and baselines for adaptive McLachlan, not as the headline route.
 
 For the exact artifact paths and current cost-vs-energy ranking, use the front page of `MATH/Math.md` and `run_guide.md` Section `0c. Useful runs (current L=2 cost-vs-energy state)`.
 
@@ -93,7 +95,7 @@ graph TB
     P0["pipelines/static_adapt/"]
     P1["adapt_pipeline.py"]
     P2["pipelines/time_dynamics/"]
-    P3["hh_fixed_manifold_mclachlan.py"]
+    P3["hh_realtime_from_adapt_artifact.py"]
     P4["pipelines/scaffold/"]
     P5["pipelines/hardcoded/ (compat shims)"]
     P6["pipelines/reporting/"]
@@ -349,17 +351,25 @@ Trajectory propagation status (hardcoded pipeline):
 - `--exact-steps-multiplier` remains a reference-only control.
 - A=0 invariance remains a required safe-test target at `<= 1e-10`.
 
-Current fixed-manifold / realtime surfaces:
-- exact locked-manifold compare:
+Current Chapter 17A / realtime surfaces:
+- canonical artifact-seeded Chapter 17A controller:
 
 ```bash
-python -m pipelines.hardcoded.hh_fixed_manifold_mclachlan
+python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
+  --artifact-json artifacts/json/adapt_hh_L2_phase3_v1.json \
+  --output-json artifacts/json/time_dynamics_from_adapt_L2.json
 ```
 
-- measured/oracle fixed-manifold run:
+- exact locked-manifold compare control:
 
 ```bash
-python -m pipelines.hardcoded.hh_fixed_manifold_measured \
+python -m pipelines.time_dynamics.hh_fixed_manifold_mclachlan
+```
+
+- measured/oracle fixed-manifold control:
+
+```bash
+python -m pipelines.time_dynamics.hh_fixed_manifold_measured \
   --manifold locked_7term --enable-drive \
   --drive-A 0.6 --exact-steps-multiplier 2
 ```
@@ -367,17 +377,19 @@ python -m pipelines.hardcoded.hh_fixed_manifold_measured \
 - L=2 static realtime sweep from saved artifacts:
 
 ```bash
-python -m pipelines.hardcoded.hh_l2_static_realtime_pareto_sweep
+python -m pipelines.time_dynamics.hh_l2_static_realtime_pareto_sweep
 ```
 
 - L=2 driven realtime sweep from saved artifacts:
 
 ```bash
-python -m pipelines.hardcoded.hh_l2_driven_realtime_pareto_sweep
+python -m pipelines.time_dynamics.hh_l2_driven_realtime_pareto_sweep
 ```
 
 Notes:
-- Use `python -m ...` for these newer hardcoded modules; some do not support direct file-path invocation cleanly.
+- Use `python -m ...` for these newer `pipelines/time_dynamics` modules; direct file-path invocation can fail on imports.
+- `hh_realtime_from_adapt_artifact` is static/no-drive unless `--enable-drive` is supplied.
+- Tangent/secant proposals are explicit diagnostics only; `secant_lead*` artifacts are archival, not route defaults.
 - `hh_fixed_manifold_measured.py` currently supports `noise_mode=ideal`, `oracle_repeats=1`, and mean aggregation only.
 - The `hh_l2_*_realtime_pareto_sweep.py` surfaces are specifically `L=2` saved-artifact sweeps, not generic `run L` wrappers.
 

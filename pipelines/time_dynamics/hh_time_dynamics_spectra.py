@@ -26,6 +26,11 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 
+from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
+    physical_trajectory_rows,
+    trajectory_repair_counts,
+)
+
 
 @dataclass(frozen=True)
 class LoadedTrajectoryPayload:
@@ -45,6 +50,9 @@ class LoadedTrajectoryPayload:
     drive_omega: float | None
     drive_amplitude: float | None
     raw_payload: dict[str, Any]
+    raw_trajectory_row_count: int = 0
+    repair_event_row_count: int = 0
+    trajectory_state_sample_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -190,7 +198,9 @@ def _extract_site_matrix(rows: Sequence[Mapping[str, Any]], key: str) -> np.ndar
 
 def load_trajectory_payload(input_json: Path, *, time_key: str = "time") -> LoadedTrajectoryPayload:
     payload = _load_json(input_json)
-    schema, rows, container = _resolve_controller_rows(payload)
+    schema, rows_raw, container = _resolve_controller_rows(payload)
+    repair_counts = trajectory_repair_counts(rows_raw)
+    rows = physical_trajectory_rows(rows_raw)
     chosen_time_key = _select_time_key(rows, time_key)
 
     times = _extract_numeric_series(rows, chosen_time_key)
@@ -247,6 +257,9 @@ def load_trajectory_payload(input_json: Path, *, time_key: str = "time") -> Load
         drive_omega=None if drive_meta.get("drive_omega") is None else float(drive_meta["drive_omega"]),
         drive_amplitude=None if drive_meta.get("drive_A") is None else float(drive_meta["drive_A"]),
         raw_payload=payload,
+        raw_trajectory_row_count=int(repair_counts["raw_trajectory_row_count"]),
+        repair_event_row_count=int(repair_counts["repair_event_row_count"]),
+        trajectory_state_sample_count=int(repair_counts["trajectory_state_sample_count"]),
     )
 
 
@@ -719,6 +732,9 @@ def _analysis_metadata(
         "source_schema": payload.source_schema,
         "time_key": payload.time_key,
         "num_samples": int(payload.times.size),
+        "raw_trajectory_row_count": int(payload.raw_trajectory_row_count),
+        "repair_event_row_count": int(payload.repair_event_row_count),
+        "trajectory_state_sample_count": int(payload.trajectory_state_sample_count),
         "num_sites": int(num_sites),
         "dt": None if dt is None else float(dt),
         "t_initial": None if payload.times.size == 0 else float(payload.times[0]),

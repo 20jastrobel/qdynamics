@@ -23,6 +23,7 @@ from pipelines.hardcoded.hh_realtime_checkpoint_types import (
     CandidateProbeSummary,
     RealtimeCheckpointConfig,
     make_checkpoint_context,
+    physical_trajectory_rows,
 )
 from pipelines.hardcoded.hh_realtime_exact_audit import (
     RealtimeExactAuditHelper,
@@ -2742,6 +2743,8 @@ def test_realtime_controller_emits_early_stop_progress_and_partial_before_final(
         "append_count",
         "prune_count",
         "repair_count",
+        "repair_retry_attempt_count",
+        "repair_retry_exhausted_count",
         "stay_count",
         "executed_decision_backends",
         "final_logical_block_count",
@@ -2811,6 +2814,14 @@ def test_realtime_controller_repair_stop_on_high_miss_no_admit_does_not_advance(
     assert str(result.trajectory[0]["proposed_action_kind"]) == "stay"
     assert str(result.trajectory[0]["controller_lane"]) == "append"
     assert str(result.trajectory[0]["decision_override_reason"]) == "repair_required_high_miss_no_admit"
+    diag = result.trajectory[0]["repair_no_admit_diagnostics"]
+    assert diag["controller_lane"] == "append"
+    assert diag["scout_candidate_count"] == 0
+    assert diag["confirmed_candidate_count"] == 0
+    assert diag["admissible_candidate_count"] == 0
+    assert diag["strict_no_admit_reason"] == "no_confirmed_candidates"
+    assert result.ledger[0]["repair_no_admit_diagnostics"] == diag
+    assert result.trajectory[0]["repair_rescue_admitted"] is False
     assert float(result.trajectory[0]["rho_real"]) == pytest.approx(0.6)
     assert float(result.trajectory[0]["rho_num"]) == pytest.approx(0.1)
     assert str(result.ledger[0]["action_kind"]) == "repair_miss"
@@ -2870,6 +2881,806 @@ def test_realtime_controller_repair_stop_on_append_like_no_selection(
     assert str(result.trajectory[0]["proposed_action_kind"]) == "append_candidate"
     assert result.trajectory[0]["proposed_candidate_label"] is None
     assert str(result.ledger[0]["action_kind"]) == "repair_miss"
+
+
+def test_progress_metrics_ignore_repair_only_rows_without_raw_fallback() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            progress_observable_window=7,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    repair_row = {
+        "trajectory_sample_kind": "repair_event",
+        "advances_time": False,
+        "fidelity_exact": 0.123,
+        "abs_energy_total_error": 4.56,
+        "site_occupations_abs_error_max": 7.89,
+        "abs_primary_density_error": 1.23,
+    }
+    controller._trajectory = [dict(repair_row)]
+
+    assert physical_trajectory_rows([repair_row]) == [repair_row]
+    assert physical_trajectory_rows([repair_row], fallback_to_raw=False) == []
+    metrics = controller._progress_observable_metrics()
+
+    assert metrics["latest_fidelity_exact"] is None
+    assert metrics["latest_abs_energy_total_error"] is None
+    assert metrics["latest_site_occupations_abs_error_max"] is None
+    assert metrics["latest_abs_primary_density_error"] is None
+    assert metrics["progress_observable_window"] == 7
+    assert metrics["rolling_fidelity_exact_mean"] is None
+    assert metrics["rolling_abs_energy_total_error_mean"] is None
+    assert metrics["rolling_site_occupations_abs_error_max_mean"] is None
+    assert metrics["rolling_abs_primary_density_error_mean"] is None
+
+
+
+def test_realtime_controller_repair_retry_success_retries_same_checkpoint_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=2,
+            miss_persistence_window=4,
+            miss_persistence_count=2,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+    geometry_memos: list[object] = []
+
+    def _baseline_first_attempt_high_miss(*args, **kwargs):
+        checkpoint_ctx = args[0] if args else kwargs["checkpoint_ctx"]
+        geometry_memo = args[2] if len(args) >= 3 else kwargs["geometry_memo"]
+        geometry_memos.append(geometry_memo)
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        if (
+            int(getattr(checkpoint_ctx, "checkpoint_index")) == 0
+            and int(controller._repair_attempt_state.attempt_index) == 0
+        ):
+            baseline["summary"] = dataclass_replace(
+                baseline["summary"],
+                epsilon_proj_sq=1.0,
+                rho_miss=0.5,
+                rho_real=0.6,
+                rho_num=0.1,
+            )
+            baseline["rho_miss"] = 0.5
+            baseline["rho_real"] = 0.6
+            baseline["rho_num"] = 0.1
+        else:
+            baseline["summary"] = dataclass_replace(
+                baseline["summary"],
+                epsilon_proj_sq=0.0,
+                rho_miss=0.0,
+                rho_real=0.0,
+                rho_num=0.0,
+            )
+            baseline["rho_miss"] = 0.0
+            baseline["rho_real"] = 0.0
+            baseline["rho_num"] = 0.0
+        return baseline
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_first_attempt_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", lambda **kwargs: [])
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["high_miss_no_admit_policy"] == "repair_retry"
+    assert result.summary["repair_retry_attempt_count"] == 1
+    assert result.summary["repair_retry_exhausted_count"] == 0
+    assert result.summary["repair_event_row_count"] == 1
+    assert result.summary["trajectory_state_sample_count"] == 2
+    assert str(result.trajectory[0]["action_kind"]) == "repair_miss"
+    assert result.trajectory[0]["trajectory_sample_kind"] == "repair_event"
+    assert result.trajectory[0]["advances_time"] is False
+    assert result.trajectory[0]["repair_retry_next"] is True
+    assert result.trajectory[0]["repair_attempt_index"] == 0
+    assert result.trajectory[1]["checkpoint_index"] == 0
+    assert result.trajectory[1]["trajectory_sample_kind"] == "state_sample"
+    assert result.trajectory[1]["advances_time"] is True
+    assert result.trajectory[1]["accepted_after_repair"] is True
+    assert result.trajectory[1]["repair_attempt_index"] == 1
+    assert geometry_memos[0] is not geometry_memos[1]
+    assert controller._high_miss_history
+    assert all(bool(item) is False for item in controller._high_miss_history)
+    assert all(bool(item) is False for item in controller._high_miss_relative_history)
+
+
+def test_realtime_controller_repair_retry_benchmark_exact_observer_keeps_physical_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="benchmark_exact",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=1,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+
+    def _baseline_first_attempt_high_miss(*args, **kwargs):
+        checkpoint_ctx = args[0] if args else kwargs["checkpoint_ctx"]
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        if (
+            int(getattr(checkpoint_ctx, "checkpoint_index")) == 0
+            and int(controller._repair_attempt_state.attempt_index) == 0
+        ):
+            baseline["summary"] = dataclass_replace(
+                baseline["summary"],
+                epsilon_proj_sq=1.0,
+                rho_miss=0.5,
+                rho_real=0.6,
+                rho_num=0.1,
+            )
+            baseline["rho_miss"] = 0.5
+            baseline["rho_real"] = 0.6
+            baseline["rho_num"] = 0.1
+        else:
+            baseline["summary"] = dataclass_replace(
+                baseline["summary"],
+                epsilon_proj_sq=0.0,
+                rho_miss=0.0,
+                rho_real=0.0,
+                rho_num=0.0,
+            )
+            baseline["rho_miss"] = 0.0
+            baseline["rho_real"] = 0.0
+            baseline["rho_num"] = 0.0
+        return baseline
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_first_attempt_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", lambda **kwargs: [])
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["reference_mode"] == "benchmark_exact"
+    assert result.summary["reference_enabled"] is True
+    assert result.summary["repair_event_row_count"] == 1
+    assert result.summary["trajectory_state_sample_count"] == 2
+    assert str(result.trajectory[0]["trajectory_sample_kind"]) == "repair_event"
+    assert result.trajectory[0]["advances_time"] is False
+    assert str(result.trajectory[1]["trajectory_sample_kind"]) == "state_sample"
+    assert result.trajectory[1]["advances_time"] is True
+    assert result.trajectory[1]["accepted_after_repair"] is True
+    assert result.trajectory[1]["fidelity_exact"] is not None
+    physical_rows = [
+        row
+        for row in result.trajectory
+        if str(row.get("trajectory_sample_kind", "state_sample")) != "repair_event"
+        and row.get("advances_time", True) is not False
+    ]
+    assert [int(row["checkpoint_index"]) for row in physical_rows] == [0, 1]
+
+
+
+def test_realtime_controller_repair_retry_success_can_append_once_after_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.0,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=2,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+            shortlist_size=4,
+            shortlist_fraction=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    initial_logical_count = int(controller.current_layout.logical_parameter_count)
+    initial_theta = np.asarray(controller.current_theta, dtype=float).copy()
+    original_scout_candidates = controller._scout_candidates
+    geometry_memos: list[object] = []
+
+    def _scout_empty_then_real(**kwargs):
+        checkpoint_ctx = kwargs["checkpoint_ctx"]
+        geometry_memos.append(kwargs["geometry_memo"])
+        if (
+            int(getattr(checkpoint_ctx, "checkpoint_index")) == 0
+            and int(controller._repair_attempt_state.attempt_index) == 0
+        ):
+            return []
+        return original_scout_candidates(**kwargs)
+
+    monkeypatch.setattr(controller, "_scout_candidates", _scout_empty_then_real)
+    monkeypatch.setattr(controller, "_exact_v1_forecast_override_reason", lambda **kwargs: None)
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["repair_retry_attempt_count"] == 1
+    assert result.summary["append_count"] >= 1
+    assert str(result.trajectory[0]["action_kind"]) == "repair_miss"
+    assert result.trajectory[0]["checkpoint_index"] == 0
+    assert result.trajectory[0]["advances_time"] is False
+    assert result.trajectory[0]["logical_block_count"] == initial_logical_count
+    assert result.ledger[0]["logical_block_count_before"] == initial_logical_count
+    assert result.ledger[0]["logical_block_count_after"] == initial_logical_count
+    assert str(result.trajectory[1]["action_kind"]) == "append_candidate"
+    assert result.trajectory[1]["checkpoint_index"] == 0
+    assert result.trajectory[1]["advances_time"] is True
+    assert result.trajectory[1]["accepted_after_repair"] is True
+    assert result.trajectory[1]["repair_attempt_index"] == 1
+    assert result.trajectory[1]["logical_block_count"] == initial_logical_count
+    assert result.ledger[1]["logical_block_count_before"] == initial_logical_count
+    assert result.ledger[1]["logical_block_count_after"] == initial_logical_count + 1
+    assert int(controller.current_layout.logical_parameter_count) >= initial_logical_count + 1
+    assert np.asarray(controller.current_theta, dtype=float).size > int(initial_theta.size)
+    assert geometry_memos[0] is not geometry_memos[1]
+
+
+
+def test_realtime_controller_repair_retry_exhaustion_no_hidden_stay_and_escalates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=2,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+            shortlist_size=4,
+            shortlist_fraction=0.15,
+            max_probe_positions=4,
+            regularization_lambda=1e-8,
+            candidate_regularization_lambda=1e-8,
+            pinv_rcond=1e-10,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    initial_theta = np.asarray(controller.current_theta, dtype=float).copy()
+    original_baseline_geometry = controller._baseline_geometry
+    seen_effective: list[tuple[int, int, float, int, float, float, float]] = []
+    geometry_memos: list[object] = []
+
+    def _baseline_always_high_miss(*args, **kwargs):
+        geometry_memo = args[2] if len(args) >= 3 else kwargs["geometry_memo"]
+        geometry_memos.append(geometry_memo)
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    def _no_candidates_with_effective_cfg(**kwargs):
+        del kwargs
+        cfg = controller._active_cfg()
+        seen_effective.append(
+            (
+                int(controller._repair_attempt_state.attempt_index),
+                int(cfg.shortlist_size),
+                float(cfg.shortlist_fraction),
+                int(cfg.max_probe_positions),
+                float(cfg.regularization_lambda),
+                float(cfg.candidate_regularization_lambda),
+                float(cfg.pinv_rcond),
+            )
+        )
+        return []
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_always_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", _no_candidates_with_effective_cfg)
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert result.summary["repair_count"] == 3
+    assert result.summary["repair_retry_attempt_count"] == 3
+    assert result.summary["repair_retry_exhausted_count"] == 1
+    assert result.summary["repair_retry_admission_policy"] == "strict"
+    assert result.summary["repair_rescue_admitted_count"] == 0
+    assert result.summary["append_count"] == 0
+    assert result.summary["stay_count"] == 0
+    assert [row["repair_attempt_index"] for row in result.trajectory] == [0, 1, 2]
+    assert [row["advances_time"] for row in result.trajectory] == [False, False, False]
+    assert [row["repair_retry_next"] for row in result.trajectory] == [True, True, False]
+    assert result.trajectory[-1]["repair_terminal"] is True
+    assert result.trajectory[-1]["repair_failure_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert str(result.trajectory[-1]["action_kind"]) == "repair_miss"
+    assert all(row["repair_no_admit_diagnostics"] is not None for row in result.trajectory)
+    assert all(str(row["action_kind"]) != "stay" for row in result.trajectory)
+    assert seen_effective[0] == (0, 4, pytest.approx(0.15), 4, pytest.approx(1e-8), pytest.approx(1e-8), pytest.approx(1e-10))
+    assert seen_effective[1] == (1, 8, pytest.approx(0.30), 2, pytest.approx(1e-8), pytest.approx(1e-8), pytest.approx(1e-10))
+    assert seen_effective[2] == (2, 16, pytest.approx(0.50), 2, pytest.approx(1e-7), pytest.approx(1e-7), pytest.approx(1e-9))
+    assert geometry_memos[0] is not geometry_memos[1]
+    assert geometry_memos[1] is not geometry_memos[2]
+    assert geometry_memos[0] is not geometry_memos[2]
+    np.testing.assert_allclose(controller.current_theta, initial_theta)
+
+
+def test_realtime_controller_repair_retry_rescue_terminal_confirmed_candidate_appends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=1,
+            repair_retry_admission_policy="rescue_best_confirmed_append_v1",
+            repair_retry_rescue_min_gain_ratio=0.0,
+            gain_ratio_threshold=10.0,
+            append_margin_abs=1e-12,
+            shortlist_size=4,
+            shortlist_fraction=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    initial_logical_count = int(controller.current_layout.logical_parameter_count)
+    original_baseline_geometry = controller._baseline_geometry
+    original_scout_candidates = controller._scout_candidates
+
+    def _baseline_always_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    def _scout_empty_then_real(**kwargs):
+        if int(controller._repair_attempt_state.attempt_index) == 0:
+            return []
+        return original_scout_candidates(**kwargs)
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_always_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", _scout_empty_then_real)
+    monkeypatch.setattr(controller, "_local_forecast_override_reason", lambda **kwargs: None)
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["append_count"] == 1
+    assert result.summary["repair_retry_attempt_count"] == 1
+    assert result.summary["repair_rescue_admitted_count"] == 1
+    assert result.summary["repair_retry_admission_policy"] == "rescue_best_confirmed_append_v1"
+    assert result.trajectory[0]["action_kind"] == "repair_miss"
+    assert result.trajectory[0]["repair_retry_next"] is True
+    rescue_row = result.trajectory[1]
+    assert rescue_row["checkpoint_index"] == 0
+    assert rescue_row["action_kind"] == "append_candidate"
+    assert rescue_row["proposed_action_kind"] == "stay"
+    assert rescue_row["accepted_after_repair"] is True
+    assert rescue_row["repair_rescue_admitted"] is True
+    assert rescue_row["repair_rescue_candidate_label"] == rescue_row["candidate_label"]
+    assert rescue_row["repair_rescue_reason"] == "repair_retry_rescue_best_confirmed_append_v1"
+    assert rescue_row["repair_no_admit_diagnostics"]["confirmed_candidate_count"] >= 1
+    assert rescue_row["repair_no_admit_diagnostics"]["admissible_candidate_count"] == 0
+    assert result.ledger[1]["repair_rescue_admitted"] is True
+    assert int(controller.current_layout.logical_parameter_count) == initial_logical_count + 1
+    assert all(
+        str(row["action_kind"]) != "stay"
+        for row in result.trajectory
+        if row.get("repair_no_admit_diagnostics") is not None
+    )
+
+
+def test_realtime_controller_repair_retry_forecast_vetoed_strict_append_repairs_not_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=0,
+            repair_retry_admission_policy="rescue_best_confirmed_append_v1",
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+            shortlist_size=4,
+            shortlist_fraction=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+
+    def _baseline_with_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    def _select_first_confirmed(**kwargs):
+        confirmed = list(kwargs["confirmed"])
+        assert confirmed
+        return "append_candidate", confirmed[0]
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_with_high_miss)
+    monkeypatch.setattr(controller, "_select_action_exact_v1", _select_first_confirmed)
+    monkeypatch.setattr(
+        controller,
+        "_local_forecast_override_reason",
+        lambda **kwargs: "local_forecast_no_advantage",
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert result.summary["append_count"] == 0
+    assert result.summary["stay_count"] == 0
+    assert result.summary["repair_rescue_admitted_count"] == 0
+    assert len(result.trajectory) == 1
+    row = result.trajectory[0]
+    assert row["action_kind"] == "repair_miss"
+    assert row["proposed_action_kind"] == "append_candidate"
+    assert row["proposed_candidate_label"] is not None
+    assert row["repair_rescue_admitted"] is False
+    assert row["repair_rescue_reason"] == "strict_selection_admitted"
+    assert row["repair_no_admit_diagnostics"]["forecast_veto_reason"] == "local_forecast_no_advantage"
+    assert row["repair_no_admit_diagnostics"]["strict_no_admit_reason"] == "local_forecast_no_advantage"
+
+
+def test_realtime_controller_repair_retry_rescue_no_candidate_terminal_exhausts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=0,
+            repair_retry_admission_policy="rescue_best_confirmed_append_v1",
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+
+    def _baseline_with_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_with_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", lambda **kwargs: [])
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert result.summary["append_count"] == 0
+    assert result.summary["repair_rescue_admitted_count"] == 0
+    assert len(result.trajectory) == 1
+    row = result.trajectory[0]
+    assert row["action_kind"] == "repair_miss"
+    assert row["repair_rescue_admitted"] is False
+    assert row["repair_rescue_reason"] == "no_confirmed_candidates"
+    assert row["repair_no_admit_diagnostics"]["confirmed_candidate_count"] == 0
+    assert row["repair_no_admit_diagnostics"]["scout_candidate_count"] == 0
+    assert all(str(item["action_kind"]) != "stay" for item in result.trajectory)
+
+
+def test_realtime_controller_repair_retry_rescue_forecast_veto_remains_hard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=1,
+            repair_retry_admission_policy="rescue_best_confirmed_append_v1",
+            repair_retry_rescue_min_gain_ratio=0.0,
+            gain_ratio_threshold=10.0,
+            append_margin_abs=1e-12,
+            shortlist_size=4,
+            shortlist_fraction=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+    original_scout_candidates = controller._scout_candidates
+
+    def _baseline_always_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    def _scout_empty_then_real(**kwargs):
+        if int(controller._repair_attempt_state.attempt_index) == 0:
+            return []
+        return original_scout_candidates(**kwargs)
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_always_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", _scout_empty_then_real)
+    monkeypatch.setattr(
+        controller,
+        "_local_forecast_override_reason",
+        lambda **kwargs: "local_forecast_no_advantage",
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert result.summary["append_count"] == 0
+    assert result.summary["repair_rescue_admitted_count"] == 0
+    assert [row["action_kind"] for row in result.trajectory] == ["repair_miss", "repair_miss"]
+    terminal_row = result.trajectory[-1]
+    assert terminal_row["repair_rescue_admitted"] is False
+    assert terminal_row["repair_rescue_reason"] == "local_forecast_no_advantage"
+    assert terminal_row["repair_no_admit_diagnostics"]["forecast_veto_reason"] == "local_forecast_no_advantage"
+    assert terminal_row["repair_no_admit_diagnostics"]["confirmed_candidate_count"] >= 1
+    assert all(str(row["action_kind"]) != "stay" for row in result.trajectory)
+
+
+def test_realtime_controller_repair_retry_rescue_exact_v1_forecast_veto_remains_hard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=1,
+            repair_retry_admission_policy="rescue_best_confirmed_append_v1",
+            repair_retry_rescue_min_gain_ratio=0.0,
+            gain_ratio_threshold=10.0,
+            append_margin_abs=1e-12,
+            shortlist_size=4,
+            shortlist_fraction=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+    original_scout_candidates = controller._scout_candidates
+
+    def _baseline_always_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    def _scout_empty_then_real(**kwargs):
+        if int(controller._repair_attempt_state.attempt_index) == 0:
+            return []
+        return original_scout_candidates(**kwargs)
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_always_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", _scout_empty_then_real)
+    monkeypatch.setattr(controller, "_local_forecast_override_reason", lambda **kwargs: None)
+    monkeypatch.setattr(
+        controller,
+        "_exact_v1_forecast_override_reason",
+        lambda **kwargs: "exact_forecast_nonimproving_tracking_score",
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert result.summary["append_count"] == 0
+    assert result.summary["stay_count"] == 0
+    assert result.summary["repair_rescue_admitted_count"] == 0
+    assert [row["action_kind"] for row in result.trajectory] == ["repair_miss", "repair_miss"]
+    terminal_row = result.trajectory[-1]
+    assert terminal_row["action_kind"] == "repair_miss"
+    assert terminal_row["proposed_action_kind"] == "stay"
+    assert terminal_row["repair_terminal"] is True
+    assert terminal_row["repair_rescue_admitted"] is False
+    assert terminal_row["repair_rescue_reason"] == "exact_forecast_nonimproving_tracking_score"
+    assert (
+        terminal_row["repair_no_admit_diagnostics"]["forecast_veto_reason"]
+        == "exact_forecast_nonimproving_tracking_score"
+    )
+    assert terminal_row["repair_no_admit_diagnostics"]["confirmed_candidate_count"] >= 1
+    assert all(str(row["action_kind"]) != "stay" for row in result.trajectory)
+
+
+def test_realtime_controller_repair_retry_max_zero_terminal_no_hidden_stay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=0,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+
+    def _baseline_with_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_with_high_miss)
+    monkeypatch.setattr(
+        controller,
+        "_select_action_exact_v1",
+        lambda **kwargs: ("append_candidate", None),
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "stopped_early"
+    assert result.summary["early_stop_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert len(result.trajectory) == 1
+    assert result.trajectory[0]["action_kind"] == "repair_miss"
+    assert result.trajectory[0]["proposed_action_kind"] == "append_candidate"
+    assert result.trajectory[0]["repair_retry_next"] is False
+    assert result.trajectory[0]["repair_terminal"] is True
+    assert result.trajectory[0]["advances_time"] is False
 
 
 def test_oracle_commit_override_rejects_bootstrap_negative_noisy_improvement() -> None:

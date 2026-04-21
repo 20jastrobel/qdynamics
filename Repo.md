@@ -12,7 +12,7 @@ This is the human guide for the **current HH workflow** in this repo.
 
 1. Run direct HH ADAPT to make the main scaffold artifact.
 2. Reuse that artifact for either:
-   - realtime McLachlan controller dynamics, or
+   - Chapter 17A projective McLachlan hybrid checkpoint-controller dynamics, or
    - Suzuki-Trotter baseline dynamics.
 3. Optionally prune an artifact.
 4. Optionally compute FFT / spectra from a controller JSON.
@@ -130,7 +130,7 @@ PDF status:
 
 ## 3. Time dynamics
 
-## 3A. McLachlan checkpoint controller
+## 3A. Chapter 17A projective McLachlan hybrid checkpoint controller
 
 ### Run
 
@@ -141,16 +141,21 @@ python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
   --progress-json artifacts/json/time_dynamics_from_adapt_L2.progress.json \
   --partial-payload-json artifacts/json/time_dynamics_from_adapt_L2.partial.json \
   --t-final 8.0 --num-times 161 \
-  --drive-A 1.5 --drive-omega 1.2 --drive-tbar 4.0 --drive-pattern staggered \
   --exact-steps-multiplier 4 \
   --checkpoint-controller-mode exact_v1
 ```
 
+Driven variant: append explicit drive flags only when the objective is driven dynamics:
+
+```bash
+  --enable-drive --drive-A 1.5 --drive-omega 1.2 --drive-tbar 4.0 --drive-pattern staggered
+```
+
 ### What it does
 
-This reuses an ADAPT artifact and runs the current realtime checkpoint controller.
+This reuses an ADAPT artifact and runs the canonical Chapter 17A projective McLachlan hybrid checkpoint controller.
 
-This is the path tied to `MATH/Math.md` Section `17A`.
+This is the path tied to `MATH/Math.md` Section `17A`. No drive flag means static/no-drive. Tangent/secant forecast options are diagnostics/proposals only, not the route identity. `secant_lead*` artifacts are historical/archival only.
 
 ### Core inputs
 
@@ -162,10 +167,11 @@ This is the path tied to `MATH/Math.md` Section `17A`.
 | `--partial-payload-json` | partial recovery/debug file |
 | `--t-final` | total time horizon |
 | `--num-times` | checkpoint count |
-| `--drive-A` | drive amplitude |
-| `--drive-omega` | drive frequency |
-| `--drive-tbar` | drive envelope width |
-| `--drive-pattern` | drive spatial profile |
+| `--enable-drive` | opt in to time-dependent onsite density drive; omitted means static/no-drive |
+| `--drive-A` | drive amplitude, used only when drive is enabled |
+| `--drive-omega` | drive frequency, used only when drive is enabled |
+| `--drive-tbar` | drive envelope width, used only when drive is enabled |
+| `--drive-pattern` | drive spatial profile, used only when drive is enabled |
 | `--exact-steps-multiplier` | exact-reference refinement |
 | `--checkpoint-controller-mode` | current example uses `exact_v1` |
 

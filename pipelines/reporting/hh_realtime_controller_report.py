@@ -72,8 +72,10 @@ class WindowMetrics:
     max_abs_energy_total_error: float
     max_site_occupations_abs_error: float
     append_count: int
+    retarget_count: int
     stay_count: int
     first_append_time: float | None
+    first_retarget_time: float | None
     block_count_start: float
     block_count_end: float
     runtime_parameter_count_start: float
@@ -141,7 +143,7 @@ def load_realtime_run(input_json: str | Path) -> RealtimeRunReport:
 
     summary = payload.get("summary", {})
     controller_config = payload.get("controller_config", {})
-    drive_config = payload.get("drive_config", {})
+    drive_config = payload.get("drive_config", {}) or {}
     loader_summary = payload.get("loader_summary", {})
     reference = payload.get("reference", {})
     if not isinstance(summary, Mapping):
@@ -231,8 +233,10 @@ def compute_window_metrics(run: RealtimeRunReport, *, t_start: float, t_end: flo
         max_abs_energy_total_error=float(np.nanmax(run.abs_energy_total_error[mask])),
         max_site_occupations_abs_error=float(np.nanmax(run.site_occupations_abs_error_max[mask])),
         append_count=_masked_action_count(run.action_kinds, mask, "append_candidate"),
+        retarget_count=_masked_action_count(run.action_kinds, mask, "oracle_retarget"),
         stay_count=_masked_action_count(run.action_kinds, mask, "stay"),
         first_append_time=_masked_first_action_time(run.times, run.action_kinds, mask, "append_candidate"),
+        first_retarget_time=_masked_first_action_time(run.times, run.action_kinds, mask, "oracle_retarget"),
         block_count_start=float(run.logical_block_count[idx[0]]),
         block_count_end=float(run.logical_block_count[idx[-1]]),
         runtime_parameter_count_start=float(run.runtime_parameter_count[idx[0]]),
@@ -335,8 +339,9 @@ def _render_summary_page(
                 ("window min fidelity", _fmt_float(window.min_fidelity_exact)),
                 ("window max |ΔE|", _fmt_float(window.max_abs_energy_total_error)),
                 ("window max site error", _fmt_float(window.max_site_occupations_abs_error)),
-                ("window append / stay", f"{window.append_count} / {window.stay_count}"),
+                ("window append / retarget / stay", f"{window.append_count} / {window.retarget_count} / {window.stay_count}"),
                 ("first append in window", _fmt_float(window.first_append_time)),
+                ("first retarget in window", _fmt_float(window.first_retarget_time)),
             ],
         ),
         (
@@ -422,15 +427,18 @@ def _render_overview_page(pdf: Any, run: RealtimeRunReport, *, t_start: float, t
     ax.legend(loc="upper left", fontsize=8)
 
     ax = axes[1, 1]
-    y_map = {"append_candidate": 1.0, "stay": 0.0}
+    y_map = {"append_candidate": 1.0, "oracle_retarget": 2.0, "stay": 0.0}
     action_y = np.asarray([y_map.get(action, -1.0) for action in run.action_kinds], dtype=float)
-    colors = ["#2980b9" if action == "append_candidate" else "#7f8c8d" for action in run.action_kinds]
+    colors = [
+        "#2980b9" if action == "append_candidate" else ("#d35400" if action == "oracle_retarget" else "#7f8c8d")
+        for action in run.action_kinds
+    ]
     ax.scatter(run.times, action_y, c=colors, s=12, alpha=0.9)
     ax.axvspan(t_start, t_end, color="#f4d03f", alpha=0.18)
     ax.set_title("Action timeline")
     ax.set_xlabel("time")
     ax.set_ylabel("action")
-    ax.set_yticks([0.0, 1.0], labels=["stay", "append"])
+    ax.set_yticks([0.0, 1.0, 2.0], labels=["stay", "append", "retarget"])
     ax.grid(alpha=0.25)
 
     pdf.savefig(fig)
@@ -465,8 +473,10 @@ def _render_window_page(pdf: Any, run: RealtimeRunReport, *, t_start: float, t_e
 
     ax = axes[1, 0]
     append_cum = np.cumsum(np.asarray([1 if action == "append_candidate" else 0 for action in run.action_kinds], dtype=int))
+    retarget_cum = np.cumsum(np.asarray([1 if action == "oracle_retarget" else 0 for action in run.action_kinds], dtype=int))
     stay_cum = np.cumsum(np.asarray([1 if action == "stay" else 0 for action in run.action_kinds], dtype=int))
     ax.plot(run.times, append_cum, color="#2980b9", linewidth=2.0, label="append cumulative")
+    ax.plot(run.times, retarget_cum, color="#d35400", linewidth=2.0, label="retarget cumulative")
     ax.plot(run.times, stay_cum, color="#7f8c8d", linewidth=2.0, label="stay cumulative")
     ax.axvspan(t_start, t_end, color="#f4d03f", alpha=0.18)
     ax.set_title("Cumulative actions")
@@ -542,8 +552,9 @@ def _render_compare_page(
         ["min fidelity", _fmt_float(window.min_fidelity_exact), _fmt_float(compare_window.min_fidelity_exact)],
         ["max |ΔE|", _fmt_float(window.max_abs_energy_total_error), _fmt_float(compare_window.max_abs_energy_total_error)],
         ["max site err", _fmt_float(window.max_site_occupations_abs_error), _fmt_float(compare_window.max_site_occupations_abs_error)],
-        ["append / stay", f"{window.append_count} / {window.stay_count}", f"{compare_window.append_count} / {compare_window.stay_count}"],
+        ["append / retarget / stay", f"{window.append_count} / {window.retarget_count} / {window.stay_count}", f"{compare_window.append_count} / {compare_window.retarget_count} / {compare_window.stay_count}"],
         ["first append", _fmt_float(window.first_append_time), _fmt_float(compare_window.first_append_time)],
+        ["first retarget", _fmt_float(window.first_retarget_time), _fmt_float(compare_window.first_retarget_time)],
         [
             "blocks start→end",
             f"{int(round(window.block_count_start))}→{int(round(window.block_count_end))}",

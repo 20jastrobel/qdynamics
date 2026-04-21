@@ -181,6 +181,31 @@ def test_resolved_pair_auto_uses_l2_default() -> None:
     assert _resolved_pair("1,2", num_sites=4) == (1, 2)
 
 
+def test_build_realtime_tokens_explicit_repair_retry_flags_round_trip() -> None:
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json")),
+        params=TrialParams(
+            high_miss_no_admit_policy="repair_retry",
+            repair_retry_max_attempts=1,
+            repair_retry_escalation_mode="append_budget_then_stabilize_v1",
+            repair_retry_admission_policy="rescue_best_confirmed_append_v1",
+            repair_retry_rescue_min_gain_ratio=0.125,
+            repair_retry_rescue_attempt="terminal_attempt_only",
+        ),
+        output_json=Path("out.json"),
+        run_tag="retry_roundtrip",
+    )
+    args = build_realtime_parser().parse_args(tokens)
+    cfg = build_controller_config(args)
+
+    assert cfg.high_miss_no_admit_policy == "repair_retry"
+    assert cfg.repair_retry_max_attempts == 1
+    assert cfg.repair_retry_escalation_mode == "append_budget_then_stabilize_v1"
+    assert cfg.repair_retry_admission_policy == "rescue_best_confirmed_append_v1"
+    assert cfg.repair_retry_rescue_min_gain_ratio == pytest.approx(0.125)
+    assert cfg.repair_retry_rescue_attempt == "terminal_attempt_only"
+
+
 def test_build_realtime_tokens_default_base_is_static_no_drive() -> None:
     base = BaseRunConfig(artifact_json=Path("artifact.json"))
     tokens = _build_realtime_tokens(
@@ -469,6 +494,73 @@ def test_trial_metrics_from_payload_short_early_stop_is_penalized_not_failed(tmp
     assert "trajectory_early_stop:high_miss_no_admit_repair_stop" in reasons
     assert "trajectory_incomplete:final_time" in reasons
     assert "trajectory_incomplete:row_count" in reasons
+
+
+def test_trial_metrics_filters_repair_events_for_expected_rows(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    repair_row = dict(payload["trajectory"][0])
+    repair_row.update(
+        {
+            "action_kind": "repair_miss",
+            "trajectory_sample_kind": "repair_event",
+            "advances_time": False,
+            "repair_retry_next": True,
+        }
+    )
+    payload["trajectory"].insert(1, repair_row)
+    output_json = tmp_path / "retry_success_result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    analysis, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), pair="auto", t_final=2.0, num_times=3),
+    )
+    reasons = _invalid_reasons(metrics)
+
+    assert analysis["metadata"]["repair_event_row_count"] == 1
+    assert metrics["trajectory_row_count"] == 4
+    assert metrics["raw_trajectory_row_count"] == 4
+    assert metrics["repair_event_row_count"] == 1
+    assert metrics["trajectory_state_sample_count"] == 3
+    assert metrics["trajectory_reached_expected_rows"] is True
+    assert metrics["trajectory_reached_final_time"] is True
+    assert "trajectory_incomplete:row_count" not in reasons
+    assert "trajectory_incomplete:final_time" not in reasons
+
+
+def test_trial_metrics_terminal_repair_retry_exhaustion_is_invalid(tmp_path: Path) -> None:
+    payload = _short_early_stop_payload()
+    payload["summary"] = {
+        **dict(payload["summary"]),
+        "status": "stopped_early",
+        "early_stop_reason": "repair_retry_exhausted_high_miss_no_admit",
+    }
+    row = dict(payload["trajectory"][0])
+    row.update(
+        {
+            "action_kind": "repair_miss",
+            "trajectory_sample_kind": "repair_event",
+            "advances_time": False,
+            "repair_terminal": True,
+            "repair_failure_reason": "repair_retry_exhausted_high_miss_no_admit",
+        }
+    )
+    payload["trajectory"] = [row]
+    output_json = tmp_path / "retry_exhausted_result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), pair="auto"),
+    )
+    reasons = _invalid_reasons(metrics)
+
+    assert metrics["repair_event_row_count"] == 1
+    assert metrics["trajectory_state_sample_count"] == 0
+    assert metrics["early_stop_reason"] == "repair_retry_exhausted_high_miss_no_admit"
+    assert "trajectory_early_stop:repair_retry_exhausted_high_miss_no_admit" in reasons
 
 
 def test_render_spectrum_pdf_from_synthetic_analysis(tmp_path: Path) -> None:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import builtins
+import importlib
 import json
 from pathlib import Path
 import sys
@@ -98,6 +100,11 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert args.drive_tbar == pytest.approx(1.0)
     assert args.checkpoint_controller_exact_forecast_include_tangent_secant_proposal is False
     assert args.checkpoint_controller_high_miss_no_admit_policy == "repair_stop"
+    assert args.checkpoint_controller_repair_retry_max_attempts == 2
+    assert args.checkpoint_controller_repair_retry_escalation_mode == "append_budget_then_stabilize_v1"
+    assert args.checkpoint_controller_repair_retry_admission_policy == "strict"
+    assert args.checkpoint_controller_repair_retry_rescue_min_gain_ratio == pytest.approx(0.0)
+    assert args.checkpoint_controller_repair_retry_rescue_attempt == "terminal_attempt_only"
     assert args.checkpoint_controller_miss_abs_threshold == pytest.approx(0.0)
     assert args.checkpoint_controller_miss_persistence_window == 1
     assert args.checkpoint_controller_miss_persistence_count == 1
@@ -106,12 +113,21 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert args.checkpoint_controller_integrator_curvature_threshold == pytest.approx(0.10)
     assert args.checkpoint_controller_integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
     assert args.checkpoint_controller_integrator_condition_max == pytest.approx(1.0e10)
+    assert args.compile_audit_mode == "off"
+    assert args.compile_audit_backend_name == "FakeMarrakesh"
+    assert args.compile_audit_seed_transpiler == 7
+    assert args.compile_audit_optimization_level == 2
     assert build_drive_config(args, n_sites=2, ordering="blocked") is None
     cfg = build_controller_config(args)
     assert cfg.exact_forecast_include_tangent_secant_proposal is False
     assert cfg.exact_forecast_tangent_secant_trust_radius == pytest.approx(0.75)
     assert cfg.exact_forecast_tangent_secant_signed_energy_lead_limit == pytest.approx(1.0)
     assert cfg.high_miss_no_admit_policy == "repair_stop"
+    assert cfg.repair_retry_max_attempts == 2
+    assert cfg.repair_retry_escalation_mode == "append_budget_then_stabilize_v1"
+    assert cfg.repair_retry_admission_policy == "strict"
+    assert cfg.repair_retry_rescue_min_gain_ratio == pytest.approx(0.0)
+    assert cfg.repair_retry_rescue_attempt == "terminal_attempt_only"
     assert cfg.miss_abs_threshold == pytest.approx(0.0)
     assert cfg.miss_persistence_window == 1
     assert cfg.miss_persistence_count == 1
@@ -120,6 +136,32 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert cfg.integrator_curvature_threshold == pytest.approx(0.10)
     assert cfg.integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
     assert cfg.integrator_condition_max == pytest.approx(1.0e10)
+
+
+def test_hh_realtime_from_adapt_artifact_accepts_explicit_repair_retry(tmp_path: Path) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-high-miss-no-admit-policy",
+            "repair_retry",
+            "--checkpoint-controller-repair-retry-max-attempts",
+            "1",
+            "--checkpoint-controller-repair-retry-admission-policy",
+            "rescue_best_confirmed_append_v1",
+            "--checkpoint-controller-repair-retry-rescue-min-gain-ratio",
+            "0.125",
+        ]
+    )
+    cfg = build_controller_config(args)
+
+    assert args.enable_drive is False
+    assert args.checkpoint_controller_exact_forecast_include_tangent_secant_proposal is False
+    assert cfg.high_miss_no_admit_policy == "repair_retry"
+    assert cfg.repair_retry_max_attempts == 1
+    assert cfg.repair_retry_escalation_mode == "append_budget_then_stabilize_v1"
+    assert cfg.repair_retry_admission_policy == "rescue_best_confirmed_append_v1"
+    assert cfg.repair_retry_rescue_min_gain_ratio == pytest.approx(0.125)
+    assert cfg.repair_retry_rescue_attempt == "terminal_attempt_only"
 
 
 def test_hh_realtime_from_adapt_artifact_drive_args_are_inert_without_enable(tmp_path: Path) -> None:
@@ -232,6 +274,8 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
     assert payload["controller_config"]["exact_forecast_include_tangent_secant_proposal"] is False
     assert payload["controller_config"]["exact_forecast_tangent_secant_trust_radius"] == pytest.approx(0.75)
     assert payload["controller_config"]["exact_forecast_tracking_horizon_weights"] == pytest.approx([2.0, 1.0])
+    assert payload["route_config"]["compile_audit_mode"] == "off"
+    assert "compile_audit" not in payload
     assert payload["summary"]["mode"] == direct.summary["mode"]
     assert payload["summary"]["exact_forecast_tangent_secant_signed_energy_lead_limit"] == pytest.approx(
         float(direct.summary["exact_forecast_tangent_secant_signed_energy_lead_limit"])
@@ -500,3 +544,384 @@ def test_hh_realtime_from_adapt_artifact_parser_accepts_fidelity_first_guardrail
     )
 
     assert args.checkpoint_controller_exact_forecast_guardrail_mode == "fidelity_first_barrier_v1"
+
+
+def test_hh_realtime_from_adapt_artifact_compile_audit_on_serializes_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    class _StubController:
+        def __init__(self, **kwargs):
+            self.kwargs = dict(kwargs)
+
+        def run(self):
+            return SimpleNamespace(
+                summary={"mode": "exact_v1", "status": "completed"},
+                trajectory=[{"time": 0.0, "site_occupations": [1.0, 1.0]}],
+                ledger=[],
+                reference={"kind": "stub"},
+            )
+
+    captured: dict[str, object] = {}
+
+    def _fake_compile_audit(*, controller, config):
+        captured["controller"] = controller
+        captured["config"] = config
+        return {
+            "schema_version": "hh_realtime_final_scaffold_compile_audit_v1",
+            "mode": "final_scaffold",
+            "status": "ok",
+            "success": True,
+            "request": {
+                "backend_name": str(config.backend_name),
+                "requested_backend_name": str(config.backend_name),
+                "seed_transpiler": int(config.seed_transpiler),
+                "transpile_seed": int(config.seed_transpiler),
+                "optimization_level": int(config.optimization_level),
+                "transpile_optimization_level": int(config.optimization_level),
+                "local_fake_only": True,
+                "runtime_lookup_enabled": False,
+            },
+            "observation": {
+                "compiled_count_2q": 42,
+                "compiled_depth": 99,
+                "compiled_size": 123,
+                "compiled_num_qubits": 6,
+                "backend_name": "FakeMarrakesh",
+                "transpile_seed": int(config.seed_transpiler),
+                "transpile_optimization_level": int(config.optimization_level),
+            },
+            "backend_snapshot": {"backend_name": "FakeMarrakesh", "num_qubits": 156},
+            "selected_backend": {"transpile_backend": "FakeMarrakesh"},
+            "rows": [],
+            "resolution_audit": [],
+        }
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_realtime_from_adapt_artifact.load_run_context",
+        _fake_load_run_context,
+    )
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_realtime_from_adapt_artifact.RealtimeCheckpointController",
+        _StubController,
+    )
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_realtime_from_adapt_artifact.run_final_scaffold_compile_audit",
+        _fake_compile_audit,
+    )
+    output_json = tmp_path / "compile_audit.json"
+    rc = realtime_main(
+        [
+            "--artifact-json",
+            str(tmp_path / "artifact.json"),
+            "--output-json",
+            str(output_json),
+            "--compile-audit-mode",
+            "final_scaffold",
+            "--compile-audit-backend-name",
+            "FakeMarrakesh",
+            "--compile-audit-seed-transpiler",
+            "11",
+            "--compile-audit-optimization-level",
+            "1",
+        ]
+    )
+    payload = json.loads(output_json.read_text(encoding="utf-8"))
+
+    assert int(rc) == 0
+    assert payload["route_config"]["compile_audit_mode"] == "final_scaffold"
+    assert payload["compile_audit"]["success"] is True
+    assert payload["summary"]["oracle_compile_observation"]["compiled_count_2q"] == 42
+    assert payload["summary"]["oracle_compile_observation"]["compiled_depth"] == 99
+    assert payload["summary"]["oracle_compile_observation"]["compiled_num_qubits"] == 6
+    assert payload["summary"]["oracle_backend_snapshot"]["backend_name"] == "FakeMarrakesh"
+    assert payload["summary"]["oracle_compile_request"]["seed_transpiler"] == 11
+    assert payload["summary"]["oracle_compile_request"]["transpile_optimization_level"] == 1
+    assert payload["summary"]["oracle_compile_request"]["runtime_lookup_enabled"] is False
+    assert captured["config"].backend_name == "FakeMarrakesh"
+
+
+def test_canonical_time_dynamics_route_wires_compile_audit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    canonical_mod = importlib.import_module("pipelines.time_dynamics.hh_realtime_from_adapt_artifact")
+    assert canonical_mod.__name__ == "pipelines.time_dynamics.hh_realtime_from_adapt_artifact"
+
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    class _StubController:
+        def __init__(self, **kwargs):
+            self.kwargs = dict(kwargs)
+
+        def run(self):
+            return SimpleNamespace(
+                summary={"mode": "exact_v1", "status": "completed"},
+                trajectory=[{"time": 0.0, "site_occupations": [1.0, 1.0]}],
+                ledger=[],
+                reference={"kind": "stub"},
+            )
+
+    captured: dict[str, object] = {}
+
+    def _fake_compile_audit(*, controller, config):
+        captured["controller_type"] = type(controller).__name__
+        captured["config"] = config
+        return {
+            "schema_version": "hh_realtime_final_scaffold_compile_audit_v1",
+            "mode": "final_scaffold",
+            "status": "ok",
+            "success": True,
+            "request": {
+                "backend_name": str(config.backend_name),
+                "seed_transpiler": int(config.seed_transpiler),
+                "transpile_optimization_level": int(config.optimization_level),
+                "runtime_lookup_enabled": False,
+            },
+            "observation": {
+                "compiled_count_2q": 17,
+                "compiled_depth": 31,
+                "compiled_size": 47,
+                "compiled_num_qubits": 6,
+                "backend_name": "FakeMarrakesh",
+            },
+            "backend_snapshot": {"backend_name": "FakeMarrakesh"},
+            "selected_backend": {"transpile_backend": "FakeMarrakesh"},
+            "rows": [],
+            "resolution_audit": [],
+        }
+
+    monkeypatch.setattr(canonical_mod, "load_run_context", _fake_load_run_context)
+    monkeypatch.setattr(canonical_mod, "RealtimeCheckpointController", _StubController)
+    monkeypatch.setattr(canonical_mod, "run_final_scaffold_compile_audit", _fake_compile_audit)
+
+    output_json = tmp_path / "canonical_compile_audit.json"
+    rc = canonical_mod.main(
+        [
+            "--artifact-json",
+            str(tmp_path / "artifact.json"),
+            "--output-json",
+            str(output_json),
+            "--compile-audit-mode",
+            "final_scaffold",
+            "--compile-audit-backend-name",
+            "FakeMarrakesh",
+        ]
+    )
+    payload = json.loads(output_json.read_text(encoding="utf-8"))
+
+    assert int(rc) == 0
+    assert captured["controller_type"] == "_StubController"
+    assert captured["config"].backend_name == "FakeMarrakesh"
+    assert payload["compile_audit"]["success"] is True
+    assert payload["summary"]["oracle_compile_observation"]["compiled_count_2q"] == 17
+    assert payload["summary"]["oracle_compile_observation"]["compiled_depth"] == 31
+    assert payload["summary"]["oracle_backend_snapshot"]["backend_name"] == "FakeMarrakesh"
+    assert payload["summary"]["oracle_compile_request"]["runtime_lookup_enabled"] is False
+
+
+def test_run_final_scaffold_compile_audit_records_compile_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pipelines.qiskit_backend_tools import ResolvedBackendTarget
+    from pipelines.time_dynamics.hh_realtime_compile_audit import (
+        RealtimeCompileAuditConfig,
+        run_final_scaffold_compile_audit,
+    )
+
+    replay_context, _h_poly, _hmat, _psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    class _Backend:
+        name = "FakeMarrakesh"
+        num_qubits = 156
+
+    class _Compiled:
+        num_qubits = 6
+
+        def size(self):
+            return 123
+
+    def _fake_resolve_backend_targets(**kwargs):
+        assert kwargs["allow_runtime_lookup"] is False
+        return (
+            (
+                ResolvedBackendTarget(
+                    requested_name="ibm_marrakesh",
+                    resolved_name="FakeMarrakesh",
+                    resolution_kind="fake_exact",
+                    using_fake_backend=True,
+                    backend_obj=_Backend(),
+                    target_snapshot={"backend_name": "FakeMarrakesh", "num_qubits": 156},
+                ),
+            ),
+            [{"requested_name": "ibm_marrakesh", "runtime_lookup_attempted": False}],
+        )
+
+    def _fake_compile_circuit_for_backend(qc, backend, *, seed_transpiler: int, optimization_level: int):
+        assert qc.num_qubits == 2
+        assert backend.name == "FakeMarrakesh"
+        assert seed_transpiler == 13
+        assert optimization_level == 1
+        return {"compiled": _Compiled(), "logical_to_physical": (4, 5), "compiled_num_qubits": 6}
+
+    monkeypatch.setattr(
+        "pipelines.qiskit_backend_tools.resolve_backend_targets",
+        _fake_resolve_backend_targets,
+    )
+    monkeypatch.setattr(
+        "pipelines.qiskit_backend_tools.compile_circuit_for_backend",
+        _fake_compile_circuit_for_backend,
+    )
+    monkeypatch.setattr(
+        "pipelines.qiskit_backend_tools.compiled_gate_stats",
+        lambda compiled: {
+            "compiled_count_2q": 42,
+            "compiled_cx_count": 40,
+            "compiled_ecr_count": 0,
+            "compiled_op_counts": {"cx": 40},
+        },
+    )
+    monkeypatch.setattr(
+        "pipelines.qiskit_backend_tools.safe_circuit_depth",
+        lambda circuit: 99 if isinstance(circuit, _Compiled) else 7,
+    )
+
+    controller = SimpleNamespace(
+        current_layout=replay_context.base_layout,
+        current_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        replay_context=replay_context,
+        _num_qubits=2,
+        _current_scaffold_labels=lambda: ["op_x0"],
+    )
+    audit = run_final_scaffold_compile_audit(
+        controller=controller,
+        config=RealtimeCompileAuditConfig(
+            mode="final_scaffold",
+            backend_name="ibm_marrakesh",
+            seed_transpiler=13,
+            optimization_level=1,
+        ),
+    )
+
+    assert audit["success"] is True
+    assert audit["request"]["runtime_lookup_enabled"] is False
+    assert audit["observation"]["compiled_count_2q"] == 42
+    assert audit["observation"]["compiled_depth"] == 99
+    assert audit["observation"]["compiled_size"] == 123
+    assert audit["observation"]["compiled_num_qubits"] == 6
+    assert audit["observation"]["backend_name"] == "FakeMarrakesh"
+    assert audit["observation"]["transpile_seed"] == 13
+    assert audit["observation"]["transpile_optimization_level"] == 1
+    assert audit["backend_snapshot"]["backend_name"] == "FakeMarrakesh"
+    assert audit["logical_circuit"]["labels"] == ["op_x0"]
+
+
+def test_resolve_backend_targets_runtime_lookup_disabled_does_not_instantiate_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pipelines import qiskit_backend_tools as tools
+
+    class _FakeBackend:
+        name = "FakeMarrakesh"
+        num_qubits = 156
+        operation_names = ("cx", "rz")
+        coupling_map = None
+        target = None
+
+    monkeypatch.setattr(tools, "list_local_fake_backend_names", lambda: ("FakeMarrakesh",))
+    monkeypatch.setattr(tools, "load_local_fake_backend", lambda name: (_FakeBackend(), "FakeMarrakesh"))
+
+    runtime_import_attempted = {"value": False}
+    real_import = builtins.__import__
+
+    def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "qiskit_ibm_runtime" and "QiskitRuntimeService" in tuple(fromlist or ()):  # pragma: no cover - should not run
+            runtime_import_attempted["value"] = True
+            raise RuntimeError("Runtime lookup must not be imported for local compile audit")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _guarded_import)
+
+    targets, audit = tools.resolve_backend_targets(
+        requested_names=("ibm_marrakesh",),
+        preferred_fake_backends=("FakeMarrakesh",),
+        allow_preferred_fallback=True,
+        fallback_mode="single",
+        allow_runtime_lookup=False,
+    )
+
+    assert runtime_import_attempted["value"] is False
+    assert len(targets) == 1
+    assert targets[0].resolved_name == "FakeMarrakesh"
+    assert targets[0].using_fake_backend is True
+    assert all(row["runtime_lookup_attempted"] is False for row in audit)
+
+
+def test_resolve_unknown_nonfake_backend_runtime_disabled_falls_back_to_preferred_fake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pipelines import qiskit_backend_tools as tools
+
+    class _FakeBackend:
+        name = "FakeMarrakesh"
+        num_qubits = 156
+        operation_names = ("cx", "rz")
+        coupling_map = None
+        target = None
+
+    def _fake_loader(name: str):
+        if str(name) == "FakeMarrakesh":
+            return _FakeBackend(), "FakeMarrakesh"
+        raise ValueError(f"Unknown local fake backend {name!r}")
+
+    monkeypatch.setattr(tools, "list_local_fake_backend_names", lambda: ("FakeMarrakesh",))
+    monkeypatch.setattr(tools, "load_local_fake_backend", _fake_loader)
+
+    runtime_import_attempted = {"value": False}
+    real_import = builtins.__import__
+
+    def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "qiskit_ibm_runtime" and "QiskitRuntimeService" in tuple(fromlist or ()):  # pragma: no cover - should not run
+            runtime_import_attempted["value"] = True
+            raise RuntimeError("Runtime lookup must not be imported for local compile audit")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _guarded_import)
+
+    targets, audit = tools.resolve_backend_targets(
+        requested_names=("ibm_unknown_backend",),
+        preferred_fake_backends=("FakeMarrakesh",),
+        allow_preferred_fallback=True,
+        fallback_mode="single",
+        allow_runtime_lookup=False,
+    )
+
+    assert runtime_import_attempted["value"] is False
+    assert len(targets) == 1
+    assert targets[0].requested_name == "ibm_unknown_backend"
+    assert targets[0].resolved_name == "FakeMarrakesh"
+    assert targets[0].resolution_kind == "fake_preferred_fallback"
+    assert targets[0].using_fake_backend is True
+    assert any(row["success"] is False for row in audit)
+    assert audit[-1]["success"] is True
+    assert audit[-1]["resolution_kind"] == "fake_preferred_fallback"
+    assert audit[-1]["fallback_reason"] == "runtime_or_exact_backend_unavailable"
+    assert all(row["runtime_lookup_attempted"] is False for row in audit)

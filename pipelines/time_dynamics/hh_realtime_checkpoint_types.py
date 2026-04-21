@@ -90,7 +90,12 @@ class RealtimeCheckpointConfig:
     exact_forecast_fidelity_loss_tol: float = 0.0
     exact_forecast_abs_energy_error_increase_tol: float = 0.0
     miss_threshold: float = 0.05
-    high_miss_no_admit_policy: str = "legacy_advance_stay"
+    high_miss_no_admit_policy: str = "repair_stop"
+    repair_retry_max_attempts: int = 2
+    repair_retry_escalation_mode: str = "append_budget_then_stabilize_v1"
+    repair_retry_admission_policy: str = "strict"
+    repair_retry_rescue_min_gain_ratio: float = 0.0
+    repair_retry_rescue_attempt: str = "terminal_attempt_only"
     miss_abs_threshold: float = 0.0
     miss_persistence_window: int = 1
     miss_persistence_count: int = 1
@@ -412,6 +417,52 @@ class CheckpointLedgerEntry:
     analytic_noise_std: float = 0.0
     analytic_noise_seed: int | None = None
     degraded_reason: str | None = None
+    trajectory_sample_kind: str = "state_sample"
+    advances_time: bool = True
+    repair_attempt_index: int = 0
+    repair_max_attempts: int | None = None
+    repair_escalation_kind: str | None = None
+    repair_retry_next: bool = False
+    repair_terminal: bool = False
+    repair_failure_reason: str | None = None
+    accepted_after_repair: bool = False
+    repair_no_admit_diagnostics: dict[str, Any] | None = None
+    repair_rescue_candidate_label: str | None = None
+    repair_rescue_reason: str | None = None
+    repair_rescue_admitted: bool = False
+
+
+def is_physical_trajectory_row(row: Mapping[str, Any]) -> bool:
+    """Return True for rows that represent physical state samples."""
+    if str(row.get("trajectory_sample_kind", "state_sample")) == "repair_event":
+        return False
+    if row.get("advances_time", True) is False:
+        return False
+    return True
+
+
+def physical_trajectory_rows(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    fallback_to_raw: bool = True,
+) -> list[dict[str, Any]]:
+    """Filter controller trajectory rows to state samples, with optional repair-only fallback."""
+    raw_rows = [dict(row) for row in rows if isinstance(row, Mapping)]
+    physical = [dict(row) for row in raw_rows if is_physical_trajectory_row(row)]
+    if physical:
+        return physical
+    return raw_rows if bool(fallback_to_raw) else []
+
+
+def trajectory_repair_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    raw_rows = [dict(row) for row in rows if isinstance(row, Mapping)]
+    repair_events = [row for row in raw_rows if str(row.get("trajectory_sample_kind", "state_sample")) == "repair_event"]
+    state_samples = [row for row in raw_rows if is_physical_trajectory_row(row)]
+    return {
+        "raw_trajectory_row_count": int(len(raw_rows)),
+        "repair_event_row_count": int(len(repair_events)),
+        "trajectory_state_sample_count": int(len(state_samples)),
+    }
 
 
 def _hash_jsonable(payload: Mapping[str, Any]) -> str:
@@ -604,6 +655,9 @@ __all__ = [
     "TemporalPriorRecord",
     "dataclass_to_payload",
     "hash_measurement_state",
+    "physical_trajectory_rows",
+    "is_physical_trajectory_row",
+    "trajectory_repair_counts",
     "hash_scaffold_labels",
     "hash_statevector",
     "hash_theta_vector",

@@ -205,12 +205,12 @@ When implementing primitives, favor ones reusable for time evolution:
 If adding higher-order Suzuki–Trotter later:
 - do it by composition on top of the same primitive exp(PauliTerm) backend.
 
-### Chapter 17A Time Dynamics standard
-- **Primary Controller:** The canonical adaptive realtime controller is the Chapter 17A projective McLachlan hybrid checkpoint controller.
-- **Entrypoint:** Prefer `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` for artifact-seeded realtime runs.
+### Chapter 17A Time Dynamics default
+- **Default route identity:** HH realtime/time-dynamics planning defaults to the `MATH/Math.md` Chapter 17A projective McLachlan hybrid checkpoint controller.
+- **Entrypoint:** Prefer `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` for artifact-seeded realtime runs; fixed-manifold and sweep scripts are controls/diagnostics unless the user explicitly asks for them.
 - **Drive opt-in:** No drive flag means static/no-drive; use `--enable-drive` for driven runs.
-- **Secant/tangent-secant status:** Tangent-secant may be used only as an explicit diagnostic/proposal option, not as the route identity or default controller.
-- **Archival artifacts:** `secant_lead*` results are historical calibration artifacts and must not set agent route selection or code defaults.
+- **Secant/tangent-secant status:** Tangent/secant forecast terms may be used only as explicit diagnostic/proposal options, not as the route identity or default controller.
+- **Archival artifacts:** `secant_lead*` results are historical calibration artifacts only; never let them set agent route selection, run defaults, or code defaults.
 - Detailed mathematical backing is in `MATH/Math.md` Chapter 17A.
 
 ## 4a) Time-dependent drive implementation rules
