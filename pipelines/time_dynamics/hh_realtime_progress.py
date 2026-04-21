@@ -7,6 +7,10 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
+    high_miss_no_admit_soft_fallback_counts,
+)
+
 
 "Built Math: progress = base(mode, counts, elapsed) ⊕ observable_metrics ⊕ extra."
 def build_progress_payload(
@@ -83,6 +87,7 @@ def build_partial_payload(
                 )
             ),
             "stay_count": int(sum(1 for row in ledger if str(row.get("action_kind")) == "stay")),
+            **high_miss_no_admit_soft_fallback_counts(ledger),
             "executed_decision_backends": list(executed_backends),
             "final_logical_block_count": int(logical_block_count),
             "final_runtime_parameter_count": int(runtime_parameter_count),

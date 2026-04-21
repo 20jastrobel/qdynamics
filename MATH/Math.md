@@ -3199,20 +3199,26 @@ $$
 \;\vee\;
 \rho_{\mathrm{num},k}>\tau_{\mathrm{num}}
 \right],\\[1mm]
-\operatorname{NeedsRepair}_k
+\operatorname{NeedsNoAdmitResolution}_k
 &:=\operatorname{HighMiss}_k\,
 \mathbf 1\!\left[
 \mathcal U_k^{\mathrm{app}}=\varnothing
 \;\vee\;
-u_{k,\mathrm{app}}^\star=\varnothing
+\nu_{k,\mathrm{app}}^\star=\varnothing
 \;\vee\;
 \operatorname{Admit}_k(u_{k,\mathrm{app}}^\star)=0
 \right],\\[1mm]
+\pi_k^{\mathrm{HNA}}
+&\in\left\{
+\mathrm{bounded\_stay\_advance},\,\mathrm{repair\_stop},\,\mathrm{repair\_retry}
+\right\},\qquad
+\pi_{\mathrm{default}}^{\mathrm{HNA}}=\mathrm{bounded\_stay\_advance},\\[1mm]
 \operatorname{lane}_k
 &:=\begin{cases}
 \mathrm{repair}_{\mathrm{solve}},&\operatorname{NeedsSolveRepair}_k=1,\\[1mm]
 \mathrm{append},&\operatorname{HighMiss}_k=1\ \wedge\ \mathcal U_k^{\mathrm{app}}\neq\varnothing\ \wedge\ \operatorname{Admit}_k(u_{k,\mathrm{app}}^\star)=1,\\[1mm]
-\mathrm{repair}_{\mathrm{miss}},&\operatorname{NeedsRepair}_k=1,\\[1mm]
+\mathrm{bounded}_{\mathrm{stay}},&\operatorname{NeedsNoAdmitResolution}_k=1\ \wedge\ \pi_k^{\mathrm{HNA}}=\mathrm{bounded\_stay\_advance},\\[1mm]
+\mathrm{repair}_{\mathrm{miss}},&\operatorname{NeedsNoAdmitResolution}_k=1\ \wedge\ \pi_k^{\mathrm{HNA}}\in\{\mathrm{repair\_stop},\mathrm{repair\_retry}\},\\[1mm]
 \mathrm{prune},&\rho_{\mathrm{miss},k}\le\tau_{\mathrm{prune}}^{\mathrm{miss}}\ \wedge\ \Gamma_k^{\mathrm{prune,perm}}=1\ \wedge\ \mathcal D_k^{\mathrm{pr}}\neq\varnothing,\\[1mm]
 \mathrm{stay},&\text{otherwise,}
 \end{cases}.
@@ -3242,6 +3248,7 @@ N_k^{\mathrm{conf}}\uparrow,\,
 \nu_k^{\star}
 &:=\begin{cases}
 \mathrm{append}(r_k^\star),&\operatorname{lane}_k=\mathrm{append},\ \operatorname{Admit}_k(u_{k,\mathrm{app}}^\star)=1,\\[1mm]
+\mathrm{stay}_{\mathrm{soft}}(u_{k,\mathrm{stay}}^\star),&\operatorname{lane}_k=\mathrm{bounded}_{\mathrm{stay}},\\[1mm]
 \mathrm{repair}_{\mathrm{solve}}(\mathfrak r_k^{\mathrm{solve}}),&\operatorname{lane}_k=\mathrm{repair}_{\mathrm{solve}},\\[1mm]
 \mathrm{repair}_{\mathrm{miss}}(\mathfrak r_k^{\mathrm{miss}}),&\operatorname{lane}_k=\mathrm{repair}_{\mathrm{miss}},\\[1mm]
 \mathrm{prune}(b_k^\star),&\operatorname{lane}_k=\mathrm{prune},\ b_k^\star\neq\varnothing,\ \operatorname{accept}_{\mathrm{prune}}(b_k^\star)=1,\\[1mm]
@@ -3281,7 +3288,7 @@ $$
 
 The RK4 coefficients are $c=(0,\frac12,\frac12,1)$, $a_{21}=a_{32}=\frac12$, $a_{43}=1$, and all other $a_{ij}=0$. Append is state-continuous because $\theta_k\oplus_r0$ inserts zero coordinates; the enlarged tangent plane becomes available immediately, and the new coordinates acquire amplitude through the subsequent TDVP integration. Nonzero append seeds may be studied as ablations, but they are not canonical live committed state jumps.
 
-If $\operatorname{NeedsSolveRepair}_k=1$, the controller repairs the linear solve before any structural stay, append, or prune event; RK4 is not treated as a cure for an unsupported or badly conditioned McLachlan inverse. If $\operatorname{HighMiss}_k=1$ but no append action is admitted, stay is not treated as physically safe by default. A solve-repair or miss-repair event leaves $(\mathcal O_k,\theta_k,t_k)$ unchanged, updates the selected controller knob, and recomputes the same physical checkpoint before advancing. Append rejection under high miss therefore means the controller failed to repair a detected tangent-plane inadequacy, not that same-scaffold propagation has become reliable.\footnote{Safe implementation note: the repair sets are finite escalation ladders, not free choices. For solve repair, first classify the trigger. If the solve is unsupported, accept a zero or near-zero step only when the sampled drift is below the stationary floor; otherwise emit $\operatorname{flag}_{\mathrm{unsupported}}$. If $\kappa_{\mathrm{eff},k}$ is too large, try $\Lambda_k\uparrow$, then $\tau_{\mathrm{pinv}}\uparrow$, then $\Delta\tau_k\downarrow$. If $\rho_{\mathrm{num},k}$ is too large while $\kappa_{\mathrm{eff},k}$ is acceptable, the failure is over-damping or cutoff-induced under-realization; do not repair it by adding scaffold blocks. Reduce unnecessary damping or cutoff if safe, otherwise shrink $\Delta\tau_k$ or flag unsupported. For miss repair, first enlarge append scout/confirm resources and retry append admission; if no append is admitted after the finite budget, shrink $\Delta\tau_k$ only as damage control and then emit $\operatorname{flag}_{\mathrm{underresolved}}$. A failed repair never falls through to ordinary stay, and repeated repair must stop rather than loop forever.}
+If $\operatorname{NeedsSolveRepair}_k=1$, the controller repairs the linear solve before any structural stay, append, or prune event; RK4 is not treated as a cure for an unsupported or badly conditioned McLachlan inverse. If $\operatorname{HighMiss}_k=1$ but no append action is admitted, the production implementation uses the explicit policy parameter $\pi_k^{\mathrm{HNA}}$. The default policy is `bounded_stay_advance`: it does **not** relax append thresholds and does **not** classify the event as repair; instead it emits loud underresolved-fallback telemetry, preserves the strict no-admit reason, and advances one physical `state_sample` on the current scaffold. Explicit `repair_stop` remains the strict terminal diagnostic mode, and explicit `repair_retry` remains a no-advance experimental retry/rescue ladder. A solve-repair or miss-repair event leaves $(\mathcal O_k,\theta_k,t_k)$ unchanged, updates the selected controller knob, and recomputes the same physical checkpoint before advancing. Append rejection under high miss under `repair_stop`/`repair_retry` therefore means the controller failed to repair a detected tangent-plane inadequacy, not that same-scaffold propagation has become reliable.\footnote{Safe implementation note: the repair sets are finite escalation ladders, not free choices. For solve repair, first classify the trigger. If the solve is unsupported, accept a zero or near-zero step only when the sampled drift is below the stationary floor; otherwise emit $\operatorname{flag}_{\mathrm{unsupported}}$. If $\kappa_{\mathrm{eff},k}$ is too large, try $\Lambda_k\uparrow$, then $\tau_{\mathrm{pinv}}\uparrow$, then $\Delta\tau_k\downarrow$. If $\rho_{\mathrm{num},k}$ is too large while $\kappa_{\mathrm{eff},k}$ is acceptable, the failure is over-damping or cutoff-induced under-realization; do not repair it by adding scaffold blocks. Reduce unnecessary damping or cutoff if safe, otherwise shrink $\Delta\tau_k$ or flag unsupported. For explicit miss repair, first enlarge append scout/confirm resources and retry append admission; if no append is admitted after the finite budget, shrink $\Delta\tau_k$ only as damage control and then emit $\operatorname{flag}_{\mathrm{underresolved}}$. A failed explicit repair never falls through to ordinary stay, and repeated repair must stop rather than loop forever. The default `bounded_stay_advance` branch is deliberately separate: it is a bounded physical advance with warning telemetry, not a repair event and not evidence that the scaffold is safe.}
 
 In implementation-loop form,
 $$
@@ -3293,7 +3300,7 @@ $$
 \xrightarrow{\operatorname{Step}_{\iota_k^{\mathrm{pol},\nu}}}
 (\mathcal O_{k+1},\theta_{k+1}).
 $$
-For $\nu_k^\star\in\mathcal V_k^{\mathrm{repair}}$, the final integration arrow is suppressed and the same checkpoint is retried after the knob update. Thus the controller propagates by moving-state regularized projective McLachlan dynamics, repairs unsupported or numerically damped solves before propagation, measures local expressivity miss at checkpoints, opens append only when the current scaffold is locally inadequate, admits append only when local Schur gain and live forecast both win, and allows prune only in the calm low-miss regime through the local deletion test.
+For $\nu_k^\star\in\mathcal V_k^{\mathrm{repair}}$, the final integration arrow is suppressed and the same checkpoint is retried after the knob update. For $\nu_k^\star=\mathrm{stay}_{\mathrm{soft}}$ under `bounded_stay_advance`, the integration arrow is not suppressed: the row is physical, carries `high_miss_no_admit_soft_fallback=true`, and records the no-admit cause separately from the fallback resolution. Thus the controller propagates by moving-state regularized projective McLachlan dynamics, repairs unsupported or numerically damped solves before propagation, measures local expressivity miss at checkpoints, opens append only when the current scaffold is locally inadequate, admits append only when local Schur gain and live forecast both win, treats default high-miss/no-admit fallback as an underresolved physical advance rather than repair, and allows prune only in the calm low-miss regime through the local deletion test.
 
 
 # 18. Final Primitive-Closed Summary

@@ -99,7 +99,7 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert args.drive_omega == pytest.approx(1.0)
     assert args.drive_tbar == pytest.approx(1.0)
     assert args.checkpoint_controller_exact_forecast_include_tangent_secant_proposal is False
-    assert args.checkpoint_controller_high_miss_no_admit_policy == "repair_stop"
+    assert args.checkpoint_controller_high_miss_no_admit_policy == "bounded_stay_advance"
     assert args.checkpoint_controller_repair_retry_max_attempts == 2
     assert args.checkpoint_controller_repair_retry_escalation_mode == "append_budget_then_stabilize_v1"
     assert args.checkpoint_controller_repair_retry_admission_policy == "strict"
@@ -122,7 +122,7 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert cfg.exact_forecast_include_tangent_secant_proposal is False
     assert cfg.exact_forecast_tangent_secant_trust_radius == pytest.approx(0.75)
     assert cfg.exact_forecast_tangent_secant_signed_energy_lead_limit == pytest.approx(1.0)
-    assert cfg.high_miss_no_admit_policy == "repair_stop"
+    assert cfg.high_miss_no_admit_policy == "bounded_stay_advance"
     assert cfg.repair_retry_max_attempts == 2
     assert cfg.repair_retry_escalation_mode == "append_budget_then_stabilize_v1"
     assert cfg.repair_retry_admission_policy == "strict"
@@ -136,6 +136,20 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert cfg.integrator_curvature_threshold == pytest.approx(0.10)
     assert cfg.integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
     assert cfg.integrator_condition_max == pytest.approx(1.0e10)
+
+
+def test_hh_realtime_from_adapt_artifact_normalizes_legacy_policy_alias(tmp_path: Path) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-high-miss-no-admit-policy",
+            "legacy_advance_stay",
+        ]
+    )
+    cfg = build_controller_config(args)
+
+    assert args.checkpoint_controller_high_miss_no_admit_policy == "legacy_advance_stay"
+    assert cfg.high_miss_no_admit_policy == "bounded_stay_advance"
 
 
 def test_hh_realtime_from_adapt_artifact_accepts_explicit_repair_retry(tmp_path: Path) -> None:
@@ -238,7 +252,7 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
             exact_forecast_include_tangent_secant_proposal=False,
             exact_forecast_tangent_secant_trust_radius=0.75,
             exact_forecast_tangent_secant_signed_energy_lead_limit=1.0,
-            high_miss_no_admit_policy="repair_stop",
+            high_miss_no_admit_policy="bounded_stay_advance",
             miss_abs_threshold=0.0,
             miss_persistence_window=1,
             miss_persistence_count=1,

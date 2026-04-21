@@ -31,6 +31,8 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (  # noqa:
     RealtimeCheckpointController,
 )
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
+    high_miss_no_admit_soft_fallback_counts,
+    normalize_high_miss_no_admit_policy,
     physical_trajectory_rows,
     trajectory_repair_counts,
 )
@@ -505,7 +507,7 @@ def _site3_full_surface_search_space() -> dict[str, list[Any]]:
         "include_tangent_secant_proposal": [False, True],
         "baseline_proposal_mode": ["norm_locked_blend_v1", "anticipatory_drive_basis_v1"],
         "primary_density_target_mode": ["auto", "pair_difference", "staggered"],
-        "high_miss_no_admit_policy": ["repair_stop", "legacy_advance_stay"],
+        "high_miss_no_admit_policy": ["bounded_stay_advance", "repair_stop"],
         "miss_threshold": [0.03, 0.05, 0.08],
         "miss_abs_threshold": [0.0, 1.0e-4, 1.0e-3, 1.0e-2],
         "miss_persistence_spec": ["1:1", "3:2", "3:3", "5:3"],
@@ -1006,7 +1008,7 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
         "gain_scale_mode": ["off", "mild", "wide"],
         "baseline_step_refine_rounds": [0, 1, 2],
         "primary_density_target_mode": ["auto", "pair_difference", "staggered"],
-        "high_miss_no_admit_policy": ["repair_stop", "legacy_advance_stay"],
+        "high_miss_no_admit_policy": ["bounded_stay_advance", "repair_stop"],
         "miss_threshold": [0.02, 0.03, 0.05, 0.08],
         "miss_abs_threshold": [0.0, 1.0e-4, 1.0e-3, 1.0e-2],
         "miss_persistence_spec": ["1:1", "3:2", "3:3", "5:3"],
@@ -2764,8 +2766,13 @@ def _build_realtime_tokens(
     for flag, value in optional_int_flags:
         if value is not None:
             tokens.extend([str(flag), str(int(value))])
+    explicit_high_miss_policy = (
+        None
+        if params.high_miss_no_admit_policy in {None, ""}
+        else normalize_high_miss_no_admit_policy(params.high_miss_no_admit_policy)
+    )
     optional_str_flags = [
-        ("--checkpoint-controller-high-miss-no-admit-policy", params.high_miss_no_admit_policy),
+        ("--checkpoint-controller-high-miss-no-admit-policy", explicit_high_miss_policy),
         ("--checkpoint-controller-repair-retry-escalation-mode", params.repair_retry_escalation_mode),
         ("--checkpoint-controller-repair-retry-admission-policy", params.repair_retry_admission_policy),
         ("--checkpoint-controller-repair-retry-rescue-attempt", params.repair_retry_rescue_attempt),
@@ -2893,6 +2900,7 @@ def _trial_metrics_from_payload(
 
     raw_trajectory = [dict(row) for row in payload.get("trajectory", []) if isinstance(row, Mapping)]
     repair_counts = trajectory_repair_counts(raw_trajectory)
+    soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(raw_trajectory)
     trajectory = physical_trajectory_rows(raw_trajectory)
     summary = dict(payload.get("summary", {}))
     fidelity_vals = [_as_finite_float_or_nan(row.get("fidelity_exact")) for row in trajectory]
@@ -2916,6 +2924,18 @@ def _trial_metrics_from_payload(
     )
     decision_override_reason_counts = _string_histogram(
         [row.get("decision_override_reason", None) for row in trajectory]
+    )
+    soft_fallback_reason_counts = dict(
+        summary.get(
+            "high_miss_no_admit_soft_fallback_reason_counts",
+            soft_fallback_counts["high_miss_no_admit_soft_fallback_reason_counts"],
+        )
+    )
+    high_miss_no_admit_soft_fallback_count = int(
+        summary.get(
+            "high_miss_no_admit_soft_fallback_count",
+            soft_fallback_counts["high_miss_no_admit_soft_fallback_count"],
+        )
     )
     protected_horizon_selection_count = int(
         sum(
@@ -2980,6 +3000,14 @@ def _trial_metrics_from_payload(
         "early_stop_reason": early_stop_reason,
         "exact_forecast_veto_count": int(summary.get("exact_forecast_veto_count", 0)),
         "decision_override_count": int(summary.get("decision_override_count", 0)),
+        "high_miss_no_admit_soft_fallback_count": int(high_miss_no_admit_soft_fallback_count),
+        "high_miss_no_admit_soft_fallback_fraction": float(
+            high_miss_no_admit_soft_fallback_count / max(len(trajectory), 1)
+        ),
+        "ordinary_stay_count": int(
+            summary.get("ordinary_stay_count", soft_fallback_counts["ordinary_stay_count"])
+        ),
+        "soft_fallback_reason_counts": dict(soft_fallback_reason_counts),
         "protected_horizon_selection_count": int(protected_horizon_selection_count),
         "proposed_append_count": int(proposed_append_count),
         "append_commit_rate": float(int(summary.get("append_count", 0)) / max(int(proposed_append_count), 1)),

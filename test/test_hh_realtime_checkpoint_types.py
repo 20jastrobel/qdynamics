@@ -12,6 +12,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from pipelines.hardcoded.hh_realtime_checkpoint_types import (
+    HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
+    HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON,
+    HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING,
     CheckpointLedgerEntry,
     GeometryValueKey,
     OracleValueKey,
@@ -19,6 +22,8 @@ from pipelines.hardcoded.hh_realtime_checkpoint_types import (
     dataclass_to_payload,
     hash_statevector,
     hash_theta_vector,
+    high_miss_no_admit_soft_fallback_counts,
+    normalize_high_miss_no_admit_policy,
     validate_scaffold_acceptance,
 )
 
@@ -39,6 +44,37 @@ def test_validate_scaffold_acceptance_rejects_locked_7term_artifact() -> None:
     result = validate_scaffold_acceptance(payload)
     assert bool(result.accepted) is False
     assert bool(result.structure_locked) is True
+
+
+def test_high_miss_no_admit_policy_default_and_alias_normalization() -> None:
+    assert RealtimeCheckpointConfig().high_miss_no_admit_policy == HIGH_MISS_NO_ADMIT_POLICY_DEFAULT
+    assert normalize_high_miss_no_admit_policy(None) == "bounded_stay_advance"
+    assert normalize_high_miss_no_admit_policy("") == "bounded_stay_advance"
+    assert normalize_high_miss_no_admit_policy(" bounded_stay_advance ") == "bounded_stay_advance"
+    assert normalize_high_miss_no_admit_policy("legacy_advance_stay") == "bounded_stay_advance"
+    assert normalize_high_miss_no_admit_policy("repair_stop") == "repair_stop"
+    assert normalize_high_miss_no_admit_policy("repair_retry") == "repair_retry"
+    with pytest.raises(ValueError, match="high_miss_no_admit_policy"):
+        normalize_high_miss_no_admit_policy("ordinary_stay")
+
+
+def test_high_miss_no_admit_soft_fallback_counts() -> None:
+    rows = [
+        {"action_kind": "stay", "high_miss_no_admit_soft_fallback": False},
+        {
+            "action_kind": "stay",
+            "high_miss_no_admit_soft_fallback": True,
+            "high_miss_no_admit_soft_fallback_reason": HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON,
+        },
+        {"action_kind": "append_candidate"},
+    ]
+    counts = high_miss_no_admit_soft_fallback_counts(rows)
+    assert counts["high_miss_no_admit_soft_fallback_count"] == 1
+    assert counts["high_miss_no_admit_soft_fallback_warning_count"] == 1
+    assert counts["ordinary_stay_count"] == 1
+    assert counts["high_miss_no_admit_soft_fallback_reason_counts"] == {
+        HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON: 1
+    }
 
 
 def test_hash_helpers_are_stable_for_equal_values() -> None:
@@ -155,6 +191,10 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
             repair_rescue_candidate_label="op_y",
             repair_rescue_reason="no_confirmed_candidates",
             repair_rescue_admitted=False,
+            high_miss_no_admit_soft_fallback=True,
+            high_miss_no_admit_soft_fallback_policy="bounded_stay_advance",
+            high_miss_no_admit_soft_fallback_reason=HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON,
+            high_miss_no_admit_soft_fallback_warning=HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING,
         )
     )
     assert float(cfg_payload["analytic_noise_std"]) == pytest.approx(0.25)
@@ -191,6 +231,10 @@ def test_realtime_checkpoint_types_payloads_include_analytic_noise_fields() -> N
     assert str(ledger_payload["repair_rescue_candidate_label"]) == "op_y"
     assert str(ledger_payload["repair_rescue_reason"]) == "no_confirmed_candidates"
     assert bool(ledger_payload["repair_rescue_admitted"]) is False
+    assert bool(ledger_payload["high_miss_no_admit_soft_fallback"]) is True
+    assert str(ledger_payload["high_miss_no_admit_soft_fallback_policy"]) == "bounded_stay_advance"
+    assert str(ledger_payload["high_miss_no_admit_soft_fallback_reason"]) == HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON
+    assert str(ledger_payload["high_miss_no_admit_soft_fallback_warning"]) == HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING
     assert float(ledger_payload["integrator_columnarity"]) == pytest.approx(0.95)
     assert float(ledger_payload["integrator_curvature"]) == pytest.approx(0.05)
     assert float(ledger_payload["integrator_euler_fs_error"]) == pytest.approx(0.002)

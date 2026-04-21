@@ -266,7 +266,7 @@ def test_compile_audit_tokens_are_defaulted(tmp_path: Path) -> None:
     assert tokens[tokens.index("--compile-audit-seed-transpiler") + 1] == "7"
     assert tokens[tokens.index("--compile-audit-optimization-level") + 1] == "2"
     assert tokens[tokens.index("--compile-audit-preferred-fake-backends") + 1] == "FakeMarrakesh,FakeNighthawk,FakeFez"
-    assert tokens[tokens.index("--checkpoint-controller-high-miss-no-admit-policy") + 1] == "repair_stop"
+    assert tokens[tokens.index("--checkpoint-controller-high-miss-no-admit-policy") + 1] == "bounded_stay_advance"
     assert tokens[tokens.index("--checkpoint-controller-repair-retry-max-attempts") + 1] == "2"
     assert tokens[tokens.index("--checkpoint-controller-repair-retry-escalation-mode") + 1] == "append_budget_then_stabilize_v1"
     assert tokens[tokens.index("--checkpoint-controller-repair-retry-admission-policy") + 1] == "strict"
@@ -280,11 +280,37 @@ def test_compile_audit_tokens_are_defaulted(tmp_path: Path) -> None:
     assert realtime_args.exact_steps_multiplier == 4
     assert realtime_args.checkpoint_controller_mode == "exact_v1"
     assert realtime_args.checkpoint_controller_reference_mode == "benchmark_exact"
-    assert realtime_args.checkpoint_controller_high_miss_no_admit_policy == "repair_stop"
+    assert realtime_args.checkpoint_controller_high_miss_no_admit_policy == "bounded_stay_advance"
     assert realtime_args.checkpoint_controller_repair_retry_max_attempts == 2
     assert realtime_args.checkpoint_controller_repair_retry_admission_policy == "strict"
     contract = matrix.validate_matrix_realtime_contract(tokens, args)
     assert contract["compile_audit_preferred_fake_backends"] == "FakeMarrakesh,FakeNighthawk,FakeFez"
+
+
+def test_compile_audit_tokens_normalize_legacy_alias(tmp_path: Path) -> None:
+    args = matrix.build_parser().parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--output-dir",
+            str(tmp_path),
+            "--tag",
+            "unit_alias",
+            "--checkpoint-controller-high-miss-no-admit-policy",
+            "legacy_advance_stay",
+        ]
+    )
+    tokens, _base_cfg, _result_json, _progress_json, _partial_json = build_case_realtime_tokens(
+        args=args,
+        case=stage0_cases()[0],
+        case_dir=tmp_path / "case_alias",
+    )
+    realtime_args = build_realtime_parser().parse_args(tokens)
+    contract = matrix.validate_matrix_realtime_contract(tokens, args)
+
+    assert tokens[tokens.index("--checkpoint-controller-high-miss-no-admit-policy") + 1] == "bounded_stay_advance"
+    assert realtime_args.checkpoint_controller_high_miss_no_admit_policy == "bounded_stay_advance"
+    assert contract["high_miss_no_admit_policy"] == "bounded_stay_advance"
 
 
 def test_compile_audit_tokens_accept_explicit_repair_retry(tmp_path: Path) -> None:
@@ -415,7 +441,8 @@ def test_matrix_summary_classifies_cases_and_high_signal(tmp_path: Path) -> None
     assert summary["scope"]["repair_retry_rescue"] is False
     assert summary["scope"]["repair_retry_rescue_configured"] is False
     assert summary["scope"]["repair_retry_rescue_active"] is False
-    assert summary["defaults"]["high_miss_no_admit_policy"] == "repair_stop"
+    assert summary["scope"]["high_miss_no_admit_soft_fallback_default"] is True
+    assert summary["defaults"]["high_miss_no_admit_policy"] == "bounded_stay_advance"
     assert summary["defaults"]["repair_retry_max_attempts"] == 2
     assert summary["defaults"]["repair_retry_admission_policy"] == "strict"
 
@@ -451,6 +478,7 @@ def test_matrix_summary_records_explicit_repair_retry_config(tmp_path: Path) -> 
     assert summary["scope"]["repair_retry_rescue"] is True
     assert summary["scope"]["repair_retry_rescue_configured"] is True
     assert summary["scope"]["repair_retry_rescue_active"] is True
+    assert summary["scope"]["high_miss_no_admit_soft_fallback_default"] is False
     assert summary["defaults"]["high_miss_no_admit_policy"] == "repair_retry"
     assert summary["defaults"]["repair_retry_max_attempts"] == 1
     assert summary["defaults"]["repair_retry_escalation_mode"] == "append_budget_then_stabilize_v1"
@@ -485,7 +513,8 @@ def test_matrix_summary_distinguishes_configured_from_active_repair_retry_rescue
     assert summary["scope"]["repair_retry_rescue"] is False
     assert summary["scope"]["repair_retry_rescue_configured"] is True
     assert summary["scope"]["repair_retry_rescue_active"] is False
-    assert summary["defaults"]["high_miss_no_admit_policy"] == "repair_stop"
+    assert summary["scope"]["high_miss_no_admit_soft_fallback_default"] is True
+    assert summary["defaults"]["high_miss_no_admit_policy"] == "bounded_stay_advance"
     assert summary["defaults"]["repair_retry_admission_policy"] == "rescue_best_confirmed_append_v1"
 
 

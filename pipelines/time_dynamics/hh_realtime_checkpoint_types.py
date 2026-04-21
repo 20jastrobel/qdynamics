@@ -11,6 +11,57 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 
+HIGH_MISS_NO_ADMIT_POLICY_DEFAULT = "bounded_stay_advance"
+HIGH_MISS_NO_ADMIT_POLICY_CANONICAL = (
+    "bounded_stay_advance",
+    "repair_stop",
+    "repair_retry",
+)
+HIGH_MISS_NO_ADMIT_POLICY_ALIASES = {
+    "legacy_advance_stay": HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
+}
+HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON = "bounded_high_miss_no_admit_stay_advance"
+HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING = (
+    "HighMiss active and no append candidate was admitted; advanced one checkpoint on "
+    "the current scaffold under bounded_stay_advance without relaxing append admission thresholds."
+)
+
+
+def normalize_high_miss_no_admit_policy(raw: str | None) -> str:
+    """Normalize high-miss/no-admit policy names to canonical output tokens."""
+    text = HIGH_MISS_NO_ADMIT_POLICY_DEFAULT if raw is None else str(raw).strip().lower()
+    if text == "":
+        text = HIGH_MISS_NO_ADMIT_POLICY_DEFAULT
+    normalized = HIGH_MISS_NO_ADMIT_POLICY_ALIASES.get(text, text)
+    if normalized not in HIGH_MISS_NO_ADMIT_POLICY_CANONICAL:
+        allowed = ", ".join((*HIGH_MISS_NO_ADMIT_POLICY_CANONICAL, *HIGH_MISS_NO_ADMIT_POLICY_ALIASES))
+        raise ValueError(
+            f"high_miss_no_admit_policy must be one of {allowed}; got {raw!r}."
+        )
+    return str(normalized)
+
+
+def high_miss_no_admit_soft_fallback_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize bounded high-miss/no-admit soft-fallback telemetry over rows."""
+    raw_rows = [dict(row) for row in rows if isinstance(row, Mapping)]
+    soft_rows = [row for row in raw_rows if bool(row.get("high_miss_no_admit_soft_fallback", False))]
+    stay_count = int(sum(1 for row in raw_rows if str(row.get("action_kind")) == "stay"))
+    reason_counts: dict[str, int] = {}
+    for row in soft_rows:
+        reason = row.get("high_miss_no_admit_soft_fallback_reason", None)
+        if reason in {None, ""}:
+            reason = HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON
+        reason_text = str(reason)
+        reason_counts[reason_text] = int(reason_counts.get(reason_text, 0)) + 1
+    soft_count = int(len(soft_rows))
+    return {
+        "high_miss_no_admit_soft_fallback_count": int(soft_count),
+        "high_miss_no_admit_soft_fallback_warning_count": int(soft_count),
+        "ordinary_stay_count": int(max(0, stay_count - soft_count)),
+        "high_miss_no_admit_soft_fallback_reason_counts": dict(reason_counts),
+    }
+
+
 @dataclass(frozen=True)
 class MeasurementTierConfig:
     tier_name: str
@@ -90,7 +141,7 @@ class RealtimeCheckpointConfig:
     exact_forecast_fidelity_loss_tol: float = 0.0
     exact_forecast_abs_energy_error_increase_tol: float = 0.0
     miss_threshold: float = 0.05
-    high_miss_no_admit_policy: str = "repair_stop"
+    high_miss_no_admit_policy: str = HIGH_MISS_NO_ADMIT_POLICY_DEFAULT
     repair_retry_max_attempts: int = 2
     repair_retry_escalation_mode: str = "append_budget_then_stabilize_v1"
     repair_retry_admission_policy: str = "strict"
@@ -430,6 +481,10 @@ class CheckpointLedgerEntry:
     repair_rescue_candidate_label: str | None = None
     repair_rescue_reason: str | None = None
     repair_rescue_admitted: bool = False
+    high_miss_no_admit_soft_fallback: bool = False
+    high_miss_no_admit_soft_fallback_policy: str | None = None
+    high_miss_no_admit_soft_fallback_reason: str | None = None
+    high_miss_no_admit_soft_fallback_warning: str | None = None
 
 
 def is_physical_trajectory_row(row: Mapping[str, Any]) -> bool:
@@ -646,8 +701,15 @@ __all__ = [
     "OracleValueKey",
     "RawGroupKey",
     "SharedRawGroupKey",
+    "HIGH_MISS_NO_ADMIT_POLICY_DEFAULT",
+    "HIGH_MISS_NO_ADMIT_POLICY_CANONICAL",
+    "HIGH_MISS_NO_ADMIT_POLICY_ALIASES",
+    "HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON",
+    "HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING",
     "MeasurementTierConfig",
     "RealtimeCheckpointConfig",
+    "high_miss_no_admit_soft_fallback_counts",
+    "normalize_high_miss_no_admit_policy",
     "normalize_reference_mode",
     "normalize_realtime_controller_mode",
     "ScaffoldAcceptanceResult",

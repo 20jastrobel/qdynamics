@@ -35,7 +35,7 @@ Standard repo workflow: first solve the **static / undriven** HH ground state, t
 - Best current fullhorse-style line: `artifacts/agent_runs/20260410_hh_l2_current_fullhorse_recovery_v1/cases/fullhorse_spliton_norepeats_motif/`, which reaches `|\Delta E|=5.7102730821e-05` at `193` transpiled two-qubit gates.
 - Best current diagnostic native recovery line: `artifacts/agent_runs/20260409_hh_l2_children_repeat_bridge_diag_v1/cases/d10_children_off_repeats_off_hist/`, which reaches `|\Delta E|=5.6178241861e-05` at `160` transpiled two-qubit gates.
 - Public / deployment anchor: direct `pipelines/static_adapt/adapt_pipeline.py` on the validated `pareto_lean + phase3_v1 + SPSA` raw-HF-start route. This is the current rerunnable real-QPU-facing anchor described at the top of `MATH/Math.md`, with `|\Delta E|=1.0822209459e-04` at `218` transpiled two-qubit gates.
-- Realtime / time-dynamics anchor: `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact`, implementing the `MATH/Math.md` Chapter 17A projective McLachlan hybrid checkpoint controller. Drive is opt-in via `--enable-drive`; no flag is static/no-drive.
+- Realtime / time-dynamics anchor: `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact`, implementing the `MATH/Math.md` Chapter 17A projective McLachlan hybrid checkpoint controller. Drive is opt-in via `--enable-drive`; no flag is static/no-drive. Default high-miss/no-admit resolution is `bounded_stay_advance`, which advances a physical `state_sample` with warning telemetry without relaxing append thresholds.
 - Archival driven calibration: `secant_lead*` results are historical evidence only; do not use them as route identity, defaults, or agent route selectors.
 - Control pathways: keep Suzuki, fixed-scaffold, fixed-manifold, and sweep pathways as controls and baselines for adaptive McLachlan, not as the headline route.
 
@@ -389,6 +389,7 @@ python -m pipelines.time_dynamics.hh_l2_driven_realtime_pareto_sweep
 Notes:
 - Use `python -m ...` for these newer `pipelines/time_dynamics` modules; direct file-path invocation can fail on imports.
 - `hh_realtime_from_adapt_artifact` is static/no-drive unless `--enable-drive` is supplied.
+- Canonical high-miss/no-admit policy is `bounded_stay_advance`: no append thresholds are relaxed; the fallback advances a physical `state_sample` with loud `high_miss_no_admit_soft_fallback*` telemetry. `legacy_advance_stay` is an input alias only; `repair_stop` and `repair_retry` are explicit diagnostic/experimental no-advance modes.
 - Tangent/secant proposals are explicit diagnostics only; `secant_lead*` artifacts are archival, not route defaults.
 - `hh_fixed_manifold_measured.py` currently supports `noise_mode=ideal`, `oracle_repeats=1`, and mean aggregation only.
 - The `hh_l2_*_realtime_pareto_sweep.py` surfaces are specifically `L=2` saved-artifact sweeps, not generic `run L` wrappers.

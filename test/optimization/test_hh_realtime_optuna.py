@@ -206,6 +206,28 @@ def test_build_realtime_tokens_explicit_repair_retry_flags_round_trip() -> None:
     assert cfg.repair_retry_rescue_attempt == "terminal_attempt_only"
 
 
+def test_build_realtime_tokens_normalizes_legacy_high_miss_alias() -> None:
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json")),
+        params=TrialParams(high_miss_no_admit_policy="legacy_advance_stay"),
+        output_json=Path("out.json"),
+        run_tag="alias_roundtrip",
+    )
+    args = build_realtime_parser().parse_args(tokens)
+    cfg = build_controller_config(args)
+
+    assert tokens[tokens.index("--checkpoint-controller-high-miss-no-admit-policy") + 1] == "bounded_stay_advance"
+    assert cfg.high_miss_no_admit_policy == "bounded_stay_advance"
+
+
+def test_search_spaces_use_canonical_bounded_policy_not_legacy_alias() -> None:
+    for profile in ("generic_l2_exact_v1", _FULL_SURFACE_PROFILE):
+        policies = _search_space(profile)["high_miss_no_admit_policy"]
+        assert "bounded_stay_advance" in policies
+        assert "repair_stop" in policies
+        assert "legacy_advance_stay" not in policies
+
+
 def test_build_realtime_tokens_default_base_is_static_no_drive() -> None:
     base = BaseRunConfig(artifact_json=Path("artifact.json"))
     tokens = _build_realtime_tokens(
@@ -448,6 +470,9 @@ def test_trial_metrics_from_payload_computes_density_and_spectral_metrics(tmp_pa
     assert metrics["compiled_depth"] == 99
     assert metrics["compile_backend"] == "FakeMarrakesh"
     assert metrics["append_count"] == 1
+    assert metrics["high_miss_no_admit_soft_fallback_count"] == 0
+    assert metrics["high_miss_no_admit_soft_fallback_fraction"] == pytest.approx(0.0)
+    assert metrics["ordinary_stay_count"] == 0
     assert metrics["final_runtime_parameter_count"] == 4
     assert metrics["min_fidelity_exact"] == pytest.approx(0.9)
     assert metrics["pair_span_exact"] == pytest.approx(0.4)
@@ -527,6 +552,56 @@ def test_trial_metrics_filters_repair_events_for_expected_rows(tmp_path: Path) -
     assert metrics["trajectory_reached_final_time"] is True
     assert "trajectory_incomplete:row_count" not in reasons
     assert "trajectory_incomplete:final_time" not in reasons
+
+
+def test_trial_metrics_soft_fallback_is_physical_and_not_invalid_by_itself(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    row = dict(payload["trajectory"][1])
+    row.update(
+        {
+            "action_kind": "stay",
+            "trajectory_sample_kind": "state_sample",
+            "advances_time": True,
+            "high_miss_no_admit_soft_fallback": True,
+            "high_miss_no_admit_soft_fallback_policy": "bounded_stay_advance",
+            "high_miss_no_admit_soft_fallback_reason": "bounded_high_miss_no_admit_stay_advance",
+            "repair_no_admit_diagnostics": {
+                "strict_no_admit_reason": "no_confirmed_candidates",
+                "no_admit_resolution": "bounded_stay_advance",
+                "no_admit_resolution_advances_time": True,
+            },
+        }
+    )
+    payload["trajectory"][1] = row
+    payload["summary"] = {
+        **dict(payload["summary"]),
+        "status": "completed",
+        "stay_count": 1,
+        "high_miss_no_admit_soft_fallback_count": 1,
+        "high_miss_no_admit_soft_fallback_warning_count": 1,
+        "ordinary_stay_count": 0,
+        "high_miss_no_admit_soft_fallback_reason_counts": {
+            "bounded_high_miss_no_admit_stay_advance": 1,
+        },
+    }
+    output_json = tmp_path / "soft_fallback_result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    analysis, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), pair="auto", t_final=2.0, num_times=3),
+    )
+    reasons = _invalid_reasons(metrics)
+
+    assert analysis["metadata"]["high_miss_no_admit_soft_fallback_count"] == 1
+    assert metrics["high_miss_no_admit_soft_fallback_count"] == 1
+    assert metrics["high_miss_no_admit_soft_fallback_fraction"] == pytest.approx(1.0 / 3.0)
+    assert metrics["ordinary_stay_count"] == 0
+    assert metrics["soft_fallback_reason_counts"] == {"bounded_high_miss_no_admit_stay_advance": 1}
+    assert metrics["repair_event_row_count"] == 0
+    assert metrics["trajectory_state_sample_count"] == 3
+    assert not any("soft_fallback" in reason for reason in reasons)
 
 
 def test_trial_metrics_terminal_repair_retry_exhaustion_is_invalid(tmp_path: Path) -> None:

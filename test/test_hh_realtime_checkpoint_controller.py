@@ -20,6 +20,8 @@ from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
     RealtimeCheckpointController,
 )
 from pipelines.hardcoded.hh_realtime_checkpoint_types import (
+    HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON,
+    HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING,
     CandidateProbeSummary,
     RealtimeCheckpointConfig,
     make_checkpoint_context,
@@ -2746,6 +2748,10 @@ def test_realtime_controller_emits_early_stop_progress_and_partial_before_final(
         "repair_retry_attempt_count",
         "repair_retry_exhausted_count",
         "stay_count",
+        "high_miss_no_admit_soft_fallback_count",
+        "high_miss_no_admit_soft_fallback_warning_count",
+        "ordinary_stay_count",
+        "high_miss_no_admit_soft_fallback_reason_counts",
         "executed_decision_backends",
         "final_logical_block_count",
         "final_runtime_parameter_count",
@@ -2754,6 +2760,82 @@ def test_realtime_controller_emits_early_stop_progress_and_partial_before_final(
     assert early_stop_partial["summary"]["prune_count"] == result.summary["prune_count"]
     assert early_stop_partial["summary"]["repair_count"] == result.summary["repair_count"]
     assert early_stop_partial["summary"]["stay_count"] == result.summary["stay_count"]
+    assert early_stop_partial["summary"]["high_miss_no_admit_soft_fallback_count"] == 0
+    assert early_stop_partial["summary"]["ordinary_stay_count"] == result.summary["stay_count"]
+
+
+def test_realtime_controller_default_high_miss_no_admit_soft_fallback_advances_physical_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=0.05,
+            miss_abs_threshold=0.0,
+            miss_persistence_window=1,
+            miss_persistence_count=1,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    original_baseline_geometry = controller._baseline_geometry
+
+    def _baseline_with_high_miss(*args, **kwargs):
+        baseline = dict(original_baseline_geometry(*args, **kwargs))
+        baseline["summary"] = dataclass_replace(
+            baseline["summary"],
+            epsilon_proj_sq=1.0,
+            rho_miss=0.5,
+            rho_real=0.6,
+            rho_num=0.1,
+        )
+        baseline["rho_miss"] = 0.5
+        baseline["rho_real"] = 0.6
+        baseline["rho_num"] = 0.1
+        return baseline
+
+    monkeypatch.setattr(controller, "_baseline_geometry", _baseline_with_high_miss)
+    monkeypatch.setattr(controller, "_scout_candidates", lambda **kwargs: [])
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["high_miss_no_admit_policy"] == "bounded_stay_advance"
+    assert result.summary["repair_count"] == 0
+    assert result.summary["repair_event_row_count"] == 0
+    assert result.summary["high_miss_no_admit_soft_fallback_count"] >= 1
+    assert result.summary["high_miss_no_admit_soft_fallback_warning_count"] == result.summary[
+        "high_miss_no_admit_soft_fallback_count"
+    ]
+    row = next(row for row in result.trajectory if row["high_miss_no_admit_soft_fallback"])
+    assert row["action_kind"] == "stay"
+    assert row["trajectory_sample_kind"] == "state_sample"
+    assert row["advances_time"] is True
+    assert row["repair_retry_next"] is False
+    assert row["repair_terminal"] is False
+    assert row["repair_failure_reason"] is None
+    assert row["high_miss_no_admit_soft_fallback_policy"] == "bounded_stay_advance"
+    assert row["high_miss_no_admit_soft_fallback_reason"] == HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON
+    assert row["high_miss_no_admit_soft_fallback_warning"] == HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING
+    diag = row["repair_no_admit_diagnostics"]
+    assert diag["strict_no_admit_reason"] == "no_confirmed_candidates"
+    assert diag["no_admit_resolution"] == "bounded_stay_advance"
+    assert diag["no_admit_resolution_advances_time"] is True
+    assert diag["high_miss_no_admit_soft_fallback"] is True
+    assert diag["high_miss_no_admit_soft_fallback_reason"] == HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON
+    ledger_row = next(row for row in result.ledger if row["high_miss_no_admit_soft_fallback"])
+    assert ledger_row["trajectory_sample_kind"] == "state_sample"
+    assert ledger_row["advances_time"] is True
 
 
 def test_realtime_controller_repair_stop_on_high_miss_no_admit_does_not_advance(
@@ -2820,12 +2902,21 @@ def test_realtime_controller_repair_stop_on_high_miss_no_admit_does_not_advance(
     assert diag["confirmed_candidate_count"] == 0
     assert diag["admissible_candidate_count"] == 0
     assert diag["strict_no_admit_reason"] == "no_confirmed_candidates"
+    assert diag["high_miss_no_admit_policy"] == "repair_stop"
+    assert diag["no_admit_resolution"] == "repair_stop_terminal"
+    assert diag["no_admit_resolution_advances_time"] is False
+    assert diag["high_miss_no_admit_soft_fallback"] is False
+    assert diag["thresholds"]["miss_threshold"] == pytest.approx(0.05)
+    assert diag["thresholds"]["miss_abs_threshold"] == pytest.approx(0.0)
     assert result.ledger[0]["repair_no_admit_diagnostics"] == diag
     assert result.trajectory[0]["repair_rescue_admitted"] is False
     assert float(result.trajectory[0]["rho_real"]) == pytest.approx(0.6)
     assert float(result.trajectory[0]["rho_num"]) == pytest.approx(0.1)
     assert str(result.ledger[0]["action_kind"]) == "repair_miss"
     assert str(result.ledger[0]["tier_reached"]) == "repair"
+    assert result.ledger[0]["high_miss_no_admit_soft_fallback"] is False
+    assert result.summary["high_miss_no_admit_soft_fallback_count"] == 0
+    assert result.summary["ordinary_stay_count"] == 0
     assert float(result.ledger[0]["rho_real"]) == pytest.approx(0.6)
     assert float(result.ledger[0]["rho_num"]) == pytest.approx(0.1)
     np.testing.assert_allclose(controller.current_theta, initial_theta)

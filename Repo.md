@@ -155,7 +155,7 @@ Driven variant: append explicit drive flags only when the objective is driven dy
 
 This reuses an ADAPT artifact and runs the canonical Chapter 17A projective McLachlan hybrid checkpoint controller.
 
-This is the path tied to `MATH/Math.md` Section `17A`. No drive flag means static/no-drive. Tangent/secant forecast options are diagnostics/proposals only, not the route identity. `secant_lead*` artifacts are historical/archival only.
+This is the path tied to `MATH/Math.md` Section `17A`. No drive flag means static/no-drive. Tangent/secant forecast options are diagnostics/proposals only, not the route identity. `secant_lead*` artifacts are historical/archival only. Default high-miss/no-admit policy is `bounded_stay_advance`: it keeps append thresholds strict, advances a physical `state_sample` when no append is admitted, and emits loud `high_miss_no_admit_soft_fallback*` telemetry. `repair_stop` is explicit strict terminal diagnostic mode; `repair_retry` and rescue are explicit experimental no-advance modes. `legacy_advance_stay` is accepted only as an input compatibility alias.
 
 ### Core inputs
 
@@ -174,6 +174,7 @@ This is the path tied to `MATH/Math.md` Section `17A`. No drive flag means stati
 | `--drive-pattern` | drive spatial profile, used only when drive is enabled |
 | `--exact-steps-multiplier` | exact-reference refinement |
 | `--checkpoint-controller-mode` | current example uses `exact_v1` |
+| `--checkpoint-controller-high-miss-no-admit-policy` | default `bounded_stay_advance`; `legacy_advance_stay` alias accepted on input only; explicit `repair_stop`/`repair_retry` select strict diagnostic/experimental no-advance modes |
 
 ### Output / PDF
 

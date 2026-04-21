@@ -26,6 +26,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
+    HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
+    normalize_high_miss_no_admit_policy,
     physical_trajectory_rows,
 )
 from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E402
@@ -396,7 +398,9 @@ def _case_base_config(args: argparse.Namespace, case: MatrixCase) -> BaseRunConf
 def _matrix_trial_params(args: argparse.Namespace) -> TrialParams:
     return TrialParams(
         include_tangent_secant_proposal=False,
-        high_miss_no_admit_policy=str(args.checkpoint_controller_high_miss_no_admit_policy),
+        high_miss_no_admit_policy=normalize_high_miss_no_admit_policy(
+            args.checkpoint_controller_high_miss_no_admit_policy
+        ),
         repair_retry_max_attempts=int(args.checkpoint_controller_repair_retry_max_attempts),
         repair_retry_escalation_mode=str(args.checkpoint_controller_repair_retry_escalation_mode),
         repair_retry_admission_policy=str(args.checkpoint_controller_repair_retry_admission_policy),
@@ -434,7 +438,9 @@ def validate_matrix_realtime_contract(tokens: Sequence[str], args: argparse.Name
         "exact_steps_multiplier": int(realtime_args.exact_steps_multiplier),
         "checkpoint_controller_mode": str(realtime_args.checkpoint_controller_mode),
         "checkpoint_controller_reference_mode": str(realtime_args.checkpoint_controller_reference_mode),
-        "high_miss_no_admit_policy": str(realtime_args.checkpoint_controller_high_miss_no_admit_policy),
+        "high_miss_no_admit_policy": normalize_high_miss_no_admit_policy(
+            realtime_args.checkpoint_controller_high_miss_no_admit_policy
+        ),
         "repair_retry_max_attempts": int(realtime_args.checkpoint_controller_repair_retry_max_attempts),
         "repair_retry_escalation_mode": str(realtime_args.checkpoint_controller_repair_retry_escalation_mode),
         "repair_retry_admission_policy": str(realtime_args.checkpoint_controller_repair_retry_admission_policy),
@@ -454,7 +460,9 @@ def validate_matrix_realtime_contract(tokens: Sequence[str], args: argparse.Name
         "exact_steps_multiplier": int(args.exact_steps_multiplier),
         "checkpoint_controller_mode": "exact_v1",
         "checkpoint_controller_reference_mode": "benchmark_exact",
-        "high_miss_no_admit_policy": str(args.checkpoint_controller_high_miss_no_admit_policy),
+        "high_miss_no_admit_policy": normalize_high_miss_no_admit_policy(
+            args.checkpoint_controller_high_miss_no_admit_policy
+        ),
         "repair_retry_max_attempts": int(args.checkpoint_controller_repair_retry_max_attempts),
         "repair_retry_escalation_mode": str(args.checkpoint_controller_repair_retry_escalation_mode),
         "repair_retry_admission_policy": str(args.checkpoint_controller_repair_retry_admission_policy),
@@ -788,7 +796,10 @@ def build_matrix_summary(
         for obs in observations
         if bool(obs.high_signal.get("is_high_signal")) and obs.status == "completed"
     ]
-    repair_retry_active = str(args.checkpoint_controller_high_miss_no_admit_policy) == "repair_retry"
+    high_miss_policy = normalize_high_miss_no_admit_policy(
+        args.checkpoint_controller_high_miss_no_admit_policy
+    )
+    repair_retry_active = str(high_miss_policy) == "repair_retry"
     repair_retry_rescue_configured = (
         str(args.checkpoint_controller_repair_retry_admission_policy)
         == "rescue_best_confirmed_append_v1"
@@ -810,6 +821,9 @@ def build_matrix_summary(
             "repair_retry_rescue": bool(repair_retry_rescue_active),
             "repair_retry_rescue_configured": bool(repair_retry_rescue_configured),
             "repair_retry_rescue_active": bool(repair_retry_rescue_active),
+            "high_miss_no_admit_soft_fallback_default": bool(
+                high_miss_policy == HIGH_MISS_NO_ADMIT_POLICY_DEFAULT
+            ),
             "scaffold_adapter": False,
         },
         "provenance": {
@@ -826,7 +840,7 @@ def build_matrix_summary(
             "exact_steps_multiplier": int(args.exact_steps_multiplier),
             "checkpoint_controller_mode": "exact_v1",
             "checkpoint_controller_reference_mode": "benchmark_exact",
-            "high_miss_no_admit_policy": str(args.checkpoint_controller_high_miss_no_admit_policy),
+            "high_miss_no_admit_policy": str(high_miss_policy),
             "repair_retry_max_attempts": int(args.checkpoint_controller_repair_retry_max_attempts),
             "repair_retry_escalation_mode": str(args.checkpoint_controller_repair_retry_escalation_mode),
             "repair_retry_admission_policy": str(args.checkpoint_controller_repair_retry_admission_policy),
@@ -1011,9 +1025,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--high-signal-exact-energy-span", type=float, default=1.0)
     parser.add_argument(
         "--checkpoint-controller-high-miss-no-admit-policy",
-        choices=("repair_stop", "repair_retry"),
-        default="repair_stop",
-        help="Matrix default stays repair_stop; repair_retry is explicit experimental opt-in.",
+        choices=("bounded_stay_advance", "legacy_advance_stay", "repair_stop", "repair_retry"),
+        default=HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
+        help=(
+            "Default bounded_stay_advance advances a physical state_sample with loud telemetry; "
+            "repair_stop is explicit strict diagnostic mode; repair_retry is experimental opt-in."
+        ),
     )
     parser.add_argument("--checkpoint-controller-repair-retry-max-attempts", type=int, default=2)
     parser.add_argument(
@@ -1055,6 +1072,9 @@ def build_parser() -> argparse.ArgumentParser:
 def _normalize_args(args: argparse.Namespace) -> argparse.Namespace:
     if bool(args.include_stage2) and str(args.stage2_mode) == "off":
         args.stage2_mode = "if-miss"
+    args.checkpoint_controller_high_miss_no_admit_policy = normalize_high_miss_no_admit_policy(
+        args.checkpoint_controller_high_miss_no_admit_policy
+    )
     retry_attempts = int(args.checkpoint_controller_repair_retry_max_attempts)
     if retry_attempts < 0 or retry_attempts > 2:
         raise ValueError("--checkpoint-controller-repair-retry-max-attempts must be between 0 and 2.")

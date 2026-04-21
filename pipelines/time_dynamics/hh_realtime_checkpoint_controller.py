@@ -22,6 +22,10 @@ from pipelines.scaffold.hh_continuation_scoring import (
 )
 from pipelines.scaffold.hh_continuation_stage_control import allowed_positions
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
+    HIGH_MISS_NO_ADMIT_POLICY_CANONICAL,
+    HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
+    HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON,
+    HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING,
     BaselineGeometrySummary,
     CandidateProbeSummary,
     CheckpointLedgerEntry,
@@ -31,7 +35,9 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     RealtimeCheckpointConfig,
     dataclass_to_payload,
     hash_measurement_state,
+    high_miss_no_admit_soft_fallback_counts,
     make_checkpoint_context,
+    normalize_high_miss_no_admit_policy,
     normalize_reference_mode,
     normalize_realtime_controller_mode,
     physical_trajectory_rows,
@@ -499,9 +505,9 @@ class RealtimeCheckpointController:
             reference_mode=normalize_reference_mode(
                 getattr(cfg, "reference_mode", "off")
             ),
-            high_miss_no_admit_policy=str(
-                getattr(cfg, "high_miss_no_admit_policy", "repair_stop")
-            ).strip().lower(),
+            high_miss_no_admit_policy=normalize_high_miss_no_admit_policy(
+                getattr(cfg, "high_miss_no_admit_policy", None)
+            ),
             integrator_policy=str(getattr(cfg, "integrator_policy", "euler")).strip().lower(),
         )
         validate_controller_tiers_mean_only(cfg.tiers)
@@ -680,10 +686,12 @@ class RealtimeCheckpointController:
         mode = str(cfg.mode)
         if mode not in {"off", "exact_v1", "oracle_v1"}:
             raise ValueError(f"Unsupported realtime checkpoint controller mode {mode!r}.")
-        high_miss_policy = str(getattr(cfg, "high_miss_no_admit_policy", "repair_stop"))
-        if high_miss_policy not in {"legacy_advance_stay", "repair_stop", "repair_retry"}:
+        high_miss_policy = normalize_high_miss_no_admit_policy(
+            getattr(cfg, "high_miss_no_admit_policy", None)
+        )
+        if high_miss_policy not in HIGH_MISS_NO_ADMIT_POLICY_CANONICAL:
             raise ValueError(
-                "high_miss_no_admit_policy must be one of legacy_advance_stay, repair_stop, or repair_retry."
+                "high_miss_no_admit_policy must be one of bounded_stay_advance, repair_stop, or repair_retry."
             )
         retry_max_attempts = int(getattr(cfg, "repair_retry_max_attempts", 2))
         if retry_max_attempts < 0 or retry_max_attempts > 2:
@@ -1319,6 +1327,7 @@ class RealtimeCheckpointController:
             if self._run_wallclock_start is None
             else float(time.perf_counter() - float(self._run_wallclock_start))
         )
+        soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(self._ledger)
         return _realtime_progress.build_progress_payload(
             mode=str(self.cfg.mode),
             append_count=int(self._append_counter),
@@ -1339,7 +1348,7 @@ class RealtimeCheckpointController:
             total_checkpoints=int(len(self.times)),
             wallclock_elapsed_s=elapsed,
             observable_metrics=self._progress_observable_metrics(),
-            extra={"stage": str(stage), **extra},
+            extra={**soft_fallback_counts, "stage": str(stage), **extra},
         )
 
     def _write_progress(self, *, stage: str, force: bool = False, **extra: Any) -> None:
@@ -8763,7 +8772,7 @@ class RealtimeCheckpointController:
             return None, None, "rescue_policy_strict", None
         if self._repair_retry_admission_policy() != "rescue_best_confirmed_append_v1":
             return None, None, "unsupported_rescue_policy", None
-        if str(getattr(self.cfg, "high_miss_no_admit_policy", "repair_stop")) != "repair_retry":
+        if normalize_high_miss_no_admit_policy(getattr(self.cfg, "high_miss_no_admit_policy", None)) != "repair_retry":
             return None, None, "not_repair_retry", None
         if str(controller_lane) != "append":
             return None, None, "not_append_lane", None
@@ -8814,6 +8823,11 @@ class RealtimeCheckpointController:
         proposed_selected: Mapping[str, Any] | None,
         strict_no_admit_reason: str | None,
         forecast_veto_reason: str | None,
+        no_admit_resolution: str,
+        no_admit_resolution_advances_time: bool,
+        high_miss_no_admit_soft_fallback: bool = False,
+        soft_fallback_reason: str | None = None,
+        soft_fallback_warning: str | None = None,
     ) -> dict[str, Any]:
         del proposed_selected
         best_candidate = None
@@ -8859,6 +8873,16 @@ class RealtimeCheckpointController:
             "best_candidate_score": best_score,
             "strict_no_admit_reason": str(reason),
             "forecast_veto_reason": (None if forecast_veto_reason in {None, ""} else str(forecast_veto_reason)),
+            "high_miss_no_admit_policy": str(getattr(self.cfg, "high_miss_no_admit_policy", HIGH_MISS_NO_ADMIT_POLICY_DEFAULT)),
+            "no_admit_resolution": str(no_admit_resolution),
+            "no_admit_resolution_advances_time": bool(no_admit_resolution_advances_time),
+            "high_miss_no_admit_soft_fallback": bool(high_miss_no_admit_soft_fallback),
+            "high_miss_no_admit_soft_fallback_reason": (
+                None if soft_fallback_reason in {None, ""} else str(soft_fallback_reason)
+            ),
+            "soft_fallback_warning": (
+                None if soft_fallback_warning in {None, ""} else str(soft_fallback_warning)
+            ),
             "selection_policy": str(getattr(self.cfg, "oracle_selection_policy", "measured_gain_commit_veto")),
             "repair_retry_admission_policy": self._repair_retry_admission_policy(),
             "thresholds": {
@@ -8867,6 +8891,10 @@ class RealtimeCheckpointController:
                 "repair_retry_rescue_min_gain_ratio": float(
                     getattr(self.cfg, "repair_retry_rescue_min_gain_ratio", 0.0)
                 ),
+                "miss_threshold": float(getattr(self.cfg, "miss_threshold", 0.0)),
+                "miss_abs_threshold": float(getattr(self.cfg, "miss_abs_threshold", 0.0)),
+                "miss_persistence_window": int(getattr(self.cfg, "miss_persistence_window", 1)),
+                "miss_persistence_count": int(getattr(self.cfg, "miss_persistence_count", 1)),
                 "shortlist_size": int(getattr(self._active_cfg(), "shortlist_size", 0)),
                 "shortlist_fraction": float(getattr(self._active_cfg(), "shortlist_fraction", 0.0)),
                 "max_probe_positions": int(getattr(self._active_cfg(), "max_probe_positions", 0)),
@@ -10884,19 +10912,36 @@ class RealtimeCheckpointController:
                     ("local_forecast_", "exact_forecast_")
                 ):
                     forecast_veto_reason = str(decision_override_reason)
-                high_miss_policy = str(getattr(self.cfg, "high_miss_no_admit_policy", "repair_stop"))
+                high_miss_policy = normalize_high_miss_no_admit_policy(
+                    getattr(self.cfg, "high_miss_no_admit_policy", None)
+                )
+                high_miss_no_admit_soft_fallback = False
+                high_miss_no_admit_soft_fallback_policy: str | None = None
+                high_miss_no_admit_soft_fallback_reason: str | None = None
+                high_miss_no_admit_soft_fallback_warning: str | None = None
+                no_admit_resolution: str | None = None
+                no_admit_resolution_advances_time = False
                 if (
                     time_stop is not None
                     and str(controller_lane) == "append"
                     and bool(no_admit)
-                    and high_miss_policy in {"repair_stop", "repair_retry"}
+                    and high_miss_policy in HIGH_MISS_NO_ADMIT_POLICY_CANONICAL
                 ):
-                    if high_miss_policy == "repair_retry":
+                    if high_miss_policy == HIGH_MISS_NO_ADMIT_POLICY_DEFAULT:
+                        high_miss_no_admit_soft_fallback = True
+                        high_miss_no_admit_soft_fallback_policy = HIGH_MISS_NO_ADMIT_POLICY_DEFAULT
+                        high_miss_no_admit_soft_fallback_reason = HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON
+                        high_miss_no_admit_soft_fallback_warning = HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING
+                        no_admit_resolution = HIGH_MISS_NO_ADMIT_POLICY_DEFAULT
+                        no_admit_resolution_advances_time = True
+                    elif high_miss_policy == "repair_retry":
                         max_attempts = int(getattr(self.cfg, "repair_retry_max_attempts", 2))
                         if int(repair_attempt.attempt_index) < int(max_attempts):
                             action_kind, selected = "repair_miss", None
                             decision_override_reason = "repair_required_high_miss_no_admit"
                             repair_retry_next = True
+                            no_admit_resolution = "repair_retry_next_attempt"
+                            no_admit_resolution_advances_time = False
                         else:
                             (
                                 rescue_action_kind,
@@ -10928,6 +10973,8 @@ class RealtimeCheckpointController:
                                 repair_rescue_admitted = True
                                 repair_rescue_candidate_label = str(selected.get("candidate_label"))
                                 decision_override_reason = None
+                                no_admit_resolution = "repair_retry_rescue_append"
+                                no_admit_resolution_advances_time = True
                             else:
                                 action_kind, selected = "repair_miss", None
                                 decision_override_reason = "repair_required_high_miss_no_admit"
@@ -10936,6 +10983,8 @@ class RealtimeCheckpointController:
                                 early_stop_reason = str(repair_failure_reason)
                                 early_stop_checkpoint_index = int(checkpoint_index)
                                 early_stop_time = float(time_value)
+                                no_admit_resolution = "repair_retry_exhausted"
+                                no_admit_resolution_advances_time = False
                     else:
                         action_kind, selected = "repair_miss", None
                         decision_override_reason = "repair_required_high_miss_no_admit"
@@ -10944,6 +10993,8 @@ class RealtimeCheckpointController:
                         early_stop_reason = "repair_required_high_miss_no_admit"
                         early_stop_checkpoint_index = int(checkpoint_index)
                         early_stop_time = float(time_value)
+                        no_admit_resolution = "repair_stop_terminal"
+                        no_admit_resolution_advances_time = False
                     repair_no_admit_diagnostics = self._repair_no_admit_diagnostics(
                         controller_lane=str(controller_lane),
                         repair_attempt=repair_attempt,
@@ -10953,6 +11004,11 @@ class RealtimeCheckpointController:
                         proposed_selected=proposed_selected,
                         strict_no_admit_reason=strict_no_admit_reason,
                         forecast_veto_reason=forecast_veto_reason,
+                        no_admit_resolution=str(no_admit_resolution or high_miss_policy),
+                        no_admit_resolution_advances_time=bool(no_admit_resolution_advances_time),
+                        high_miss_no_admit_soft_fallback=bool(high_miss_no_admit_soft_fallback),
+                        soft_fallback_reason=high_miss_no_admit_soft_fallback_reason,
+                        soft_fallback_warning=high_miss_no_admit_soft_fallback_warning,
                     )
 
                 forecast_mode = None
@@ -11244,6 +11300,10 @@ class RealtimeCheckpointController:
                         "repair_rescue_candidate_label": repair_rescue_candidate_label,
                         "repair_rescue_reason": repair_rescue_reason,
                         "repair_rescue_admitted": bool(repair_rescue_admitted),
+                        "high_miss_no_admit_soft_fallback": bool(high_miss_no_admit_soft_fallback),
+                        "high_miss_no_admit_soft_fallback_policy": high_miss_no_admit_soft_fallback_policy,
+                        "high_miss_no_admit_soft_fallback_reason": high_miss_no_admit_soft_fallback_reason,
+                        "high_miss_no_admit_soft_fallback_warning": high_miss_no_admit_soft_fallback_warning,
                         "candidate_label": selected_candidate_label,
                         "proposed_action_kind": str(proposed_action_kind),
                         "proposed_candidate_label": proposed_candidate_label,
@@ -11670,6 +11730,10 @@ class RealtimeCheckpointController:
                     repair_rescue_candidate_label=repair_rescue_candidate_label,
                     repair_rescue_reason=repair_rescue_reason,
                     repair_rescue_admitted=bool(repair_rescue_admitted),
+                    high_miss_no_admit_soft_fallback=bool(high_miss_no_admit_soft_fallback),
+                    high_miss_no_admit_soft_fallback_policy=high_miss_no_admit_soft_fallback_policy,
+                    high_miss_no_admit_soft_fallback_reason=high_miss_no_admit_soft_fallback_reason,
+                    high_miss_no_admit_soft_fallback_warning=high_miss_no_admit_soft_fallback_warning,
                     candidate_label=selected_candidate_label,
                     proposed_action_kind=str(proposed_action_kind),
                     proposed_candidate_label=proposed_candidate_label,
@@ -11946,6 +12010,10 @@ class RealtimeCheckpointController:
                     repair_retry_next=bool(repair_retry_next),
                     repair_terminal=bool(repair_terminal),
                     repair_failure_reason=repair_failure_reason,
+                    high_miss_no_admit_soft_fallback=bool(high_miss_no_admit_soft_fallback),
+                    high_miss_no_admit_soft_fallback_policy=high_miss_no_admit_soft_fallback_policy,
+                    high_miss_no_admit_soft_fallback_reason=high_miss_no_admit_soft_fallback_reason,
+                    high_miss_no_admit_soft_fallback_warning=high_miss_no_admit_soft_fallback_warning,
                 )
                 self._write_partial_payload(stage="checkpoint_done")
                 if bool(repair_retry_next):
@@ -12019,6 +12087,7 @@ class RealtimeCheckpointController:
                 }
             )
             stay_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "stay"))
+            soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(self._ledger)
             exact_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "exact"))
             oracle_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "oracle"))
             oracle_attempted_checkpoints = int(sum(1 for row in self._ledger if bool(row.get("oracle_attempted", False))))
@@ -12138,7 +12207,7 @@ class RealtimeCheckpointController:
                 "confirm_score_mode": str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio")),
                 "prune_mode": str(getattr(self.cfg, "prune_mode", "off")),
                 "high_miss_no_admit_policy": str(
-                    getattr(self.cfg, "high_miss_no_admit_policy", "repair_stop")
+                    getattr(self.cfg, "high_miss_no_admit_policy", HIGH_MISS_NO_ADMIT_POLICY_DEFAULT)
                 ),
                 "repair_retry_max_attempts": int(getattr(self.cfg, "repair_retry_max_attempts", 2)),
                 "repair_retry_escalation_mode": str(
@@ -12268,6 +12337,7 @@ class RealtimeCheckpointController:
                 "repair_escalation_kinds_used": list(repair_escalation_kinds_used),
                 **repair_row_counts,
                 "stay_count": int(stay_count),
+                **soft_fallback_counts,
                 "exact_decision_checkpoints": int(exact_decision_checkpoints),
                 "oracle_decision_checkpoints": int(oracle_decision_checkpoints),
                 "oracle_attempted_checkpoints": int(oracle_attempted_checkpoints),

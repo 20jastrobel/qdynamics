@@ -26,7 +26,9 @@ from pipelines.time_dynamics.hh_realtime_exact_audit import (
     run_controller_with_exact_audit,
 )
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
+    HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
     RealtimeCheckpointConfig,
+    normalize_high_miss_no_admit_policy,
     normalize_reference_mode,
     normalize_realtime_controller_mode,
 )
@@ -218,7 +220,9 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         reference_mode=str(reference_mode),
         oracle_selection_policy=str(args.checkpoint_controller_oracle_selection_policy),
         miss_threshold=float(args.checkpoint_controller_miss_threshold),
-        high_miss_no_admit_policy=str(args.checkpoint_controller_high_miss_no_admit_policy),
+        high_miss_no_admit_policy=normalize_high_miss_no_admit_policy(
+            args.checkpoint_controller_high_miss_no_admit_policy
+        ),
         repair_retry_max_attempts=int(args.checkpoint_controller_repair_retry_max_attempts),
         repair_retry_escalation_mode=str(args.checkpoint_controller_repair_retry_escalation_mode),
         repair_retry_admission_policy=str(args.checkpoint_controller_repair_retry_admission_policy),
@@ -741,8 +745,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-controller-miss-threshold", type=float, default=0.05)
     parser.add_argument(
         "--checkpoint-controller-high-miss-no-admit-policy",
-        choices=("legacy_advance_stay", "repair_stop", "repair_retry"),
-        default="repair_stop",
+        choices=("bounded_stay_advance", "legacy_advance_stay", "repair_stop", "repair_retry"),
+        default=HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
     )
     parser.add_argument("--checkpoint-controller-repair-retry-max-attempts", type=int, default=2)
     parser.add_argument(

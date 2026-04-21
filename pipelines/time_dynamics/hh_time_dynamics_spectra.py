@@ -27,6 +27,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
+    high_miss_no_admit_soft_fallback_counts,
     physical_trajectory_rows,
     trajectory_repair_counts,
 )
@@ -53,6 +54,7 @@ class LoadedTrajectoryPayload:
     raw_trajectory_row_count: int = 0
     repair_event_row_count: int = 0
     trajectory_state_sample_count: int = 0
+    high_miss_no_admit_soft_fallback_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -200,6 +202,7 @@ def load_trajectory_payload(input_json: Path, *, time_key: str = "time") -> Load
     payload = _load_json(input_json)
     schema, rows_raw, container = _resolve_controller_rows(payload)
     repair_counts = trajectory_repair_counts(rows_raw)
+    soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(rows_raw)
     rows = physical_trajectory_rows(rows_raw)
     chosen_time_key = _select_time_key(rows, time_key)
 
@@ -260,6 +263,9 @@ def load_trajectory_payload(input_json: Path, *, time_key: str = "time") -> Load
         raw_trajectory_row_count=int(repair_counts["raw_trajectory_row_count"]),
         repair_event_row_count=int(repair_counts["repair_event_row_count"]),
         trajectory_state_sample_count=int(repair_counts["trajectory_state_sample_count"]),
+        high_miss_no_admit_soft_fallback_count=int(
+            soft_fallback_counts["high_miss_no_admit_soft_fallback_count"]
+        ),
     )
 
 
@@ -735,6 +741,9 @@ def _analysis_metadata(
         "raw_trajectory_row_count": int(payload.raw_trajectory_row_count),
         "repair_event_row_count": int(payload.repair_event_row_count),
         "trajectory_state_sample_count": int(payload.trajectory_state_sample_count),
+        "high_miss_no_admit_soft_fallback_count": int(
+            payload.high_miss_no_admit_soft_fallback_count
+        ),
         "num_sites": int(num_sites),
         "dt": None if dt is None else float(dt),
         "t_initial": None if payload.times.size == 0 else float(payload.times[0]),
