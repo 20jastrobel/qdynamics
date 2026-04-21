@@ -285,6 +285,20 @@ def test_optuna_parser_rejects_enable_and_disable_drive() -> None:
         )
 
 
+def test_optuna_parser_defaults_to_json_only_spectra_and_accepts_pdf_controls() -> None:
+    parser = realtime_optuna.build_parser()
+    default_args = parser.parse_args(["--artifact-json", "artifact.json"])
+    assert default_args.skip_spectra_pdf is True
+    assert realtime_optuna._build_base_run_config(default_args).skip_spectra_pdf is True
+
+    skip_args = parser.parse_args(["--artifact-json", "artifact.json", "--skip-spectra-pdf"])
+    assert skip_args.skip_spectra_pdf is True
+
+    opt_in_args = parser.parse_args(["--artifact-json", "artifact.json", "--with-spectra-pdf"])
+    assert opt_in_args.skip_spectra_pdf is False
+    assert realtime_optuna._build_base_run_config(opt_in_args).skip_spectra_pdf is False
+
+
 def test_build_realtime_tokens_keeps_isolated_override_surface() -> None:
     base = BaseRunConfig(artifact_json=Path("artifact.json"), disable_drive=True)
     params = TrialParams(
@@ -1569,7 +1583,7 @@ def test_evaluate_trial_converts_system_exit_into_failed_observation(tmp_path: P
     assert obs.error is not None and "SystemExit" in obs.error
 
 
-def test_evaluate_trial_writes_spectra_pdf_and_user_attrs(
+def test_evaluate_trial_skips_spectra_pdf_by_default_and_user_attrs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1590,6 +1604,48 @@ def test_evaluate_trial_writes_spectra_pdf_and_user_attrs(
         trial_number=0,
         params=TrialParams(),
         base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), disable_drive=True),
+        objective_weights=ObjectiveWeights(),
+        validity_gates=ValidityGates(),
+        output_dir=tmp_path,
+    )
+
+    assert obs.spectra_json is not None
+    assert obs.spectra_pdf is None
+    assert Path(obs.spectra_json).exists()
+    spectra_pdf = tmp_path / "trials" / "trial_0000" / "spectra.pdf"
+    assert not spectra_pdf.exists()
+    attrs = realtime_optuna._observation_to_user_attrs(obs)
+    assert attrs["spectra_pdf"] is None
+    summary_path = tmp_path / "trials" / "trial_0000" / "trial_summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["spectra_pdf"] is None
+
+
+def test_evaluate_trial_writes_spectra_pdf_when_opted_in_and_user_attrs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fake_run(*, args: object, params: TrialParams) -> dict[str, object]:
+        del params
+        payload = _synthetic_payload()
+        output_json = Path(str(getattr(args, "output_json")))
+        output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return payload
+
+    monkeypatch.setattr(
+        realtime_optuna,
+        "_run_realtime_from_args_with_optuna_overrides",
+        _fake_run,
+    )
+
+    obs = _evaluate_trial(
+        trial_number=0,
+        params=TrialParams(),
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            disable_drive=True,
+            skip_spectra_pdf=False,
+        ),
         objective_weights=ObjectiveWeights(),
         validity_gates=ValidityGates(),
         output_dir=tmp_path,

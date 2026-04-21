@@ -142,6 +142,7 @@ class BaseRunConfig:
     spectra_window: str = "hann"
     max_peaks: int = 5
     max_harmonic: int = 3
+    skip_spectra_pdf: bool = True
 
 
 @dataclass(frozen=True)
@@ -2519,6 +2520,7 @@ def _build_base_run_config(args: argparse.Namespace) -> BaseRunConfig:
         spectra_window=str(args.spectra_window),
         max_peaks=int(args.max_peaks),
         max_harmonic=int(args.max_harmonic),
+        skip_spectra_pdf=bool(args.skip_spectra_pdf),
     )
 
 
@@ -3360,11 +3362,14 @@ def _evaluate_trial(
             base_cfg=base_cfg,
         )
         _write_json(spectra_json, analysis)
-        render_spectrum_pdf(
-            analysis,
-            output_pdf=spectra_pdf,
-            max_harmonic=int(base_cfg.max_harmonic),
-        )
+        spectra_pdf_path: Path | None = None
+        if not bool(base_cfg.skip_spectra_pdf):
+            render_spectrum_pdf(
+                analysis,
+                output_pdf=spectra_pdf,
+                max_harmonic=int(base_cfg.max_harmonic),
+            )
+            spectra_pdf_path = spectra_pdf
         invalid_reasons = _invalid_reasons(metrics, gates=validity_gates)
         objective = _objective_value(metrics, objective_weights)
         status = "invalid" if invalid_reasons else "completed"
@@ -3377,7 +3382,7 @@ def _evaluate_trial(
             invalid_reasons=list(invalid_reasons),
             output_json=str(result_json),
             spectra_json=str(spectra_json),
-            spectra_pdf=str(spectra_pdf),
+            spectra_pdf=None if spectra_pdf_path is None else str(spectra_pdf_path),
             trial_progress_json=str(trial_progress_json),
             trial_partial_payload_json=str(trial_partial_payload_json),
             elapsed_s=float(time.time() - started),
@@ -3695,6 +3700,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--spectra-window", choices=["hann", "none"], default="hann")
     p.add_argument("--max-peaks", type=int, default=5)
     p.add_argument("--max-harmonic", type=int, default=3)
+    spectra_pdf_group = p.add_mutually_exclusive_group()
+    spectra_pdf_group.add_argument(
+        "--skip-spectra-pdf",
+        dest="skip_spectra_pdf",
+        action="store_true",
+        help="Write spectra JSON only; skip per-trial spectra PDF rendering (default).",
+    )
+    spectra_pdf_group.add_argument(
+        "--with-spectra-pdf",
+        dest="skip_spectra_pdf",
+        action="store_false",
+        help="Opt in to rendering a per-trial spectra PDF for each Optuna evaluation.",
+    )
+    p.set_defaults(skip_spectra_pdf=True)
 
     p.add_argument("--objective-weight-pair-mae-over-span", type=float, default=None)
     p.add_argument("--objective-weight-epsilon-osc", type=float, default=None)
