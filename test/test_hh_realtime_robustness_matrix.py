@@ -281,10 +281,105 @@ def test_compile_audit_tokens_are_defaulted(tmp_path: Path) -> None:
     assert realtime_args.checkpoint_controller_mode == "exact_v1"
     assert realtime_args.checkpoint_controller_reference_mode == "benchmark_exact"
     assert realtime_args.checkpoint_controller_high_miss_no_admit_policy == "bounded_stay_advance"
+    assert realtime_args.checkpoint_controller_confirm_score_mode == "compressed_whitened_v1"
+    assert realtime_args.checkpoint_controller_miss_persistence_window == 1
+    assert realtime_args.checkpoint_controller_miss_persistence_count == 1
+    assert realtime_args.checkpoint_controller_append_margin_abs == pytest.approx(1.0e-6)
     assert realtime_args.checkpoint_controller_repair_retry_max_attempts == 2
     assert realtime_args.checkpoint_controller_repair_retry_admission_policy == "strict"
     contract = matrix.validate_matrix_realtime_contract(tokens, args)
+    assert contract["confirm_score_mode"] == "compressed_whitened_v1"
+    assert contract["miss_persistence_window"] == 1
+    assert contract["miss_persistence_count"] == 1
+    assert contract["append_margin_abs"] == pytest.approx(1.0e-6)
     assert contract["compile_audit_preferred_fake_backends"] == "FakeMarrakesh,FakeNighthawk,FakeFez"
+
+
+def test_controller_profile_hh_l2_t8_anchor_sets_validated_knobs(tmp_path: Path) -> None:
+    args = matrix.build_parser().parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--output-dir",
+            str(tmp_path),
+            "--tag",
+            "unit_profile",
+            "--controller-profile",
+            "hh_l2_t8_anchor_v1",
+        ]
+    )
+    static_tokens, _static_base_cfg, *_ = build_case_realtime_tokens(
+        args=args,
+        case=stage0_cases()[0],
+        case_dir=tmp_path / "static_case",
+    )
+    drive_tokens, drive_base_cfg, *_ = build_case_realtime_tokens(
+        args=args,
+        case=stage1_cases()[0],
+        case_dir=tmp_path / "drive_case",
+    )
+    static_realtime_args = build_realtime_parser().parse_args(static_tokens)
+    drive_realtime_args = build_realtime_parser().parse_args(drive_tokens)
+    contract = matrix.validate_matrix_realtime_contract(drive_tokens, args)
+    trial_params = matrix._matrix_trial_params(args)
+
+    assert trial_params.confirm_score_mode == "exact_gain_ratio"
+    assert trial_params.miss_persistence_spec == "3:3"
+    assert trial_params.append_margin_abs == pytest.approx(1.0e-5)
+    assert static_realtime_args.enable_drive is False
+    assert static_realtime_args.drive_t0 == pytest.approx(0.0)
+    assert drive_realtime_args.enable_drive is True
+    assert drive_realtime_args.drive_t0 == pytest.approx(4.0)
+    assert drive_base_cfg.drive_t0 == pytest.approx(4.0)
+    assert drive_realtime_args.checkpoint_controller_high_miss_no_admit_policy == "bounded_stay_advance"
+    assert drive_realtime_args.checkpoint_controller_confirm_score_mode == "exact_gain_ratio"
+    assert drive_realtime_args.checkpoint_controller_miss_persistence_window == 3
+    assert drive_realtime_args.checkpoint_controller_miss_persistence_count == 3
+    assert drive_realtime_args.checkpoint_controller_append_margin_abs == pytest.approx(1.0e-5)
+    assert contract["drive_t0"] == pytest.approx(4.0)
+    assert contract["confirm_score_mode"] == "exact_gain_ratio"
+    assert contract["miss_persistence_window"] == 3
+    assert contract["miss_persistence_count"] == 3
+    assert contract["append_margin_abs"] == pytest.approx(1.0e-5)
+
+
+def test_controller_profile_allows_explicit_drive_t0_and_knob_overrides(tmp_path: Path) -> None:
+    args = matrix.build_parser().parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--output-dir",
+            str(tmp_path),
+            "--tag",
+            "unit_profile_override",
+            "--controller-profile",
+            "hh_l2_t8_anchor_v1",
+            "--drive-t0",
+            "2.5",
+            "--checkpoint-controller-confirm-score-mode",
+            "compressed_whitened_v1",
+            "--checkpoint-controller-miss-persistence",
+            "5/3",
+            "--checkpoint-controller-append-margin-abs",
+            "2e-5",
+        ]
+    )
+    tokens, _base_cfg, *_ = build_case_realtime_tokens(
+        args=args,
+        case=stage1_cases()[0],
+        case_dir=tmp_path / "drive_case_override",
+    )
+    realtime_args = build_realtime_parser().parse_args(tokens)
+    trial_params = matrix._matrix_trial_params(args)
+
+    assert trial_params.confirm_score_mode == "compressed_whitened_v1"
+    assert trial_params.miss_persistence_spec == "5:3"
+    assert trial_params.append_margin_abs == pytest.approx(2.0e-5)
+    assert realtime_args.drive_t0 == pytest.approx(2.5)
+    assert realtime_args.checkpoint_controller_confirm_score_mode == "compressed_whitened_v1"
+    assert realtime_args.checkpoint_controller_miss_persistence_window == 5
+    assert realtime_args.checkpoint_controller_miss_persistence_count == 3
+    assert realtime_args.checkpoint_controller_append_margin_abs == pytest.approx(2.0e-5)
 
 
 def test_compile_audit_tokens_normalize_legacy_alias(tmp_path: Path) -> None:
@@ -366,6 +461,7 @@ def test_drive_a0_safe_case_enables_drive_with_zero_amplitude(tmp_path: Path) ->
     assert realtime_args.drive_omega == pytest.approx(1.0)
     assert realtime_args.drive_tbar == pytest.approx(4.0)
     assert realtime_args.drive_phi == pytest.approx(math.pi / 2.0)
+    assert realtime_args.drive_t0 == pytest.approx(0.0)
 
 
 def test_high_signal_fields_use_site_or_exact_energy_span() -> None:
@@ -442,7 +538,14 @@ def test_matrix_summary_classifies_cases_and_high_signal(tmp_path: Path) -> None
     assert summary["scope"]["repair_retry_rescue_configured"] is False
     assert summary["scope"]["repair_retry_rescue_active"] is False
     assert summary["scope"]["high_miss_no_admit_soft_fallback_default"] is True
+    assert summary["defaults"]["controller_profile"] == "default"
     assert summary["defaults"]["high_miss_no_admit_policy"] == "bounded_stay_advance"
+    assert summary["defaults"]["confirm_score_mode"] == "compressed_whitened_v1"
+    assert summary["defaults"]["miss_persistence_window"] == 1
+    assert summary["defaults"]["miss_persistence_count"] == 1
+    assert summary["defaults"]["append_margin_abs"] == pytest.approx(1.0e-6)
+    assert summary["defaults"]["drive_t0"] == pytest.approx(0.0)
+    assert summary["defaults"]["drive_t0_explicit"] is False
     assert summary["defaults"]["repair_retry_max_attempts"] == 2
     assert summary["defaults"]["repair_retry_admission_policy"] == "strict"
 

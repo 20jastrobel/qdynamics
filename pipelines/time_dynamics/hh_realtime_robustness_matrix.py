@@ -36,6 +36,7 @@ from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E
 )
 from pipelines.time_dynamics.hh_realtime_route_defaults import (  # noqa: E402
     DRIVE_PATTERN_DEFAULT,
+    DRIVE_T0_DEFAULT,
     DRIVE_TIME_SAMPLING_DEFAULT,
     EXACT_STEPS_MULTIPLIER_DEFAULT,
     NUM_TIMES_DEFAULT,
@@ -61,6 +62,19 @@ DEFAULT_ARTIFACT_JSON = Path(
 DEFAULT_OUTPUT_DIR = Path("artifacts/time_dynamics/hh_realtime_robustness_matrix")
 DEFAULT_TAG = "hh_l2_nph1_math17a_robustness_matrix"
 DEFAULT_COMPILE_AUDIT_PREFERRED_FAKES = "FakeMarrakesh,FakeNighthawk,FakeFez"
+CONTROLLER_PROFILE_DEFAULT = "default"
+CONTROLLER_PROFILE_HH_L2_T8_ANCHOR_V1 = "hh_l2_t8_anchor_v1"
+_CONTROLLER_PROFILE_CHOICES = (
+    CONTROLLER_PROFILE_DEFAULT,
+    CONTROLLER_PROFILE_HH_L2_T8_ANCHOR_V1,
+)
+_HH_L2_T8_ANCHOR_PROFILE = {
+    "high_miss_no_admit_policy": "bounded_stay_advance",
+    "confirm_score_mode": "exact_gain_ratio",
+    "miss_persistence_spec": "3:3",
+    "append_margin_abs": 1.0e-5,
+    "drive_t0": 4.0,
+}
 _STAGE0 = 0
 _STAGE1 = 1
 _STAGE2 = 2
@@ -364,6 +378,76 @@ def validate_artifact_scope(artifact_json: Path | str) -> ArtifactScope:
     )
 
 
+def _controller_profile_settings(args: argparse.Namespace) -> dict[str, Any]:
+    profile = str(getattr(args, "controller_profile", CONTROLLER_PROFILE_DEFAULT))
+    if profile == CONTROLLER_PROFILE_HH_L2_T8_ANCHOR_V1:
+        return dict(_HH_L2_T8_ANCHOR_PROFILE)
+    return {}
+
+
+def _normalize_miss_persistence_spec(raw: str | None) -> str | None:
+    if raw in {None, ""}:
+        return None
+    text = str(raw).strip().replace("/", ":")
+    if ":" not in text:
+        raise ValueError("miss persistence must use WINDOW:COUNT, e.g. 3:3.")
+    raw_window, raw_count = text.split(":", 1)
+    try:
+        window = int(raw_window)
+        count = int(raw_count)
+    except Exception as exc:
+        raise ValueError("miss persistence WINDOW and COUNT must be integers.") from exc
+    if window < 1:
+        raise ValueError("miss persistence WINDOW must be >= 1.")
+    if count < 1:
+        raise ValueError("miss persistence COUNT must be >= 1.")
+    if count > window:
+        raise ValueError("miss persistence COUNT must be <= WINDOW.")
+    return f"{window}:{count}"
+
+
+def _miss_persistence_window_count(spec: str | None) -> tuple[int, int]:
+    normalized = _normalize_miss_persistence_spec(spec)
+    if normalized is None:
+        return 1, 1
+    raw_window, raw_count = normalized.split(":", 1)
+    return int(raw_window), int(raw_count)
+
+
+def _resolved_trial_param_value(
+    args: argparse.Namespace,
+    key: str,
+    explicit_value: Any,
+    *,
+    default: Any = None,
+) -> Any:
+    if explicit_value not in {None, ""}:
+        return explicit_value
+    profile_value = _controller_profile_settings(args).get(str(key), None)
+    if profile_value not in {None, ""}:
+        return profile_value
+    return default
+
+
+def _resolved_case_drive_t0(args: argparse.Namespace, *, enable_drive: bool) -> float:
+    explicit = getattr(args, "drive_t0", None)
+    if explicit is not None:
+        return float(explicit)
+    if bool(enable_drive):
+        profile_value = _controller_profile_settings(args).get("drive_t0", None)
+        if profile_value is not None:
+            return float(profile_value)
+    return float(DRIVE_T0_DEFAULT)
+
+
+def _resolved_summary_drive_t0(args: argparse.Namespace) -> float:
+    explicit = getattr(args, "drive_t0", None)
+    if explicit is not None:
+        return float(explicit)
+    profile_value = _controller_profile_settings(args).get("drive_t0", None)
+    return float(DRIVE_T0_DEFAULT if profile_value is None else profile_value)
+
+
 def _case_base_config(args: argparse.Namespace, case: MatrixCase) -> BaseRunConfig:
     return BaseRunConfig(
         artifact_json=Path(args.artifact_json),
@@ -385,7 +469,7 @@ def _case_base_config(args: argparse.Namespace, case: MatrixCase) -> BaseRunConf
         drive_custom_weights=str(args.drive_custom_weights),
         drive_include_identity=bool(args.drive_include_identity),
         drive_time_sampling=str(args.drive_time_sampling),
-        drive_t0=float(args.drive_t0),
+        drive_t0=_resolved_case_drive_t0(args, enable_drive=bool(case.enable_drive)),
         exact_steps_multiplier=int(args.exact_steps_multiplier),
         pair=str(args.pair),
         spectra_detrend=str(args.spectra_detrend),
@@ -396,6 +480,23 @@ def _case_base_config(args: argparse.Namespace, case: MatrixCase) -> BaseRunConf
 
 
 def _matrix_trial_params(args: argparse.Namespace) -> TrialParams:
+    confirm_score_mode = _resolved_trial_param_value(
+        args,
+        "confirm_score_mode",
+        getattr(args, "checkpoint_controller_confirm_score_mode", None),
+    )
+    miss_persistence_spec = _normalize_miss_persistence_spec(
+        _resolved_trial_param_value(
+            args,
+            "miss_persistence_spec",
+            getattr(args, "checkpoint_controller_miss_persistence", None),
+        )
+    )
+    append_margin_abs = _resolved_trial_param_value(
+        args,
+        "append_margin_abs",
+        getattr(args, "checkpoint_controller_append_margin_abs", None),
+    )
     return TrialParams(
         include_tangent_secant_proposal=False,
         high_miss_no_admit_policy=normalize_high_miss_no_admit_policy(
@@ -408,6 +509,9 @@ def _matrix_trial_params(args: argparse.Namespace) -> TrialParams:
             args.checkpoint_controller_repair_retry_rescue_min_gain_ratio
         ),
         repair_retry_rescue_attempt=str(args.checkpoint_controller_repair_retry_rescue_attempt),
+        miss_persistence_spec=miss_persistence_spec,
+        append_margin_abs=None if append_margin_abs is None else float(append_margin_abs),
+        confirm_score_mode=None if confirm_score_mode in {None, ""} else str(confirm_score_mode),
     )
 
 
@@ -432,15 +536,22 @@ def _append_compile_audit_tokens(tokens: list[str], args: argparse.Namespace) ->
 
 def validate_matrix_realtime_contract(tokens: Sequence[str], args: argparse.Namespace) -> dict[str, Any]:
     realtime_args = build_realtime_parser().parse_args([str(token) for token in tokens])
+    trial_params = _matrix_trial_params(args)
+    miss_window, miss_count = _miss_persistence_window_count(trial_params.miss_persistence_spec)
     contract = {
         "t_final": float(realtime_args.t_final),
         "num_times": int(realtime_args.num_times),
         "exact_steps_multiplier": int(realtime_args.exact_steps_multiplier),
+        "drive_t0": float(realtime_args.drive_t0),
         "checkpoint_controller_mode": str(realtime_args.checkpoint_controller_mode),
         "checkpoint_controller_reference_mode": str(realtime_args.checkpoint_controller_reference_mode),
         "high_miss_no_admit_policy": normalize_high_miss_no_admit_policy(
             realtime_args.checkpoint_controller_high_miss_no_admit_policy
         ),
+        "confirm_score_mode": str(realtime_args.checkpoint_controller_confirm_score_mode),
+        "miss_persistence_window": int(realtime_args.checkpoint_controller_miss_persistence_window),
+        "miss_persistence_count": int(realtime_args.checkpoint_controller_miss_persistence_count),
+        "append_margin_abs": float(realtime_args.checkpoint_controller_append_margin_abs),
         "repair_retry_max_attempts": int(realtime_args.checkpoint_controller_repair_retry_max_attempts),
         "repair_retry_escalation_mode": str(realtime_args.checkpoint_controller_repair_retry_escalation_mode),
         "repair_retry_admission_policy": str(realtime_args.checkpoint_controller_repair_retry_admission_policy),
@@ -458,10 +569,17 @@ def validate_matrix_realtime_contract(tokens: Sequence[str], args: argparse.Name
         "t_final": float(args.t_final),
         "num_times": int(args.num_times),
         "exact_steps_multiplier": int(args.exact_steps_multiplier),
+        "drive_t0": _resolved_case_drive_t0(args, enable_drive=bool(realtime_args.enable_drive)),
         "checkpoint_controller_mode": "exact_v1",
         "checkpoint_controller_reference_mode": "benchmark_exact",
         "high_miss_no_admit_policy": normalize_high_miss_no_admit_policy(
             args.checkpoint_controller_high_miss_no_admit_policy
+        ),
+        "confirm_score_mode": str(trial_params.confirm_score_mode or "compressed_whitened_v1"),
+        "miss_persistence_window": int(miss_window),
+        "miss_persistence_count": int(miss_count),
+        "append_margin_abs": float(
+            1.0e-6 if trial_params.append_margin_abs is None else trial_params.append_margin_abs
         ),
         "repair_retry_max_attempts": int(args.checkpoint_controller_repair_retry_max_attempts),
         "repair_retry_escalation_mode": str(args.checkpoint_controller_repair_retry_escalation_mode),
@@ -698,11 +816,14 @@ def _evaluate_case(
             base_cfg=base_cfg,
         )
         _write_json(spectra_json, analysis)
-        render_spectrum_pdf(
-            analysis,
-            output_pdf=spectra_pdf,
-            max_harmonic=int(base_cfg.max_harmonic),
-        )
+        spectra_pdf_path: Path | None = None
+        if not bool(getattr(args, "skip_spectra_pdf", False)):
+            render_spectrum_pdf(
+                analysis,
+                output_pdf=spectra_pdf,
+                max_harmonic=int(base_cfg.max_harmonic),
+            )
+            spectra_pdf_path = spectra_pdf
         invalid_reasons = _invalid_reasons(metrics, gates=validity_gates)
         high_signal = high_signal_fields(
             payload=payload,
@@ -721,7 +842,7 @@ def _evaluate_case(
             invalid_reasons=list(invalid_reasons),
             result_json=str(result_json),
             spectra_json=str(spectra_json),
-            spectra_pdf=str(spectra_pdf),
+            spectra_pdf=None if spectra_pdf_path is None else str(spectra_pdf_path),
             progress_json=str(progress_json) if progress_json.exists() else str(progress_json),
             partial_payload_json=str(partial_payload_json) if partial_payload_json.exists() else str(partial_payload_json),
             input_tokens_json=str(input_tokens_json),
@@ -796,6 +917,8 @@ def build_matrix_summary(
         for obs in observations
         if bool(obs.high_signal.get("is_high_signal")) and obs.status == "completed"
     ]
+    trial_params = _matrix_trial_params(args)
+    miss_window, miss_count = _miss_persistence_window_count(trial_params.miss_persistence_spec)
     high_miss_policy = normalize_high_miss_no_admit_policy(
         args.checkpoint_controller_high_miss_no_admit_policy
     )
@@ -835,12 +958,19 @@ def build_matrix_summary(
             "matrix_argv": list(getattr(args, "_matrix_argv", [])),
         },
         "defaults": {
+            "controller_profile": str(args.controller_profile),
             "t_final": float(args.t_final),
             "num_times": int(args.num_times),
             "exact_steps_multiplier": int(args.exact_steps_multiplier),
             "checkpoint_controller_mode": "exact_v1",
             "checkpoint_controller_reference_mode": "benchmark_exact",
             "high_miss_no_admit_policy": str(high_miss_policy),
+            "confirm_score_mode": str(trial_params.confirm_score_mode or "compressed_whitened_v1"),
+            "miss_persistence_window": int(miss_window),
+            "miss_persistence_count": int(miss_count),
+            "append_margin_abs": float(
+                1.0e-6 if trial_params.append_margin_abs is None else trial_params.append_margin_abs
+            ),
             "repair_retry_max_attempts": int(args.checkpoint_controller_repair_retry_max_attempts),
             "repair_retry_escalation_mode": str(args.checkpoint_controller_repair_retry_escalation_mode),
             "repair_retry_admission_policy": str(args.checkpoint_controller_repair_retry_admission_policy),
@@ -855,7 +985,9 @@ def build_matrix_summary(
             "compile_audit_preferred_fake_backends": str(args.compile_audit_preferred_fake_backends),
             "drive_pattern": str(args.drive_pattern),
             "drive_time_sampling": str(args.drive_time_sampling),
-            "drive_t0": float(args.drive_t0),
+            "drive_t0": _resolved_summary_drive_t0(args),
+            "drive_t0_explicit": bool(getattr(args, "drive_t0", None) is not None),
+            "skip_spectra_pdf": bool(getattr(args, "skip_spectra_pdf", False)),
         },
         "stage2": {
             "mode": str(args.stage2_mode),
@@ -991,6 +1123,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
     parser.add_argument("--summary-json", default=None)
     parser.add_argument("--tag", default=DEFAULT_TAG)
+    parser.add_argument(
+        "--controller-profile",
+        choices=_CONTROLLER_PROFILE_CHOICES,
+        default=CONTROLLER_PROFILE_DEFAULT,
+        help=(
+            "Reusable controller knob bundle. hh_l2_t8_anchor_v1 sets the validated L=2 t=8 "
+            "anchor knobs while leaving explicit CLI overrides authoritative."
+        ),
+    )
     parser.add_argument("--loader-mode", default="replay_family")
     parser.add_argument("--generator-family", default="match_adapt")
     parser.add_argument("--fallback-family", default="full_meta")
@@ -1003,7 +1144,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--drive-custom-weights", default="")
     parser.add_argument("--drive-include-identity", action="store_true")
     parser.add_argument("--drive-time-sampling", default=DRIVE_TIME_SAMPLING_DEFAULT)
-    parser.add_argument("--drive-t0", type=float, default=0.0)
+    parser.add_argument(
+        "--drive-t0",
+        type=float,
+        default=None,
+        help=(
+            "Explicit drive time offset. If omitted, hh_l2_t8_anchor_v1 uses 4.0 for drive cases; "
+            "other profiles use the route default."
+        ),
+    )
     parser.add_argument("--pair", default="auto")
     parser.add_argument("--spectra-detrend", choices=("constant", "linear", "none"), default="linear")
     parser.add_argument("--spectra-window", choices=("hann", "none"), default="hann")
@@ -1054,6 +1203,23 @@ def build_parser() -> argparse.ArgumentParser:
         default="terminal_attempt_only",
     )
     parser.add_argument(
+        "--checkpoint-controller-confirm-score-mode",
+        choices=("exact_gain_ratio", "compressed_whitened_v1"),
+        default=None,
+        help="Explicitly forward the controller confirm-score mode; profile/default may also set it.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-miss-persistence",
+        default=None,
+        help="Explicit high-miss persistence as WINDOW:COUNT or WINDOW/COUNT, e.g. 3:3.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-append-margin-abs",
+        type=float,
+        default=None,
+        help="Explicit append absolute-improvement margin. Unset leaves legacy route default unless a profile sets it.",
+    )
+    parser.add_argument(
         "--compile-audit-mode",
         choices=("off", "final_scaffold"),
         default="final_scaffold",
@@ -1066,15 +1232,33 @@ def build_parser() -> argparse.ArgumentParser:
         "--compile-audit-preferred-fake-backends",
         default=DEFAULT_COMPILE_AUDIT_PREFERRED_FAKES,
     )
+    parser.add_argument(
+        "--skip-spectra-pdf",
+        action="store_true",
+        help="Write spectra JSON only; skip per-case spectra PDF rendering.",
+    )
     return parser
 
 
 def _normalize_args(args: argparse.Namespace) -> argparse.Namespace:
     if bool(args.include_stage2) and str(args.stage2_mode) == "off":
         args.stage2_mode = "if-miss"
+    if str(getattr(args, "controller_profile", CONTROLLER_PROFILE_DEFAULT)) not in _CONTROLLER_PROFILE_CHOICES:
+        raise ValueError(f"Unsupported controller profile {args.controller_profile!r}.")
     args.checkpoint_controller_high_miss_no_admit_policy = normalize_high_miss_no_admit_policy(
         args.checkpoint_controller_high_miss_no_admit_policy
     )
+    args.checkpoint_controller_miss_persistence = _normalize_miss_persistence_spec(
+        getattr(args, "checkpoint_controller_miss_persistence", None)
+    )
+    if getattr(args, "checkpoint_controller_append_margin_abs", None) is not None:
+        append_margin = float(args.checkpoint_controller_append_margin_abs)
+        if not math.isfinite(append_margin) or append_margin < 0.0:
+            raise ValueError("--checkpoint-controller-append-margin-abs must be finite and nonnegative.")
+    if getattr(args, "drive_t0", None) is not None:
+        drive_t0 = float(args.drive_t0)
+        if not math.isfinite(drive_t0):
+            raise ValueError("--drive-t0 must be finite.")
     retry_attempts = int(args.checkpoint_controller_repair_retry_max_attempts)
     if retry_attempts < 0 or retry_attempts > 2:
         raise ValueError("--checkpoint-controller-repair-retry-max-attempts must be between 0 and 2.")

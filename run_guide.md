@@ -68,6 +68,15 @@ python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
   --output-dir artifacts/time_dynamics/hh_realtime_robustness_matrix \
   --tag hh_l2_nph1_math17a_matrix
 
+# Validated t=8 anchor controller profile for the same Stage 0/1 matrix; JSON-only spectra sidecars
+python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-dir artifacts/time_dynamics/hh_realtime_robustness_matrix \
+  --tag hh_l2_nph1_math17a_anchor_profile_matrix \
+  --controller-profile hh_l2_t8_anchor_v1 \
+  --stage2-mode off \
+  --skip-spectra-pdf
+
 # Same matrix with conditional Stage 2 escalation if Stage 1 has no completed high-signal case
 python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
   --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
@@ -131,7 +140,7 @@ Notes:
 - For `hh_realtime_from_adapt_artifact`, drive parameters are explicit physics choices. They are inert unless `--enable-drive` is supplied and must not be inferred from archival `secant_lead*` runs.
 - `hh_realtime_from_adapt_artifact` compile audit flags are opt-in only: `--compile-audit-mode final_scaffold`, `--compile-audit-backend-name`, `--compile-audit-seed-transpiler`, `--compile-audit-optimization-level`, and `--compile-audit-preferred-fake-backends`. The audit is local-fake-only and does not instantiate IBM Runtime; non-`Fake*` backend names are resolved through installed local `Fake*` mapping/fallback only.
 - Useful compile-audited regression reference (do not regenerate unless asked): `artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1/result.json` and `output/pdf/20260421_hh_l2_t8_good_trial_compile_audit_regression.pdf` cover HH `L=2`, `n_ph_max=1`, `t_final=8` on the Chapter 17A route with final-scaffold compile audit.
-- `hh_realtime_robustness_matrix.py` is deterministic and HH-only (`L=2`, `n_ph_max=1`); it defaults to Stage 0/1 only, `t_final=8.0`, `num_times=161`, controller `exact_v1`, reference `benchmark_exact`, high-miss/no-admit policy `bounded_stay_advance`, and final-scaffold compile audit on `FakeMarrakesh` with local fake fallback. It does not run Optuna, noisy guardrails, scaffold adapters, or real QPU/Runtime.
+- `hh_realtime_robustness_matrix.py` is deterministic and HH-only (`L=2`, `n_ph_max=1`); it defaults to Stage 0/1 only, `t_final=8.0`, `num_times=161`, controller `exact_v1`, reference `benchmark_exact`, high-miss/no-admit policy `bounded_stay_advance`, and final-scaffold compile audit on `FakeMarrakesh` with local fake fallback. It does not run Optuna, noisy guardrails, scaffold adapters, or real QPU/Runtime. Use `--controller-profile hh_l2_t8_anchor_v1` for the validated t=8 anchor knobs (`bounded_stay_advance`, `confirm_score_mode=exact_gain_ratio`, miss persistence `3:3`, `append_margin_abs=1e-5`, and profile drive-case `drive_t0=4.0` unless `--drive-t0` is explicit); use `--skip-spectra-pdf` when JSON summaries/spectra are sufficient.
 - `bounded_stay_advance` is the canonical default high-miss/no-admit policy. It does not relax append gates. When HighMiss is active and no append is admitted, it advances one physical `state_sample` on the current scaffold, leaves `repair_count` unchanged, and emits `high_miss_no_admit_soft_fallback*` telemetry plus the original strict no-admit reason.
 - `repair_stop` is explicit strict terminal diagnostic mode via `--checkpoint-controller-high-miss-no-admit-policy repair_stop`.
 - `repair_retry` is experimental and explicit opt-in only via `--checkpoint-controller-high-miss-no-admit-policy repair_retry`. Retry reuses the same physical checkpoint, emits diagnostic repair-event rows, and stops with `repair_retry_exhausted_high_miss_no_admit` if the bounded retry ladder does not admit a real candidate/state decision.
