@@ -150,14 +150,23 @@ def spin_boson_observable_snapshot(
         compiled_poly_cache=compiled_poly_cache,
         pauli_action_cache=pauli_action_cache,
     )
+    emitter_mode_labels = [str(x) for x in mode_labels[:2]]
+    while len(emitter_mode_labels) < 2:
+        emitter_mode_labels.append("g" if len(emitter_mode_labels) == 0 else "e")
+    component_labels = [
+        (label if label.startswith("n_") else f"n_{label}")
+        for label in emitter_mode_labels[:2]
+    ] + ["n_b"]
     return {
         "observable_family": "spin_boson",
         "n_up_site": [],
         "n_dn_site": [],
-        "site_occupations": [],
+        "site_occupations": [float(n_g), float(n_e), float(n_b)],
+        "site_occupations_label": "emitter_and_boson_occupations",
+        "site_occupations_component_labels": [str(x) for x in component_labels],
         "doublon": float("nan"),
         "staggered": float("nan"),
-        "emitter_mode_labels": [str(x) for x in mode_labels],
+        "emitter_mode_labels": emitter_mode_labels,
         "emitter_ground_occupation": float(n_g),
         "emitter_excited_occupation": float(n_e),
         "boson_number": float(n_b),

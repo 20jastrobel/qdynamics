@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -77,17 +78,68 @@ def test_realtime_from_adapt_artifact_spin_boson_fixture_writes_static_output(
     assert "emitter_imbalance" in payload["trajectory"][0]
 
 
-def test_realtime_from_adapt_artifact_rejects_non_hh_benchmark_exact(
+def test_realtime_from_adapt_artifact_spin_boson_fixture_writes_benchmark_exact_output(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "spin_boson_benchmark_exact.json"
+    exit_code = realtime_main(
+        [
+            "--artifact-json",
+            str(_spin_boson_fixture_path()),
+            "--output-json",
+            str(output_json),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "spin_boson_benchmark_exact",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+    first_row = payload["trajectory"][0]
+
+    assert int(exit_code) == 0
+    assert payload["runtime_contract"]["problem_family"] == "spin_boson"
+    assert payload["reference"]["reference_mode"] == "benchmark_exact"
+    assert payload["reference"]["observable_family"] == "spin_boson"
+    assert payload["reference"]["primary_density_mode"] == "imbalance"
+    assert first_row["site_occupations_label"] == "emitter_and_boson_occupations"
+    assert first_row["site_occupations_component_labels"] == ["n_g", "n_e", "n_b"]
+    assert len(first_row["site_occupations"]) == 3
+    assert len(first_row["site_occupations_exact"]) == 3
+    assert math.isfinite(float(first_row["fidelity_exact"]))
+    assert math.isfinite(float(first_row["abs_primary_density_error"]))
+    assert first_row["doublon"] is None
+    assert first_row["staggered"] is None
+    assert first_row["doublon_exact"] is None
+    assert first_row["abs_doublon_error"] is None
+    assert first_row["staggered_exact"] is None
+    assert first_row["abs_staggered_error"] is None
+    assert "NaN" not in payload_text
+
+
+def test_realtime_from_adapt_artifact_rejects_spin_boson_benchmark_exact_with_non_auto_primary_density_mode(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
         _minimal_cli_args(tmp_path)
-        + ["--checkpoint-controller-reference-mode", "benchmark_exact"]
+        + [
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "pair_difference",
+        ]
     )
 
-    with pytest.raises(ValueError, match="reference-mode off"):
+    with pytest.raises(ValueError, match="primary-density-target-mode auto"):
         build_controller_bundle_from_args(args)
-
 
 
 def test_realtime_from_adapt_artifact_rejects_non_hh_drive(

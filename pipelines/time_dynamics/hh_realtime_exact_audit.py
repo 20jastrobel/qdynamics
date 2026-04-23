@@ -10,6 +10,7 @@ from typing import Any, Mapping, MutableMapping, Sequence
 
 import numpy as np
 
+from pipelines.time_dynamics.realtime_observables import observable_family_key
 from src.quantum.drives_time_potential import reference_method_name
 
 
@@ -78,6 +79,87 @@ def _drive_config_payload(drive_config: Any | None) -> dict[str, Any] | None:
         "drive_t0": float(drive_config.drive_t0),
         "exact_steps_multiplier": int(drive_config.exact_steps_multiplier),
     }
+
+
+def _finite_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if not np.isfinite(out) else float(out)
+
+
+def _abs_error_or_none(lhs: Any, rhs: Any) -> float | None:
+    lhs_f = _finite_or_none(lhs)
+    rhs_f = _finite_or_none(rhs)
+    if lhs_f is None or rhs_f is None:
+        return None
+    return float(abs(float(lhs_f) - float(rhs_f)))
+
+
+def _matching_vector_or_none(
+    snapshot: Mapping[str, Any],
+) -> tuple[list[float], str | None, list[str] | None]:
+    try:
+        values = np.asarray(snapshot.get("site_occupations", ()), dtype=float).reshape(-1)
+    except (TypeError, ValueError):
+        values = np.asarray([], dtype=float)
+    payload_values = (
+        [float(x) for x in values.tolist()]
+        if values.size > 0 and np.all(np.isfinite(values))
+        else []
+    )
+    label_raw = snapshot.get("site_occupations_label", None)
+    label = None if label_raw in {None, ""} else str(label_raw)
+    component_labels_raw = snapshot.get("site_occupations_component_labels", None)
+    component_labels = (
+        [str(x) for x in component_labels_raw]
+        if isinstance(component_labels_raw, Sequence)
+        and not isinstance(component_labels_raw, (str, bytes, bytearray))
+        else None
+    )
+    return payload_values, label, component_labels
+
+
+def _vector_error_max_or_none(lhs: Sequence[float], rhs: Sequence[float]) -> float | None:
+    lhs_arr = np.asarray(lhs, dtype=float).reshape(-1)
+    rhs_arr = np.asarray(rhs, dtype=float).reshape(-1)
+    if (
+        lhs_arr.size <= 0
+        or lhs_arr.size != rhs_arr.size
+        or not np.all(np.isfinite(lhs_arr))
+        or not np.all(np.isfinite(rhs_arr))
+    ):
+        return None
+    return float(np.max(np.abs(lhs_arr - rhs_arr)))
+
+
+def _vector_abs_error_or_none(lhs: Sequence[float], rhs: Sequence[float]) -> list[float] | None:
+    lhs_arr = np.asarray(lhs, dtype=float).reshape(-1)
+    rhs_arr = np.asarray(rhs, dtype=float).reshape(-1)
+    if (
+        lhs_arr.size <= 0
+        or lhs_arr.size != rhs_arr.size
+        or not np.all(np.isfinite(lhs_arr))
+        or not np.all(np.isfinite(rhs_arr))
+    ):
+        return None
+    return [float(x) for x in np.abs(lhs_arr - rhs_arr).tolist()]
+
+
+def _benchmark_snapshot_payload(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    payload = dict(snapshot)
+    payload["doublon"] = _finite_or_none(payload.get("doublon"))
+    payload["staggered"] = _finite_or_none(payload.get("staggered"))
+    site_values, label, component_labels = _matching_vector_or_none(payload)
+    payload["site_occupations"] = [float(x) for x in site_values]
+    if label is not None:
+        payload["site_occupations_label"] = str(label)
+    if component_labels is not None:
+        payload["site_occupations_component_labels"] = [str(x) for x in component_labels]
+    return payload
 
 
 class RealtimeExactAuditHelper:
@@ -322,18 +404,20 @@ def exact_v1_pre_action_snapshot(
         dtype=complex,
     ).reshape(-1)
     psi_exact = np.asarray(exact_helper.state_at(float(time_value)), dtype=complex).reshape(-1)
-    current_obs = controller._observable_snapshot(psi_current)
-    exact_obs = controller._observable_snapshot(psi_exact)
-    current_sites = np.asarray(current_obs["site_occupations"], dtype=float).reshape(-1)
-    exact_sites = np.asarray(exact_obs["site_occupations"], dtype=float).reshape(-1)
-    site_error = (
-        float(np.max(np.abs(current_sites - exact_sites)))
-        if current_sites.size == exact_sites.size and current_sites.size > 0
-        else float("nan")
+    current_obs = _benchmark_snapshot_payload(controller._observable_snapshot(psi_current))
+    exact_obs = _benchmark_snapshot_payload(controller._observable_snapshot(psi_exact))
+    current_sites, current_label, current_components = _matching_vector_or_none(current_obs)
+    exact_sites, exact_label, exact_components = _matching_vector_or_none(exact_obs)
+    site_error = _vector_error_max_or_none(current_sites, exact_sites)
+    primary_density_current = _finite_or_none(
+        controller._primary_density_value_from_snapshot(current_obs)
     )
-    primary_density_error = abs(
-        float(controller._primary_density_value_from_snapshot(current_obs))
-        - float(controller._primary_density_value_from_snapshot(exact_obs))
+    primary_density_exact = _finite_or_none(
+        controller._primary_density_value_from_snapshot(exact_obs)
+    )
+    primary_density_error = _abs_error_or_none(
+        primary_density_current,
+        primary_density_exact,
     )
     energy_current = float(
         np.real(np.vdot(psi_current, np.asarray(step_hamiltonian.hmat, dtype=complex) @ psi_current))
@@ -356,14 +440,35 @@ def exact_v1_pre_action_snapshot(
         "psi_ref": np.asarray(controller.replay_context.psi_ref, dtype=complex).reshape(-1).copy(),
         "psi_current": np.asarray(psi_current, dtype=complex).reshape(-1),
         "psi_exact": np.asarray(psi_exact, dtype=complex).reshape(-1).copy(),
+        "observable_family": str(
+            current_obs.get(
+                "observable_family",
+                observable_family_key(getattr(controller, "resolved_problem", None)),
+            )
+        ),
         "current_observables": dict(current_obs),
         "exact_observables": dict(exact_obs),
+        "site_occupations_label": (
+            str(current_label)
+            if current_label is not None
+            else (None if exact_label is None else str(exact_label))
+        ),
+        "site_occupations_component_labels": (
+            [str(x) for x in current_components]
+            if current_components is not None
+            else (
+                None
+                if exact_components is None
+                else [str(x) for x in exact_components]
+            )
+        ),
+        "primary_density_mode": str(controller._exact_forecast_primary_density_target_mode()),
         "fidelity_exact": float(abs(np.vdot(psi_exact, psi_current)) ** 2),
         "energy_current": float(energy_current),
         "energy_exact": float(energy_exact),
         "abs_energy_total_error": float(abs(energy_current - energy_exact)),
-        "site_occupations_abs_error_max": float(site_error),
-        "abs_primary_density_error": float(primary_density_error),
+        "site_occupations_abs_error_max": site_error,
+        "abs_primary_density_error": primary_density_error,
         "scaffold_labels": controller._current_scaffold_labels(),
         "logical_block_count": int(controller.current_layout.logical_parameter_count),
         "runtime_parameter_count": int(controller.current_layout.runtime_parameter_count),
@@ -395,42 +500,67 @@ def exact_step_forecast(
     energy_total_exact_next = float(
         np.real(np.vdot(psi_exact, step_hamiltonian.hmat @ psi_exact))
     )
-    pred_obs = controller._observable_snapshot(psi_pred)
-    exact_obs = controller._observable_snapshot(psi_exact)
-    pred_site = np.asarray(pred_obs["site_occupations"], dtype=float)
-    exact_site = np.asarray(exact_obs["site_occupations"], dtype=float)
-    site_occ_abs_error_max = float(
-        np.max(np.abs(pred_site - exact_site)) if pred_site.size > 0 else float("nan")
+    pred_obs = _benchmark_snapshot_payload(controller._observable_snapshot(psi_pred))
+    exact_obs = _benchmark_snapshot_payload(controller._observable_snapshot(psi_exact))
+    pred_site, pred_label, pred_components = _matching_vector_or_none(pred_obs)
+    exact_site, exact_label, exact_components = _matching_vector_or_none(exact_obs)
+    site_occ_abs_error_max = _vector_error_max_or_none(pred_site, exact_site)
+    primary_density_controller_next = _finite_or_none(
+        controller._primary_density_value_from_snapshot(pred_obs)
     )
-    primary_density_controller_next = float(controller._primary_density_value_from_snapshot(pred_obs))
-    primary_density_exact_next = float(controller._primary_density_value_from_snapshot(exact_obs))
+    primary_density_exact_next = _finite_or_none(
+        controller._primary_density_value_from_snapshot(exact_obs)
+    )
     return {
         "time_stop_next": float(time_stop),
         "fidelity_exact_next": float(abs(np.vdot(psi_exact, psi_pred)) ** 2),
+        "observable_family": str(
+            pred_obs.get(
+                "observable_family",
+                observable_family_key(getattr(controller, "resolved_problem", None)),
+            )
+        ),
         "primary_density_mode": str(controller._exact_forecast_primary_density_target_mode()),
-        "primary_density_controller_next": float(primary_density_controller_next),
-        "primary_density_exact_next": float(primary_density_exact_next),
-        "site_occupations_controller_next": [float(x) for x in pred_site.tolist()],
-        "site_occupations_exact_next": [float(x) for x in exact_site.tolist()],
-        "doublon_controller_next": float(pred_obs["doublon"]),
-        "doublon_exact_next": float(exact_obs["doublon"]),
-        "staggered_controller_next": float(pred_obs["staggered"]),
-        "staggered_exact_next": float(exact_obs["staggered"]),
+        "primary_density_controller_next": primary_density_controller_next,
+        "primary_density_exact_next": primary_density_exact_next,
+        "site_occupations_controller_next": [float(x) for x in pred_site],
+        "site_occupations_exact_next": [float(x) for x in exact_site],
+        "site_occupations_label": (
+            str(pred_label)
+            if pred_label is not None
+            else (None if exact_label is None else str(exact_label))
+        ),
+        "site_occupations_component_labels": (
+            [str(x) for x in pred_components]
+            if pred_components is not None
+            else (
+                None
+                if exact_components is None
+                else [str(x) for x in exact_components]
+            )
+        ),
+        "doublon_controller_next": pred_obs.get("doublon"),
+        "doublon_exact_next": exact_obs.get("doublon"),
+        "staggered_controller_next": pred_obs.get("staggered"),
+        "staggered_exact_next": exact_obs.get("staggered"),
         "energy_total_controller_next": float(energy_total_controller_next),
         "energy_total_exact_next": float(energy_total_exact_next),
         "abs_energy_total_error_next": float(
             abs(float(energy_total_controller_next) - float(energy_total_exact_next))
         ),
-        "abs_primary_density_error_next": float(
-            abs(float(primary_density_controller_next) - float(primary_density_exact_next))
+        "abs_primary_density_error_next": _abs_error_or_none(
+            primary_density_controller_next,
+            primary_density_exact_next,
         ),
-        "abs_staggered_error_next": float(
-            abs(float(pred_obs["staggered"]) - float(exact_obs["staggered"]))
+        "abs_staggered_error_next": _abs_error_or_none(
+            pred_obs.get("staggered"),
+            exact_obs.get("staggered"),
         ),
-        "abs_doublon_error_next": float(
-            abs(float(pred_obs["doublon"]) - float(exact_obs["doublon"]))
+        "abs_doublon_error_next": _abs_error_or_none(
+            pred_obs.get("doublon"),
+            exact_obs.get("doublon"),
         ),
-        "site_occupations_abs_error_max_next": float(site_occ_abs_error_max),
+        "site_occupations_abs_error_max_next": site_occ_abs_error_max,
     }
 
 
@@ -443,9 +573,13 @@ class RealtimeExactAuditObserver:
         time_value = float(payload["time"])
         step_hamiltonian = payload["step_hamiltonian"]
         psi_current = np.asarray(payload["psi_current"], dtype=complex).reshape(-1)
-        controller_obs = dict(payload.get("controller_obs") or self.controller._observable_snapshot(psi_current))
-        site_occ_controller = np.asarray(controller_obs["site_occupations"], dtype=float).reshape(-1)
-        primary_density_controller = float(
+        controller_obs = _benchmark_snapshot_payload(
+            payload.get("controller_obs") or self.controller._observable_snapshot(psi_current)
+        )
+        site_occ_controller, site_label, site_components = _matching_vector_or_none(
+            controller_obs
+        )
+        primary_density_controller = _finite_or_none(
             self.controller._primary_density_value_from_snapshot(controller_obs)
         )
         energy_controller = float(payload["energy_total_controller"])
@@ -455,19 +589,50 @@ class RealtimeExactAuditObserver:
             np.real(
                 np.vdot(
                     np.asarray(psi_exact, dtype=complex).reshape(-1),
-                    np.asarray(step_hamiltonian.hmat, dtype=complex) @ np.asarray(psi_exact, dtype=complex).reshape(-1),
+                    np.asarray(step_hamiltonian.hmat, dtype=complex)
+                    @ np.asarray(psi_exact, dtype=complex).reshape(-1),
                 )
             )
         )
         fidelity_exact = float(abs(np.vdot(psi_exact, psi_current)) ** 2)
-        exact_obs = self.controller._observable_snapshot(np.asarray(psi_exact, dtype=complex).reshape(-1))
-        site_occ_exact = np.asarray(exact_obs["site_occupations"], dtype=float).reshape(-1)
-        site_occ_abs_error = np.abs(site_occ_controller - site_occ_exact)
-        primary_density_exact = float(
+        exact_obs = _benchmark_snapshot_payload(
+            self.controller._observable_snapshot(np.asarray(psi_exact, dtype=complex).reshape(-1))
+        )
+        site_occ_exact, exact_site_label, exact_site_components = _matching_vector_or_none(
+            exact_obs
+        )
+        site_occ_abs_error = _vector_abs_error_or_none(site_occ_controller, site_occ_exact)
+        primary_density_exact = _finite_or_none(
             self.controller._primary_density_value_from_snapshot(exact_obs)
         )
 
         trajectory_update: dict[str, Any] = {
+            "observable_family": str(
+                controller_obs.get(
+                    "observable_family",
+                    observable_family_key(getattr(self.controller, "resolved_problem", None)),
+                )
+            ),
+            "primary_density_mode": str(
+                self.controller._exact_forecast_primary_density_target_mode()
+            ),
+            "site_occupations": [float(x) for x in site_occ_controller],
+            "site_occupations_label": (
+                str(site_label)
+                if site_label is not None
+                else (None if exact_site_label is None else str(exact_site_label))
+            ),
+            "site_occupations_component_labels": (
+                [str(x) for x in site_components]
+                if site_components is not None
+                else (
+                    None
+                    if exact_site_components is None
+                    else [str(x) for x in exact_site_components]
+                )
+            ),
+            "doublon": controller_obs.get("doublon"),
+            "staggered": controller_obs.get("staggered"),
             "energy_total_exact": float(energy_exact),
             "abs_energy_total_error": float(abs(float(energy_controller) - float(energy_exact))),
             "fidelity_exact": float(fidelity_exact),
@@ -480,24 +645,34 @@ class RealtimeExactAuditObserver:
                 )
                 ** 2
             ),
-            "primary_density_exact": float(primary_density_exact),
-            "abs_primary_density_error": float(
-                abs(float(primary_density_controller) - float(primary_density_exact))
+            "primary_density_exact": primary_density_exact,
+            "abs_primary_density_error": _abs_error_or_none(
+                primary_density_controller,
+                primary_density_exact,
             ),
-            "staggered_exact": float(exact_obs["staggered"]),
-            "abs_staggered_error": float(
-                abs(float(controller_obs["staggered"]) - float(exact_obs["staggered"]))
+            "staggered_exact": exact_obs.get("staggered"),
+            "abs_staggered_error": _abs_error_or_none(
+                controller_obs.get("staggered"),
+                exact_obs.get("staggered"),
             ),
-            "doublon_exact": float(exact_obs["doublon"]),
-            "abs_doublon_error": float(
-                abs(float(controller_obs["doublon"]) - float(exact_obs["doublon"]))
+            "doublon_exact": exact_obs.get("doublon"),
+            "abs_doublon_error": _abs_error_or_none(
+                controller_obs.get("doublon"),
+                exact_obs.get("doublon"),
             ),
-            "site_occupations_exact": [float(x) for x in site_occ_exact.tolist()],
-            "site_occupations_up_exact": [float(x) for x in np.asarray(exact_obs["n_up_site"], dtype=float).tolist()],
-            "site_occupations_dn_exact": [float(x) for x in np.asarray(exact_obs["n_dn_site"], dtype=float).tolist()],
-            "site_occupations_abs_error": [float(x) for x in site_occ_abs_error.tolist()],
-            "site_occupations_abs_error_max": (
-                None if site_occ_abs_error.size <= 0 else float(np.max(site_occ_abs_error))
+            "site_occupations_exact": [float(x) for x in site_occ_exact],
+            "site_occupations_up_exact": [
+                float(x) for x in np.asarray(exact_obs["n_up_site"], dtype=float).tolist()
+            ],
+            "site_occupations_dn_exact": [
+                float(x) for x in np.asarray(exact_obs["n_dn_site"], dtype=float).tolist()
+            ],
+            "site_occupations_abs_error": (
+                None if site_occ_abs_error is None else [float(x) for x in site_occ_abs_error]
+            ),
+            "site_occupations_abs_error_max": _vector_error_max_or_none(
+                site_occ_controller,
+                site_occ_exact,
             ),
         }
         ledger_update = {
@@ -508,9 +683,14 @@ class RealtimeExactAuditObserver:
         post_prune_psi = payload.get("post_prune_psi")
         if post_prune_psi is not None:
             reduced_psi = np.asarray(post_prune_psi, dtype=complex).reshape(-1)
-            reduced_obs = self.controller._observable_snapshot(reduced_psi)
-            reduced_site_occ = np.asarray(reduced_obs["site_occupations"], dtype=float)
-            reduced_site_occ_abs_error = np.abs(reduced_site_occ - site_occ_exact)
+            reduced_obs = _benchmark_snapshot_payload(self.controller._observable_snapshot(reduced_psi))
+            reduced_site_occ, _reduced_label, _reduced_components = _matching_vector_or_none(
+                reduced_obs
+            )
+            reduced_site_occ_abs_error = _vector_abs_error_or_none(
+                reduced_site_occ,
+                site_occ_exact,
+            )
             trajectory_update.update(
                 {
                     "post_prune_fidelity_exact": float(abs(np.vdot(psi_exact, reduced_psi)) ** 2),
@@ -518,25 +698,31 @@ class RealtimeExactAuditObserver:
                         abs(
                             float(
                                 np.real(
-                                    np.vdot(reduced_psi, np.asarray(step_hamiltonian.hmat, dtype=complex) @ reduced_psi)
+                                    np.vdot(
+                                        reduced_psi,
+                                        np.asarray(step_hamiltonian.hmat, dtype=complex) @ reduced_psi,
+                                    )
                                 )
                             )
                             - float(energy_exact)
                         )
                     ),
-                    "post_prune_abs_staggered_error": float(
-                        abs(float(reduced_obs["staggered"]) - float(exact_obs["staggered"]))
+                    "post_prune_abs_staggered_error": _abs_error_or_none(
+                        reduced_obs.get("staggered"),
+                        exact_obs.get("staggered"),
                     ),
-                    "post_prune_abs_doublon_error": float(
-                        abs(float(reduced_obs["doublon"]) - float(exact_obs["doublon"]))
+                    "post_prune_abs_doublon_error": _abs_error_or_none(
+                        reduced_obs.get("doublon"),
+                        exact_obs.get("doublon"),
                     ),
-                    "post_prune_site_occupations_abs_error": [
-                        float(x) for x in reduced_site_occ_abs_error.tolist()
-                    ],
-                    "post_prune_site_occupations_abs_error_max": (
+                    "post_prune_site_occupations_abs_error": (
                         None
-                        if reduced_site_occ_abs_error.size <= 0
-                        else float(np.max(reduced_site_occ_abs_error))
+                        if reduced_site_occ_abs_error is None
+                        else [float(x) for x in reduced_site_occ_abs_error]
+                    ),
+                    "post_prune_site_occupations_abs_error_max": _vector_error_max_or_none(
+                        reduced_site_occ,
+                        site_occ_exact,
                     ),
                 }
             )
@@ -554,12 +740,19 @@ class RealtimeExactAuditObserver:
         ledger: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
         del reference, trajectory, ledger
+        reference_payload = dict(self.exact_helper.reference_payload())
+        reference_payload["observable_family"] = str(
+            observable_family_key(getattr(self.controller, "resolved_problem", None))
+        )
+        reference_payload["primary_density_mode"] = str(
+            self.controller._exact_forecast_primary_density_target_mode()
+        )
         return {
             "summary_update": {
                 "reference_mode": "benchmark_exact",
                 "reference_enabled": True,
             },
-            "reference": self.exact_helper.reference_payload(),
+            "reference": reference_payload,
         }
 
 

@@ -1666,6 +1666,34 @@ class RealtimeCheckpointController:
             return float(forecast["local_projective_score_total"])
         return float(self._forecast_tracking_score(forecast=forecast))
 
+    def _optional_forecast_metric(
+        self,
+        forecast: Mapping[str, Any],
+        *,
+        normalized_key: str | None,
+        raw_key: str,
+        raw_fallback_key: str | None = None,
+    ) -> float | None:
+        if normalized_key is not None:
+            value = self._finite_float_or_none(forecast.get(normalized_key, None))
+            if value is not None:
+                return float(value)
+        value = self._finite_float_or_none(forecast.get(raw_key, None))
+        if value is not None:
+            return float(value)
+        if raw_fallback_key is not None:
+            return self._finite_float_or_none(forecast.get(raw_fallback_key, None))
+        return None
+
+    def _weighted_optional_term(self, value: float | None, weight: float | None) -> float:
+        if value is None or weight is None:
+            return 0.0
+        value_f = self._finite_float_or_none(value)
+        weight_f = self._finite_float_or_none(weight)
+        if value_f is None or weight_f is None or abs(float(weight_f)) <= 0.0:
+            return 0.0
+        return float(weight_f) * float(value_f)
+
     def _forecast_has_exact_supervision_signals(
         self,
         forecast: Mapping[str, Any] | None,
@@ -2931,20 +2959,30 @@ class RealtimeCheckpointController:
             }
         if anchor is None:
             anchor = normalized[0]
-        anchor_primary_density_exact = float(anchor.get("primary_density_exact_next", normalized[0]["primary_density_exact_next"]))
-        anchor_doublon_exact = float(anchor.get("doublon_exact_next", normalized[0]["doublon_exact_next"]))
+        anchor_primary_density_exact = float(
+            anchor.get("primary_density_exact_next", normalized[0]["primary_density_exact_next"])
+        )
+        anchor_doublon_exact = self._finite_float_or_none(
+            anchor.get("doublon_exact_next", normalized[0].get("doublon_exact_next"))
+        )
         anchor_site_exact = np.asarray(
             anchor.get("site_occupations_exact_next", normalized[0]["site_occupations_exact_next"]),
             dtype=float,
         ).reshape(-1)
-        anchor_energy_exact = float(anchor.get("energy_total_exact_next", normalized[0]["energy_total_exact_next"]))
+        anchor_energy_exact = float(
+            anchor.get("energy_total_exact_next", normalized[0]["energy_total_exact_next"])
+        )
         primary_density_exact = np.asarray(
             [float(item["primary_density_exact_next"]) for item in normalized],
             dtype=float,
         )
-        doublon_exact = np.asarray(
-            [float(item["doublon_exact_next"]) for item in normalized],
-            dtype=float,
+        doublon_exact_values = [
+            self._finite_float_or_none(item.get("doublon_exact_next", None)) for item in normalized
+        ]
+        doublon_exact = (
+            np.asarray([float(x) for x in doublon_exact_values], dtype=float)
+            if anchor_doublon_exact is not None and all(value is not None for value in doublon_exact_values)
+            else None
         )
         energy_exact = np.asarray(
             [float(item["energy_total_exact_next"]) for item in normalized],
@@ -2966,10 +3004,14 @@ class RealtimeCheckpointController:
             self._exact_forecast_scale_floor("exact_forecast_primary_density_scale_floor"),
             float(np.sum(weight_arr * np.abs(primary_density_exact - anchor_primary_density_exact)) / weight_sum),
         )
-        doublon_scale = max(
-            self._exact_forecast_scale_floor("exact_forecast_doublon_scale_floor"),
-            float(np.sum(weight_arr * np.abs(doublon_exact - anchor_doublon_exact)) / weight_sum),
+        doublon_scale = self._exact_forecast_scale_floor(
+            "exact_forecast_doublon_scale_floor"
         )
+        if doublon_exact is not None and anchor_doublon_exact is not None:
+            doublon_scale = max(
+                float(doublon_scale),
+                float(np.sum(weight_arr * np.abs(doublon_exact - anchor_doublon_exact)) / weight_sum),
+            )
         site_occupations_scale = max(
             self._exact_forecast_scale_floor("exact_forecast_site_occupations_scale_floor"),
             float(np.sum(weight_arr * site_exact_err) / weight_sum),
@@ -2979,18 +3021,38 @@ class RealtimeCheckpointController:
             float(np.sum(weight_arr * np.abs(energy_exact - anchor_energy_exact)) / weight_sum),
         )
         for item in normalized:
-            item["normalized_primary_density_error_next"] = float(
-                float(item.get("abs_primary_density_error_next", item.get("abs_staggered_error_next", 0.0)))
-                / float(primary_density_scale)
+            primary_density_error = self._optional_forecast_metric(
+                item,
+                normalized_key=None,
+                raw_key="abs_primary_density_error_next",
+                raw_fallback_key="abs_staggered_error_next",
             )
-            item["normalized_doublon_error_next"] = float(
-                float(item["abs_doublon_error_next"]) / float(doublon_scale)
+            doublon_error = self._finite_float_or_none(item.get("abs_doublon_error_next", None))
+            site_occupations_error = self._finite_float_or_none(
+                item.get("site_occupations_abs_error_max_next", None)
             )
-            item["normalized_site_occupations_abs_error_max_next"] = float(
-                float(item["site_occupations_abs_error_max_next"]) / float(site_occupations_scale)
+            energy_total_error = self._finite_float_or_none(
+                item.get("abs_energy_total_error_next", None)
             )
-            item["normalized_energy_total_error_next"] = float(
-                float(item["abs_energy_total_error_next"]) / float(energy_total_scale)
+            item["normalized_primary_density_error_next"] = (
+                None
+                if primary_density_error is None
+                else float(primary_density_error) / float(primary_density_scale)
+            )
+            item["normalized_doublon_error_next"] = (
+                None
+                if doublon_error is None
+                else float(doublon_error) / float(doublon_scale)
+            )
+            item["normalized_site_occupations_abs_error_max_next"] = (
+                None
+                if site_occupations_error is None
+                else float(site_occupations_error) / float(site_occupations_scale)
+            )
+            item["normalized_energy_total_error_next"] = (
+                None
+                if energy_total_error is None
+                else float(energy_total_error) / float(energy_total_scale)
             )
         primary_density_ctrl = np.asarray(
             [float(item["primary_density_controller_next"]) for item in normalized],
@@ -3974,30 +4036,42 @@ class RealtimeCheckpointController:
         score = 0.0
         for weight, item in zip(weights, forecasts):
             fidelity_defect = max(0.0, 1.0 - float(item["fidelity_exact_next"]))
-            primary_density_error = float(
-                item.get(
-                    "normalized_primary_density_error_next",
-                    item.get("abs_primary_density_error_next", item.get("abs_staggered_error_next", 0.0)),
-                )
+            primary_density_error = self._optional_forecast_metric(
+                item,
+                normalized_key="normalized_primary_density_error_next",
+                raw_key="abs_primary_density_error_next",
+                raw_fallback_key="abs_staggered_error_next",
             )
-            doublon_error = float(
-                item.get("normalized_doublon_error_next", item.get("abs_doublon_error_next", 0.0))
+            doublon_error = self._optional_forecast_metric(
+                item,
+                normalized_key="normalized_doublon_error_next",
+                raw_key="abs_doublon_error_next",
             )
-            site_occupations_error = float(
-                item.get(
-                    "normalized_site_occupations_abs_error_max_next",
-                    item.get("site_occupations_abs_error_max_next", 0.0),
-                )
+            site_occupations_error = self._optional_forecast_metric(
+                item,
+                normalized_key="normalized_site_occupations_abs_error_max_next",
+                raw_key="site_occupations_abs_error_max_next",
             )
-            energy_total_error = float(
-                item.get("normalized_energy_total_error_next", item.get("abs_energy_total_error_next", 0.0))
+            energy_total_error = self._optional_forecast_metric(
+                item,
+                normalized_key="normalized_energy_total_error_next",
+                raw_key="abs_energy_total_error_next",
             )
             score += float(weight) * float(
                 float(fidelity_defect_weight) * fidelity_defect
-                + float(primary_density_error_weight) * primary_density_error
-                + float(doublon_error_weight) * doublon_error
-                + float(site_occupations_error_weight) * site_occupations_error
-                + float(energy_total_error_weight) * energy_total_error
+                + self._weighted_optional_term(
+                    primary_density_error,
+                    primary_density_error_weight,
+                )
+                + self._weighted_optional_term(doublon_error, doublon_error_weight)
+                + self._weighted_optional_term(
+                    site_occupations_error,
+                    site_occupations_error_weight,
+                )
+                + self._weighted_optional_term(
+                    energy_total_error,
+                    energy_total_error_weight,
+                )
             )
         total = float(score / total_weight)
         density_slope_weight = self._exact_forecast_density_slope_weight()
@@ -5277,23 +5351,40 @@ class RealtimeCheckpointController:
         if self._exact_v1_d_shape_barrier_ranking_active():
             return False
         fidelity_defect = max(0.0, 1.0 - float(forecast["fidelity_exact_next"]))
-        primary_density_error = float(
-            forecast.get("abs_primary_density_error_next", forecast.get("abs_staggered_error_next", float("inf")))
+        primary_density_error = self._optional_forecast_metric(
+            forecast,
+            normalized_key=None,
+            raw_key="abs_primary_density_error_next",
+            raw_fallback_key="abs_staggered_error_next",
         )
         slope_required = bool(
             ("abs_primary_density_slope_error_next" in forecast)
             or float(self._exact_forecast_density_slope_weight()) > 0.0
         )
-        primary_density_slope_error = float(
-            forecast.get("abs_primary_density_slope_error_next", float("inf"))
+        primary_density_slope_error = self._finite_float_or_none(
+            forecast.get("abs_primary_density_slope_error_next", None)
         )
+        doublon_error = self._finite_float_or_none(forecast.get("abs_doublon_error_next", None))
+        site_error = self._finite_float_or_none(
+            forecast.get("site_occupations_abs_error_max_next", None)
+        )
+        energy_error = self._finite_float_or_none(forecast.get("abs_energy_total_error_next", None))
         return bool(
             fidelity_defect <= 1.0e-3
+            and primary_density_error is not None
             and float(primary_density_error) <= 2.0e-2
-            and (not slope_required or float(primary_density_slope_error) <= 2.0e-2)
-            and float(forecast["abs_doublon_error_next"]) <= 2.0e-3
-            and float(forecast["site_occupations_abs_error_max_next"]) <= 2.0e-2
-            and float(forecast["abs_energy_total_error_next"]) <= 2.0e-3
+            and (
+                not slope_required
+                or (
+                    primary_density_slope_error is not None
+                    and float(primary_density_slope_error) <= 2.0e-2
+                )
+            )
+            and (doublon_error is None or float(doublon_error) <= 2.0e-3)
+            and site_error is not None
+            and float(site_error) <= 2.0e-2
+            and energy_error is not None
+            and float(energy_error) <= 2.0e-3
         )
 
     def _exact_v1_forecast_override_reason(
@@ -13402,7 +13493,7 @@ class RealtimeCheckpointController:
                     if final_row.get("abs_energy_total_error") is None
                     else float(final_row.get("abs_energy_total_error"))
                 ),
-                "final_staggered": float(final_row.get("staggered", float("nan"))),
+                "final_staggered": self._finite_float_or_none(final_row.get("staggered", None)),
                 "final_staggered_exact": (
                     None if final_row.get("staggered_exact") is None else float(final_row.get("staggered_exact"))
                 ),
@@ -13414,7 +13505,7 @@ class RealtimeCheckpointController:
                 "max_abs_staggered_error": (
                     None if not staggered_error_vals else float(np.max(np.asarray(staggered_error_vals, dtype=float)))
                 ),
-                "final_doublon": float(final_row.get("doublon", float("nan"))),
+                "final_doublon": self._finite_float_or_none(final_row.get("doublon", None)),
                 "final_doublon_exact": (
                     None if final_row.get("doublon_exact") is None else float(final_row.get("doublon_exact"))
                 ),

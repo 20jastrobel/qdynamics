@@ -166,12 +166,32 @@ def build_controller_bundle_from_args(
             f"Neutral realtime entrypoint currently supports observable families 'hh' and 'spin_boson'; got {family_key!r}."
         )
     cfg = build_controller_config(args)
-    if family_key != "hh" and str(cfg.reference_mode) != "off":
-        raise ValueError(
-            "Milestone A non-HH realtime support currently requires --checkpoint-controller-reference-mode off."
-        )
     if family_key != "hh" and bool(getattr(args, "enable_drive", False)):
-        raise ValueError("Milestone A non-HH realtime support does not support --enable-drive yet.")
+        raise ValueError("Milestone B non-HH realtime support does not support --enable-drive yet.")
+    if family_key != "hh":
+        reference_mode = str(cfg.reference_mode)
+        controller_mode = str(cfg.mode)
+        primary_density_mode = str(
+            getattr(cfg, "exact_forecast_primary_density_target_mode", "auto")
+        ).strip().lower()
+        if family_key != "spin_boson":
+            if reference_mode != "off":
+                raise ValueError(
+                    "Milestone B non-HH realtime support currently allows benchmark exact only for spin_boson."
+                )
+        elif reference_mode not in {"off", "benchmark_exact"}:
+            raise ValueError(
+                "Milestone B spin_boson realtime support currently allows only reference modes off or benchmark_exact."
+            )
+        elif reference_mode == "benchmark_exact":
+            if controller_mode not in {"off", "exact_v1"}:
+                raise ValueError(
+                    "Milestone B spin_boson benchmark_exact currently supports checkpoint controller modes off or exact_v1 only."
+                )
+            if primary_density_mode != "auto":
+                raise ValueError(
+                    "Milestone B spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                )
     replay_context = _replay_context_from_runtime_input(
         runtime_input,
         append_pool_family=str(getattr(args, "append_pool_family", "match_replay")),
