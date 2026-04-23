@@ -239,9 +239,24 @@ def test_build_realtime_tokens_default_base_is_static_no_drive() -> None:
     assert "--enable-drive" not in tokens
     assert "--disable-drive" not in tokens
     assert "--drive-A" not in tokens
+    assert tokens[tokens.index("--append-pool-family") + 1] == "match_replay"
     args = build_realtime_parser().parse_args(tokens)
     assert args.enable_drive is False
     assert args.disable_drive is False
+    assert args.append_pool_family == "match_replay"
+
+
+def test_build_realtime_tokens_explicit_append_pool_family_round_trip() -> None:
+    base = BaseRunConfig(artifact_json=Path("artifact.json"), append_pool_family="full_meta")
+    tokens = _build_realtime_tokens(
+        base_cfg=base,
+        params=TrialParams(),
+        output_json=Path("out.json"),
+        run_tag="full_meta_append",
+    )
+    args = build_realtime_parser().parse_args(tokens)
+    assert tokens[tokens.index("--append-pool-family") + 1] == "full_meta"
+    assert args.append_pool_family == "full_meta"
 
 
 def test_build_realtime_tokens_enable_drive_emits_neutral_defaults() -> None:
@@ -702,6 +717,7 @@ def test_objective_value_prefers_objective_window_metrics() -> None:
         fidelity_defect=0.0,
         final_runtime_parameter_count=0.0,
         append_count=0.0,
+        prune_count=0.0,
     )
     metrics = {
         "pair_mae_over_exact_span": 0.5,
@@ -714,6 +730,7 @@ def test_objective_value_prefers_objective_window_metrics() -> None:
         "min_fidelity_exact": 1.0,
         "final_runtime_parameter_count": 0.0,
         "append_count": 0.0,
+        "prune_count": 0.0,
     }
     assert _objective_value(metrics, weights) == pytest.approx(0.75)
 
@@ -785,6 +802,7 @@ def test_objective_value_penalizes_quality_and_cost() -> None:
         fidelity_defect=0.1,
         final_runtime_parameter_count=0.01,
         append_count=0.05,
+        prune_count=0.05,
     )
     baseline = {
         "pair_mae_over_exact_span": 0.2,
@@ -796,10 +814,12 @@ def test_objective_value_penalizes_quality_and_cost() -> None:
         "min_fidelity_exact": 0.97,
         "final_runtime_parameter_count": 4,
         "append_count": 1,
+        "prune_count": 0,
     }
     worse = dict(baseline)
     worse["pair_mae_over_exact_span"] = 0.4
     worse["append_count"] = 3
+    worse["prune_count"] = 1
     assert _objective_value(worse, weights) > _objective_value(baseline, weights)
 
 
@@ -994,11 +1014,69 @@ def test_full_surface_baseline_exposes_hidden_exact_controller_defaults() -> Non
     assert params.grouping_mode == "qwc_basis_cover_reuse"
 
 
+def test_append_prune_noharm_profile_exposes_append_cleanup_knobs() -> None:
+    space = _search_space(profile="append_prune_noharm_l2_v1")
+    assert space["append_no_harm_guard_enabled"] == [True, False]
+    assert space["prune_mode"] == ["off", "exact_local_v1"]
+    assert space["prune_appended_origin_target_policy"] == ["append_only"]
+    assert space["prune_appended_origin_bias_enabled"] == [True]
+    assert False in space["include_tangent_secant_proposal"]
+    params = _baseline_trial_params(profile="append_prune_noharm_l2_v1")
+    assert params.high_miss_no_admit_policy == "bounded_stay_advance"
+    assert params.miss_persistence_spec == "3:3"
+    assert params.append_no_harm_guard_enabled is True
+    assert params.prune_appended_origin_target_policy == "append_only"
+
+
+def test_append_prune_noharm_profile_seed_trials_cover_useful_append_diagnostic() -> None:
+    seeds = _profile_seed_trials(profile="append_prune_noharm_l2_v1")
+    assert any(seed.append_no_harm_guard_enabled is False for seed in seeds)
+    assert any(seed.prune_mode == "off" for seed in seeds)
+    assert all(
+        seed.prune_appended_origin_target_policy in {"append_only", None}
+        for seed in seeds
+    )
+
+
+def test_append_live_guard_profile_is_narrowed_around_valid_append_regime() -> None:
+    space = _search_space(profile="append_live_guard_l2_v1")
+
+    assert space["horizon_mode"] == ["lead2"]
+    assert space["step_scale_mode"] == ["default", "wide"]
+    assert "high_amp_dense" not in space["step_scale_mode"]
+    assert space["append_no_harm_guard_enabled"] == [False, True]
+    assert 1.0 not in space["append_no_harm_condition_ratio_cap"]
+    assert space["prune_mode"] == ["off", "exact_local_v1"]
+    assert space["prune_appended_origin_target_policy"] == ["append_only"]
+
+    params = _baseline_trial_params(profile="append_live_guard_l2_v1")
+    assert params.append_no_harm_guard_enabled is False
+    assert params.prune_mode == "off"
+    assert params.high_miss_no_admit_policy == "bounded_stay_advance"
+
+
+def test_append_live_guard_profile_seed_trials_compare_guard_and_prune_modes() -> None:
+    seeds = _profile_seed_trials(profile="append_live_guard_l2_v1")
+
+    assert any(seed.append_no_harm_guard_enabled is False for seed in seeds)
+    assert any(seed.append_no_harm_guard_enabled is True for seed in seeds)
+    assert any(seed.prune_mode == "off" for seed in seeds)
+    assert any(seed.prune_mode == "exact_local_v1" for seed in seeds)
+    assert all(
+        seed.prune_appended_origin_target_policy in {"append_only", None}
+        for seed in seeds
+    )
+
+
 def test_hidden_exact_v1_cfg_overrides_collect_nonparser_fields() -> None:
     params = TrialParams(
         primary_density_scale_floor=1.0e-8,
         density_slope_scale_floor=1.0e-4,
         prune_protection_steps=4,
+        prune_appended_origin_target_policy="append_only",
+        prune_appended_origin_grace_steps=3,
+        prune_appended_origin_bias_scale=0.5,
+        prune_appended_origin_bias_max_factor=1.0,
         prune_stagnation_alpha=0.75,
         motion_calm_direction_cosine_threshold=0.995,
         motion_kink_shortlist_bonus=4,
@@ -1010,6 +1088,10 @@ def test_hidden_exact_v1_cfg_overrides_collect_nonparser_fields() -> None:
         "exact_forecast_primary_density_scale_floor": pytest.approx(1.0e-8),
         "exact_forecast_density_slope_scale_floor": pytest.approx(1.0e-4),
         "prune_protection_steps": 4,
+        "prune_appended_origin_target_policy": "append_only",
+        "prune_appended_origin_grace_steps": 3,
+        "prune_appended_origin_bias_scale": pytest.approx(0.5),
+        "prune_appended_origin_bias_max_factor": pytest.approx(1.0),
         "prune_stagnation_alpha": pytest.approx(0.75),
         "motion_calm_direction_cosine_threshold": pytest.approx(0.995),
         "motion_kink_shortlist_bonus": 4,

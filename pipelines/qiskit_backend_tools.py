@@ -9,8 +9,10 @@ circuits into backend-native form for structural burden estimation.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from qiskit import QuantumCircuit, transpile
@@ -42,6 +44,10 @@ class BackendResolutionAuditRow:
 
 
 def _jsonable(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, complex):
+        return {"re": float(value.real), "im": float(value.imag)}
     if isinstance(value, Mapping):
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -52,6 +58,12 @@ def _jsonable(value: Any) -> Any:
         except Exception:
             return str(value)
     return value
+
+
+def _safe_stem(raw: str) -> str:
+    cleaned = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(raw).strip())
+    cleaned = cleaned.strip("._")
+    return cleaned or "compiled_circuit"
 
 
 def _canonicalize_token(name: str | None) -> str:
@@ -198,6 +210,114 @@ def compiled_gate_stats(compiled: QuantumCircuit) -> dict[str, Any]:
         "compiled_ecr_count": int(compiled_ecr_count),
         "compiled_op_counts": op_counts,
     }
+
+
+def _instruction_payload(circuit: QuantumCircuit, index: int, inst: Any) -> dict[str, Any]:
+    operation = inst.operation
+    qubits = [int(circuit.find_bit(bit).index) for bit in inst.qubits]
+    clbits = [int(circuit.find_bit(bit).index) for bit in inst.clbits]
+    return {
+        "index": int(index),
+        "operation": str(getattr(operation, "name", "")),
+        "label": None if getattr(operation, "label", None) is None else str(operation.label),
+        "num_qubits": int(getattr(operation, "num_qubits", len(qubits))),
+        "num_clbits": int(getattr(operation, "num_clbits", len(clbits))),
+        "qubits": qubits,
+        "clbits": clbits,
+        "params": _jsonable(list(getattr(operation, "params", []))),
+    }
+
+
+def _write_ops_jsonl(circuit: QuantumCircuit, path: Path) -> int:
+    count = 0
+    with Path(path).open("w", encoding="utf-8") as handle:
+        for idx, inst in enumerate(circuit.data):
+            handle.write(json.dumps(_instruction_payload(circuit, idx, inst), sort_keys=True))
+            handle.write("\n")
+            count += 1
+    return int(count)
+
+
+def _write_preview_text(
+    circuit: QuantumCircuit,
+    path: Path,
+    *,
+    draw_max_ops: int,
+    preview_edge_ops: int,
+) -> dict[str, Any]:
+    size = int(circuit.size())
+    preview_is_complete = size <= int(draw_max_ops)
+    with Path(path).open("w", encoding="utf-8") as handle:
+        if preview_is_complete:
+            handle.write("# Complete Qiskit text drawing\n")
+            handle.write(f"# size={size} depth={safe_circuit_depth(circuit)} qubits={circuit.num_qubits}\n\n")
+            handle.write(str(circuit.draw(output="text")))
+            handle.write("\n")
+        else:
+            edge = max(1, int(preview_edge_ops))
+            handle.write("# Preview only: full circuit is in QPY and ops JSONL artifacts\n")
+            handle.write(f"# size={size} depth={safe_circuit_depth(circuit)} qubits={circuit.num_qubits}\n")
+            handle.write(f"# showing first {edge} and last {edge} instructions\n\n")
+            payloads = [_instruction_payload(circuit, idx, inst) for idx, inst in enumerate(circuit.data)]
+            for row in payloads[:edge]:
+                handle.write(json.dumps(row, sort_keys=True))
+                handle.write("\n")
+            omitted = max(0, int(size) - 2 * edge)
+            handle.write(f"... omitted {omitted} instructions ...\n")
+            for row in payloads[-edge:]:
+                handle.write(json.dumps(row, sort_keys=True))
+                handle.write("\n")
+    return {
+        "preview_is_complete": bool(preview_is_complete),
+        "preview_kind": "qiskit_text_drawer" if preview_is_complete else "ops_head_tail",
+        "draw_max_ops": int(draw_max_ops),
+        "preview_edge_ops": int(preview_edge_ops),
+    }
+
+
+def export_compiled_circuit_artifacts(
+    compiled: QuantumCircuit,
+    *,
+    output_dir: str | Path,
+    stem: str,
+    metadata: Mapping[str, Any] | None = None,
+    draw_max_ops: int = 400,
+    preview_edge_ops: int = 80,
+) -> dict[str, Any]:
+    """Write a compiled Qiskit circuit as QPY, full ops JSONL, and readable preview."""
+    from qiskit import qpy
+
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe = _safe_stem(stem)
+    qpy_path = out_dir / f"{safe}.qpy"
+    ops_path = out_dir / f"{safe}.ops.jsonl"
+    preview_path = out_dir / f"{safe}.preview.txt"
+    with qpy_path.open("wb") as handle:
+        qpy.dump([compiled], handle)
+    ops_rows = _write_ops_jsonl(compiled, ops_path)
+    preview = _write_preview_text(
+        compiled,
+        preview_path,
+        draw_max_ops=int(draw_max_ops),
+        preview_edge_ops=int(preview_edge_ops),
+    )
+    stats = compiled_gate_stats(compiled)
+    payload = {
+        "stem": safe,
+        "qpy_path": str(qpy_path),
+        "ops_jsonl_path": str(ops_path),
+        "preview_text_path": str(preview_path),
+        "ops_jsonl_rows": int(ops_rows),
+        "compiled_size": int(compiled.size()),
+        "compiled_depth": int(safe_circuit_depth(compiled)),
+        "compiled_num_qubits": int(compiled.num_qubits),
+        **stats,
+        **preview,
+    }
+    if metadata is not None:
+        payload["metadata"] = _jsonable(dict(metadata))
+    return _jsonable(payload)
 
 
 def rank_compile_rows(

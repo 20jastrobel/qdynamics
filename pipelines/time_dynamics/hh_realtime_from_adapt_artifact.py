@@ -255,6 +255,21 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         prune_safe_miss_increase_tol=float(
             args.checkpoint_controller_prune_safe_miss_increase_tol
         ),
+        prune_appended_origin_bias_enabled=bool(
+            args.checkpoint_controller_prune_appended_origin_bias_enabled
+        ),
+        prune_appended_origin_target_policy=str(
+            args.checkpoint_controller_prune_appended_origin_target_policy
+        ),
+        prune_appended_origin_grace_steps=int(
+            args.checkpoint_controller_prune_appended_origin_grace_steps
+        ),
+        prune_appended_origin_bias_scale=float(
+            args.checkpoint_controller_prune_appended_origin_bias_scale
+        ),
+        prune_appended_origin_bias_max_factor=float(
+            args.checkpoint_controller_prune_appended_origin_bias_max_factor
+        ),
         candidate_step_scales=_parse_float_tuple(args.checkpoint_controller_candidate_step_scales),
         exact_forecast_baseline_step_refine_rounds=int(
             args.checkpoint_controller_exact_forecast_baseline_step_refine_rounds
@@ -474,6 +489,7 @@ def build_controller_bundle_from_args(
         loader_mode=str(args.loader_mode),
         generator_family=str(args.generator_family),
         fallback_family=str(args.fallback_family),
+        append_pool_family=str(getattr(args, "append_pool_family", "match_replay")),
     )
     loaded = load_run_context(
         spec,
@@ -562,9 +578,56 @@ def build_output_payload(
         "loader_summary": {
             "generator_family": str(args.generator_family),
             "fallback_family": str(args.fallback_family),
+            "append_pool_family_requested": str(
+                getattr(args, "append_pool_family", "match_replay")
+            ),
             "resolved_family": str(getattr(replay_context, "family_info", {}).get("resolved", "unknown")),
+            "resolved_replay_family": str(
+                getattr(replay_context, "family_info", {}).get("resolved", "unknown")
+            ),
+            "replay_family_resolution_source": str(
+                getattr(replay_context, "family_info", {}).get("resolution_source", "unknown")
+            ),
+            "replay_family_fallback_used": bool(
+                getattr(replay_context, "family_info", {}).get("fallback_used", False)
+            ),
+            "resolved_append_family": str(
+                (getattr(replay_context, "append_family_info", None) or {}).get(
+                    "resolved",
+                    getattr(replay_context, "family_info", {}).get("resolved", "unknown"),
+                )
+            ),
+            "append_family_resolution_source": str(
+                (getattr(replay_context, "append_family_info", None) or {}).get(
+                    "resolution_source",
+                    "replay_family",
+                )
+            ),
+            "append_family_fallback_used": bool(
+                (getattr(replay_context, "append_family_info", None) or {}).get(
+                    "fallback_used",
+                    False,
+                )
+            ),
             "handoff_state_kind": str(getattr(replay_context, "handoff_state_kind", "unknown")),
             "family_terms_count": int(getattr(replay_context, "family_terms_count", 0)),
+            "append_family_terms_count": (
+                None
+                if getattr(replay_context, "append_family_terms_count", None) is None
+                else int(getattr(replay_context, "append_family_terms_count"))
+            ),
+            "replay_candidate_pool_complete": bool(
+                getattr(replay_context, "pool_meta", {}).get("candidate_pool_complete", False)
+            ),
+            "append_candidate_pool_complete": bool(
+                (getattr(replay_context, "append_pool_meta", None) or {}).get(
+                    "candidate_pool_complete",
+                    False,
+                )
+            ),
+            "append_pool_source": (
+                getattr(replay_context, "append_pool_meta", None) or {}
+            ).get("append_pool_source", None),
             "adapt_depth": int(getattr(replay_context, "adapt_depth", 0)),
         },
         "route_config": {
@@ -656,6 +719,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--loader-mode", default="replay_family")
     parser.add_argument("--generator-family", default="match_adapt")
     parser.add_argument("--fallback-family", default="full_meta")
+    parser.add_argument(
+        "--append-pool-family",
+        "--candidate-pool-family",
+        dest="append_pool_family",
+        default="match_replay",
+        help=(
+            "Append/candidate-pool family. Default 'match_replay' preserves the "
+            "artifact-resolved replay/scaffold pool; explicit values such as "
+            "'full_meta' opt into a separate append surface."
+        ),
+    )
     parser.add_argument("--lock-fixed-manifold", action="store_true")
     parser.add_argument("--allow-repeats", action="store_true")
     parser.add_argument("--t-final", type=float, default=T_FINAL_DEFAULT)
@@ -720,6 +794,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--compile-audit-backend-name", default="FakeMarrakesh")
     parser.add_argument("--compile-audit-seed-transpiler", type=int, default=7)
     parser.add_argument("--compile-audit-optimization-level", type=int, default=2)
+    parser.add_argument("--compile-audit-export-circuit-dir", default=None)
     parser.add_argument(
         "--compile-audit-preferred-fake-backends",
         default="FakeMarrakesh,FakeNighthawk,FakeFez",
@@ -826,6 +901,36 @@ def build_parser() -> argparse.ArgumentParser:
         "--checkpoint-controller-prune-safe-miss-increase-tol",
         type=float,
         default=0.01,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-appended-origin-bias-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-appended-origin-target-policy",
+        choices=("append_only", "prefer_append", "bias_only"),
+        default="append_only",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-appended-origin-grace-steps",
+        type=int,
+        default=1,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-appended-origin-bias-scale",
+        type=float,
+        default=0.10,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-appended-origin-bias-max-factor",
+        type=float,
+        default=0.50,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--checkpoint-controller-candidate-step-scales",

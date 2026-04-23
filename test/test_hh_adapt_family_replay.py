@@ -18,6 +18,7 @@ from pipelines.hardcoded.hh_vqe_from_adapt_family import (
     RunConfig,
     build_replay_scaffold_context,
     _build_pool_for_family,
+    _resolve_append_family,
     _resolve_family,
     _resolve_family_from_metadata,
     parse_args,
@@ -33,6 +34,7 @@ def test_hardcoded_replay_wrapper_aliases_scaffold_owner() -> None:
         "RunConfig",
         "ReplayScaffoldContext",
         "_build_pool_for_family",
+        "_resolve_append_family",
         "_resolve_family",
         "_resolve_family_from_metadata",
         "build_replay_scaffold_context",
@@ -41,7 +43,13 @@ def test_hardcoded_replay_wrapper_aliases_scaffold_owner() -> None:
         assert getattr(hardcoded_replay_mod, name) is getattr(scaffold_replay_mod, name)
 
 
-def _mk_cfg(tmp_path: Path, *, generator_family: str = "match_adapt", fallback_family: str = "full_meta") -> RunConfig:
+def _mk_cfg(
+    tmp_path: Path,
+    *,
+    generator_family: str = "match_adapt",
+    fallback_family: str = "full_meta",
+    append_pool_family: str = "match_replay",
+) -> RunConfig:
     return RunConfig(
         adapt_input_json=tmp_path / "in.json",
         output_json=tmp_path / "out.json",
@@ -51,6 +59,7 @@ def _mk_cfg(tmp_path: Path, *, generator_family: str = "match_adapt", fallback_f
         tag="test",
         generator_family=generator_family,
         fallback_family=fallback_family,
+        append_pool_family=append_pool_family,
         legacy_paop_key="paop_lf_std",
         replay_seed_policy="auto",
         replay_continuation_mode="legacy",
@@ -99,6 +108,7 @@ def test_parse_defaults_match_adapt_and_spsa() -> None:
     args = parse_args(["--adapt-input-json", "dummy.json"])
     assert str(args.generator_family) == "match_adapt"
     assert str(args.fallback_family) == "full_meta"
+    assert str(args.append_pool_family) == "match_replay"
     assert str(args.method) == "SPSA"
     assert str(args.replay_continuation_mode) == "legacy"
 
@@ -185,6 +195,32 @@ def test_resolve_family_honors_explicit_cli_pareto_lean_l2(tmp_path: Path) -> No
     assert info["resolution_source"] == "cli.generator_family"
 
 
+def test_resolve_append_family_defaults_to_replay_without_fallback(tmp_path: Path) -> None:
+    cfg = _mk_cfg(tmp_path, generator_family="match_adapt", fallback_family="full_meta")
+    replay_info = {
+        "requested": "match_adapt",
+        "resolved": "pareto_lean_l2",
+        "resolution_source": "adapt_vqe.pool_type",
+        "fallback_used": False,
+    }
+    append_info = _resolve_append_family(
+        cfg,
+        {"adapt_vqe": {"pool_type": "pareto_lean_l2"}},
+        replay_info,
+    )
+    assert append_info["requested"] == "match_replay"
+    assert append_info["resolved"] == "pareto_lean_l2"
+    assert append_info["resolution_source"] == "replay_family"
+    assert bool(append_info["fallback_used"]) is False
+    assert bool(append_info["uses_replay_pool"]) is True
+
+
+def test_resolve_append_family_rejects_unknown_explicit_family(tmp_path: Path) -> None:
+    cfg = _mk_cfg(tmp_path, append_pool_family="unknown_family")
+    with pytest.raises(ValueError, match="Unsupported append pool family"):
+        _resolve_append_family(cfg, {}, {"resolved": "pareto_lean_l2"})
+
+
 def test_build_pool_for_family_supports_pareto_lean_l2(tmp_path: Path) -> None:
     cfg = _mk_cfg(tmp_path, generator_family="pareto_lean_l2")
     pool, meta = _build_pool_for_family(cfg, family="pareto_lean_l2", h_poly=_hh_h_poly())
@@ -260,6 +296,10 @@ def test_build_replay_scaffold_context_honors_payload_layout(
 
     assert ctx.family_info["resolved"] == "pareto_lean_l2"
     assert tuple(term.label for term in ctx.replay_terms) == ("op_1", "op_2")
+    assert ctx.append_family_info is not None
+    assert ctx.append_family_info["resolved"] == "pareto_lean_l2"
+    assert ctx.append_family_info["resolution_source"] == "replay_family"
+    assert tuple(term.label for term in ctx.append_family_pool or ()) == ("op_1", "op_2")
     assert int(ctx.base_layout.runtime_parameter_count) == int(wf_layout.runtime_parameter_count)
     assert np.allclose(ctx.adapt_theta_runtime, np.array([0.1, 0.15, -0.2], dtype=float))
     assert np.allclose(ctx.adapt_theta_logical, np.array([0.125, -0.2], dtype=float))
@@ -306,3 +346,114 @@ def test_build_replay_scaffold_context_uses_metadata_resolution(
     assert ctx.family_info["requested"] == "match_adapt"
     assert ctx.family_info["resolved"] == "pareto_lean_l2"
     assert ctx.family_info["resolution_source"] == "adapt_vqe.pool_type"
+    assert bool(ctx.family_info["fallback_used"]) is False
+    assert ctx.append_family_info is not None
+    assert ctx.append_family_info["resolved"] == "pareto_lean_l2"
+    assert bool(ctx.append_family_info["fallback_used"]) is False
+
+
+def test_build_replay_scaffold_context_explicit_full_meta_append_widens_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg = _mk_cfg(
+        tmp_path,
+        generator_family="match_adapt",
+        fallback_family="full_meta",
+        append_pool_family="full_meta",
+    )
+    replay_term = AnsatzTerm(
+        label="op_replay",
+        polynomial=PauliPolynomial("JW", [PauliTerm(2, ps="xx", pc=1.0)]),
+    )
+    extra_term = AnsatzTerm(
+        label="op_extra",
+        polynomial=PauliPolynomial("JW", [PauliTerm(2, ps="yy", pc=1.0)]),
+    )
+    payload = {
+        "adapt_vqe": {
+            "pool_type": "pareto_lean_l2",
+            "operators": ["op_replay"],
+            "optimal_point": [0.2],
+        },
+        "initial_state": {
+            "handoff_state_kind": "prepared_state",
+            "amplitudes_qn_to_q0": {"00": {"re": 1.0, "im": 0.0}},
+            "nq_total": 2,
+        },
+    }
+    psi_ref = np.array([1.0 + 0.0j, 0.0, 0.0, 0.0], dtype=complex)
+
+    def fake_build_pool(_cfg, *, family: str, h_poly: object):
+        del _cfg, h_poly
+        if str(family) == "pareto_lean_l2":
+            return [replay_term], {"family": "pareto_lean_l2", "dedup_total": 1}
+        if str(family) == "full_meta":
+            return [replay_term, extra_term], {"family": "full_meta", "dedup_total": 2}
+        raise AssertionError(f"unexpected family {family}")
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_vqe_from_adapt_family._build_pool_for_family",
+        fake_build_pool,
+    )
+
+    ctx = build_replay_scaffold_context(
+        cfg,
+        h_poly=object(),
+        psi_ref=psi_ref,
+        payload_in=payload,
+    )
+
+    assert ctx.family_info["resolved"] == "pareto_lean_l2"
+    assert ctx.append_family_info is not None
+    assert ctx.append_family_info["resolved"] == "full_meta"
+    assert bool(ctx.append_family_info["fallback_used"]) is False
+    assert len(ctx.family_pool) == 1
+    assert len(ctx.append_family_pool or ()) == 2
+    assert (ctx.append_pool_meta or {})["append_pool_source"] == "append_pool_family"
+
+
+def test_build_replay_scaffold_context_marks_full_meta_append_incomplete_for_nph2(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg = replace(
+        _mk_cfg(tmp_path, append_pool_family="full_meta"),
+        n_ph_max=2,
+    )
+    replay_term = AnsatzTerm(
+        label="op_replay",
+        polynomial=PauliPolynomial("JW", [PauliTerm(2, ps="xx", pc=1.0)]),
+    )
+    payload = {
+        "adapt_vqe": {
+            "pool_type": "pareto_lean_l2",
+            "operators": ["op_replay"],
+            "optimal_point": [0.2],
+        },
+        "initial_state": {
+            "handoff_state_kind": "prepared_state",
+            "amplitudes_qn_to_q0": {"00": {"re": 1.0, "im": 0.0}},
+            "nq_total": 2,
+        },
+    }
+    psi_ref = np.array([1.0 + 0.0j, 0.0, 0.0, 0.0], dtype=complex)
+
+    monkeypatch.setattr(
+        "pipelines.hardcoded.hh_vqe_from_adapt_family._build_pool_for_family",
+        lambda *_args, **_kwargs: ([replay_term], {"family": "pareto_lean_l2", "dedup_total": 1}),
+    )
+
+    ctx = build_replay_scaffold_context(
+        cfg,
+        h_poly=object(),
+        psi_ref=psi_ref,
+        payload_in=payload,
+    )
+
+    assert ctx.append_family_info is not None
+    assert ctx.append_family_info["resolved"] == "full_meta"
+    assert ctx.append_pool_meta is not None
+    assert bool(ctx.append_pool_meta["candidate_pool_complete"]) is False
+    assert ctx.append_pool_meta["incomplete_reason"] == "full_meta_append_pool_incomplete_for_n_ph_max_ge_2"
+    assert ctx.append_family_pool == ()

@@ -448,6 +448,16 @@ def _resolved_summary_drive_t0(args: argparse.Namespace) -> float:
     return float(DRIVE_T0_DEFAULT if profile_value is None else profile_value)
 
 
+def _resolved_append_pool_family(args: argparse.Namespace) -> str:
+    explicit = getattr(args, "append_pool_family", None)
+    if explicit not in {None, ""}:
+        return str(explicit)
+    profile_value = _controller_profile_settings(args).get("append_pool_family", None)
+    if profile_value not in {None, ""}:
+        return str(profile_value)
+    return "match_replay"
+
+
 def _case_base_config(args: argparse.Namespace, case: MatrixCase) -> BaseRunConfig:
     return BaseRunConfig(
         artifact_json=Path(args.artifact_json),
@@ -455,6 +465,7 @@ def _case_base_config(args: argparse.Namespace, case: MatrixCase) -> BaseRunConf
         loader_mode=str(args.loader_mode),
         generator_family=str(args.generator_family),
         fallback_family=str(args.fallback_family),
+        append_pool_family=_resolved_append_pool_family(args),
         lock_fixed_manifold=bool(args.lock_fixed_manifold),
         allow_repeats=bool(args.allow_repeats),
         t_final=float(args.t_final),
@@ -552,6 +563,7 @@ def validate_matrix_realtime_contract(tokens: Sequence[str], args: argparse.Name
         "miss_persistence_window": int(realtime_args.checkpoint_controller_miss_persistence_window),
         "miss_persistence_count": int(realtime_args.checkpoint_controller_miss_persistence_count),
         "append_margin_abs": float(realtime_args.checkpoint_controller_append_margin_abs),
+        "append_pool_family": str(realtime_args.append_pool_family),
         "repair_retry_max_attempts": int(realtime_args.checkpoint_controller_repair_retry_max_attempts),
         "repair_retry_escalation_mode": str(realtime_args.checkpoint_controller_repair_retry_escalation_mode),
         "repair_retry_admission_policy": str(realtime_args.checkpoint_controller_repair_retry_admission_policy),
@@ -581,6 +593,7 @@ def validate_matrix_realtime_contract(tokens: Sequence[str], args: argparse.Name
         "append_margin_abs": float(
             1.0e-6 if trial_params.append_margin_abs is None else trial_params.append_margin_abs
         ),
+        "append_pool_family": _resolved_append_pool_family(args),
         "repair_retry_max_attempts": int(args.checkpoint_controller_repair_retry_max_attempts),
         "repair_retry_escalation_mode": str(args.checkpoint_controller_repair_retry_escalation_mode),
         "repair_retry_admission_policy": str(args.checkpoint_controller_repair_retry_admission_policy),
@@ -971,6 +984,7 @@ def build_matrix_summary(
             "append_margin_abs": float(
                 1.0e-6 if trial_params.append_margin_abs is None else trial_params.append_margin_abs
             ),
+            "append_pool_family": _resolved_append_pool_family(args),
             "repair_retry_max_attempts": int(args.checkpoint_controller_repair_retry_max_attempts),
             "repair_retry_escalation_mode": str(args.checkpoint_controller_repair_retry_escalation_mode),
             "repair_retry_admission_policy": str(args.checkpoint_controller_repair_retry_admission_policy),
@@ -1135,6 +1149,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--loader-mode", default="replay_family")
     parser.add_argument("--generator-family", default="match_adapt")
     parser.add_argument("--fallback-family", default="full_meta")
+    parser.add_argument(
+        "--append-pool-family",
+        "--candidate-pool-family",
+        dest="append_pool_family",
+        default=None,
+        help=(
+            "Explicit append/candidate-pool family. If omitted, all profiles use match_replay; "
+            "full_meta append remains an explicit diagnostic/tuning override."
+        ),
+    )
     parser.add_argument("--lock-fixed-manifold", action="store_true")
     parser.add_argument("--allow-repeats", action="store_true")
     parser.add_argument("--t-final", type=float, default=T_FINAL_DEFAULT)

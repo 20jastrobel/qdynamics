@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -26,9 +27,12 @@ class RealtimeCompileAuditConfig:
     seed_transpiler: int = 7
     optimization_level: int = 2
     preferred_fake_backends: tuple[str, ...] = field(default_factory=lambda: _DEFAULT_PREFERRED_FAKES)
+    export_circuit_dir: Path | None = None
 
 
 def _jsonable(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
     if isinstance(value, np.ndarray):
         return [_jsonable(x) for x in value.tolist()]
     if isinstance(value, np.generic):
@@ -85,6 +89,11 @@ def build_compile_audit_config_from_args(args: Any) -> RealtimeCompileAuditConfi
         seed_transpiler=int(getattr(args, "compile_audit_seed_transpiler", 7)),
         optimization_level=int(getattr(args, "compile_audit_optimization_level", 2)),
         preferred_fake_backends=tuple(str(x) for x in preferred),
+        export_circuit_dir=(
+            None
+            if getattr(args, "compile_audit_export_circuit_dir", None) in {None, ""}
+            else Path(str(getattr(args, "compile_audit_export_circuit_dir")))
+        ),
     )
 
 
@@ -110,6 +119,7 @@ def _compile_request_payload(config: RealtimeCompileAuditConfig) -> dict[str, An
         "optimization_level": int(config.optimization_level),
         "transpile_optimization_level": int(config.optimization_level),
         "preferred_fake_backends": [str(x) for x in config.preferred_fake_backends],
+        "export_circuit_dir": None if config.export_circuit_dir is None else str(config.export_circuit_dir),
         "local_fake_only": True,
         "runtime_lookup_enabled": False,
         "allow_runtime_lookup": False,
@@ -142,6 +152,7 @@ def run_final_scaffold_compile_audit(
         "observation": None,
         "backend_snapshot": None,
         "logical_circuit": {},
+        "compiled_circuit_artifacts": [],
         "success": False,
         "status": "not_run",
         "error": None,
@@ -156,6 +167,7 @@ def run_final_scaffold_compile_audit(
         from pipelines.qiskit_backend_tools import (
             compile_circuit_for_backend,
             compiled_gate_stats,
+            export_compiled_circuit_artifacts,
             rank_compile_rows,
             resolve_backend_targets,
             safe_circuit_depth,
@@ -197,6 +209,7 @@ def run_final_scaffold_compile_audit(
         payload["resolution_audit"] = _jsonable(resolution_audit)
 
         rows: list[dict[str, Any]] = []
+        compiled_by_backend: dict[str, Any] = {}
         for target in targets:
             row: dict[str, Any] = {
                 "scope": "final_scaffold",
@@ -223,6 +236,7 @@ def run_final_scaffold_compile_audit(
                     optimization_level=int(config.optimization_level),
                 )
                 compiled = compiled_info["compiled"]
+                compiled_by_backend[str(target.resolved_name)] = compiled
                 row.update(
                     {
                         "transpile_status": "ok",
@@ -277,6 +291,26 @@ def run_final_scaffold_compile_audit(
             "using_fake_backend": selected.get("using_fake_backend"),
             "logical_to_physical": selected.get("logical_to_physical", []),
         }
+        if config.export_circuit_dir is not None:
+            selected_backend = str(selected.get("transpile_backend", selected.get("backend_name", "")))
+            compiled_selected = compiled_by_backend.get(selected_backend)
+            if compiled_selected is not None:
+                artifact = export_compiled_circuit_artifacts(
+                    compiled_selected,
+                    output_dir=Path(config.export_circuit_dir),
+                    stem="controller_final_scaffold_source",
+                    metadata={
+                        "method": "controller",
+                        "scope": "controller_final_scaffold_source",
+                        "backend_name": selected_backend,
+                        "seed_transpiler": int(config.seed_transpiler),
+                        "optimization_level": int(config.optimization_level),
+                    },
+                )
+                payload["compiled_circuit_artifacts"] = [artifact]
+                selected["compiled_circuit_artifacts"] = [artifact]
+                observation["compiled_circuit_artifacts"] = [artifact]
+        payload["selected_backend"] = _jsonable(selected)
         payload["observation"] = _jsonable(observation)
         payload["backend_snapshot"] = _jsonable(backend_snapshot)
         payload["success"] = True

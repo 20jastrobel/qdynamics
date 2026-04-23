@@ -95,6 +95,7 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
 
     assert args.enable_drive is False
     assert args.disable_drive is False
+    assert args.append_pool_family == "match_replay"
     assert args.drive_A == pytest.approx(0.0)
     assert args.drive_omega == pytest.approx(1.0)
     assert args.drive_tbar == pytest.approx(1.0)
@@ -113,6 +114,11 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert args.checkpoint_controller_integrator_curvature_threshold == pytest.approx(0.10)
     assert args.checkpoint_controller_integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
     assert args.checkpoint_controller_integrator_condition_max == pytest.approx(1.0e10)
+    assert args.checkpoint_controller_prune_appended_origin_bias_enabled is True
+    assert args.checkpoint_controller_prune_appended_origin_target_policy == "append_only"
+    assert args.checkpoint_controller_prune_appended_origin_grace_steps == 1
+    assert args.checkpoint_controller_prune_appended_origin_bias_scale == pytest.approx(0.10)
+    assert args.checkpoint_controller_prune_appended_origin_bias_max_factor == pytest.approx(0.50)
     assert args.compile_audit_mode == "off"
     assert args.compile_audit_backend_name == "FakeMarrakesh"
     assert args.compile_audit_seed_transpiler == 7
@@ -136,6 +142,35 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert cfg.integrator_curvature_threshold == pytest.approx(0.10)
     assert cfg.integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
     assert cfg.integrator_condition_max == pytest.approx(1.0e10)
+    assert cfg.prune_appended_origin_bias_enabled is True
+    assert cfg.prune_appended_origin_target_policy == "append_only"
+    assert cfg.prune_appended_origin_grace_steps == 1
+    assert cfg.prune_appended_origin_bias_scale == pytest.approx(0.10)
+    assert cfg.prune_appended_origin_bias_max_factor == pytest.approx(0.50)
+
+
+def test_hh_realtime_from_adapt_artifact_accepts_prune_appended_origin_bias_knobs(tmp_path: Path) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--no-checkpoint-controller-prune-appended-origin-bias-enabled",
+            "--checkpoint-controller-prune-appended-origin-target-policy",
+            "prefer_append",
+            "--checkpoint-controller-prune-appended-origin-grace-steps",
+            "3",
+            "--checkpoint-controller-prune-appended-origin-bias-scale",
+            "0.25",
+            "--checkpoint-controller-prune-appended-origin-bias-max-factor",
+            "0.75",
+        ]
+    )
+    cfg = build_controller_config(args)
+
+    assert cfg.prune_appended_origin_bias_enabled is False
+    assert cfg.prune_appended_origin_target_policy == "prefer_append"
+    assert cfg.prune_appended_origin_grace_steps == 3
+    assert cfg.prune_appended_origin_bias_scale == pytest.approx(0.25)
+    assert cfg.prune_appended_origin_bias_max_factor == pytest.approx(0.75)
 
 
 def test_hh_realtime_from_adapt_artifact_normalizes_legacy_policy_alias(tmp_path: Path) -> None:
@@ -150,6 +185,13 @@ def test_hh_realtime_from_adapt_artifact_normalizes_legacy_policy_alias(tmp_path
 
     assert args.checkpoint_controller_high_miss_no_admit_policy == "legacy_advance_stay"
     assert cfg.high_miss_no_admit_policy == "bounded_stay_advance"
+
+
+def test_hh_realtime_from_adapt_artifact_accepts_candidate_pool_family_alias(tmp_path: Path) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path) + ["--candidate-pool-family", "full_meta"]
+    )
+    assert args.append_pool_family == "full_meta"
 
 
 def test_hh_realtime_from_adapt_artifact_accepts_explicit_repair_retry(tmp_path: Path) -> None:

@@ -119,6 +119,7 @@ class BaseRunConfig:
     loader_mode: str = "replay_family"
     generator_family: str = "match_adapt"
     fallback_family: str = "full_meta"
+    append_pool_family: str = "match_replay"
     lock_fixed_manifold: bool = False
     allow_repeats: bool = False
     t_final: float = T_FINAL_DEFAULT
@@ -156,6 +157,7 @@ class ObjectiveWeights:
     fidelity_defect: float = 0.1
     final_runtime_parameter_count: float = 0.01
     append_count: float = 0.05
+    prune_count: float = 0.05
 
 
 @dataclass(frozen=True)
@@ -199,6 +201,17 @@ class TrialParams:
     miss_persistence_spec: str | None = None
     gain_ratio_threshold: float = 0.02
     append_margin_abs: float | None = None
+    append_no_harm_guard_enabled: bool | None = None
+    append_no_harm_condition_ratio_cap: float | None = None
+    append_no_harm_condition_abs_floor: float | None = None
+    append_no_harm_displacement_ratio_cap: float | None = None
+    append_no_harm_kink_min_step_gain_delta: float | None = None
+    append_no_harm_kink_max_condition_ratio: float | None = None
+    append_no_harm_kink_max_displacement_ratio: float | None = None
+    append_no_harm_rho_only_min_step_gain_delta: float | None = None
+    append_no_harm_rho_only_condition_ratio_cap: float | None = None
+    append_no_harm_rho_only_step_residual_ratio_cap: float | None = None
+    append_no_harm_rho_only_displacement_ratio_cap: float | None = None
     trust_radius: float = TANGENT_SECANT_TRUST_RADIUS_DEFAULT
     signed_energy_lead_limit: float = TANGENT_SECANT_SIGNED_ENERGY_LEAD_LIMIT_DEFAULT
     shortlist_size: int | None = None
@@ -267,6 +280,11 @@ class TrialParams:
     prune_theta_block_tol: float | None = None
     prune_state_jump_l2_tol: float | None = None
     prune_safe_miss_increase_tol: float | None = None
+    prune_appended_origin_bias_enabled: bool | None = None
+    prune_appended_origin_target_policy: str | None = None
+    prune_appended_origin_grace_steps: int | None = None
+    prune_appended_origin_bias_scale: float | None = None
+    prune_appended_origin_bias_max_factor: float | None = None
     prune_protection_steps: int | None = None
     prune_stagnation_window: int | None = None
     prune_stagnation_alpha: float | None = None
@@ -322,6 +340,13 @@ _SITE3_PREFSITE_AUTOBASELINE_GUARDRAIL_MODES = {
 }
 
 _FULL_SITE3_ALGORITHM_PROFILES = frozenset({"high_amp_guarded_site3_full_surface_v2"})
+_APPEND_PRUNE_NARROW_PROFILE = "append_live_guard_l2_v1"
+_APPEND_PRUNE_TUNE_PROFILES = frozenset(
+    {
+        "append_prune_noharm_l2_v1",
+        _APPEND_PRUNE_NARROW_PROFILE,
+    }
+)
 
 _HIDDEN_EXACT_V1_CFG_FIELD_MAP: dict[str, str] = {
     "forecast_score_gain_weight": "forecast_score_gain_weight",
@@ -331,12 +356,28 @@ _HIDDEN_EXACT_V1_CFG_FIELD_MAP: dict[str, str] = {
     "forecast_score_theta_velocity_weight": "forecast_score_theta_velocity_weight",
     "forecast_score_displacement_weight": "forecast_score_displacement_weight",
     "forecast_accept_margin": "forecast_accept_margin",
+    "append_no_harm_guard_enabled": "append_no_harm_guard_enabled",
+    "append_no_harm_condition_ratio_cap": "append_no_harm_condition_ratio_cap",
+    "append_no_harm_condition_abs_floor": "append_no_harm_condition_abs_floor",
+    "append_no_harm_displacement_ratio_cap": "append_no_harm_displacement_ratio_cap",
+    "append_no_harm_kink_min_step_gain_delta": "append_no_harm_kink_min_step_gain_delta",
+    "append_no_harm_kink_max_condition_ratio": "append_no_harm_kink_max_condition_ratio",
+    "append_no_harm_kink_max_displacement_ratio": "append_no_harm_kink_max_displacement_ratio",
+    "append_no_harm_rho_only_min_step_gain_delta": "append_no_harm_rho_only_min_step_gain_delta",
+    "append_no_harm_rho_only_condition_ratio_cap": "append_no_harm_rho_only_condition_ratio_cap",
+    "append_no_harm_rho_only_step_residual_ratio_cap": "append_no_harm_rho_only_step_residual_ratio_cap",
+    "append_no_harm_rho_only_displacement_ratio_cap": "append_no_harm_rho_only_displacement_ratio_cap",
     "primary_density_scale_floor": "exact_forecast_primary_density_scale_floor",
     "density_slope_scale_floor": "exact_forecast_density_slope_scale_floor",
     "doublon_scale_floor": "exact_forecast_doublon_scale_floor",
     "site_occupations_scale_floor": "exact_forecast_site_occupations_scale_floor",
     "energy_total_scale_floor": "exact_forecast_energy_total_scale_floor",
     "prune_protection_steps": "prune_protection_steps",
+    "prune_appended_origin_bias_enabled": "prune_appended_origin_bias_enabled",
+    "prune_appended_origin_target_policy": "prune_appended_origin_target_policy",
+    "prune_appended_origin_grace_steps": "prune_appended_origin_grace_steps",
+    "prune_appended_origin_bias_scale": "prune_appended_origin_bias_scale",
+    "prune_appended_origin_bias_max_factor": "prune_appended_origin_bias_max_factor",
     "prune_stagnation_window": "prune_stagnation_window",
     "prune_stagnation_alpha": "prune_stagnation_alpha",
     "prune_stale_score_threshold": "prune_stale_score_threshold",
@@ -397,6 +438,7 @@ def _build_controller_bundle_with_optuna_overrides(
         loader_mode=str(args.loader_mode),
         generator_family=str(args.generator_family),
         fallback_family=str(args.fallback_family),
+        append_pool_family=str(getattr(args, "append_pool_family", "match_replay")),
     )
     loaded = load_run_context(
         spec,
@@ -628,6 +670,11 @@ def _suggest_trial_params_from_space(
             "prune_theta_block_tol",
             "prune_state_jump_l2_tol",
             "prune_safe_miss_increase_tol",
+            "prune_appended_origin_bias_enabled",
+            "prune_appended_origin_target_policy",
+            "prune_appended_origin_grace_steps",
+            "prune_appended_origin_bias_scale",
+            "prune_appended_origin_bias_max_factor",
             "prune_protection_steps",
             "prune_stagnation_window",
             "prune_stagnation_alpha",
@@ -641,6 +688,19 @@ def _suggest_trial_params_from_space(
 
 
 def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> ObjectiveWeights:
+    if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
+        return ObjectiveWeights(
+            pair_mae_over_exact_span=0.75,
+            epsilon_osc_pair=0.5,
+            dominant_peak_abs_omega_error=0.25,
+            pair_corr_defect=0.25,
+            mean_abs_site_occupations_error=2.0,
+            mean_abs_energy_total_error=2.0,
+            fidelity_defect=0.5,
+            final_runtime_parameter_count=0.001,
+            append_count=0.01,
+            prune_count=0.02,
+        )
     if str(profile) in _DENSITY_FIRST_FEASIBLE_PROFILES:
         return ObjectiveWeights(
             pair_mae_over_exact_span=1.0,
@@ -652,11 +712,19 @@ def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> Objectiv
             fidelity_defect=0.0,
             final_runtime_parameter_count=0.01,
             append_count=0.02,
+            prune_count=0.02,
         )
     return ObjectiveWeights()
 
 
 def _default_validity_gates(profile: str = "generic_l2_exact_v1") -> ValidityGates:
+    if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
+        return ValidityGates(
+            max_mean_abs_energy_total_error=0.05,
+            max_final_abs_energy_total_error=0.05,
+            min_fidelity_exact=0.90,
+            max_mean_total_occupation_abs_error=0.05,
+        )
     if str(profile) in _DENSITY_FIRST_FEASIBLE_PROFILES:
         return ValidityGates(
             max_mean_abs_energy_total_error=0.25,
@@ -791,6 +859,158 @@ def _string_histogram(values: Sequence[Any]) -> dict[str, int]:
 
 
 def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
+    if str(profile) == _APPEND_PRUNE_NARROW_PROFILE:
+        return {
+            "horizon_mode": ["lead2"],
+            "step_scale_mode": ["default", "wide"],
+            "blend_weight_mode": ["default"],
+            "gain_scale_mode": ["off", "mild"],
+            "baseline_step_refine_rounds": [0],
+            "include_tangent_secant_proposal": [False],
+            "baseline_proposal_mode": ["norm_locked_blend_v1"],
+            "primary_density_target_mode": ["auto", "pair_difference"],
+            "high_miss_no_admit_policy": ["bounded_stay_advance"],
+            "miss_threshold": [0.05],
+            "miss_abs_threshold": [0.0],
+            "miss_persistence_spec": ["3:3"],
+            "gain_ratio_threshold": [0.01, 0.02],
+            "append_margin_abs": [1.0e-5, 5.0e-5],
+            "append_no_harm_guard_enabled": [False, True],
+            "append_no_harm_condition_ratio_cap": [1.5, 2.0],
+            "append_no_harm_condition_abs_floor": [1.0, 2.0],
+            "append_no_harm_displacement_ratio_cap": [1.5, 2.0],
+            "append_no_harm_kink_min_step_gain_delta": [1.0e-3, 5.0e-3],
+            "append_no_harm_kink_max_condition_ratio": [1.5, 2.0],
+            "append_no_harm_kink_max_displacement_ratio": [1.5, 2.0],
+            "append_no_harm_rho_only_min_step_gain_delta": [1.0e-3, 5.0e-3],
+            "append_no_harm_rho_only_condition_ratio_cap": [1.5, 2.0],
+            "append_no_harm_rho_only_step_residual_ratio_cap": [1.5, 2.0],
+            "append_no_harm_rho_only_displacement_ratio_cap": [1.5, 2.0],
+            "shortlist_size": [4, 6],
+            "shortlist_fraction": [0.15, 0.25],
+            "active_window_size": [3],
+            "max_probe_positions": [4],
+            "regularization_lambda": [1.0e-8],
+            "candidate_regularization_lambda": [1.0e-8],
+            "pinv_rcond": [1.0e-10],
+            "compile_penalty_weight": [0.02, 0.05],
+            "measurement_penalty_weight": [0.005, 0.02],
+            "directional_penalty_weight": [0.002, 0.01],
+            "confirm_score_mode": ["exact_gain_ratio"],
+            "primary_density_weight": [1.0],
+            "tracking_staggered_weight": [1.0],
+            "site_weight": [1.0, 2.0],
+            "energy_weight": [0.5, 1.0],
+            "density_slope_weight": [0.5, 1.0],
+            "fidelity_weight": [0.0],
+            "doublon_weight": [0.0],
+            "prune_mode": ["off", "exact_local_v1"],
+            "prune_miss_threshold": [0.02],
+            "prune_loss_threshold": [0.01, 0.05],
+            "prune_theta_block_tol": [0.05, 0.1],
+            "prune_state_jump_l2_tol": [0.05, 0.1],
+            "prune_safe_miss_increase_tol": [0.01, 0.05],
+            "prune_appended_origin_bias_enabled": [True],
+            "prune_appended_origin_target_policy": ["append_only"],
+            "prune_appended_origin_grace_steps": [1, 2],
+            "prune_appended_origin_bias_scale": [0.1, 0.5],
+            "prune_appended_origin_bias_max_factor": [0.5, 1.0],
+            "prune_protection_steps": [2],
+            "prune_stagnation_window": [3],
+            "prune_stagnation_alpha": [0.5],
+            "prune_stale_score_threshold": [0.75],
+            "prune_max_candidates": [1, 2],
+            "prune_cooldown_steps": [1, 2],
+            "motion_calm_direction_cosine_threshold": [0.98],
+            "motion_calm_rate_change_ratio_threshold": [0.15],
+            "motion_direction_reversal_cosine_threshold": [-0.05],
+            "motion_curvature_flip_cosine_threshold": [-0.1],
+            "motion_acceleration_l2_threshold": [0.05],
+            "motion_kink_rate_change_ratio_threshold": [0.5],
+            "motion_calm_shortlist_scale": [0.5],
+            "motion_kink_shortlist_bonus": [2],
+            "motion_calm_oracle_budget_scale": [0.5],
+            "motion_kink_oracle_budget_scale": [2.0],
+            "position_jump_tie_margin_abs": [1.0e-6],
+            "reconstruction_tol": [1.0e-10],
+            "grouping_mode": ["qwc_basis_cover_reuse"],
+        }
+    if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
+        return {
+            "horizon_mode": ["lead2", "lead3"],
+            "step_scale_mode": ["default", "wide", "high_amp_dense"],
+            "blend_weight_mode": ["default", "tight"],
+            "gain_scale_mode": ["off", "mild"],
+            "baseline_step_refine_rounds": [0, 1],
+            "include_tangent_secant_proposal": [False],
+            "baseline_proposal_mode": ["norm_locked_blend_v1"],
+            "primary_density_target_mode": ["auto", "pair_difference", "staggered"],
+            "high_miss_no_admit_policy": ["bounded_stay_advance"],
+            "miss_threshold": [0.05],
+            "miss_abs_threshold": [0.0],
+            "miss_persistence_spec": ["3:3"],
+            "gain_ratio_threshold": [1.0e-4, 1.0e-3, 0.01, 0.02],
+            "append_margin_abs": [1.0e-6, 1.0e-5, 5.0e-5],
+            "append_no_harm_guard_enabled": [True, False],
+            "append_no_harm_condition_ratio_cap": [1.0, 1.25, 1.5, 2.0],
+            "append_no_harm_condition_abs_floor": [0.5, 1.0, 2.0],
+            "append_no_harm_displacement_ratio_cap": [1.0, 1.25, 1.5, 2.0],
+            "append_no_harm_kink_min_step_gain_delta": [1.0e-4, 1.0e-3, 5.0e-3],
+            "append_no_harm_kink_max_condition_ratio": [1.0, 1.25, 1.5, 2.0],
+            "append_no_harm_kink_max_displacement_ratio": [1.0, 1.25, 1.5, 2.0],
+            "append_no_harm_rho_only_min_step_gain_delta": [1.0e-4, 1.0e-3, 5.0e-3],
+            "append_no_harm_rho_only_condition_ratio_cap": [1.0, 1.5, 2.0],
+            "append_no_harm_rho_only_step_residual_ratio_cap": [1.0, 1.5, 2.0],
+            "append_no_harm_rho_only_displacement_ratio_cap": [1.0, 1.5, 2.0],
+            "shortlist_size": [4, 6],
+            "shortlist_fraction": [0.15, 0.25],
+            "active_window_size": [3, 4],
+            "max_probe_positions": [4, 6],
+            "regularization_lambda": [1.0e-10, 1.0e-8],
+            "candidate_regularization_lambda": [1.0e-10, 1.0e-8],
+            "pinv_rcond": [1.0e-12, 1.0e-10],
+            "compile_penalty_weight": [0.0, 0.02, 0.05],
+            "measurement_penalty_weight": [0.0, 0.005, 0.02],
+            "directional_penalty_weight": [0.0, 0.002, 0.01],
+            "confirm_score_mode": ["exact_gain_ratio"],
+            "primary_density_weight": [1.0, 2.0],
+            "tracking_staggered_weight": [0.5, 1.0],
+            "site_weight": [1.0, 2.0, 4.0],
+            "energy_weight": [0.25, 0.5, 1.0],
+            "density_slope_weight": [0.5, 1.0, 2.0],
+            "fidelity_weight": [0.0, 0.25],
+            "doublon_weight": [0.0, 0.5],
+            "prune_mode": ["off", "exact_local_v1"],
+            "prune_miss_threshold": [0.02, 0.05],
+            "prune_loss_threshold": [0.01, 0.05, 0.1],
+            "prune_theta_block_tol": [0.05, 0.1, 0.25],
+            "prune_state_jump_l2_tol": [0.05, 0.1, 0.25],
+            "prune_safe_miss_increase_tol": [0.01, 0.05, 0.1],
+            "prune_appended_origin_bias_enabled": [True],
+            "prune_appended_origin_target_policy": ["append_only"],
+            "prune_appended_origin_grace_steps": [1, 2, 3],
+            "prune_appended_origin_bias_scale": [0.1, 0.5, 1.0],
+            "prune_appended_origin_bias_max_factor": [0.5, 1.0, 2.0],
+            "prune_protection_steps": [0, 1, 2],
+            "prune_stagnation_window": [1, 3],
+            "prune_stagnation_alpha": [0.25, 0.5, 0.75],
+            "prune_stale_score_threshold": [0.5, 0.75, 1.0],
+            "prune_max_candidates": [1, 2],
+            "prune_cooldown_steps": [0, 1, 2],
+            "motion_calm_direction_cosine_threshold": [0.95, 0.98],
+            "motion_calm_rate_change_ratio_threshold": [0.15, 0.3],
+            "motion_direction_reversal_cosine_threshold": [-0.1, -0.05],
+            "motion_curvature_flip_cosine_threshold": [-0.1, -0.05],
+            "motion_acceleration_l2_threshold": [0.05, 0.1],
+            "motion_kink_rate_change_ratio_threshold": [0.5, 1.0],
+            "motion_calm_shortlist_scale": [0.5, 1.0],
+            "motion_kink_shortlist_bonus": [1, 2],
+            "motion_calm_oracle_budget_scale": [0.5, 1.0],
+            "motion_kink_oracle_budget_scale": [1.5, 2.0],
+            "position_jump_tie_margin_abs": [1.0e-8, 1.0e-6],
+            "reconstruction_tol": [1.0e-12, 1.0e-10],
+            "grouping_mode": ["qwc_basis_cover_reuse"],
+        }
     if str(profile) in _FULL_SITE3_ALGORITHM_PROFILES:
         return _site3_full_surface_search_space()
     site3_prefsite_guardrail_mode = _site3_prefsite_autobaseline_guardrail_mode(profile)
@@ -1029,6 +1249,107 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
 
 
 def _baseline_trial_params(profile: str = "generic_l2_exact_v1") -> TrialParams:
+    if str(profile) == _APPEND_PRUNE_NARROW_PROFILE:
+        baseline = _baseline_trial_params(profile="append_prune_noharm_l2_v1")
+        return TrialParams(
+            **{
+                **asdict(baseline),
+                "append_no_harm_guard_enabled": False,
+                "append_no_harm_condition_ratio_cap": 1.5,
+                "append_no_harm_condition_abs_floor": 1.0,
+                "append_no_harm_displacement_ratio_cap": 1.5,
+                "append_no_harm_kink_max_condition_ratio": 1.5,
+                "append_no_harm_kink_max_displacement_ratio": 1.5,
+                "append_no_harm_rho_only_condition_ratio_cap": 1.5,
+                "append_no_harm_rho_only_step_residual_ratio_cap": 1.5,
+                "append_no_harm_rho_only_displacement_ratio_cap": 1.5,
+                "prune_mode": "off",
+                "prune_appended_origin_target_policy": "append_only",
+            }
+        )
+    if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
+        return TrialParams(
+            horizon_mode="lead2",
+            step_scale_mode="default",
+            blend_weight_mode="default",
+            gain_scale_mode="off",
+            baseline_step_refine_rounds=0,
+            include_tangent_secant_proposal=False,
+            baseline_proposal_mode="norm_locked_blend_v1",
+            primary_density_target_mode="auto",
+            high_miss_no_admit_policy="bounded_stay_advance",
+            miss_threshold=0.05,
+            miss_abs_threshold=0.0,
+            miss_persistence_spec="3:3",
+            gain_ratio_threshold=0.02,
+            append_margin_abs=1.0e-5,
+            append_no_harm_guard_enabled=True,
+            append_no_harm_condition_ratio_cap=1.0,
+            append_no_harm_condition_abs_floor=1.0,
+            append_no_harm_displacement_ratio_cap=1.0,
+            append_no_harm_kink_min_step_gain_delta=1.0e-3,
+            append_no_harm_kink_max_condition_ratio=1.0,
+            append_no_harm_kink_max_displacement_ratio=1.0,
+            append_no_harm_rho_only_min_step_gain_delta=1.0e-3,
+            append_no_harm_rho_only_condition_ratio_cap=1.5,
+            append_no_harm_rho_only_step_residual_ratio_cap=1.5,
+            append_no_harm_rho_only_displacement_ratio_cap=1.5,
+            trust_radius=0.75,
+            signed_energy_lead_limit=1.0,
+            shortlist_size=4,
+            shortlist_fraction=0.15,
+            active_window_size=3,
+            max_probe_positions=4,
+            regularization_lambda=1.0e-8,
+            candidate_regularization_lambda=1.0e-8,
+            pinv_rcond=1.0e-10,
+            compile_penalty_weight=0.05,
+            measurement_penalty_weight=0.02,
+            directional_penalty_weight=0.01,
+            confirm_score_mode="exact_gain_ratio",
+            primary_density_weight=1.0,
+            tracking_staggered_weight=1.0,
+            site_weight=1.0,
+            energy_weight=1.0,
+            density_slope_weight=1.0,
+            fidelity_weight=0.0,
+            doublon_weight=0.0,
+            progress_observable_window=None,
+            progress_early_stop_min_checkpoint=None,
+            progress_early_stop_site_error_mean_max=None,
+            progress_early_stop_primary_density_error_mean_max=None,
+            progress_early_stop_energy_error_mean_max=None,
+            prune_mode="exact_local_v1",
+            prune_miss_threshold=0.02,
+            prune_loss_threshold=0.01,
+            prune_theta_block_tol=0.05,
+            prune_state_jump_l2_tol=0.05,
+            prune_safe_miss_increase_tol=0.01,
+            prune_appended_origin_bias_enabled=True,
+            prune_appended_origin_target_policy="append_only",
+            prune_appended_origin_grace_steps=1,
+            prune_appended_origin_bias_scale=0.10,
+            prune_appended_origin_bias_max_factor=0.50,
+            prune_protection_steps=2,
+            prune_stagnation_window=3,
+            prune_stagnation_alpha=0.5,
+            prune_stale_score_threshold=0.75,
+            prune_max_candidates=2,
+            prune_cooldown_steps=2,
+            motion_calm_direction_cosine_threshold=0.98,
+            motion_calm_rate_change_ratio_threshold=0.15,
+            motion_direction_reversal_cosine_threshold=-0.05,
+            motion_curvature_flip_cosine_threshold=-0.10,
+            motion_acceleration_l2_threshold=0.05,
+            motion_kink_rate_change_ratio_threshold=0.50,
+            motion_calm_shortlist_scale=0.5,
+            motion_kink_shortlist_bonus=2,
+            motion_calm_oracle_budget_scale=0.5,
+            motion_kink_oracle_budget_scale=2.0,
+            position_jump_tie_margin_abs=1.0e-6,
+            reconstruction_tol=1.0e-10,
+            grouping_mode="qwc_basis_cover_reuse",
+        )
     if str(profile) in _FULL_SITE3_ALGORITHM_PROFILES:
         baseline = _baseline_trial_params(
             profile="high_amp_guarded_d_shape_site3_prefsite_autobaseline_v1"
@@ -1413,6 +1734,92 @@ def _baseline_trial_params(profile: str = "generic_l2_exact_v1") -> TrialParams:
 
 
 def _profile_seed_trials(profile: str = "generic_l2_exact_v1") -> list[TrialParams]:
+    if str(profile) == _APPEND_PRUNE_NARROW_PROFILE:
+        baseline = _baseline_trial_params(profile=profile)
+        return [
+            baseline,
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "prune_mode": "exact_local_v1",
+                    "prune_appended_origin_target_policy": "append_only",
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "append_no_harm_guard_enabled": True,
+                    "append_no_harm_condition_ratio_cap": 1.5,
+                    "append_no_harm_displacement_ratio_cap": 1.5,
+                    "append_no_harm_kink_max_condition_ratio": 1.5,
+                    "append_no_harm_kink_max_displacement_ratio": 1.5,
+                    "append_no_harm_rho_only_condition_ratio_cap": 2.0,
+                    "append_no_harm_rho_only_step_residual_ratio_cap": 2.0,
+                    "append_no_harm_rho_only_displacement_ratio_cap": 2.0,
+                    "prune_mode": "off",
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "append_no_harm_guard_enabled": True,
+                    "append_no_harm_condition_ratio_cap": 2.0,
+                    "append_no_harm_displacement_ratio_cap": 2.0,
+                    "append_no_harm_kink_max_condition_ratio": 2.0,
+                    "append_no_harm_kink_max_displacement_ratio": 2.0,
+                    "prune_mode": "exact_local_v1",
+                    "prune_appended_origin_grace_steps": 2,
+                    "prune_appended_origin_bias_scale": 0.5,
+                    "prune_appended_origin_bias_max_factor": 1.0,
+                }
+            ),
+        ]
+    if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
+        baseline = _baseline_trial_params(profile=profile)
+        return [
+            baseline,
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "append_no_harm_guard_enabled": False,
+                    "prune_mode": "exact_local_v1",
+                    "prune_appended_origin_target_policy": "append_only",
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "append_no_harm_guard_enabled": True,
+                    "append_no_harm_condition_ratio_cap": 1.5,
+                    "append_no_harm_displacement_ratio_cap": 1.5,
+                    "append_no_harm_kink_max_condition_ratio": 1.5,
+                    "append_no_harm_kink_max_displacement_ratio": 1.5,
+                    "append_no_harm_rho_only_condition_ratio_cap": 2.0,
+                    "append_no_harm_rho_only_step_residual_ratio_cap": 2.0,
+                    "append_no_harm_rho_only_displacement_ratio_cap": 2.0,
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "append_no_harm_guard_enabled": False,
+                    "prune_loss_threshold": 0.05,
+                    "prune_theta_block_tol": 0.1,
+                    "prune_state_jump_l2_tol": 0.1,
+                    "prune_safe_miss_increase_tol": 0.05,
+                    "prune_appended_origin_grace_steps": 2,
+                    "prune_appended_origin_bias_scale": 0.5,
+                    "prune_appended_origin_bias_max_factor": 1.0,
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "append_no_harm_guard_enabled": False,
+                    "prune_mode": "off",
+                }
+            ),
+        ]
     if str(profile) in _FULL_SITE3_ALGORITHM_PROFILES:
         baseline = _baseline_trial_params(profile=profile)
         return [
@@ -1692,6 +2099,12 @@ def _trial_to_enqueue_params(params: TrialParams, *, profile: str) -> dict[str, 
 
 def _suggest_trial_params(trial: Any, *, profile: str = "generic_l2_exact_v1") -> TrialParams:
     space = _search_space(profile=profile)
+    if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
+        return _suggest_trial_params_from_space(
+            trial,
+            baseline=_baseline_trial_params(profile=profile),
+            space=space,
+        )
     if str(profile) in _FULL_SITE3_ALGORITHM_PROFILES:
         return _suggest_trial_params_from_space(
             trial,
@@ -2493,6 +2906,7 @@ def _build_base_run_config(args: argparse.Namespace) -> BaseRunConfig:
         loader_mode=str(args.loader_mode),
         generator_family=str(args.generator_family),
         fallback_family=str(args.fallback_family),
+        append_pool_family=str(args.append_pool_family),
         lock_fixed_manifold=bool(args.lock_fixed_manifold),
         allow_repeats=bool(args.allow_repeats),
         t_final=float(args.t_final),
@@ -2572,6 +2986,11 @@ def _build_objective_weights(args: argparse.Namespace) -> ObjectiveWeights:
             if args.objective_weight_append_count is None
             else args.objective_weight_append_count
         ),
+        prune_count=float(
+            defaults.prune_count
+            if args.objective_weight_prune_count is None
+            else args.objective_weight_prune_count
+        ),
     )
 
 
@@ -2639,6 +3058,8 @@ def _build_realtime_tokens(
         str(base_cfg.generator_family),
         "--fallback-family",
         str(base_cfg.fallback_family),
+        "--append-pool-family",
+        str(base_cfg.append_pool_family),
         "--t-final",
         str(float(base_cfg.t_final)),
         "--num-times",
@@ -2985,6 +3406,11 @@ def _trial_metrics_from_payload(
         "compile_backend": parameter_manifest.get("compile_backend"),
         "compile_note": parameter_manifest.get("compile_note"),
         "append_count": int(summary.get("append_count", 0)),
+        "prune_count": int(summary.get("prune_count", 0)),
+        "append_no_harm_veto_count": int(summary.get("append_no_harm_veto_count", 0)),
+        "prune_appended_origin_bias_influenced_count": int(
+            summary.get("prune_appended_origin_bias_influenced_count", 0)
+        ),
         "final_runtime_parameter_count": int(
             summary.get(
                 "final_runtime_parameter_count",
@@ -3295,6 +3721,7 @@ def _objective_value(metrics: Mapping[str, Any], weights: ObjectiveWeights) -> f
         else float(weights.fidelity_defect) * _LARGE_OBJECTIVE,
         float(weights.final_runtime_parameter_count) * _value_or_penalty("final_runtime_parameter_count"),
         float(weights.append_count) * _value_or_penalty("append_count"),
+        float(weights.prune_count) * _value_or_penalty("prune_count"),
     ]
     total = float(sum(parts))
     return total if math.isfinite(total) else float(_LARGE_OBJECTIVE)
@@ -3645,6 +4072,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--study-profile",
         choices=[
             "generic_l2_exact_v1",
+            "append_prune_noharm_l2_v1",
+            _APPEND_PRUNE_NARROW_PROFILE,
             "high_amp_d_shape_v1",
             "high_amp_guarded_d_shape_v1",
             "high_amp_guarded_d_shape_live_v1",
@@ -3666,6 +4095,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--loader-mode", type=str, default="replay_family")
     p.add_argument("--generator-family", type=str, default="match_adapt")
     p.add_argument("--fallback-family", type=str, default="full_meta")
+    p.add_argument(
+        "--append-pool-family",
+        "--candidate-pool-family",
+        dest="append_pool_family",
+        type=str,
+        default="match_replay",
+    )
     p.add_argument("--lock-fixed-manifold", action="store_true")
     p.add_argument("--allow-repeats", action="store_true")
     p.add_argument("--t-final", type=float, default=T_FINAL_DEFAULT)
@@ -3724,6 +4160,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--objective-weight-fidelity-defect", type=float, default=None)
     p.add_argument("--objective-weight-runtime-count", type=float, default=None)
     p.add_argument("--objective-weight-append-count", type=float, default=None)
+    p.add_argument("--objective-weight-prune-count", type=float, default=None)
     p.add_argument("--invalid-max-mean-energy-mae", type=float, default=None)
     p.add_argument("--invalid-max-final-energy-mae", type=float, default=None)
     p.add_argument("--invalid-min-fidelity", type=float, default=None)

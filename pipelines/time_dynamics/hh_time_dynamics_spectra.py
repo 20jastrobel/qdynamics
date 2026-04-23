@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import textwrap
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -522,8 +523,54 @@ def _numeric_manifest_value(raw: Mapping[str, Any], keys: Sequence[str]) -> tupl
     return numeric, source
 
 
+def _load_manifest_artifact_payload(artifact_json: Any, *, base_dir: Path) -> dict[str, Any]:
+    if artifact_json is None or artifact_json == "":
+        return {}
+    try:
+        artifact_path = Path(str(artifact_json)).expanduser()
+    except Exception:
+        return {}
+
+    candidates = (
+        [artifact_path]
+        if artifact_path.is_absolute()
+        else [base_dir / artifact_path, Path.cwd() / artifact_path]
+    )
+    for candidate in candidates:
+        try:
+            if not candidate.exists():
+                continue
+            with candidate.open("r", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            return loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _manifest_lookup(raw: Mapping[str, Any], artifact_payload: Mapping[str, Any], keys: Sequence[str]) -> Any:
+    value = _find_first_nested(raw, keys)
+    if value is not None:
+        return value
+    if artifact_payload:
+        return _find_first_nested(artifact_payload, keys)
+    return None
+
+
+def _model_manifest_name(model_name: Any) -> str:
+    if model_name is None or model_name == "":
+        return "Hubbard-Holstein"
+    normalized = str(model_name).strip().lower().replace("_", "-")
+    if normalized in {"hh", "hubbard-holstein", "hubbardholstein"}:
+        return "Hubbard-Holstein"
+    if normalized == "hubbard":
+        return "Hubbard"
+    return str(model_name)
+
+
 def _parameter_manifest_from_payload(payload: LoadedTrajectoryPayload) -> dict[str, Any]:
     raw = payload.raw_payload if isinstance(payload.raw_payload, Mapping) else {}
+    artifact_payload = _load_manifest_artifact_payload(raw.get("artifact_json"), base_dir=payload.input_json.parent)
     route_config = raw.get("route_config") if isinstance(raw.get("route_config"), Mapping) else {}
     drive_config = raw.get("drive_config") if isinstance(raw.get("drive_config"), Mapping) else {}
     drive_payload = raw.get("drive") if isinstance(raw.get("drive"), Mapping) else {}
@@ -572,17 +619,20 @@ def _parameter_manifest_from_payload(payload: LoadedTrajectoryPayload) -> dict[s
     transpile_seed = _find_first_nested(raw, ("transpile_seed", "seed_transpiler"))
     transpile_opt_level = _find_first_nested(raw, ("transpile_optimization_level", "optimization_level"))
 
-    model_name = _find_first_nested(raw, ("model_family", "model_name", "problem", "problem_name"))
+    model_name = _manifest_lookup(raw, artifact_payload, ("model_family", "model_name", "problem", "problem_name"))
     return {
-        "model_family_name": "Hubbard-Holstein" if model_name in {None, ""} else str(model_name),
+        "model_family_name": _model_manifest_name(model_name),
         "ansatz_types": ", ".join(ansatz_parts) if ansatz_parts else "unknown/not recorded",
         "drive_enabled": None if drive_enabled is None else bool(drive_enabled),
-        "t": _find_first_nested(raw, ("t", "hubbard_t", "hopping_t")),
-        "U": _find_first_nested(raw, ("U", "hubbard_U", "onsite_U")),
-        "dv": _find_first_nested(raw, ("dv", "delta_v", "delta_v_ext", "bias_dv")),
-        "omega0": _find_first_nested(raw, ("omega0", "omega_0", "phonon_omega")),
-        "g_ep": _find_first_nested(raw, ("g_ep", "g_ep_coupling", "electron_phonon_g")),
-        "n_ph_max": _find_first_nested(raw, ("n_ph_max", "nph_max", "n_phonon_max")),
+        "L": _manifest_lookup(raw, artifact_payload, ("L", "num_sites", "n_sites")),
+        "t": _manifest_lookup(raw, artifact_payload, ("t", "hubbard_t", "hopping_t")),
+        "U": _manifest_lookup(raw, artifact_payload, ("U", "u", "hubbard_U", "onsite_U")),
+        "dv": _manifest_lookup(raw, artifact_payload, ("dv", "delta_v", "delta_v_ext", "bias_dv")),
+        "omega0": _manifest_lookup(raw, artifact_payload, ("omega0", "omega_0", "phonon_omega")),
+        "g_ep": _manifest_lookup(raw, artifact_payload, ("g_ep", "g_ep_coupling", "electron_phonon_g")),
+        "n_ph_max": _manifest_lookup(raw, artifact_payload, ("n_ph_max", "nph_max", "n_phonon_max")),
+        "time_final": None if payload.times.size == 0 else float(payload.times[-1]),
+        "time_samples": int(payload.times.size),
         "drive_A": payload.drive_amplitude,
         "drive_omega": payload.drive_omega,
         "compiled_count_2q": compile_2q,
@@ -1224,6 +1274,25 @@ def _manifest_value(value: Any) -> str:
     return str(value)
 
 
+def _wrap_manifest_lines(lines: Sequence[str], *, width: int = 86) -> list[str]:
+    wrapped: list[str] = []
+    for line in lines:
+        if line == "":
+            wrapped.append("")
+            continue
+        wrapped.extend(
+            textwrap.wrap(
+                line,
+                width=width,
+                subsequent_indent="  " if line.startswith("- ") else "",
+                break_long_words=True,
+                break_on_hyphens=False,
+            )
+            or [line]
+        )
+    return wrapped
+
+
 def _render_pdf_manifest_page(pdf: PdfPages, analysis: Mapping[str, Any]) -> None:
     metadata = analysis.get("metadata", {}) if isinstance(analysis.get("metadata", {}), Mapping) else {}
     manifest = (
@@ -1235,12 +1304,15 @@ def _render_pdf_manifest_page(pdf: PdfPages, analysis: Mapping[str, Any]) -> Non
         ("Model family/name", manifest.get("model_family_name")),
         ("Ansatz type(s) used", manifest.get("ansatz_types")),
         ("Drive enabled (--enable-drive)", manifest.get("drive_enabled")),
+        ("L", manifest.get("L")),
         ("t", manifest.get("t")),
         ("U", manifest.get("U")),
         ("dv", manifest.get("dv")),
         ("omega0", manifest.get("omega0")),
         ("g_ep", manifest.get("g_ep")),
         ("n_ph_max", manifest.get("n_ph_max")),
+        ("time_final", manifest.get("time_final")),
+        ("time_samples", manifest.get("time_samples")),
         ("drive_A", manifest.get("drive_A")),
         ("drive_omega", manifest.get("drive_omega")),
         ("compiled 2Q gates", manifest.get("compiled_count_2q")),
@@ -1264,6 +1336,7 @@ def _render_pdf_manifest_page(pdf: PdfPages, analysis: Mapping[str, Any]) -> Non
         "",
         *[f"- {label}: {_manifest_value(value)}" for label, value in rows],
     ]
+    lines = _wrap_manifest_lines(lines)
     fig = plt.figure(figsize=(8.5, 11.0))
     fig.text(
         0.08,

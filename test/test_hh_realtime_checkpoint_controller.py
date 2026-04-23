@@ -18,6 +18,7 @@ from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
     ControllerDriveConfig,
     MotionSchedulerTelemetry,
     RealtimeCheckpointController,
+    _build_candidate_carrier,
 )
 from pipelines.hardcoded.hh_realtime_checkpoint_types import (
     HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON,
@@ -148,14 +149,20 @@ def _drive_cfg(*, drive_t0: float = 0.0, exact_steps_multiplier: int = 4) -> Con
     )
 
 
-def _baseline_geometry_payload(controller: RealtimeCheckpointController) -> dict[str, object]:
+def _controller_checkpoint_geometry(
+    controller: RealtimeCheckpointController,
+    *,
+    checkpoint_index: int = 0,
+    time_start: float = 0.0,
+    time_stop: float | None = 0.1,
+) -> tuple[object, ExactCheckpointValueCache, DerivedGeometryMemo, dict[str, object]]:
     psi_current = controller.current_executor.prepare_state(
         controller.current_theta, controller.replay_context.psi_ref
     )
     checkpoint_ctx = make_checkpoint_context(
-        checkpoint_index=0,
-        time_start=0.0,
-        time_stop=0.1,
+        checkpoint_index=int(checkpoint_index),
+        time_start=float(time_start),
+        time_stop=(None if time_stop is None else float(time_stop)),
         scaffold_labels=controller._current_scaffold_labels(),
         theta=controller.current_theta,
         psi=psi_current,
@@ -172,7 +179,150 @@ def _baseline_geometry_payload(controller: RealtimeCheckpointController) -> dict
     geometry_memo = DerivedGeometryMemo(
         checkpoint_id=str(checkpoint_ctx.checkpoint_id),
     )
-    return controller._baseline_geometry(checkpoint_ctx, cache, geometry_memo)
+    baseline = controller._baseline_geometry(checkpoint_ctx, cache, geometry_memo)
+    return checkpoint_ctx, cache, geometry_memo, baseline
+
+
+def _baseline_geometry_payload(controller: RealtimeCheckpointController) -> dict[str, object]:
+    _checkpoint_ctx, _cache, _geometry_memo, baseline = _controller_checkpoint_geometry(controller)
+    return baseline
+
+
+def _no_harm_controller(**cfg_kwargs: object) -> RealtimeCheckpointController:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    cfg_base = {
+        "mode": "exact_v1",
+        "miss_threshold": 0.0,
+        "gain_ratio_threshold": 1.0e-9,
+        "append_margin_abs": 1.0e-12,
+    }
+    cfg_base.update(cfg_kwargs)
+    return RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(**cfg_base),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+
+
+def _no_harm_candidate_record(
+    label: str = "candidate_a",
+    *,
+    gain_ratio: float = 1.0,
+    gain_exact: float = 1.0,
+    confirm_score: float = 2.0,
+    pool_index: int = 0,
+) -> dict[str, object]:
+    return {
+        "candidate_label": label,
+        "candidate_identity": label,
+        "candidate_pool_index": int(pool_index),
+        "position_id": int(pool_index),
+        "adjusted_gain": float(confirm_score),
+        "confirm_score": float(confirm_score),
+        "gain_exact": float(gain_exact),
+        "gain_ratio": float(gain_ratio),
+        "groups_new": 0.0,
+        "candidate_summary": CandidateProbeSummary(
+            candidate_label=label,
+            candidate_pool_index=int(pool_index),
+            position_id=int(pool_index),
+            runtime_insert_position=0,
+            runtime_block_indices=[],
+            residual_overlap_l2=0.0,
+            gain_exact=float(gain_exact),
+            gain_ratio=float(gain_ratio),
+            compile_proxy_total=1.0,
+            groups_new=0.0,
+            novelty=None,
+            position_jump_penalty=0.0,
+            directional_change_l2=0.0,
+            tier_reached="confirm",
+            admissible=True,
+            rejection_reason=None,
+            decision_metric="compressed_whitened_confirm_gain_ratio",
+        ),
+    }
+
+
+def _no_harm_forecast(
+    *,
+    score: float,
+    rho_miss: float,
+    condition: float,
+    step_gain: float,
+    displacement: float,
+    step_residual: float = 0.1,
+    **extra: object,
+) -> dict[str, object]:
+    return {
+        "forecast_mode": "local_projective_v1",
+        "local_projective_score_total": float(score),
+        "tracking_score_horizon": float(score),
+        "rho_miss_next": float(rho_miss),
+        "condition_number_next": float(condition),
+        "step_gain_ratio_next": float(step_gain),
+        "predicted_displacement_next": float(displacement),
+        "epsilon_step_ratio_next": float(step_residual),
+        "step_residual_ratio_next": float(step_residual),
+        "rows": [
+            {
+                "rho_miss": float(rho_miss),
+                "condition_number": float(condition),
+                "step_gain_ratio": float(step_gain),
+                "predicted_displacement": float(displacement),
+                "epsilon_step_ratio": float(step_residual),
+            }
+        ],
+        **extra,
+    }
+
+
+def _calm_motion() -> MotionSchedulerTelemetry:
+    return MotionSchedulerTelemetry(
+        regime="calm",
+        direction_cosine=0.999,
+        rate_change_l2=0.01,
+        rate_change_ratio=0.01,
+        acceleration_l2=0.0,
+        curvature_cosine=1.0,
+        direction_reversal=False,
+        curvature_sign_flip=False,
+        kink_score=0.01,
+    )
+
+
+def _kink_motion() -> MotionSchedulerTelemetry:
+    return MotionSchedulerTelemetry(
+        regime="kink",
+        direction_cosine=-1.0,
+        rate_change_l2=1.0,
+        rate_change_ratio=1.0,
+        acceleration_l2=1.0,
+        curvature_cosine=-1.0,
+        direction_reversal=True,
+        curvature_sign_flip=True,
+        kink_score=1.0,
+    )
+
+
+def _steady_motion() -> MotionSchedulerTelemetry:
+    return MotionSchedulerTelemetry(
+        regime="steady",
+        direction_cosine=0.75,
+        rate_change_l2=0.10,
+        rate_change_ratio=0.20,
+        acceleration_l2=0.10,
+        curvature_cosine=0.50,
+        direction_reversal=False,
+        curvature_sign_flip=False,
+        kink_score=0.20,
+    )
 
 
 def test_realtime_controller_baseline_geometry_persists_real_and_numeric_miss() -> None:
@@ -717,6 +867,7 @@ def test_realtime_controller_appends_candidate_and_hits_same_checkpoint_cache(
             miss_threshold=0.0,
             gain_ratio_threshold=1e-9,
             append_margin_abs=1e-12,
+            append_no_harm_guard_enabled=False,
             shortlist_size=4,
             shortlist_fraction=1.0,
         ),
@@ -748,6 +899,149 @@ def test_realtime_controller_appends_candidate_and_hits_same_checkpoint_cache(
     assert int(result.ledger[0]["exact_cache_misses"]) >= 1
     assert int(result.ledger[0]["geometry_memo_hits"]) >= 1
     assert int(result.summary["final_runtime_parameter_count"]) >= 2
+
+
+def test_candidate_insert_theta_block_preserves_old_theta_and_state() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    cfg = RealtimeCheckpointConfig(mode="exact_v1")
+    controller = RealtimeCheckpointController(
+        cfg=cfg,
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+    old_theta = np.asarray(controller.current_theta, dtype=float).reshape(-1).copy()
+    old_state = controller.current_executor.prepare_state(old_theta, replay_context.psi_ref)
+    checkpoint_ctx = make_checkpoint_context(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        scaffold_labels=[carrier.label for carrier in controller.current_terms],
+        theta=old_theta,
+        psi=old_state,
+        logical_count=int(controller.current_layout.logical_parameter_count),
+        runtime_count=int(controller.current_layout.runtime_parameter_count),
+        resolved_family="toy_pool",
+        grouping_mode=str(cfg.grouping_mode),
+        structure_locked=False,
+    )
+    cache = ExactCheckpointValueCache(
+        checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+        grouping_mode=str(cfg.grouping_mode),
+    )
+    geometry_memo = DerivedGeometryMemo(checkpoint_id=str(checkpoint_ctx.checkpoint_id))
+
+    candidate_data = controller._candidate_executor_data(
+        checkpoint_ctx=checkpoint_ctx,
+        cache=cache,
+        geometry_memo=geometry_memo,
+        candidate_term=replay_context.family_pool[1],
+        candidate_pool_index=1,
+        position_id=1,
+    )
+
+    theta_aug = np.asarray(candidate_data["theta_aug"], dtype=float).reshape(-1)
+    runtime_pos = int(candidate_data["runtime_insert_position"])
+    width = int(len(candidate_data["runtime_block_indices"]))
+    assert width > 0
+    assert theta_aug[runtime_pos : runtime_pos + width] == pytest.approx(np.zeros(width))
+    theta_without_insert = np.concatenate(
+        [theta_aug[:runtime_pos], theta_aug[runtime_pos + width :]]
+    )
+    assert theta_without_insert == pytest.approx(old_theta)
+
+    aug_state = candidate_data["aug_executor"].prepare_state(theta_aug, replay_context.psi_ref)
+    assert np.allclose(aug_state, old_state, atol=1.0e-12)
+    assert np.allclose(candidate_data["aug_psi"], old_state, atol=1.0e-12)
+
+
+def test_append_commit_with_damped_candidate_step_uses_scaled_euler_under_auto_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            integrator_policy="auto_euler_rk4",
+            candidate_step_scales=(0.15,),
+            miss_threshold=0.0,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+            append_no_harm_guard_enabled=False,
+            shortlist_size=4,
+            shortlist_fraction=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    monkeypatch.setattr(controller, "_exact_v1_forecast_override_reason", lambda **kwargs: None)
+    monkeypatch.setattr(
+        controller,
+        "_rk4_integrate_theta_one_step",
+        lambda **kwargs: pytest.fail("auto append commit should still stay on scaled Euler after selected damping"),
+    )
+
+    result = controller.run()
+
+    assert int(result.summary["append_count"]) >= 1
+    assert str(result.trajectory[0]["action_kind"]) == "append_candidate"
+    assert result.trajectory[0]["selected_step_scale"] == pytest.approx(0.15)
+    assert str(result.trajectory[0]["integrator_policy"]) == "euler"
+    assert str(result.trajectory[0]["integrator_used"]) == "euler"
+    assert str(result.ledger[0]["integrator_used"]) == "euler"
+
+
+def test_append_commit_with_damped_candidate_step_forces_scaled_euler_even_under_explicit_rk4(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            integrator_policy="rk4",
+            candidate_step_scales=(0.15,),
+            miss_threshold=0.0,
+            gain_ratio_threshold=1e-9,
+            append_margin_abs=1e-12,
+            append_no_harm_guard_enabled=False,
+            shortlist_size=4,
+            shortlist_fraction=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    monkeypatch.setattr(controller, "_exact_v1_forecast_override_reason", lambda **kwargs: None)
+    monkeypatch.setattr(
+        controller,
+        "_rk4_integrate_theta_one_step",
+        lambda **kwargs: pytest.fail("damped append commit should preserve the selected scaled-Euler law"),
+    )
+
+    result = controller.run()
+
+    assert int(result.summary["append_count"]) >= 1
+    assert str(result.trajectory[0]["action_kind"]) == "append_candidate"
+    assert result.trajectory[0]["selected_step_scale"] == pytest.approx(0.15)
+    assert str(result.trajectory[0]["integrator_policy"]) == "euler"
+    assert str(result.trajectory[0]["integrator_used"]) == "euler"
+    assert str(result.ledger[0]["integrator_used"]) == "euler"
 
 
 def test_realtime_controller_run_persists_postcross_compare_diag(
@@ -1257,6 +1551,502 @@ def test_exact_v1_select_action_rejects_missing_confirm_score(
     assert str(action_kind) == "stay"
     assert selected is None
     assert str(controller._last_exact_v1_selection_reason) == "confirm_score_missing"
+
+
+def test_exact_v1_no_harm_rejects_rho_gain_when_condition_worsens_beyond_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller(
+        append_no_harm_condition_ratio_cap=2.0,
+        append_no_harm_condition_abs_floor=1.0,
+    )
+    stay_forecast = _no_harm_forecast(
+        score=10.0,
+        rho_miss=0.50,
+        condition=10.0,
+        step_gain=0.10,
+        displacement=0.05,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.05,
+        condition=25.0,
+        step_gain=0.20,
+        displacement=0.05,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record()],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_calm_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_condition_worse"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(2.5)
+    assert float(diag["rho_miss_delta_stay_minus_selected"]) == pytest.approx(0.45)
+
+
+def test_exact_v1_no_harm_rejects_kink_motion_with_weak_nonrho_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller(
+        append_no_harm_condition_ratio_cap=2.0,
+        append_no_harm_kink_min_step_gain_delta=0.05,
+        append_no_harm_kink_max_condition_ratio=2.0,
+        append_no_harm_kink_max_displacement_ratio=2.0,
+    )
+    stay_forecast = _no_harm_forecast(
+        score=5.0,
+        rho_miss=0.40,
+        condition=10.0,
+        step_gain=0.20,
+        displacement=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.05,
+        condition=11.0,
+        step_gain=0.20,
+        displacement=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[
+            _no_harm_candidate_record(gain_ratio=0.01, gain_exact=1.0, confirm_score=2.0)
+        ],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_kink_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_motion_kink"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert bool(diag["motion_bad"]) is True
+    assert bool(diag["stability_support"]) is False
+
+
+def test_exact_v1_no_harm_rejects_kink_curvature_flip_despite_large_gain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    stay_forecast = _no_harm_forecast(
+        score=10.0,
+        rho_miss=1.000,
+        condition=100.0,
+        step_gain=0.100,
+        displacement=1.000,
+        step_residual=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.010,
+        condition=100.5,
+        step_gain=1.100,
+        displacement=1.242,
+        step_residual=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        selected = dict(kwargs["selected"])
+        selected["candidate_step_scale"] = 1.0
+        return selected, dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record("paop_full:paop_dbl(site=0)", gain_ratio=1.0)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_kink_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_condition_worse"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert str(diag["motion_regime"]) == "kink"
+    assert bool(diag["motion_curvature_sign_flip"]) is True
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.005)
+    assert float(diag["displacement_ratio_selected_vs_stay"]) == pytest.approx(1.242)
+    assert bool(diag["stability_support"]) is False
+
+
+def test_exact_v1_no_harm_rejects_kink_reversal_despite_damped_large_gain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    stay_forecast = _no_harm_forecast(
+        score=10.0,
+        rho_miss=1.0000,
+        condition=10000.0,
+        step_gain=0.100,
+        displacement=1.000,
+        step_residual=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.0100,
+        condition=10002.0,
+        step_gain=1.100,
+        displacement=1.101,
+        step_residual=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        selected = dict(kwargs["selected"])
+        selected["candidate_step_scale"] = 0.15
+        return selected, dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record("phonon_layer", gain_ratio=1.0)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_kink_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_condition_worse"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert str(diag["motion_regime"]) == "kink"
+    assert bool(diag["motion_direction_reversal"]) is True
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.0002)
+    assert float(diag["displacement_ratio_selected_vs_stay"]) == pytest.approx(1.101)
+    assert bool(diag["stability_support"]) is False
+
+
+def test_exact_v1_no_harm_rejects_rho_miss_only_with_bad_stability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller(
+        append_no_harm_condition_ratio_cap=10.0,
+        append_no_harm_rho_only_condition_ratio_cap=1.2,
+        append_no_harm_rho_only_min_step_gain_delta=0.02,
+    )
+    stay_forecast = _no_harm_forecast(
+        score=5.0,
+        rho_miss=0.50,
+        condition=10.0,
+        step_gain=0.20,
+        displacement=0.10,
+        step_residual=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.05,
+        condition=13.0,
+        step_gain=0.20,
+        displacement=0.10,
+        step_residual=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record(gain_ratio=0.05)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_calm_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_rho_miss_only"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert float(diag["rho_miss_delta_stay_minus_selected"]) == pytest.approx(0.45)
+    assert float(diag["step_gain_delta_selected_minus_stay"]) == pytest.approx(0.0)
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.3)
+
+
+def test_exact_v1_no_harm_rejects_steady_strong_gain_with_large_condition_and_displacement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    stay_forecast = _no_harm_forecast(
+        score=10.0,
+        rho_miss=1.000,
+        condition=10.0,
+        step_gain=0.100,
+        displacement=0.100,
+        step_residual=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.124,
+        condition=27.17,
+        step_gain=0.976,
+        displacement=0.343,
+        step_residual=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record(gain_ratio=0.90)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_steady_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_condition_worse"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert str(diag["motion_regime"]) == "steady"
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(2.717)
+    assert float(diag["displacement_ratio_selected_vs_stay"]) == pytest.approx(3.43)
+    assert float(diag["rho_miss_delta_stay_minus_selected"]) == pytest.approx(0.876)
+    assert float(diag["step_gain_delta_selected_minus_stay"]) == pytest.approx(0.876)
+
+
+def test_exact_v1_no_harm_rejects_steady_strong_gain_with_large_displacement_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    stay_forecast = _no_harm_forecast(
+        score=10.0,
+        rho_miss=1.000,
+        condition=10.0,
+        step_gain=0.100,
+        displacement=0.100,
+        step_residual=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.124,
+        condition=10.0,
+        step_gain=0.976,
+        displacement=0.343,
+        step_residual=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record(gain_ratio=0.90)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_steady_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_displacement_worse"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.0)
+    assert float(diag["displacement_ratio_selected_vs_stay"]) == pytest.approx(3.43)
+
+
+def test_exact_v1_no_harm_rejects_checkpoint40_steady_tiny_condition_and_large_displacement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    stay_forecast = _no_harm_forecast(
+        score=10.0,
+        rho_miss=1.000,
+        condition=10000.0,
+        step_gain=0.100,
+        displacement=1.000,
+        step_residual=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.010,
+        condition=10007.7,
+        step_gain=1.100,
+        displacement=1.234,
+        step_residual=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        selected = dict(kwargs["selected"])
+        selected["candidate_step_scale"] = 0.15
+        return selected, dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record("paop_full:paop_dbl(site=0)", gain_ratio=1.0)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_steady_motion(),
+    )
+
+    assert str(action_kind) == "stay"
+    assert selected is None
+    assert str(controller._last_exact_v1_selection_reason) == "no_harm_condition_worse"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert str(diag["motion_regime"]) == "steady"
+    assert bool(diag["motion_bad"]) is False
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.00077)
+    assert float(diag["displacement_ratio_selected_vs_stay"]) == pytest.approx(1.234)
+    assert bool(diag["stability_support"]) is False
+
+
+def test_exact_v1_no_harm_allows_stable_motion_with_meaningful_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    stay_forecast = _no_harm_forecast(
+        score=5.0,
+        rho_miss=0.30,
+        condition=10.0,
+        step_gain=0.10,
+        displacement=0.10,
+        step_residual=0.10,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.10,
+        condition=10.0,
+        step_gain=0.13,
+        displacement=0.10,
+        step_residual=0.10,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record(gain_ratio=0.20)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_calm_motion(),
+    )
+
+    assert str(action_kind) == "append_candidate"
+    assert selected is not None
+    assert str(controller._last_exact_v1_selection_reason) == "live_local_gates_passed"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert diag["veto_reason"] is None
+    assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.0)
+
+
+def test_exact_v1_no_harm_logs_bad_benchmark_exact_fields_without_veto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    stay_forecast = _no_harm_forecast(
+        score=5.0,
+        rho_miss=0.30,
+        condition=10.0,
+        step_gain=0.10,
+        displacement=0.10,
+        fidelity_exact_next=0.99,
+        abs_energy_total_error_next=0.01,
+        site_occupations_abs_error_max_next=0.02,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=1.0,
+        rho_miss=0.10,
+        condition=10.0,
+        step_gain=0.13,
+        displacement=0.10,
+        fidelity_exact_next=0.10,
+        abs_energy_total_error_next=99.0,
+        site_occupations_abs_error_max_next=9.0,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[_no_harm_candidate_record(gain_ratio=0.20)],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_calm_motion(),
+    )
+
+    assert str(action_kind) == "append_candidate"
+    assert selected is not None
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert diag["veto_reason"] is None
+    exact_log = diag["exact_reference_logging"]
+    assert exact_log["logging_only"] is True
+    assert exact_log["used_for_veto"] is False
+    assert float(exact_log["selected_fidelity_exact_next"]) == pytest.approx(0.10)
+    assert float(exact_log["selected_abs_energy_total_error_next"]) == pytest.approx(99.0)
 
 
 def test_exact_v1_below_floor_energy_safe_window_turn_escape_allows_better_turn_candidate() -> None:
@@ -2316,6 +3106,7 @@ def test_realtime_controller_prune_lane_can_commit_coordinate_removal(monkeypatc
             mode="exact_v1",
             miss_threshold=2.0,
             prune_mode="exact_local_v1",
+            prune_appended_origin_target_policy="bias_only",
             prune_miss_threshold=2.0,
             prune_loss_threshold=1.0,
             prune_theta_block_tol=1.0,
@@ -2356,6 +3147,8 @@ def test_realtime_controller_prune_lane_can_commit_coordinate_removal(monkeypatc
     assert int(result.trajectory[0]["logical_block_count"]) == 2
     assert int(result.summary["final_logical_block_count"]) == 1
     assert float(result.trajectory[0]["selected_prune_cached_loss"]) >= 0.0
+    assert str(result.trajectory[0]["selected_prune_origin_kind"]) == "initial_scaffold"
+    assert result.trajectory[0]["selected_prune_appended_origin_bias_applied"] is False
     assert result.trajectory[0]["post_prune_energy_total"] is not None
     assert result.trajectory[0]["post_prune_fidelity_exact"] is not None
 
@@ -2367,6 +3160,7 @@ def test_realtime_controller_stays_when_prune_theta_block_is_too_large(monkeypat
             mode="exact_v1",
             miss_threshold=2.0,
             prune_mode="exact_local_v1",
+            prune_appended_origin_target_policy="bias_only",
             prune_miss_threshold=2.0,
             prune_loss_threshold=1.0,
             prune_theta_block_tol=1.0e-4,
@@ -2415,6 +3209,7 @@ def test_realtime_controller_stays_when_prune_loss_proxy_is_too_large(monkeypatc
             mode="exact_v1",
             miss_threshold=2.0,
             prune_mode="exact_local_v1",
+            prune_appended_origin_target_policy="bias_only",
             prune_miss_threshold=2.0,
             prune_loss_threshold=1.0e-3,
             prune_theta_block_tol=1.0,
@@ -2455,6 +3250,230 @@ def test_realtime_controller_stays_when_prune_loss_proxy_is_too_large(monkeypatc
     assert str(result.trajectory[0]["action_kind"]) == "stay"
     assert str(result.trajectory[0]["proposed_action_kind"]) == "prune_coordinate"
     assert str(result.trajectory[0]["decision_override_reason"]) == "prune_rejected_cached_prune_loss_above_tol"
+
+
+def test_realtime_controller_default_prune_policy_protects_original_scaffold_until_append() -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_block_context(theta_x=0.2, theta_y=0.0)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=2.0,
+            prune_mode="exact_local_v1",
+            prune_miss_threshold=2.0,
+            prune_protection_steps=0,
+            prune_stagnation_window=1,
+            prune_stale_score_threshold=0.0,
+            prune_appended_origin_bias_enabled=True,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2, 0.0],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    for label in controller._current_scaffold_labels():
+        controller._block_motion_history[label] = [0.0]
+        controller._block_fit_history[label] = [0.0]
+    baseline = _baseline_geometry_payload(controller)
+
+    rows, reason = controller._prune_candidates(
+        checkpoint_index=4,
+        baseline=baseline,
+        motion=_calm_motion(),
+    )
+
+    assert rows == []
+    assert str(reason) == "no_appended_prune_targets"
+
+
+def test_realtime_controller_prune_bias_does_not_change_append_scout_scoring() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+
+    def _controller(*, enabled: bool) -> RealtimeCheckpointController:
+        return RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(
+                mode="exact_v1",
+                shortlist_size=4,
+                shortlist_fraction=1.0,
+                prune_appended_origin_bias_enabled=bool(enabled),
+                prune_appended_origin_bias_scale=100.0,
+                prune_appended_origin_bias_max_factor=100.0,
+            ),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=hmat,
+            psi_initial=psi_initial,
+            best_theta=[0.2],
+            allow_repeats=False,
+            t_final=0.2,
+            num_times=2,
+        )
+
+    unbiased = _controller(enabled=False)
+    biased = _controller(enabled=True)
+    ctx_u, cache_u, memo_u, baseline_u = _controller_checkpoint_geometry(unbiased)
+    ctx_b, cache_b, memo_b, baseline_b = _controller_checkpoint_geometry(biased)
+    shortlist_u, records_u = unbiased._scout_candidates_with_records(
+        checkpoint_ctx=ctx_u,
+        cache=cache_u,
+        geometry_memo=memo_u,
+        baseline=baseline_u,
+        predicted_displacement=unbiased._predicted_displacement(dt=0.1, baseline=baseline_u),
+    )
+    shortlist_b, records_b = biased._scout_candidates_with_records(
+        checkpoint_ctx=ctx_b,
+        cache=cache_b,
+        geometry_memo=memo_b,
+        baseline=baseline_b,
+        predicted_displacement=biased._predicted_displacement(dt=0.1, baseline=baseline_b),
+    )
+
+    numeric_keys = (
+        "residual_overlap_l2",
+        "compile_proxy_total",
+        "groups_new",
+        "position_jump_penalty",
+        "temporal_prior_bonus",
+        "scout_lower_gain",
+        "scout_gain_ratio",
+        "scout_score",
+        "simple_score",
+    )
+    identity_keys = ("candidate_label", "candidate_identity", "candidate_pool_index", "position_id")
+    assert len(records_b) == len(records_u)
+    assert [str(row["candidate_label"]) for row in shortlist_b] == [
+        str(row["candidate_label"]) for row in shortlist_u
+    ]
+    for row_b, row_u in zip(records_b, records_u):
+        for key in identity_keys:
+            assert row_b[key] == row_u[key]
+        for key in numeric_keys:
+            assert float(row_b[key]) == pytest.approx(float(row_u[key]))
+
+
+def test_realtime_controller_prune_bias_grace_protects_just_appended_zero_coordinate() -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_block_context(theta_x=0.2, theta_y=0.0)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=2.0,
+            prune_mode="exact_local_v1",
+            prune_miss_threshold=2.0,
+            prune_protection_steps=0,
+            prune_stagnation_window=1,
+            prune_stale_score_threshold=0.75,
+            prune_appended_origin_bias_enabled=True,
+            prune_appended_origin_grace_steps=1,
+            prune_appended_origin_bias_scale=1.0,
+            prune_appended_origin_bias_max_factor=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2, 0.0],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    x_label, y_label = controller._current_scaffold_labels()
+    controller._block_origin[y_label] = "append"
+    controller._block_birth_checkpoint[y_label] = 0
+    controller._block_motion_history[x_label] = [1.0]
+    controller._block_fit_history[x_label] = [1.0]
+    controller._block_motion_history[y_label] = [0.0]
+    controller._block_fit_history[y_label] = [0.0]
+    baseline = _baseline_geometry_payload(controller)
+
+    rows, reason = controller._prune_candidates(
+        checkpoint_index=1,
+        baseline=baseline,
+        motion=_calm_motion(),
+    )
+
+    assert rows == []
+    assert str(reason) == "no_appended_prune_eligible_coordinates"
+
+
+def test_realtime_controller_prune_bias_prefers_stale_appended_over_original(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_block_context(theta_x=0.2, theta_y=0.0)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=2.0,
+            prune_mode="exact_local_v1",
+            prune_miss_threshold=2.0,
+            prune_loss_threshold=1.0,
+            prune_theta_block_tol=1.0,
+            prune_state_jump_l2_tol=1.0,
+            prune_safe_miss_increase_tol=1.0,
+            prune_protection_steps=0,
+            prune_stagnation_window=1,
+            prune_stale_score_threshold=0.75,
+            prune_max_candidates=1,
+            prune_appended_origin_bias_enabled=True,
+            prune_appended_origin_grace_steps=1,
+            prune_appended_origin_bias_scale=0.50,
+            prune_appended_origin_bias_max_factor=1.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2, 0.0],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    x_label, y_label = controller._current_scaffold_labels()
+    controller._block_origin[y_label] = "append"
+    controller._block_birth_checkpoint[y_label] = 0
+    for label in (x_label, y_label):
+        controller._block_motion_history[label] = [0.0]
+        controller._block_fit_history[label] = [0.0]
+
+    def _fake_prune_loss(**kwargs: object) -> float:
+        runtime_indices = list(kwargs["runtime_indices"])
+        return 0.10 if int(runtime_indices[0]) == 0 else 0.15
+
+    monkeypatch.setattr(controller, "_cached_prune_loss", _fake_prune_loss)
+    baseline = _baseline_geometry_payload(controller)
+    rows, reason = controller._prune_candidates(
+        checkpoint_index=4,
+        baseline=baseline,
+        motion=_calm_motion(),
+    )
+
+    assert str(reason) == "prune_candidates_available"
+    assert len(rows) == 1
+    assert str(rows[0]["candidate_label"]) == str(y_label)
+    assert str(rows[0]["origin_kind"]) == "append"
+    assert str(rows[0]["appended_origin_target_policy"]) == "append_only"
+    assert bool(rows[0]["appended_origin_target_policy_applied"]) is True
+    assert bool(rows[0]["appended_origin_bias_applied"]) is True
+    assert float(rows[0]["appended_origin_bias_factor"]) > 0.0
+    assert float(rows[0]["prune_selection_score"]) < float(rows[0]["cached_prune_loss"])
+
+    step_hamiltonian = controller._step_hamiltonian_artifacts(0.0)
+    action_kind, selected, _proposed, evaluated, error = controller._select_prune_action(
+        checkpoint_index=4,
+        time_value=0.0,
+        time_stop=0.1,
+        baseline=baseline,
+        step_hamiltonian=step_hamiltonian,
+        prune_candidates=rows,
+    )
+
+    assert error is None
+    assert str(action_kind) == "prune_coordinate"
+    assert selected is not None
+    assert str(selected["candidate_label"]) == str(y_label)
+    assert str(evaluated[0]["origin_kind"]) == "append"
 
 
 def test_realtime_controller_stays_when_miss_threshold_is_high(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3198,6 +4217,7 @@ def test_realtime_controller_repair_retry_success_can_append_once_after_retry(
             repair_retry_max_attempts=2,
             gain_ratio_threshold=1e-9,
             append_margin_abs=1e-12,
+            append_no_harm_guard_enabled=False,
             shortlist_size=4,
             shortlist_fraction=1.0,
         ),
@@ -4481,6 +5501,309 @@ def test_candidate_pool_terms_does_not_reopen_repeats_when_unique_terms_still_ex
     assert [int(pool_index) for pool_index, _ in reopened] == [1, 2]
 
 
+def test_candidate_pool_terms_uses_append_family_and_suppresses_current_source_label() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    x_term, y_term = replay_context.family_pool
+    z_term = AnsatzTerm(
+        label="op_z_extra",
+        polynomial=PauliPolynomial("JW", [PauliTerm(1, ps="z", pc=1.0)]),
+    )
+    replay_context = dataclass_replace(
+        replay_context,
+        append_family_info={
+            "requested": "full_meta",
+            "resolved": "full_meta",
+            "resolution_source": "cli.append_pool_family",
+            "fallback_used": False,
+            "uses_replay_pool": False,
+        },
+        append_family_pool=(x_term, y_term, z_term),
+        append_pool_meta={
+            "family": "full_meta",
+            "candidate_pool_complete": True,
+            "append_pool_source": "append_pool_family",
+        },
+        append_family_terms_count=3,
+    )
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1"),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+
+    available = controller._candidate_pool_terms()
+    assert [term.label for _, term in available] == ["op_y", "op_z_extra"]
+    diag = controller._last_candidate_pool_diagnostics
+    assert diag["append_family_resolved"] == "full_meta"
+    assert diag["family_pool_sizes"]["append_family_pool_count"] == 3
+    assert diag["family_pool_sizes"]["repeated_suppressed_count"] == 1
+
+    y_carrier = _build_candidate_carrier(
+        y_term,
+        logical_index=1,
+        unique_label="op_y__pool1__append0_p1",
+        template_layout=controller.current_layout,
+        candidate_pool_index=1,
+    )
+    controller.current_terms = [*controller.current_terms, y_carrier]
+    available_after_append = controller._candidate_pool_terms()
+    assert [term.label for _, term in available_after_append] == ["op_z_extra"]
+    assert controller._last_candidate_pool_diagnostics["family_pool_sizes"]["repeated_suppressed_count"] == 2
+
+
+def test_explicit_empty_complete_append_pool_does_not_fallback_to_replay_pool() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    replay_context = dataclass_replace(
+        replay_context,
+        append_family_info={
+            "requested": "empty_debug_family",
+            "resolved": "empty_debug_family",
+            "resolution_source": "cli.append_pool_family",
+            "fallback_used": False,
+            "uses_replay_pool": False,
+        },
+        append_family_pool=(),
+        append_pool_meta={
+            "family": "empty_debug_family",
+            "candidate_pool_complete": True,
+            "append_pool_source": "append_pool_family",
+        },
+        append_family_terms_count=0,
+    )
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1"),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+
+    assert controller._candidate_pool_terms() == []
+    diag = controller._last_candidate_pool_diagnostics
+    assert diag["append_family_resolved"] == "empty_debug_family"
+    assert diag["family_pool_sizes"]["append_family_pool_count"] == 0
+    assert diag["family_pool_sizes"]["available_candidate_count"] == 0
+
+
+def test_controller_rejects_incomplete_append_pool() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    replay_context = dataclass_replace(
+        replay_context,
+        append_family_info={"requested": "full_meta", "resolved": "full_meta"},
+        append_family_pool=(),
+        append_pool_meta={
+            "family": "full_meta",
+            "candidate_pool_complete": False,
+            "append_pool_source": "explicit_family_incomplete",
+            "incomplete_reason": "full_meta_append_pool_incomplete_for_n_ph_max_ge_2",
+        },
+        append_family_terms_count=0,
+    )
+    with pytest.raises(ValueError, match="complete append candidate family pool"):
+        RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(mode="exact_v1"),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=hmat,
+            psi_initial=psi_initial,
+            best_theta=[0.2],
+            allow_repeats=False,
+            t_final=0.1,
+            num_times=2,
+        )
+
+
+def test_confirm_score_payload_raw_mode_exposes_penalty_breakdown() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            confirm_score_mode="exact_gain_ratio",
+            gain_ratio_threshold=0.01,
+            append_margin_abs=0.01,
+            directional_penalty_weight=3.0,
+            measurement_penalty_weight=2.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+
+    payload = controller._confirm_score_payload(
+        baseline={"norm_b_sq": 1.0, "K": np.eye(1), "f": np.zeros(1)},
+        B=np.zeros((1, 1)),
+        C=np.eye(1),
+        q=np.zeros(1),
+        w=np.zeros(1),
+        gain_ratio=0.5,
+        gain_exact=0.4,
+        groups_new=0.1,
+        directional_change_l2=0.05,
+    )
+
+    assert payload["confirm_score_kind"] == "geometry_gain_ratio_minus_penalties"
+    assert payload["confirm_gain_ratio_raw"] == pytest.approx(0.5)
+    assert payload["confirm_gain_exact_raw"] == pytest.approx(0.4)
+    assert payload["confirm_directional_penalty_value"] == pytest.approx(0.15)
+    assert payload["confirm_measurement_penalty_value"] == pytest.approx(0.2)
+    assert payload["confirm_score"] == pytest.approx(0.15)
+    assert payload["confirm_gate_passed"] is True
+    assert payload["confirm_gate_reason"] is None
+
+
+def test_confirm_score_payload_penalty_dominance_fails_score_gate() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            confirm_score_mode="exact_gain_ratio",
+            gain_ratio_threshold=0.01,
+            append_margin_abs=0.01,
+            measurement_penalty_weight=2.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+
+    payload = controller._confirm_score_payload(
+        baseline={"norm_b_sq": 1.0, "K": np.eye(1), "f": np.zeros(1)},
+        B=np.zeros((1, 1)),
+        C=np.eye(1),
+        q=np.zeros(1),
+        w=np.zeros(1),
+        gain_ratio=0.5,
+        gain_exact=0.4,
+        groups_new=1.0,
+        directional_change_l2=0.0,
+    )
+
+    assert payload["confirm_score"] == pytest.approx(-1.5)
+    assert payload["confirm_gain_ratio_gate"] is True
+    assert payload["confirm_gain_exact_gate"] is True
+    assert payload["confirm_score_gate"] is False
+    assert payload["confirm_gate_reason"] == "confirm_score_below_threshold"
+
+
+def test_confirm_score_payload_compressed_mode_exposes_lower_gain_breakdown() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            confirm_score_mode="compressed_whitened_v1",
+            gain_ratio_threshold=0.0,
+            append_margin_abs=0.0,
+            directional_penalty_weight=0.2,
+            measurement_penalty_weight=0.1,
+            candidate_regularization_lambda=0.0,
+            pinv_rcond=1.0e-12,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+
+    payload = controller._confirm_score_payload(
+        baseline={"norm_b_sq": 1.0, "K": np.eye(1), "f": np.zeros(1)},
+        B=np.zeros((1, 1)),
+        C=np.eye(1),
+        q=np.array([0.5]),
+        w=np.array([0.5]),
+        gain_ratio=0.8,
+        gain_exact=0.8,
+        groups_new=1.0,
+        directional_change_l2=0.5,
+    )
+
+    assert payload["confirm_score_kind"] == "compressed_whitened_lower_gain_ratio_minus_penalties"
+    assert payload["confirm_compressed_gain_exact"] == pytest.approx(0.25)
+    assert payload["confirm_compressed_gain_ratio"] == pytest.approx(0.25)
+    assert payload["confirm_directional_penalty_value"] == pytest.approx(0.1)
+    assert payload["confirm_measurement_penalty_value"] == pytest.approx(0.1)
+    assert payload["confirm_score"] == pytest.approx(0.05)
+
+
+def test_local_forecast_scores_are_lower_is_better() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(mode="exact_v1", forecast_accept_margin=0.0),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+    )
+
+    stay = {"local_projective_score_total": 1.0}
+    assert controller._local_forecast_override_reason(
+        stay_forecast=stay,
+        selected_forecast={"local_projective_score_total": 0.9},
+    ) is None
+    assert controller._local_forecast_override_reason(
+        stay_forecast=stay,
+        selected_forecast={"local_projective_score_total": 1.0},
+    ) == "local_forecast_no_advantage"
+
+
+def test_controller_serializes_candidate_forecast_and_prune_diagnostics() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=999.0,
+            prune_mode="off",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.05,
+        num_times=2,
+    )
+
+    result = controller.run()
+    row = result.trajectory[0]
+    assert row["forecast_score_interpretation"] == "lower_is_better"
+    assert "forecast_selected_lower_than_stay" in row
+    assert row["candidate_pool_diagnostics"]["append_family_resolved"] == "toy_pool"
+    assert row["candidate_pool_diagnostics"]["family_pool_sizes"]["current_source_label_count"] == 1
+    assert "raw_scout_record_count" in row
+    assert result.summary["forecast_score_interpretation"] == "lower_is_better"
+    assert result.summary["prune_blocker_reason_counts"]["prune_disabled"] >= 1
+    assert result.summary["prune_blocker_category_counts"]["disabled"] >= 1
+
+
 def test_motion_telemetry_detects_calm_reversal_and_curvature_flip() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
@@ -5288,6 +6611,7 @@ def test_realtime_controller_oracle_v1_policy_reranks_measured_candidates_by_noi
             miss_threshold=0.0,
             gain_ratio_threshold=1e-9,
             append_margin_abs=1e-12,
+            append_no_harm_guard_enabled=False,
             shortlist_size=4,
             shortlist_fraction=1.0,
         ),
@@ -9524,6 +10848,7 @@ def test_realtime_controller_oracle_v1_appends_when_candidate_noisy_energy_wins(
             miss_threshold=0.0,
             gain_ratio_threshold=1e-9,
             append_margin_abs=1e-12,
+            append_no_harm_guard_enabled=False,
             shortlist_size=4,
             shortlist_fraction=1.0,
         ),

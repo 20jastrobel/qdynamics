@@ -261,8 +261,27 @@ def test_spectra_repair_only_payload_falls_back_to_raw_rows(tmp_path: Path) -> N
 
 def test_spectra_manifest_discovers_realtime_compile_audit_fields(tmp_path: Path) -> None:
     input_json = tmp_path / "audited_controller.json"
+    artifact_json = tmp_path / "adapt_artifact.json"
+    artifact_json.write_text(
+        json.dumps(
+            {
+                "settings": {
+                    "L": 2,
+                    "t": 1.0,
+                    "u": 4.0,
+                    "dv": 0.0,
+                    "problem": "hh",
+                    "omega0": 1.0,
+                    "g_ep": 0.5,
+                    "n_ph_max": 1,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
     _write_synthetic_controller_json(input_json, omega=1.5)
     payload = json.loads(input_json.read_text(encoding="utf-8"))
+    payload["artifact_json"] = str(artifact_json)
     payload["summary"] = {
         "oracle_compile_observation": {
             "compiled_count_2q": 42,
@@ -289,6 +308,16 @@ def test_spectra_manifest_discovers_realtime_compile_audit_fields(tmp_path: Path
     )
     manifest = analysis["metadata"]["parameter_manifest"]
 
+    assert manifest["model_family_name"] == "Hubbard-Holstein"
+    assert manifest["L"] == 2
+    assert manifest["t"] == 1.0
+    assert manifest["U"] == 4.0
+    assert manifest["dv"] == 0.0
+    assert manifest["omega0"] == 1.0
+    assert manifest["g_ep"] == 0.5
+    assert manifest["n_ph_max"] == 1
+    assert manifest["time_final"] == 20.0
+    assert manifest["time_samples"] == 401
     assert manifest["compiled_count_2q"] == 42
     assert manifest["compiled_depth"] == 99
     assert manifest["compiled_size"] == 123

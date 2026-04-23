@@ -599,8 +599,10 @@ class RealtimeCheckpointController:
         self._append_counter = 0
         self._exact_v1_append_lane_stall_streak = 0
         self._last_exact_v1_postcross_compare_diag: dict[str, Any] | None = None
+        self._last_append_no_harm_diagnostics: dict[str, Any] | None = None
         self._trajectory: list[dict[str, Any]] = []
         self._ledger: list[dict[str, Any]] = []
+        self._last_scout_records: list[dict[str, Any]] = []
         self._previous_theta_dot: np.ndarray | None = None
         self._theta_dot_history: list[np.ndarray] = []
         self._high_miss_history: list[bool] = []
@@ -609,6 +611,7 @@ class RealtimeCheckpointController:
         self._block_birth_checkpoint: dict[str, int] = {}
         self._block_cooldown: dict[str, int] = {}
         self._block_burden: dict[str, float] = {}
+        self._block_origin: dict[str, str] = {}
         self._block_motion_history: dict[str, list[float]] = {}
         self._block_fit_history: dict[str, list[float]] = {}
         self._previous_block_theta_snapshot: dict[str, np.ndarray] = {}
@@ -631,6 +634,8 @@ class RealtimeCheckpointController:
         self._oracle_qop = None
         self._oracle_instances: dict[str, Any] = {}
         self._degraded_checkpoint_count = 0
+        self._last_candidate_pool_diagnostics: dict[str, Any] = {}
+        self._prune_blocker_reason_counts: dict[str, int] = {}
         self._temporal_ledger = TemporalMeasurementLedger()
         analytic_noise_std = float(getattr(cfg, "analytic_noise_std", 0.0))
         if (not np.isfinite(analytic_noise_std)) or analytic_noise_std < 0.0:
@@ -787,6 +792,14 @@ class RealtimeCheckpointController:
         prune_mode = str(getattr(cfg, "prune_mode", "off"))
         if prune_mode not in {"off", "exact_local_v1"}:
             raise ValueError(f"Unsupported prune mode {prune_mode!r}.")
+        prune_appended_origin_target_policy = str(
+            getattr(cfg, "prune_appended_origin_target_policy", "append_only")
+        )
+        if prune_appended_origin_target_policy not in {"append_only", "prefer_append", "bias_only"}:
+            raise ValueError(
+                "Unsupported prune appended-origin target policy "
+                f"{prune_appended_origin_target_policy!r}."
+            )
         for field_name in (
             "exact_forecast_fidelity_loss_tol",
             "exact_forecast_abs_energy_error_increase_tol",
@@ -803,6 +816,8 @@ class RealtimeCheckpointController:
             "prune_safe_miss_increase_tol",
             "prune_state_jump_l2_tol",
             "prune_theta_block_tol",
+            "prune_appended_origin_bias_scale",
+            "prune_appended_origin_bias_max_factor",
         ):
             raw_value = float(getattr(cfg, field_name))
             if (not np.isfinite(raw_value)) or raw_value < 0.0:
@@ -994,6 +1009,7 @@ class RealtimeCheckpointController:
             "prune_stagnation_window",
             "prune_max_candidates",
             "prune_cooldown_steps",
+            "prune_appended_origin_grace_steps",
         ):
             raw_value = int(getattr(cfg, field_name))
             if raw_value < 0:
@@ -1015,9 +1031,15 @@ class RealtimeCheckpointController:
         elif mode == "oracle_v1":
             raise ValueError("checkpoint controller oracle_v1 requires oracle_base_config.")
 
-        if not bool(replay_context.pool_meta.get("candidate_pool_complete", True)):
+        raw_append_pool_meta = getattr(self.replay_context, "append_pool_meta", None)
+        append_pool_meta = dict(
+            self.replay_context.pool_meta if raw_append_pool_meta is None else raw_append_pool_meta
+        )
+        if not bool(append_pool_meta.get("candidate_pool_complete", True)):
             raise ValueError(
-                "checkpoint controller exact_v1 requires a complete candidate family pool; sparse full_meta replay context is unsupported."
+                "checkpoint controller requires a complete append candidate family pool; "
+                f"incomplete append pool source={append_pool_meta.get('append_pool_source', 'unknown')} "
+                f"reason={append_pool_meta.get('incomplete_reason', 'unknown')}."
             )
 
         self.current_terms, self.current_layout = _build_replay_runtime_terms(
@@ -1030,6 +1052,7 @@ class RealtimeCheckpointController:
             raise ValueError(
                 f"Replay best_theta length mismatch: {self.current_theta.size} vs expected {self.current_layout.runtime_parameter_count}."
             )
+        self._candidate_pool_terms()
         psi_reconstructed = self.current_executor.prepare_state(
             self.current_theta,
             np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1),
@@ -1163,7 +1186,9 @@ class RealtimeCheckpointController:
         return {
             "high_miss_history": list(self._high_miss_history),
             "high_miss_relative_history": list(self._high_miss_relative_history),
+            "block_birth_checkpoint": dict(self._block_birth_checkpoint),
             "block_cooldown": dict(self._block_cooldown),
+            "block_origin": dict(self._block_origin),
             "block_motion_history": {
                 str(label): list(values)
                 for label, values in self._block_motion_history.items()
@@ -1179,9 +1204,17 @@ class RealtimeCheckpointController:
         self._high_miss_relative_history = [
             bool(x) for x in snapshot.get("high_miss_relative_history", [])
         ]
+        self._block_birth_checkpoint = {
+            str(label): int(value)
+            for label, value in dict(snapshot.get("block_birth_checkpoint", {})).items()
+        }
         self._block_cooldown = {
             str(label): int(value)
             for label, value in dict(snapshot.get("block_cooldown", {})).items()
+        }
+        self._block_origin = {
+            str(label): str(value)
+            for label, value in dict(snapshot.get("block_origin", {})).items()
         }
         self._block_motion_history = {
             str(label): [float(x) for x in values]
@@ -1824,16 +1857,302 @@ class RealtimeCheckpointController:
             "rho_miss_next": float(rows[0]["rho_miss"]),
             "step_gain_ratio_next": float(rows[0]["step_gain_ratio"]),
             "condition_number_next": float(rows[0]["condition_number"]),
+            "epsilon_step_ratio_next": float(rows[0]["epsilon_step_ratio"]),
+            "step_residual_ratio_next": float(rows[0]["epsilon_step_ratio"]),
             "theta_dot_l2_next": float(rows[0]["theta_dot_l2"]),
             "predicted_displacement_next": float(rows[0]["predicted_displacement"]),
         }
         return forecast, rows, float(score_total)
+
+    def _forecast_first_scalar(
+        self,
+        forecast: Mapping[str, Any] | None,
+        *keys: str,
+    ) -> float | None:
+        if not isinstance(forecast, Mapping):
+            return None
+        for key in keys:
+            value = self._finite_float_or_none(forecast.get(str(key), None))
+            if value is not None:
+                return float(value)
+        rows = forecast.get("rows", None)
+        if isinstance(rows, (list, tuple)) and rows and isinstance(rows[0], Mapping):
+            first = rows[0]
+            for key in keys:
+                value = self._finite_float_or_none(first.get(str(key), None))
+                if value is not None:
+                    return float(value)
+        return None
+
+    def _positive_ratio_or_none(
+        self,
+        numerator: float | None,
+        denominator: float | None,
+        *,
+        floor: float = 1.0e-12,
+    ) -> float | None:
+        if numerator is None or denominator is None:
+            return None
+        num = float(numerator)
+        den = float(denominator)
+        if not np.isfinite(num) or not np.isfinite(den):
+            return None
+        floor_f = max(float(floor), 1.0e-300)
+        if abs(den) <= floor_f:
+            return 1.0 if abs(num) <= floor_f else float("inf")
+        return float(num / den)
+
+    def _append_no_harm_exact_logging(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any] | None,
+        selected_forecast: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        exact_keys = (
+            "fidelity_exact_next",
+            "abs_energy_total_error_next",
+            "abs_primary_density_error_next",
+            "abs_primary_density_slope_error_next",
+            "abs_staggered_error_next",
+            "abs_doublon_error_next",
+            "site_occupations_abs_error_max_next",
+        )
+        out: dict[str, Any] = {
+            "logging_only": True,
+            "used_for_veto": False,
+        }
+        found = False
+        for key in exact_keys:
+            stay_value = self._forecast_first_scalar(stay_forecast, key)
+            selected_value = self._forecast_first_scalar(selected_forecast, key)
+            if stay_value is not None:
+                out[f"stay_{key}"] = float(stay_value)
+                found = True
+            if selected_value is not None:
+                out[f"selected_{key}"] = float(selected_value)
+                found = True
+            if stay_value is not None and selected_value is not None:
+                out[f"delta_{key}_selected_minus_stay"] = float(
+                    float(selected_value) - float(stay_value)
+                )
+        return dict(out) if found else None
+
+    def _append_no_harm_guard_reason(
+        self,
+        *,
+        stay_forecast: Mapping[str, Any] | None,
+        selected_forecast: Mapping[str, Any] | None,
+        selected: Mapping[str, Any] | None = None,
+        motion: MotionSchedulerTelemetry | None = None,
+    ) -> tuple[str | None, dict[str, Any]]:
+        exact_logging = self._append_no_harm_exact_logging(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+        )
+        stay_condition = self._forecast_first_scalar(stay_forecast, "condition_number_next", "condition_number")
+        selected_condition = self._forecast_first_scalar(
+            selected_forecast,
+            "condition_number_next",
+            "condition_number",
+        )
+        condition_ratio = self._positive_ratio_or_none(selected_condition, stay_condition)
+        stay_rho = self._forecast_first_scalar(stay_forecast, "rho_miss_next", "rho_miss")
+        selected_rho = self._forecast_first_scalar(selected_forecast, "rho_miss_next", "rho_miss")
+        rho_miss_delta = (
+            None if stay_rho is None or selected_rho is None else float(stay_rho - selected_rho)
+        )
+        stay_step_gain = self._forecast_first_scalar(
+            stay_forecast,
+            "step_gain_ratio_next",
+            "step_gain_ratio",
+        )
+        selected_step_gain = self._forecast_first_scalar(
+            selected_forecast,
+            "step_gain_ratio_next",
+            "step_gain_ratio",
+        )
+        step_gain_delta = (
+            None
+            if stay_step_gain is None or selected_step_gain is None
+            else float(selected_step_gain - stay_step_gain)
+        )
+        stay_step_residual = self._forecast_first_scalar(
+            stay_forecast,
+            "epsilon_step_ratio_next",
+            "step_residual_ratio_next",
+            "epsilon_step_ratio",
+        )
+        selected_step_residual = self._forecast_first_scalar(
+            selected_forecast,
+            "epsilon_step_ratio_next",
+            "step_residual_ratio_next",
+            "epsilon_step_ratio",
+        )
+        step_residual_ratio = self._positive_ratio_or_none(
+            selected_step_residual,
+            stay_step_residual,
+        )
+        stay_displacement = self._forecast_first_scalar(
+            stay_forecast,
+            "predicted_displacement_next",
+            "predicted_displacement",
+        )
+        selected_displacement = self._forecast_first_scalar(
+            selected_forecast,
+            "predicted_displacement_next",
+            "predicted_displacement",
+        )
+        displacement_ratio = self._positive_ratio_or_none(
+            selected_displacement,
+            stay_displacement,
+        )
+        selected_gain_ratio = (
+            None
+            if selected is None
+            else self._finite_float_or_none(selected.get("gain_ratio", None))
+        )
+        motion_regime = None if motion is None else str(motion.regime)
+        motion_direction_reversal = bool(False if motion is None else motion.direction_reversal)
+        motion_curvature_sign_flip = bool(False if motion is None else motion.curvature_sign_flip)
+        motion_kink_score = None if motion is None else float(motion.kink_score)
+        motion_bad = bool(
+            motion is not None
+            and (
+                str(motion.regime) == "kink"
+                or bool(motion.direction_reversal)
+                or bool(motion.curvature_sign_flip)
+                or float(motion.kink_score)
+                >= float(getattr(self.cfg, "motion_kink_rate_change_ratio_threshold", 0.50))
+            )
+        )
+        condition_ratio_cap = float(getattr(self.cfg, "append_no_harm_condition_ratio_cap", 1.0))
+        displacement_ratio_cap = float(
+            getattr(self.cfg, "append_no_harm_displacement_ratio_cap", 1.0)
+        )
+        condition_abs_floor = float(getattr(self.cfg, "append_no_harm_condition_abs_floor", 1.0))
+        kink_min_step_gain_delta = float(
+            getattr(self.cfg, "append_no_harm_kink_min_step_gain_delta", 1.0e-3)
+        )
+        kink_condition_cap = float(
+            getattr(self.cfg, "append_no_harm_kink_max_condition_ratio", 1.0)
+        )
+        kink_displacement_cap = float(
+            getattr(self.cfg, "append_no_harm_kink_max_displacement_ratio", 1.0)
+        )
+        rho_only_min_step_gain_delta = float(
+            getattr(self.cfg, "append_no_harm_rho_only_min_step_gain_delta", 1.0e-3)
+        )
+        rho_only_condition_cap = float(
+            getattr(self.cfg, "append_no_harm_rho_only_condition_ratio_cap", 1.5)
+        )
+        rho_only_step_cap = float(
+            getattr(self.cfg, "append_no_harm_rho_only_step_residual_ratio_cap", 1.5)
+        )
+        rho_only_displacement_cap = float(
+            getattr(self.cfg, "append_no_harm_rho_only_displacement_ratio_cap", 1.5)
+        )
+        candidate_gain_support_floor = max(
+            float(kink_min_step_gain_delta),
+            2.0 * max(0.0, float(getattr(self.cfg, "gain_ratio_threshold", 0.0))),
+        )
+        step_gain_support = bool(
+            step_gain_delta is not None
+            and float(step_gain_delta) >= float(kink_min_step_gain_delta)
+        )
+        candidate_gain_support = bool(
+            selected_gain_ratio is not None
+            and float(selected_gain_ratio) >= float(candidate_gain_support_floor)
+        )
+        stability_support = bool(
+            (step_gain_support or candidate_gain_support)
+            and (
+                condition_ratio is None
+                or float(condition_ratio) <= float(kink_condition_cap)
+            )
+            and (
+                displacement_ratio is None
+                or float(displacement_ratio) <= float(kink_displacement_cap)
+            )
+        )
+        reason: str | None = None
+        if bool(getattr(self.cfg, "append_no_harm_guard_enabled", True)):
+            if (
+                condition_ratio is not None
+                and float(condition_ratio) > float(condition_ratio_cap)
+                and selected_condition is not None
+                and float(selected_condition) >= float(condition_abs_floor)
+            ):
+                reason = "no_harm_condition_worse"
+            elif (
+                displacement_ratio is not None
+                and float(displacement_ratio) > float(displacement_ratio_cap)
+            ):
+                reason = "no_harm_displacement_worse"
+            elif bool(motion_bad) and not bool(stability_support):
+                reason = "no_harm_motion_kink"
+            else:
+                rho_improves = bool(rho_miss_delta is not None and float(rho_miss_delta) > 0.0)
+                weak_nonrho_support = bool(
+                    step_gain_delta is None
+                    or float(step_gain_delta) < float(rho_only_min_step_gain_delta)
+                )
+                bad_condition = bool(
+                    condition_ratio is not None
+                    and float(condition_ratio) > float(rho_only_condition_cap)
+                )
+                bad_step_residual = bool(
+                    step_residual_ratio is not None
+                    and float(step_residual_ratio) > float(rho_only_step_cap)
+                )
+                bad_displacement = bool(
+                    displacement_ratio is not None
+                    and float(displacement_ratio) > float(rho_only_displacement_cap)
+                )
+                if (
+                    bool(rho_improves)
+                    and bool(weak_nonrho_support)
+                    and (bool(bad_condition) or bool(bad_step_residual) or bool(bad_displacement) or bool(motion_bad))
+                ):
+                    reason = "no_harm_rho_miss_only"
+        diagnostics: dict[str, Any] = {
+            "guard_enabled": bool(getattr(self.cfg, "append_no_harm_guard_enabled", True)),
+            "veto_reason": reason,
+            "stay_condition_number_next": stay_condition,
+            "selected_condition_number_next": selected_condition,
+            "condition_ratio_selected_vs_stay": condition_ratio,
+            "stay_rho_miss_next": stay_rho,
+            "selected_rho_miss_next": selected_rho,
+            "rho_miss_delta_stay_minus_selected": rho_miss_delta,
+            "stay_step_gain_ratio_next": stay_step_gain,
+            "selected_step_gain_ratio_next": selected_step_gain,
+            "step_gain_delta_selected_minus_stay": step_gain_delta,
+            "stay_epsilon_step_ratio_next": stay_step_residual,
+            "selected_epsilon_step_ratio_next": selected_step_residual,
+            "step_residual_ratio_selected_vs_stay": step_residual_ratio,
+            "stay_predicted_displacement_next": stay_displacement,
+            "selected_predicted_displacement_next": selected_displacement,
+            "displacement_ratio_selected_vs_stay": displacement_ratio,
+            "selected_gain_ratio": selected_gain_ratio,
+            "motion_regime": motion_regime,
+            "motion_direction_reversal": bool(motion_direction_reversal),
+            "motion_curvature_sign_flip": bool(motion_curvature_sign_flip),
+            "motion_kink_score": motion_kink_score,
+            "motion_bad": bool(motion_bad),
+            "stability_support": bool(stability_support),
+            "condition_ratio_cap": float(condition_ratio_cap),
+            "displacement_ratio_cap": float(displacement_ratio_cap),
+            "exact_reference_logging": exact_logging,
+            "exact_reference_used_for_veto": False,
+        }
+        return reason, diagnostics
 
     def _local_forecast_override_reason(
         self,
         *,
         stay_forecast: Mapping[str, Any],
         selected_forecast: Mapping[str, Any],
+        selected: Mapping[str, Any] | None = None,
+        motion: MotionSchedulerTelemetry | None = None,
     ) -> str | None:
         stay_score = float(self._forecast_score_total(stay_forecast))
         selected_score = float(self._forecast_score_total(selected_forecast))
@@ -1842,6 +2161,15 @@ class RealtimeCheckpointController:
         margin = float(getattr(self.cfg, "forecast_accept_margin", 0.0))
         if selected_score >= stay_score - margin:
             return "local_forecast_no_advantage"
+        no_harm_reason, no_harm_diagnostics = self._append_no_harm_guard_reason(
+            stay_forecast=stay_forecast,
+            selected_forecast=selected_forecast,
+            selected=selected,
+            motion=motion,
+        )
+        self._last_append_no_harm_diagnostics = dict(no_harm_diagnostics)
+        if no_harm_reason is not None:
+            return str(no_harm_reason)
         return None
 
     def _exact_forecast_tracking_horizon_steps(self) -> int:
@@ -5112,6 +5440,7 @@ class RealtimeCheckpointController:
             self._block_birth_checkpoint[label] = int(mature_birth)
             self._block_cooldown[label] = 0
             self._block_burden[label] = float(max(1, len(carrier.runtime_specs)))
+            self._block_origin[label] = "initial_scaffold"
             self._block_motion_history.setdefault(label, [])
             self._block_fit_history.setdefault(label, [])
         self._previous_block_theta_snapshot = self._block_theta_snapshot()
@@ -5199,6 +5528,42 @@ class RealtimeCheckpointController:
             return False, "motion_not_calm_rate"
         return True, "prune_permitted"
 
+    def _prune_blocker_category(self, reason: str | None) -> str:
+        text = str(reason or "unknown").strip().lower()
+        if text in {"", "none"}:
+            return "unknown"
+        if "disabled" in text or text == "controller_mode_off":
+            return "disabled"
+        if "terminal" in text:
+            return "terminal"
+        if "not_calm" in text or "motion_" in text:
+            return "not_calm"
+        if "high_miss" in text or "above_threshold" in text or "rho_miss_above" in text:
+            return "high_miss"
+        if "appended_prune" in text or "appended_origin" in text:
+            return "append_cleanup"
+        if "no_prune" in text or "no_eligible" in text or "scaffold_too_small" in text:
+            return "no_eligible"
+        if "loss" in text or "rho_miss_increase" in text:
+            return "loss"
+        if "state_jump" in text:
+            return "state_jump"
+        if "degraded" in text or "error" in text:
+            return "error"
+        if "available" in text or "permitted" in text:
+            return "available"
+        return "other"
+
+    def _record_prune_blocker_reason(self, reason: str | None) -> None:
+        reason_text = str(reason or "unknown")
+        self._prune_blocker_reason_counts[reason_text] = (
+            int(self._prune_blocker_reason_counts.get(reason_text, 0)) + 1
+        )
+        category = f"category:{self._prune_blocker_category(reason_text)}"
+        self._prune_blocker_reason_counts[category] = (
+            int(self._prune_blocker_reason_counts.get(category, 0)) + 1
+        )
+
     def _cached_prune_loss(
         self,
         *,
@@ -5226,6 +5591,27 @@ class RealtimeCheckpointController:
         norm_b_sq = float(max(float(baseline.get("norm_b_sq", 0.0)), 1.0e-14))
         return float(max(0.0, baseline_objective - reduced_objective) / norm_b_sq)
 
+    def _appended_origin_prune_bias_factor(
+        self,
+        *,
+        label: str,
+        age_checkpoints: int,
+    ) -> tuple[float, bool, bool, int]:
+        enabled = bool(getattr(self.cfg, "prune_appended_origin_bias_enabled", True))
+        origin_kind = str(self._block_origin.get(str(label), "initial_scaffold"))
+        is_appended = origin_kind == "append"
+        grace_steps = max(0, int(getattr(self.cfg, "prune_appended_origin_grace_steps", 1)))
+        if not enabled or not is_appended:
+            return 0.0, False, is_appended, int(grace_steps)
+        if int(age_checkpoints) <= int(grace_steps):
+            return 0.0, False, True, int(grace_steps)
+        post_grace_age = max(0, int(age_checkpoints) - int(grace_steps))
+        scale = float(getattr(self.cfg, "prune_appended_origin_bias_scale", 0.10))
+        max_factor = float(getattr(self.cfg, "prune_appended_origin_bias_max_factor", 0.50))
+        factor = float(min(float(max_factor), float(scale) * float(post_grace_age)))
+        factor = float(max(0.0, factor))
+        return factor, bool(factor > 0.0), True, int(grace_steps)
+
     def _prune_candidates(
         self,
         *,
@@ -5241,6 +5627,19 @@ class RealtimeCheckpointController:
             return [], str(reason)
         protection_steps = int(getattr(self.cfg, "prune_protection_steps", 0))
         stale_threshold = float(getattr(self.cfg, "prune_stale_score_threshold", 1.0))
+        appended_bias_enabled = bool(
+            getattr(self.cfg, "prune_appended_origin_bias_enabled", True)
+        )
+        target_policy = str(
+            getattr(self.cfg, "prune_appended_origin_target_policy", "append_only")
+        )
+        appended_block_count = int(
+            sum(
+                1
+                for carrier in self.current_terms
+                if str(self._block_origin.get(str(carrier.label), "initial_scaffold")) == "append"
+            )
+        )
         rows: list[dict[str, Any]] = []
         for logical_index, (carrier, block) in enumerate(zip(self.current_terms, self.current_layout.blocks)):
             label = str(carrier.label)
@@ -5251,34 +5650,79 @@ class RealtimeCheckpointController:
             stagnation_score, motion_mean, fit_mean = self._block_stagnation_statistics(label)
             theta_block = np.asarray(self.current_theta[int(block.runtime_start) : int(block.runtime_stop)], dtype=float).reshape(-1)
             theta_block_norm = float(np.linalg.norm(theta_block))
+            bias_factor, bias_applied, append_origin, grace_steps = self._appended_origin_prune_bias_factor(
+                label=str(label),
+                age_checkpoints=int(age),
+            )
+            origin_kind = str(self._block_origin.get(label, "initial_scaffold"))
+            in_appended_grace = bool(
+                appended_bias_enabled
+                and append_origin
+                and int(age) <= int(grace_steps)
+            )
+            if in_appended_grace:
+                continue
             if age < int(protection_steps):
                 continue
             if cooldown > 0:
                 continue
-            if float(stagnation_score) < float(stale_threshold):
+            stale_score_for_gate = float(
+                min(1.0, float(stagnation_score) * (1.0 + float(bias_factor)))
+            )
+            if float(stale_score_for_gate) < float(stale_threshold):
                 continue
+            cached_prune_loss = float(
+                self._cached_prune_loss(
+                    baseline=baseline,
+                    runtime_indices=runtime_indices,
+                )
+            )
+            prune_selection_score = float(
+                cached_prune_loss / max(1.0, 1.0 + float(bias_factor))
+            )
             rows.append(
                 {
                     "candidate_label": str(label),
                     "position_id": int(logical_index),
                     "runtime_block_indices": [int(x) for x in runtime_indices],
-                    "cached_prune_loss": float(
-                        self._cached_prune_loss(
-                            baseline=baseline,
-                            runtime_indices=runtime_indices,
-                        )
-                    ),
+                    "cached_prune_loss": float(cached_prune_loss),
+                    "prune_selection_score": float(prune_selection_score),
                     "stagnation_score": float(stagnation_score),
+                    "stagnation_score_for_gate": float(stale_score_for_gate),
                     "motion_mean": float(motion_mean),
                     "fit_mean": float(fit_mean),
                     "theta_block_norm": float(theta_block_norm),
                     "burden": float(self._block_burden.get(label, max(1, len(runtime_indices)))),
+                    "origin_kind": str(origin_kind),
+                    "append_origin": bool(append_origin),
+                    "birth_checkpoint": int(birth),
+                    "age_checkpoints": int(age),
+                    "appended_origin_grace_steps": int(grace_steps),
+                    "appended_origin_bias_enabled": bool(appended_bias_enabled),
+                    "appended_origin_target_policy": str(target_policy),
+                    "appended_origin_target_policy_applied": False,
+                    "appended_origin_bias_factor": float(bias_factor),
+                    "appended_origin_bias_applied": bool(bias_applied),
                     "removed_carrier": carrier,
                 }
             )
+        if target_policy in {"append_only", "prefer_append"}:
+            appended_rows = [row for row in rows if bool(row.get("append_origin", False))]
+            if appended_rows:
+                rows = appended_rows
+                for row in rows:
+                    row["appended_origin_target_policy_applied"] = True
+            elif target_policy == "append_only":
+                reason = (
+                    "no_appended_prune_targets"
+                    if int(appended_block_count) <= 0
+                    else "no_appended_prune_eligible_coordinates"
+                )
+                return [], reason
         rows.sort(
             key=lambda rec: (
-                float(rec["cached_prune_loss"]),
+                float(rec["prune_selection_score"]),
+                -int(bool(rec.get("appended_origin_bias_applied", False))),
                 -float(rec["burden"]),
                 int(rec["position_id"]),
             )
@@ -7964,10 +8408,28 @@ class RealtimeCheckpointController:
         time_start: float | None = None,
         time_stop: float | None = None,
     ) -> list[tuple[int, AnsatzTerm]]:
+        raw_append_family_pool = getattr(self.replay_context, "append_family_pool", None)
+        append_pool_terms = list(
+            self.replay_context.family_pool if raw_append_family_pool is None else raw_append_family_pool
+        )
+        append_info = dict(
+            getattr(self.replay_context, "append_family_info", None)
+            or {
+                "requested": "match_replay",
+                "resolved": self.replay_context.family_info.get("resolved", "unknown"),
+                "resolution_source": "replay_family",
+                "fallback_used": False,
+                "uses_replay_pool": True,
+            }
+        )
+        raw_append_pool_meta = getattr(self.replay_context, "append_pool_meta", None)
+        append_meta = dict(
+            self.replay_context.pool_meta if raw_append_pool_meta is None else raw_append_pool_meta
+        )
         current_source_labels = self._current_source_labels()
         available: list[tuple[int, AnsatzTerm]] = []
         repeated: list[tuple[int, AnsatzTerm]] = []
-        for pool_index, term in enumerate(self.replay_context.family_pool):
+        for pool_index, term in enumerate(append_pool_terms):
             candidate = (int(pool_index), term)
             source_label = str(term.label)
             if source_label in current_source_labels:
@@ -8003,13 +8465,143 @@ class RealtimeCheckpointController:
                             for pool_index, term in repeated_preferred_turn
                             if int(pool_index) not in seen_pool_indices
                         )
-            return available
+            returned = list(available)
+            repeated_returned = {
+                int(pool_index)
+                for pool_index, _ in returned
+                if any(int(pool_index) == int(rep_idx) for rep_idx, _rep in repeated)
+            }
+            self._last_candidate_pool_diagnostics = {
+                "replay_family_requested": str(self.replay_context.family_info.get("requested", "")),
+                "replay_family_resolved": str(self.replay_context.family_info.get("resolved", "")),
+                "replay_family_resolution_source": str(
+                    self.replay_context.family_info.get("resolution_source", "")
+                ),
+                "replay_family_fallback_used": bool(
+                    self.replay_context.family_info.get("fallback_used", False)
+                ),
+                "append_family_requested": str(append_info.get("requested", "match_replay")),
+                "append_family_resolved": str(append_info.get("resolved", "")),
+                "append_family_resolution_source": str(
+                    append_info.get("resolution_source", "")
+                ),
+                "append_family_fallback_used": bool(append_info.get("fallback_used", False)),
+                "append_uses_replay_pool": bool(append_info.get("uses_replay_pool", False)),
+                "family_pool_sizes": {
+                    "replay_family_pool_count": int(len(self.replay_context.family_pool)),
+                    "append_family_pool_count": int(len(append_pool_terms)),
+                    "replay_terms_count": int(len(self.replay_context.replay_terms)),
+                    "current_source_label_count": int(len(current_source_labels)),
+                    "available_candidate_count": int(len(returned)),
+                    "repeated_candidate_count": int(len(repeated)),
+                    "repeated_suppressed_count": int(
+                        max(0, len(repeated) - len(repeated_returned))
+                        if not bool(self.allow_repeats)
+                        else 0
+                    ),
+                    "repeated_allowed_count": int(len(repeated_returned)),
+                },
+                "candidate_pool_complete": bool(
+                    append_meta.get("candidate_pool_complete", True)
+                ),
+                "candidate_pool_incomplete_reason": append_meta.get(
+                    "incomplete_reason",
+                    None,
+                ),
+                "candidate_label_samples": [str(term.label) for _, term in returned[:8]],
+                "current_source_label_samples": sorted(str(x) for x in current_source_labels)[:8],
+                "repeated_label_samples": [str(term.label) for _, term in repeated[:8]],
+                "repeat_reopen_reason": (
+                    (
+                        "allow_repeats"
+                        if bool(self.allow_repeats)
+                        else "preferred_site_turn_reopen"
+                    )
+                    if repeated_returned
+                    else None
+                ),
+                "allow_repeats": bool(self.allow_repeats),
+            }
+            return returned
         if self._exact_v1_sign_reversal_repeat_reopen_active(
             baseline=baseline,
             time_start=time_start,
             time_stop=time_stop,
         ):
+            self._last_candidate_pool_diagnostics = {
+                "replay_family_requested": str(self.replay_context.family_info.get("requested", "")),
+                "replay_family_resolved": str(self.replay_context.family_info.get("resolved", "")),
+                "replay_family_resolution_source": str(
+                    self.replay_context.family_info.get("resolution_source", "")
+                ),
+                "replay_family_fallback_used": bool(
+                    self.replay_context.family_info.get("fallback_used", False)
+                ),
+                "append_family_requested": str(append_info.get("requested", "match_replay")),
+                "append_family_resolved": str(append_info.get("resolved", "")),
+                "append_family_resolution_source": str(
+                    append_info.get("resolution_source", "")
+                ),
+                "append_family_fallback_used": bool(append_info.get("fallback_used", False)),
+                "append_uses_replay_pool": bool(append_info.get("uses_replay_pool", False)),
+                "family_pool_sizes": {
+                    "replay_family_pool_count": int(len(self.replay_context.family_pool)),
+                    "append_family_pool_count": int(len(append_pool_terms)),
+                    "replay_terms_count": int(len(self.replay_context.replay_terms)),
+                    "current_source_label_count": int(len(current_source_labels)),
+                    "available_candidate_count": int(len(repeated)),
+                    "repeated_candidate_count": int(len(repeated)),
+                    "repeated_suppressed_count": 0,
+                    "repeated_allowed_count": int(len(repeated)),
+                },
+                "candidate_pool_complete": bool(
+                    append_meta.get("candidate_pool_complete", True)
+                ),
+                "candidate_pool_incomplete_reason": append_meta.get(
+                    "incomplete_reason",
+                    None,
+                ),
+                "candidate_label_samples": [str(term.label) for _, term in repeated[:8]],
+                "current_source_label_samples": sorted(str(x) for x in current_source_labels)[:8],
+                "repeated_label_samples": [str(term.label) for _, term in repeated[:8]],
+                "repeat_reopen_reason": "sign_reversal_window",
+                "allow_repeats": bool(self.allow_repeats),
+            }
             return repeated
+        self._last_candidate_pool_diagnostics = {
+            "replay_family_requested": str(self.replay_context.family_info.get("requested", "")),
+            "replay_family_resolved": str(self.replay_context.family_info.get("resolved", "")),
+            "replay_family_resolution_source": str(
+                self.replay_context.family_info.get("resolution_source", "")
+            ),
+            "replay_family_fallback_used": bool(
+                self.replay_context.family_info.get("fallback_used", False)
+            ),
+            "append_family_requested": str(append_info.get("requested", "match_replay")),
+            "append_family_resolved": str(append_info.get("resolved", "")),
+            "append_family_resolution_source": str(
+                append_info.get("resolution_source", "")
+            ),
+            "append_family_fallback_used": bool(append_info.get("fallback_used", False)),
+            "append_uses_replay_pool": bool(append_info.get("uses_replay_pool", False)),
+            "family_pool_sizes": {
+                "replay_family_pool_count": int(len(self.replay_context.family_pool)),
+                "append_family_pool_count": int(len(append_pool_terms)),
+                "replay_terms_count": int(len(self.replay_context.replay_terms)),
+                "current_source_label_count": int(len(current_source_labels)),
+                "available_candidate_count": 0,
+                "repeated_candidate_count": int(len(repeated)),
+                "repeated_suppressed_count": int(len(repeated)),
+                "repeated_allowed_count": 0,
+            },
+            "candidate_pool_complete": bool(append_meta.get("candidate_pool_complete", True)),
+            "candidate_pool_incomplete_reason": append_meta.get("incomplete_reason", None),
+            "candidate_label_samples": [],
+            "current_source_label_samples": sorted(str(x) for x in current_source_labels)[:8],
+            "repeated_label_samples": [str(term.label) for _, term in repeated[:8]],
+            "repeat_reopen_reason": None,
+            "allow_repeats": bool(self.allow_repeats),
+        }
         return []
 
     def _candidate_positions(self) -> list[int]:
@@ -8407,6 +8999,7 @@ class RealtimeCheckpointController:
             predicted_displacement=float(predicted_displacement),
             shortlist_cfg=shortlist_cfg,
         )
+        self._last_scout_records = [dict(item) for item in _records]
         return shortlist
 
     def _compressed_confirm_gain(
@@ -8486,23 +9079,60 @@ class RealtimeCheckpointController:
         q: np.ndarray,
         w: np.ndarray,
         gain_ratio: float,
+        gain_exact: float,
         groups_new: float,
         directional_change_l2: float | None,
     ) -> dict[str, Any]:
         directional_penalty = 0.0 if directional_change_l2 is None else float(directional_change_l2)
+        directional_penalty_value = float(
+            float(self.cfg.directional_penalty_weight) * directional_penalty
+        )
+        measurement_penalty_value = float(
+            float(self.cfg.measurement_penalty_weight) * float(groups_new)
+        )
         adjusted_gain = float(
             float(gain_ratio)
-            - float(self.cfg.directional_penalty_weight) * directional_penalty
-            - float(self.cfg.measurement_penalty_weight) * float(groups_new)
+            - directional_penalty_value
+            - measurement_penalty_value
         )
         mode = str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio"))
+        gain_ratio_gate = bool(float(gain_ratio) >= float(self.cfg.gain_ratio_threshold))
+        gain_exact_gate = bool(float(gain_exact) >= float(self.cfg.append_margin_abs))
+        score_threshold = float(self._exact_v1_live_confirm_score_threshold())
         if mode != "compressed_whitened_v1":
+            score_gate = bool(float(adjusted_gain) >= float(score_threshold))
+            if not gain_ratio_gate:
+                gate_reason = "gain_ratio_below_threshold"
+            elif not gain_exact_gate:
+                gate_reason = "gain_exact_below_threshold"
+            elif not score_gate:
+                gate_reason = "confirm_score_below_threshold"
+            else:
+                gate_reason = None
             return {
                 "adjusted_gain": float(adjusted_gain),
                 "confirm_score": float(adjusted_gain),
                 "confirm_score_kind": "geometry_gain_ratio_minus_penalties",
                 "confirm_compress_modes_used": 0,
                 "confirm_support_rank": 0,
+                "confirm_gain_ratio_raw": float(gain_ratio),
+                "confirm_gain_exact_raw": float(gain_exact),
+                "confirm_compressed_gain_ratio": None,
+                "confirm_compressed_gain_exact": None,
+                "confirm_directional_change_l2": (
+                    None if directional_change_l2 is None else float(directional_change_l2)
+                ),
+                "confirm_directional_penalty_value": float(directional_penalty_value),
+                "confirm_groups_new": float(groups_new),
+                "confirm_measurement_penalty_value": float(measurement_penalty_value),
+                "confirm_score_threshold": float(score_threshold),
+                "confirm_gain_ratio_threshold": float(self.cfg.gain_ratio_threshold),
+                "confirm_gain_exact_threshold": float(self.cfg.append_margin_abs),
+                "confirm_gain_ratio_gate": bool(gain_ratio_gate),
+                "confirm_gain_exact_gate": bool(gain_exact_gate),
+                "confirm_score_gate": bool(score_gate),
+                "confirm_gate_passed": bool(gain_ratio_gate and gain_exact_gate and score_gate),
+                "confirm_gate_reason": gate_reason,
             }
         compressed_gain, compressed_ratio, modes_used, support_rank = self._compressed_confirm_gain(
             baseline=baseline,
@@ -8513,17 +9143,42 @@ class RealtimeCheckpointController:
         )
         confirm_score = float(
             float(compressed_ratio)
-            - float(self.cfg.directional_penalty_weight) * directional_penalty
-            - float(self.cfg.measurement_penalty_weight) * float(groups_new)
+            - directional_penalty_value
+            - measurement_penalty_value
         )
+        score_gate = bool(float(confirm_score) >= float(score_threshold))
+        if not gain_ratio_gate:
+            gate_reason = "gain_ratio_below_threshold"
+        elif not gain_exact_gate:
+            gate_reason = "gain_exact_below_threshold"
+        elif not score_gate:
+            gate_reason = "confirm_score_below_threshold"
+        else:
+            gate_reason = None
         return {
             "adjusted_gain": float(adjusted_gain),
             "confirm_score": float(confirm_score),
             "confirm_score_kind": "compressed_whitened_lower_gain_ratio_minus_penalties",
             "confirm_compress_modes_used": int(modes_used),
             "confirm_support_rank": int(support_rank),
+            "confirm_gain_ratio_raw": float(gain_ratio),
+            "confirm_gain_exact_raw": float(gain_exact),
             "confirm_compressed_gain_ratio": float(compressed_ratio),
             "confirm_compressed_gain_exact": float(compressed_gain),
+            "confirm_directional_change_l2": (
+                None if directional_change_l2 is None else float(directional_change_l2)
+            ),
+            "confirm_directional_penalty_value": float(directional_penalty_value),
+            "confirm_groups_new": float(groups_new),
+            "confirm_measurement_penalty_value": float(measurement_penalty_value),
+            "confirm_score_threshold": float(score_threshold),
+            "confirm_gain_ratio_threshold": float(self.cfg.gain_ratio_threshold),
+            "confirm_gain_exact_threshold": float(self.cfg.append_margin_abs),
+            "confirm_gain_ratio_gate": bool(gain_ratio_gate),
+            "confirm_gain_exact_gate": bool(gain_exact_gate),
+            "confirm_score_gate": bool(score_gate),
+            "confirm_gate_passed": bool(gain_ratio_gate and gain_exact_gate and score_gate),
+            "confirm_gate_reason": gate_reason,
         }
 
     def _clear_confirm_payload(
@@ -8541,8 +9196,22 @@ class RealtimeCheckpointController:
         rec["confirm_score_kind"] = "not_confirmed"
         rec["confirm_compress_modes_used"] = 0
         rec["confirm_support_rank"] = 0
+        rec["confirm_gain_ratio_raw"] = None
+        rec["confirm_gain_exact_raw"] = None
         rec["confirm_compressed_gain_ratio"] = None
         rec["confirm_compressed_gain_exact"] = None
+        rec["confirm_directional_change_l2"] = None
+        rec["confirm_directional_penalty_value"] = None
+        rec["confirm_groups_new"] = rec.get("groups_new", None)
+        rec["confirm_measurement_penalty_value"] = None
+        rec["confirm_score_threshold"] = float(self._exact_v1_live_confirm_score_threshold())
+        rec["confirm_gain_ratio_threshold"] = float(self.cfg.gain_ratio_threshold)
+        rec["confirm_gain_exact_threshold"] = float(self.cfg.append_margin_abs)
+        rec["confirm_gain_ratio_gate"] = False
+        rec["confirm_gain_exact_gate"] = False
+        rec["confirm_score_gate"] = False
+        rec["confirm_gate_passed"] = False
+        rec["confirm_gate_reason"] = str(rejection_reason)
         rec["confirm_backend_info"] = None
         rec["confirm_error"] = str(confirm_error)
         rec["candidate_summary"] = replace(
@@ -8745,6 +9414,7 @@ class RealtimeCheckpointController:
             veto_reason = self._local_forecast_override_reason(
                 stay_forecast=stay_payload,
                 selected_forecast=selected_payload,
+                selected=candidate_out,
             )
             if veto_reason is not None:
                 return dict(candidate_out), dict(selected_payload), str(veto_reason)
@@ -9171,6 +9841,7 @@ class RealtimeCheckpointController:
                 q=np.asarray(block_value["q"], dtype=float).reshape(-1),
                 w=np.asarray(block_value["w"], dtype=float).reshape(-1),
                 gain_ratio=float(gain_ratio),
+                gain_exact=float(gain_exact),
                 groups_new=float(record["groups_new"]),
                 directional_change_l2=directional_change_l2,
             )
@@ -9419,6 +10090,7 @@ class RealtimeCheckpointController:
         stay_diag_summary: Mapping[str, Any] | None,
         anchor_summary: BaselineGeometrySummary | None = None,
         anchor_predicted_displacement: float | None = None,
+        motion: MotionSchedulerTelemetry | None = None,
     ) -> dict[str, Any]:
         del rank_index
         rejection_reason = self._exact_v1_live_append_gate_failure_reason(record)
@@ -9438,6 +10110,17 @@ class RealtimeCheckpointController:
                 anchor_predicted_displacement=anchor_predicted_displacement,
             )
             score = float(self._forecast_score_total(forecast))
+            no_harm_reason, no_harm_diagnostics = self._append_no_harm_guard_reason(
+                stay_forecast=stay_forecast_payload,
+                selected_forecast=forecast,
+                selected=scaled_record,
+                motion=motion,
+            )
+            scaled_record["append_no_harm_diagnostics"] = dict(no_harm_diagnostics)
+            scaled_record["append_no_harm_veto_reason"] = no_harm_reason
+            if no_harm_reason is not None:
+                rejection_reason = str(no_harm_reason)
+                self._last_append_no_harm_diagnostics = dict(no_harm_diagnostics)
         admitted = rejection_reason is None
         candidate_diag_entry = (
             None
@@ -9464,6 +10147,9 @@ class RealtimeCheckpointController:
             "below_floor_probe": False,
             "protected_horizon_admit": False,
             "protected_horizon_reason": None,
+            "append_no_harm_diagnostics": dict(
+                scaled_record.get("append_no_harm_diagnostics", {})
+            ),
             "candidate_diag_entry": (
                 None if candidate_diag_entry is None else dict(candidate_diag_entry)
             ),
@@ -9478,9 +10164,11 @@ class RealtimeCheckpointController:
         dt: float,
         time_stop: float,
         stay_forecast: Mapping[str, Any] | None = None,
+        motion: MotionSchedulerTelemetry | None = None,
     ) -> tuple[str, Mapping[str, Any] | None]:
         self._last_exact_v1_selection_reason = None
         self._last_exact_v1_postcross_compare_diag = None
+        self._last_append_no_harm_diagnostics = None
         diag_enabled = bool(self._exact_v1_postcross_compare_diag_enabled())
         anchor_predicted_displacement = self._predicted_displacement(
             dt=float(dt),
@@ -9567,6 +10255,7 @@ class RealtimeCheckpointController:
                 stay_diag_summary=stay_diag_summary,
                 anchor_summary=baseline["summary"],
                 anchor_predicted_displacement=float(anchor_predicted_displacement),
+                motion=motion,
             )
             scaled_record = dict(evaluation["scaled_record"])
             score = float(evaluation["score"])
@@ -9596,6 +10285,10 @@ class RealtimeCheckpointController:
                 best_record["exact_confirm_near_miss_admitted"] = bool(evaluation["near_miss_gate"])
                 best_record["exact_confirm_below_floor_probed"] = bool(evaluation["below_floor_probe"])
                 best_record["exact_v1_admission_reason"] = str(admission_reason)
+                if isinstance(evaluation.get("append_no_harm_diagnostics"), Mapping):
+                    best_record["append_no_harm_diagnostics"] = dict(
+                        evaluation["append_no_harm_diagnostics"]
+                    )
                 best_score = float(score)
                 best_diag_entry = (
                     None if candidate_diag_entry is None else dict(candidate_diag_entry)
@@ -9658,6 +10351,8 @@ class RealtimeCheckpointController:
         local_override_reason = self._local_forecast_override_reason(
             stay_forecast=stay_forecast_payload,
             selected_forecast=best_record["forecast_payload"],
+            selected=best_record,
+            motion=motion,
         )
         if local_override_reason is not None:
             self._last_exact_v1_selection_reason = str(local_override_reason)
@@ -10033,6 +10728,7 @@ class RealtimeCheckpointController:
                     dt=float(dt),
                     time_stop=float(time_stop),
                     stay_forecast=baseline_step_forecast,
+                    motion=motion_telemetry,
                 )
             proposed_action_kind = str(action_kind)
             proposed_selected = selected
@@ -10068,6 +10764,7 @@ class RealtimeCheckpointController:
                             anchor_predicted_displacement=float(
                                 self._predicted_displacement(dt=float(dt), baseline=baseline_for_decision)
                             ),
+                            motion=motion_telemetry,
                         )
                 except Exception as exc:
                     exact_forecast_error = f"{type(exc).__name__}: {exc}"
@@ -10081,6 +10778,8 @@ class RealtimeCheckpointController:
                 forecast_override_reason = self._local_forecast_override_reason(
                     stay_forecast=forecast_stay,
                     selected_forecast=forecast_selected,
+                    selected=proposed_selected,
+                    motion=motion_telemetry,
                 )
                 if forecast_override_reason is not None:
                     decision_override_reason = str(forecast_override_reason)
@@ -10130,6 +10829,9 @@ class RealtimeCheckpointController:
                             "near_miss_gate": bool(evaluation["near_miss_gate"]),
                             "below_floor_probe": bool(evaluation["below_floor_probe"]),
                             "protected_horizon_admit": bool(evaluation["protected_horizon_admit"]),
+                            "append_no_harm_diagnostics": dict(
+                                evaluation.get("append_no_harm_diagnostics", {})
+                            ),
                         }
                         candidate_diag_entry = evaluation["candidate_diag_entry"]
                         if candidate_diag_entry is not None:
@@ -10248,6 +10950,12 @@ class RealtimeCheckpointController:
                         "raw_candidate_count": int(len(scout_records)),
                         "shortlist_count": int(len(shortlist)),
                         "confirmed_count": int(len(confirmed)),
+                        "candidate_pool_diagnostics": {
+                            **dict(self._last_candidate_pool_diagnostics),
+                            "raw_scout_record_count": int(len(scout_records)),
+                            "shortlisted_candidate_count": int(len(shortlist)),
+                            "confirmed_candidate_count": int(len(confirmed)),
+                        },
                         "selection_reason": getattr(self, "_last_exact_v1_selection_reason", None),
                         "proposed_action_kind": str(proposed_action_kind),
                         "final_action_kind": str(action_kind),
@@ -10296,6 +11004,7 @@ class RealtimeCheckpointController:
                 self._block_birth_checkpoint[appended_label] = int(checkpoint_index)
                 self._block_cooldown[appended_label] = 0
                 self._block_burden[appended_label] = float(selected["candidate_summary"].compile_proxy_total)
+                self._block_origin[appended_label] = "append"
                 self._block_motion_history.setdefault(appended_label, [])
                 self._block_fit_history.setdefault(appended_label, [])
                 self._record_theta_dot_history(
@@ -10461,18 +11170,26 @@ class RealtimeCheckpointController:
                     if degraded_reason is not None
                     else "exact_rho_miss_below_threshold"
                 )
-                if (
-                    time_stop is not None
-                    and str(self.cfg.mode) != "off"
-                    and str(getattr(self.cfg, "prune_mode", "off")) != "off"
+                prune_blocker_reason = str(prune_reason)
+                if time_stop is None:
+                    prune_blocker_reason = "terminal_checkpoint"
+                elif str(self.cfg.mode) == "off":
+                    prune_blocker_reason = "controller_disabled"
+                elif str(getattr(self.cfg, "prune_mode", "off")) == "off":
+                    prune_blocker_reason = "prune_disabled"
+                elif self._high_miss_active(baseline=baseline_exact):
+                    prune_blocker_reason = "high_miss_append_lane"
+                elif (
+                    degraded_reason is None
                     and float(baseline_exact["summary"].rho_miss) <= float(self.cfg.miss_threshold)
-                    and degraded_reason is None
                 ):
                     prune_candidates, prune_reason = self._prune_candidates(
                         checkpoint_index=int(checkpoint_index),
                         baseline=baseline_exact,
                         motion=motion_telemetry,
                     )
+                    if not prune_candidates:
+                        prune_blocker_reason = str(prune_reason)
                 if degraded_reason is not None:
                     controller_lane, controller_lane_reason = "stay", str(degraded_reason)
                 else:
@@ -10482,6 +11199,8 @@ class RealtimeCheckpointController:
                         prune_candidates_available=bool(prune_candidates),
                         prune_reason=str(prune_reason),
                     )
+                if str(controller_lane) != "prune":
+                    self._record_prune_blocker_reason(str(prune_blocker_reason or controller_lane_reason))
                 self._record_high_miss_history(baseline=baseline_exact)
                 base_refresh_pressure = self._temporal_ledger.refresh_pressure(
                     predicted_displacement=float(predicted_displacement),
@@ -10507,10 +11226,13 @@ class RealtimeCheckpointController:
                 }
                 noisy_override_reason: str | None = None
                 controller_override_reason: str | None = None
+                self._last_append_no_harm_diagnostics = None
                 proposed_selected_override: Mapping[str, Any] | None = None
                 proposed_action_kind_override: str | None = None
+                scout_records: list[dict[str, Any]] = []
                 if time_stop is None:
                     shortlist = []
+                    scout_records = []
                     confirmed = []
                     oracle_confirm_limit = 0
                     oracle_budget_scale = 0.0
@@ -10519,6 +11241,7 @@ class RealtimeCheckpointController:
                     action_kind, selected = "stay", None
                 elif str(self.cfg.mode) == "off":
                     shortlist = []
+                    scout_records = []
                     confirmed = []
                     oracle_confirm_limit = 0
                     action_kind, selected = "stay", None
@@ -10542,6 +11265,7 @@ class RealtimeCheckpointController:
                             degraded_reason = f"measured_off_baseline_error: {exc}"
                 elif str(controller_lane) == "prune":
                     shortlist = []
+                    scout_records = []
                     confirmed = []
                     oracle_confirm_limit = 0
                     oracle_budget_scale = 0.0
@@ -10558,17 +11282,25 @@ class RealtimeCheckpointController:
                         proposed_selected_override = dict(prune_proposed)
                         proposed_action_kind_override = "prune_coordinate"
                         controller_override_reason = str(prune_error or "prune_rejected")
+                        self._record_prune_blocker_reason(str(controller_override_reason))
                     elif prune_error is not None:
                         controller_override_reason = str(prune_error)
+                        self._record_prune_blocker_reason(str(controller_override_reason))
                 else:
-                    shortlist = self._scout_candidates(
-                        checkpoint_ctx=checkpoint_ctx,
-                        cache=cache,
-                        geometry_memo=geometry_memo,
-                        baseline=baseline_exact,
-                        predicted_displacement=float(predicted_displacement),
-                        shortlist_cfg=shortlist_cfg,
-                    ) if str(controller_lane) == "append" else []
+                    if str(controller_lane) == "append":
+                        self._last_scout_records = []
+                        shortlist = self._scout_candidates(
+                            checkpoint_ctx=checkpoint_ctx,
+                            cache=cache,
+                            geometry_memo=geometry_memo,
+                            baseline=baseline_exact,
+                            predicted_displacement=float(predicted_displacement),
+                            shortlist_cfg=shortlist_cfg,
+                        )
+                        scout_records = [dict(item) for item in self._last_scout_records]
+                    else:
+                        shortlist = []
+                        scout_records = []
                     confirmed = self._confirm_candidates(
                         checkpoint_ctx=checkpoint_ctx,
                         cache=cache,
@@ -10770,6 +11502,7 @@ class RealtimeCheckpointController:
                                 dt=float(dt),
                                 time_stop=float(time_stop),
                                 stay_forecast=baseline_step_forecast,
+                                motion=motion_telemetry,
                             )
                         else:
                             selection_metric = "incremental_gain_ratio"
@@ -10880,6 +11613,8 @@ class RealtimeCheckpointController:
                     forecast_override_reason = self._local_forecast_override_reason(
                         stay_forecast=forecast_stay,
                         selected_forecast=forecast_selected,
+                        selected=proposed_selected,
+                        motion=motion_telemetry,
                     )
                     if forecast_override_reason is not None:
                         decision_override_reason = str(forecast_override_reason)
@@ -10905,11 +11640,11 @@ class RealtimeCheckpointController:
                 )
                 forecast_veto_reason = None
                 if strict_no_admit_reason not in {None, ""} and str(strict_no_admit_reason).startswith(
-                    ("local_forecast_", "exact_forecast_")
+                    ("local_forecast_", "exact_forecast_", "no_harm_")
                 ):
                     forecast_veto_reason = str(strict_no_admit_reason)
                 if decision_override_reason not in {None, ""} and str(decision_override_reason).startswith(
-                    ("local_forecast_", "exact_forecast_")
+                    ("local_forecast_", "exact_forecast_", "no_harm_")
                 ):
                     forecast_veto_reason = str(decision_override_reason)
                 high_miss_policy = normalize_high_miss_no_admit_policy(
@@ -10950,7 +11685,7 @@ class RealtimeCheckpointController:
                                 rescue_forecast,
                             ) = self._select_repair_rescue_candidate(
                                 confirmed_candidates=confirmed,
-                                scout_records=shortlist,
+                                scout_records=scout_records,
                                 baseline=baseline_for_decision,
                                 repair_attempt=repair_attempt,
                                 controller_lane=str(controller_lane),
@@ -10963,7 +11698,7 @@ class RealtimeCheckpointController:
                             )
                             repair_rescue_reason = rescue_reason
                             if rescue_reason not in {None, ""} and str(rescue_reason).startswith(
-                                ("local_forecast_", "exact_forecast_")
+                                ("local_forecast_", "exact_forecast_", "no_harm_")
                             ):
                                 forecast_veto_reason = str(rescue_reason)
                             if isinstance(rescue_forecast, Mapping):
@@ -10998,7 +11733,7 @@ class RealtimeCheckpointController:
                     repair_no_admit_diagnostics = self._repair_no_admit_diagnostics(
                         controller_lane=str(controller_lane),
                         repair_attempt=repair_attempt,
-                        scout_records=shortlist,
+                        scout_records=scout_records,
                         confirmed_candidates=confirmed,
                         proposed_action_kind=str(proposed_action_kind),
                         proposed_selected=proposed_selected,
@@ -11037,6 +11772,58 @@ class RealtimeCheckpointController:
                     if forecast_stay_score_total is None or forecast_selected_score_total is None
                     else float(forecast_selected_score_total - forecast_stay_score_total)
                 )
+                forecast_selected_lower_than_stay = (
+                    None
+                    if forecast_score_delta_vs_stay is None
+                    else bool(float(forecast_score_delta_vs_stay) < 0.0)
+                )
+                forecast_stay_predicted_displacement_next = self._forecast_first_scalar(
+                    forecast_stay,
+                    "predicted_displacement_next",
+                    "predicted_displacement",
+                )
+                forecast_selected_predicted_displacement_next = self._forecast_first_scalar(
+                    forecast_selected,
+                    "predicted_displacement_next",
+                    "predicted_displacement",
+                )
+                forecast_stay_epsilon_step_ratio_next = self._forecast_first_scalar(
+                    forecast_stay,
+                    "epsilon_step_ratio_next",
+                    "step_residual_ratio_next",
+                    "epsilon_step_ratio",
+                )
+                forecast_selected_epsilon_step_ratio_next = self._forecast_first_scalar(
+                    forecast_selected,
+                    "epsilon_step_ratio_next",
+                    "step_residual_ratio_next",
+                    "epsilon_step_ratio",
+                )
+                append_no_harm_diagnostics = (
+                    None
+                    if not isinstance(self._last_append_no_harm_diagnostics, Mapping)
+                    else dict(self._last_append_no_harm_diagnostics)
+                )
+                append_no_harm_veto_reason = (
+                    None
+                    if append_no_harm_diagnostics is None
+                    or append_no_harm_diagnostics.get("veto_reason") in {None, ""}
+                    else str(append_no_harm_diagnostics.get("veto_reason"))
+                )
+                append_no_harm_exact_logging = (
+                    None
+                    if append_no_harm_diagnostics is None
+                    or not isinstance(
+                        append_no_harm_diagnostics.get("exact_reference_logging", None),
+                        Mapping,
+                    )
+                    else dict(append_no_harm_diagnostics["exact_reference_logging"])
+                )
+                candidate_pool_diagnostics = dict(self._last_candidate_pool_diagnostics)
+                if candidate_pool_diagnostics:
+                    candidate_pool_diagnostics["raw_scout_record_count"] = int(len(scout_records))
+                    candidate_pool_diagnostics["shortlisted_candidate_count"] = int(len(shortlist))
+                    candidate_pool_diagnostics["confirmed_candidate_count"] = int(len(confirmed))
 
                 if str(self.cfg.mode) == "exact_v1":
                     if (
@@ -11057,6 +11844,10 @@ class RealtimeCheckpointController:
                 selected_prune_cached_loss: float | None = None
                 selected_prune_stagnation_score: float | None = None
                 selected_post_prune_state_jump_l2: float | None = None
+                selected_prune_origin_kind: str | None = None
+                selected_prune_age_checkpoints: int | None = None
+                selected_prune_appended_origin_bias_factor: float | None = None
+                selected_prune_appended_origin_bias_applied: bool | None = None
                 selected_candidate_label: str | None = None
                 selected_position_id: int | None = None
                 if selected is not None:
@@ -11070,6 +11861,14 @@ class RealtimeCheckpointController:
                         selected_prune_stagnation_score = float(selected["stagnation_score"])
                     if selected.get("post_prune_state_jump_l2", None) is not None:
                         selected_post_prune_state_jump_l2 = float(selected["post_prune_state_jump_l2"])
+                    if selected.get("origin_kind", None) is not None:
+                        selected_prune_origin_kind = str(selected["origin_kind"])
+                    if selected.get("age_checkpoints", None) is not None:
+                        selected_prune_age_checkpoints = int(selected["age_checkpoints"])
+                    if selected.get("appended_origin_bias_factor", None) is not None:
+                        selected_prune_appended_origin_bias_factor = float(selected["appended_origin_bias_factor"])
+                    if selected.get("appended_origin_bias_applied", None) is not None:
+                        selected_prune_appended_origin_bias_applied = bool(selected["appended_origin_bias_applied"])
                 selected_step_scale = (
                     None
                     if selected is None or selected.get("candidate_step_scale", None) is None
@@ -11086,6 +11885,9 @@ class RealtimeCheckpointController:
                     append_baseline_for_integrator["theta_dot_step"] = np.asarray(
                         selected["theta_dot_aug"], dtype=float
                     ).reshape(-1)
+                    append_forced_policy: str | None = None
+                    if selected_step_scale is not None:
+                        append_forced_policy = "euler"
                     (
                         commit_theta_next,
                         commit_theta_dot,
@@ -11107,6 +11909,7 @@ class RealtimeCheckpointController:
                             str(carrier.label)
                             for carrier in candidate_data_for_integrator["aug_terms"]
                         ],
+                        forced_policy=append_forced_policy,
                         euler_theta_dot=np.asarray(
                             selected["theta_dot_aug"], dtype=float
                         ).reshape(-1),
@@ -11242,6 +12045,53 @@ class RealtimeCheckpointController:
                         "confirm_compressed_gain_ratio": (
                             None if rec.get("confirm_compressed_gain_ratio") is None else float(rec.get("confirm_compressed_gain_ratio"))
                         ),
+                        "confirm_compressed_gain_exact": (
+                            None if rec.get("confirm_compressed_gain_exact") is None else float(rec.get("confirm_compressed_gain_exact"))
+                        ),
+                        "confirm_score_breakdown": {
+                            "lower_is_better": False,
+                            "raw_gain_ratio": (
+                                None if rec.get("confirm_gain_ratio_raw") is None else float(rec.get("confirm_gain_ratio_raw"))
+                            ),
+                            "raw_gain_exact": (
+                                None if rec.get("confirm_gain_exact_raw") is None else float(rec.get("confirm_gain_exact_raw"))
+                            ),
+                            "compressed_gain_ratio": (
+                                None if rec.get("confirm_compressed_gain_ratio") is None else float(rec.get("confirm_compressed_gain_ratio"))
+                            ),
+                            "compressed_gain_exact": (
+                                None if rec.get("confirm_compressed_gain_exact") is None else float(rec.get("confirm_compressed_gain_exact"))
+                            ),
+                            "directional_change_l2": (
+                                None if rec.get("confirm_directional_change_l2") is None else float(rec.get("confirm_directional_change_l2"))
+                            ),
+                            "directional_penalty_value": (
+                                None if rec.get("confirm_directional_penalty_value") is None else float(rec.get("confirm_directional_penalty_value"))
+                            ),
+                            "groups_new": (
+                                None if rec.get("confirm_groups_new") is None else float(rec.get("confirm_groups_new"))
+                            ),
+                            "measurement_penalty_value": (
+                                None if rec.get("confirm_measurement_penalty_value") is None else float(rec.get("confirm_measurement_penalty_value"))
+                            ),
+                            "final_confirm_score": (
+                                None if rec.get("confirm_score", rec.get("adjusted_gain", None)) is None else float(rec.get("confirm_score", rec.get("adjusted_gain")))
+                            ),
+                            "threshold": (
+                                None if rec.get("confirm_score_threshold") is None else float(rec.get("confirm_score_threshold"))
+                            ),
+                            "gain_ratio_threshold": (
+                                None if rec.get("confirm_gain_ratio_threshold") is None else float(rec.get("confirm_gain_ratio_threshold"))
+                            ),
+                            "gain_exact_threshold": (
+                                None if rec.get("confirm_gain_exact_threshold") is None else float(rec.get("confirm_gain_exact_threshold"))
+                            ),
+                            "gain_ratio_gate": bool(rec.get("confirm_gain_ratio_gate", False)),
+                            "gain_exact_gate": bool(rec.get("confirm_gain_exact_gate", False)),
+                            "score_gate": bool(rec.get("confirm_score_gate", False)),
+                            "gate_passed": bool(rec.get("confirm_gate_passed", False)),
+                            "gate_reason": rec.get("confirm_gate_reason", None),
+                        },
                         "adjusted_noisy_improvement": (
                             None if rec.get("adjusted_noisy_improvement") is None or not np.isfinite(rec.get("adjusted_noisy_improvement", float("nan"))) else float(rec.get("adjusted_noisy_improvement"))
                         ),
@@ -11259,11 +12109,21 @@ class RealtimeCheckpointController:
                         "position_id": int(item["position_id"]),
                         "runtime_block_indices": [int(x) for x in item.get("runtime_block_indices", [])],
                         "cached_prune_loss": float(item.get("cached_prune_loss", 0.0)),
+                        "prune_selection_score": float(item.get("prune_selection_score", item.get("cached_prune_loss", 0.0))),
                         "stagnation_score": float(item.get("stagnation_score", 0.0)),
+                        "stagnation_score_for_gate": float(item.get("stagnation_score_for_gate", item.get("stagnation_score", 0.0))),
                         "motion_mean": float(item.get("motion_mean", 0.0)),
                         "fit_mean": float(item.get("fit_mean", 0.0)),
                         "theta_block_norm": float(item.get("theta_block_norm", 0.0)),
                         "burden": float(item.get("burden", 0.0)),
+                        "origin_kind": str(item.get("origin_kind", "initial_scaffold")),
+                        "append_origin": bool(item.get("append_origin", False)),
+                        "birth_checkpoint": int(item.get("birth_checkpoint", 0)),
+                        "age_checkpoints": int(item.get("age_checkpoints", 0)),
+                        "appended_origin_grace_steps": int(item.get("appended_origin_grace_steps", 0)),
+                        "appended_origin_bias_enabled": bool(item.get("appended_origin_bias_enabled", False)),
+                        "appended_origin_bias_factor": float(item.get("appended_origin_bias_factor", 0.0)),
+                        "appended_origin_bias_applied": bool(item.get("appended_origin_bias_applied", False)),
                         "post_prune_state_jump_l2": (
                             None if item.get("post_prune_state_jump_l2") is None else float(item.get("post_prune_state_jump_l2"))
                         ),
@@ -11341,6 +12201,8 @@ class RealtimeCheckpointController:
                         "forecast_stay_score_total": forecast_stay_score_total,
                         "forecast_selected_score_total": forecast_selected_score_total,
                         "forecast_score_delta_vs_stay": forecast_score_delta_vs_stay,
+                        "forecast_score_interpretation": "lower_is_better",
+                        "forecast_selected_lower_than_stay": forecast_selected_lower_than_stay,
                         "baseline_step_scale": baseline_step_scale,
                         "baseline_blend_weight": baseline_blend_weight,
                         "baseline_gain_scale": baseline_gain_scale,
@@ -11417,6 +12279,59 @@ class RealtimeCheckpointController:
                             or forecast_selected.get("condition_number_next") is None
                             else float(forecast_selected.get("condition_number_next"))
                         ),
+                        "forecast_stay_predicted_displacement_next": (
+                            None
+                            if forecast_stay_predicted_displacement_next is None
+                            else float(forecast_stay_predicted_displacement_next)
+                        ),
+                        "forecast_selected_predicted_displacement_next": (
+                            None
+                            if forecast_selected_predicted_displacement_next is None
+                            else float(forecast_selected_predicted_displacement_next)
+                        ),
+                        "forecast_stay_epsilon_step_ratio_next": (
+                            None
+                            if forecast_stay_epsilon_step_ratio_next is None
+                            else float(forecast_stay_epsilon_step_ratio_next)
+                        ),
+                        "forecast_selected_epsilon_step_ratio_next": (
+                            None
+                            if forecast_selected_epsilon_step_ratio_next is None
+                            else float(forecast_selected_epsilon_step_ratio_next)
+                        ),
+                        "append_no_harm_veto_reason": append_no_harm_veto_reason,
+                        "append_no_harm_condition_ratio": (
+                            None
+                            if append_no_harm_diagnostics is None
+                            or append_no_harm_diagnostics.get("condition_ratio_selected_vs_stay") is None
+                            else float(append_no_harm_diagnostics["condition_ratio_selected_vs_stay"])
+                        ),
+                        "append_no_harm_rho_miss_delta": (
+                            None
+                            if append_no_harm_diagnostics is None
+                            or append_no_harm_diagnostics.get("rho_miss_delta_stay_minus_selected") is None
+                            else float(append_no_harm_diagnostics["rho_miss_delta_stay_minus_selected"])
+                        ),
+                        "append_no_harm_step_gain_delta": (
+                            None
+                            if append_no_harm_diagnostics is None
+                            or append_no_harm_diagnostics.get("step_gain_delta_selected_minus_stay") is None
+                            else float(append_no_harm_diagnostics["step_gain_delta_selected_minus_stay"])
+                        ),
+                        "append_no_harm_step_residual_ratio": (
+                            None
+                            if append_no_harm_diagnostics is None
+                            or append_no_harm_diagnostics.get("step_residual_ratio_selected_vs_stay") is None
+                            else float(append_no_harm_diagnostics["step_residual_ratio_selected_vs_stay"])
+                        ),
+                        "append_no_harm_displacement_ratio": (
+                            None
+                            if append_no_harm_diagnostics is None
+                            or append_no_harm_diagnostics.get("displacement_ratio_selected_vs_stay") is None
+                            else float(append_no_harm_diagnostics["displacement_ratio_selected_vs_stay"])
+                        ),
+                        "append_no_harm_diagnostics": append_no_harm_diagnostics,
+                        "append_no_harm_exact_logging": append_no_harm_exact_logging,
                         "forecast_stay_fidelity_exact_next": (
                             None
                             if not isinstance(forecast_stay, Mapping)
@@ -11618,9 +12533,17 @@ class RealtimeCheckpointController:
                         "selected_prune_cached_loss": selected_prune_cached_loss,
                         "selected_prune_stagnation_score": selected_prune_stagnation_score,
                         "selected_post_prune_state_jump_l2": selected_post_prune_state_jump_l2,
+                        "selected_prune_origin_kind": selected_prune_origin_kind,
+                        "selected_prune_age_checkpoints": selected_prune_age_checkpoints,
+                        "selected_prune_appended_origin_bias_factor": selected_prune_appended_origin_bias_factor,
+                        "selected_prune_appended_origin_bias_applied": selected_prune_appended_origin_bias_applied,
                         "drive_term_count": int(step_hamiltonian.drive_term_count),
                         "degraded_reason": degraded_reason,
                         "baseline_geometry": dataclass_to_payload(baseline_for_decision["summary"]),
+                        "candidate_pool_diagnostics": candidate_pool_diagnostics,
+                        "raw_scout_record_count": int(len(scout_records)),
+                        "shortlisted_candidate_count": int(len(shortlist)),
+                        "confirmed_candidate_count": int(len(confirmed)),
                         "shortlist": shortlist_payload,
                         "confirmed": confirmed_payload,
                         "prune_candidates": prune_candidates_payload,
@@ -11648,6 +12571,7 @@ class RealtimeCheckpointController:
                     self._block_birth_checkpoint[appended_label] = int(checkpoint_index)
                     self._block_cooldown[appended_label] = 0
                     self._block_burden[appended_label] = float(selected["candidate_summary"].compile_proxy_total)
+                    self._block_origin[appended_label] = "append"
                     self._block_motion_history.setdefault(appended_label, [])
                     self._block_fit_history.setdefault(appended_label, [])
                     self._record_theta_dot_history(
@@ -11688,6 +12612,7 @@ class RealtimeCheckpointController:
                     self._block_birth_checkpoint.pop(removed_label, None)
                     self._block_cooldown.pop(removed_label, None)
                     self._block_burden.pop(removed_label, None)
+                    self._block_origin.pop(removed_label, None)
                     self._block_motion_history.pop(removed_label, None)
                     self._block_fit_history.pop(removed_label, None)
                     self._previous_block_theta_snapshot.pop(removed_label, None)
@@ -11747,6 +12672,10 @@ class RealtimeCheckpointController:
                     prune_cached_loss_selected=(None if selected_prune_cached_loss is None else float(selected_prune_cached_loss)),
                     prune_stagnation_score_selected=(None if selected_prune_stagnation_score is None else float(selected_prune_stagnation_score)),
                     post_prune_state_jump_l2=(None if selected_post_prune_state_jump_l2 is None else float(selected_post_prune_state_jump_l2)),
+                    prune_origin_kind_selected=selected_prune_origin_kind,
+                    prune_age_checkpoints_selected=selected_prune_age_checkpoints,
+                    prune_appended_origin_bias_factor_selected=(None if selected_prune_appended_origin_bias_factor is None else float(selected_prune_appended_origin_bias_factor)),
+                    prune_appended_origin_bias_applied_selected=selected_prune_appended_origin_bias_applied,
                     integrator_policy=str(integrator_diagnostics["integrator_policy"]),
                     integrator_used=str(integrator_diagnostics["integrator_used"]),
                     integrator_columnarity=integrator_diagnostics.get("integrator_columnarity"),
@@ -11797,6 +12726,8 @@ class RealtimeCheckpointController:
                     forecast_stay_score_total=forecast_stay_score_total,
                     forecast_selected_score_total=forecast_selected_score_total,
                     forecast_score_delta_vs_stay=forecast_score_delta_vs_stay,
+                    forecast_score_interpretation="lower_is_better",
+                    forecast_selected_lower_than_stay=forecast_selected_lower_than_stay,
                     baseline_step_scale=baseline_step_scale,
                     baseline_blend_weight=baseline_blend_weight,
                     baseline_gain_scale=baseline_gain_scale,
@@ -11840,6 +12771,59 @@ class RealtimeCheckpointController:
                         or forecast_selected.get("condition_number_next") is None
                         else float(forecast_selected.get("condition_number_next"))
                     ),
+                    forecast_stay_predicted_displacement_next=(
+                        None
+                        if forecast_stay_predicted_displacement_next is None
+                        else float(forecast_stay_predicted_displacement_next)
+                    ),
+                    forecast_selected_predicted_displacement_next=(
+                        None
+                        if forecast_selected_predicted_displacement_next is None
+                        else float(forecast_selected_predicted_displacement_next)
+                    ),
+                    forecast_stay_epsilon_step_ratio_next=(
+                        None
+                        if forecast_stay_epsilon_step_ratio_next is None
+                        else float(forecast_stay_epsilon_step_ratio_next)
+                    ),
+                    forecast_selected_epsilon_step_ratio_next=(
+                        None
+                        if forecast_selected_epsilon_step_ratio_next is None
+                        else float(forecast_selected_epsilon_step_ratio_next)
+                    ),
+                    append_no_harm_veto_reason=append_no_harm_veto_reason,
+                    append_no_harm_condition_ratio=(
+                        None
+                        if append_no_harm_diagnostics is None
+                        or append_no_harm_diagnostics.get("condition_ratio_selected_vs_stay") is None
+                        else float(append_no_harm_diagnostics["condition_ratio_selected_vs_stay"])
+                    ),
+                    append_no_harm_rho_miss_delta=(
+                        None
+                        if append_no_harm_diagnostics is None
+                        or append_no_harm_diagnostics.get("rho_miss_delta_stay_minus_selected") is None
+                        else float(append_no_harm_diagnostics["rho_miss_delta_stay_minus_selected"])
+                    ),
+                    append_no_harm_step_gain_delta=(
+                        None
+                        if append_no_harm_diagnostics is None
+                        or append_no_harm_diagnostics.get("step_gain_delta_selected_minus_stay") is None
+                        else float(append_no_harm_diagnostics["step_gain_delta_selected_minus_stay"])
+                    ),
+                    append_no_harm_step_residual_ratio=(
+                        None
+                        if append_no_harm_diagnostics is None
+                        or append_no_harm_diagnostics.get("step_residual_ratio_selected_vs_stay") is None
+                        else float(append_no_harm_diagnostics["step_residual_ratio_selected_vs_stay"])
+                    ),
+                    append_no_harm_displacement_ratio=(
+                        None
+                        if append_no_harm_diagnostics is None
+                        or append_no_harm_diagnostics.get("displacement_ratio_selected_vs_stay") is None
+                        else float(append_no_harm_diagnostics["displacement_ratio_selected_vs_stay"])
+                    ),
+                    append_no_harm_diagnostics=append_no_harm_diagnostics,
+                    append_no_harm_exact_logging=append_no_harm_exact_logging,
                     forecast_stay_fidelity_exact_next=(
                         None
                         if not isinstance(forecast_stay, Mapping)
@@ -12101,6 +13085,13 @@ class RealtimeCheckpointController:
                     if str(row.get("decision_override_reason", "")).startswith(("local_forecast_", "exact_forecast_"))
                 )
             )
+            append_no_harm_veto_count = int(
+                sum(
+                    1
+                    for row in self._ledger
+                    if row.get("append_no_harm_veto_reason") not in {None, ""}
+                )
+            )
             exact_forecast_veto_count = int(forecast_override_count)
             integrator_used_values = [
                 str(row.get("integrator_used"))
@@ -12177,6 +13168,7 @@ class RealtimeCheckpointController:
             summary = {
                 "mode": str(self.cfg.mode),
                 "decision_forecast_mode": "local_projective_v1",
+                "forecast_score_interpretation": "lower_is_better",
                 "reference_mode": self._reference_mode(),
                 "reference_enabled": bool(self._reference_enabled()),
                 "requested_decision_backend": (
@@ -12206,6 +13198,39 @@ class RealtimeCheckpointController:
                 "oracle_selection_policy": str(self.cfg.oracle_selection_policy),
                 "confirm_score_mode": str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio")),
                 "prune_mode": str(getattr(self.cfg, "prune_mode", "off")),
+                "prune_appended_origin_bias_enabled": bool(
+                    getattr(self.cfg, "prune_appended_origin_bias_enabled", True)
+                ),
+                "prune_appended_origin_target_policy": str(
+                    getattr(self.cfg, "prune_appended_origin_target_policy", "append_only")
+                ),
+                "prune_appended_origin_grace_steps": int(
+                    getattr(self.cfg, "prune_appended_origin_grace_steps", 1)
+                ),
+                "prune_appended_origin_bias_scale": float(
+                    getattr(self.cfg, "prune_appended_origin_bias_scale", 0.10)
+                ),
+                "prune_appended_origin_bias_max_factor": float(
+                    getattr(self.cfg, "prune_appended_origin_bias_max_factor", 0.50)
+                ),
+                "prune_appended_origin_bias_influenced_count": int(
+                    sum(
+                        1
+                        for row in self._ledger
+                        if bool(row.get("prune_appended_origin_bias_applied_selected", False))
+                    )
+                ),
+                "candidate_pool_diagnostics_last": dict(self._last_candidate_pool_diagnostics),
+                "prune_blocker_reason_counts": {
+                    str(k): int(v)
+                    for k, v in self._prune_blocker_reason_counts.items()
+                    if not str(k).startswith("category:")
+                },
+                "prune_blocker_category_counts": {
+                    str(k).split("category:", 1)[1]: int(v)
+                    for k, v in self._prune_blocker_reason_counts.items()
+                    if str(k).startswith("category:")
+                },
                 "high_miss_no_admit_policy": str(
                     getattr(self.cfg, "high_miss_no_admit_policy", HIGH_MISS_NO_ADMIT_POLICY_DEFAULT)
                 ),
@@ -12324,6 +13349,10 @@ class RealtimeCheckpointController:
                 "exact_forecast_guardrail_mode": str(
                     getattr(self.cfg, "exact_forecast_guardrail_mode", "off")
                 ),
+                "append_no_harm_guard_enabled": bool(
+                    getattr(self.cfg, "append_no_harm_guard_enabled", True)
+                ),
+                "append_no_harm_veto_count": int(append_no_harm_veto_count),
                 "decision_override_count": int(decision_override_count),
                 "forecast_override_count": int(forecast_override_count),
                 "exact_forecast_veto_count": int(exact_forecast_veto_count),

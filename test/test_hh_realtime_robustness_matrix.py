@@ -285,6 +285,7 @@ def test_compile_audit_tokens_are_defaulted(tmp_path: Path) -> None:
     assert realtime_args.checkpoint_controller_miss_persistence_window == 1
     assert realtime_args.checkpoint_controller_miss_persistence_count == 1
     assert realtime_args.checkpoint_controller_append_margin_abs == pytest.approx(1.0e-6)
+    assert realtime_args.append_pool_family == "match_replay"
     assert realtime_args.checkpoint_controller_repair_retry_max_attempts == 2
     assert realtime_args.checkpoint_controller_repair_retry_admission_policy == "strict"
     contract = matrix.validate_matrix_realtime_contract(tokens, args)
@@ -292,6 +293,7 @@ def test_compile_audit_tokens_are_defaulted(tmp_path: Path) -> None:
     assert contract["miss_persistence_window"] == 1
     assert contract["miss_persistence_count"] == 1
     assert contract["append_margin_abs"] == pytest.approx(1.0e-6)
+    assert contract["append_pool_family"] == "match_replay"
     assert contract["compile_audit_preferred_fake_backends"] == "FakeMarrakesh,FakeNighthawk,FakeFez"
 
 
@@ -336,11 +338,15 @@ def test_controller_profile_hh_l2_t8_anchor_sets_validated_knobs(tmp_path: Path)
     assert drive_realtime_args.checkpoint_controller_miss_persistence_window == 3
     assert drive_realtime_args.checkpoint_controller_miss_persistence_count == 3
     assert drive_realtime_args.checkpoint_controller_append_margin_abs == pytest.approx(1.0e-5)
+    assert static_realtime_args.append_pool_family == "match_replay"
+    assert drive_realtime_args.append_pool_family == "match_replay"
+    assert drive_base_cfg.append_pool_family == "match_replay"
     assert contract["drive_t0"] == pytest.approx(4.0)
     assert contract["confirm_score_mode"] == "exact_gain_ratio"
     assert contract["miss_persistence_window"] == 3
     assert contract["miss_persistence_count"] == 3
     assert contract["append_margin_abs"] == pytest.approx(1.0e-5)
+    assert contract["append_pool_family"] == "match_replay"
 
 
 def test_controller_profile_allows_explicit_drive_t0_and_knob_overrides(tmp_path: Path) -> None:
@@ -362,9 +368,11 @@ def test_controller_profile_allows_explicit_drive_t0_and_knob_overrides(tmp_path
             "5/3",
             "--checkpoint-controller-append-margin-abs",
             "2e-5",
+            "--append-pool-family",
+            "full_meta",
         ]
     )
-    tokens, _base_cfg, *_ = build_case_realtime_tokens(
+    tokens, base_cfg, *_ = build_case_realtime_tokens(
         args=args,
         case=stage1_cases()[0],
         case_dir=tmp_path / "drive_case_override",
@@ -380,6 +388,10 @@ def test_controller_profile_allows_explicit_drive_t0_and_knob_overrides(tmp_path
     assert realtime_args.checkpoint_controller_miss_persistence_window == 5
     assert realtime_args.checkpoint_controller_miss_persistence_count == 3
     assert realtime_args.checkpoint_controller_append_margin_abs == pytest.approx(2.0e-5)
+    assert realtime_args.append_pool_family == "full_meta"
+    assert base_cfg.append_pool_family == "full_meta"
+    contract = matrix.validate_matrix_realtime_contract(tokens, args)
+    assert contract["append_pool_family"] == "full_meta"
 
 
 def test_compile_audit_tokens_normalize_legacy_alias(tmp_path: Path) -> None:
@@ -541,6 +553,7 @@ def test_matrix_summary_classifies_cases_and_high_signal(tmp_path: Path) -> None
     assert summary["defaults"]["controller_profile"] == "default"
     assert summary["defaults"]["high_miss_no_admit_policy"] == "bounded_stay_advance"
     assert summary["defaults"]["confirm_score_mode"] == "compressed_whitened_v1"
+    assert summary["defaults"]["append_pool_family"] == "match_replay"
     assert summary["defaults"]["miss_persistence_window"] == 1
     assert summary["defaults"]["miss_persistence_count"] == 1
     assert summary["defaults"]["append_margin_abs"] == pytest.approx(1.0e-6)

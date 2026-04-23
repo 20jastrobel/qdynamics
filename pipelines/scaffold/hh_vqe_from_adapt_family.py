@@ -272,6 +272,7 @@ class RunConfig:
     replay_qn_spsa_refresh_every: int
     replay_qn_spsa_refresh_mode: str
     phase3_symmetry_mitigation_mode: str
+    append_pool_family: str = "match_replay"
 
 
 @dataclass(frozen=True)
@@ -291,6 +292,10 @@ class ReplayScaffoldContext:
     handoff_state_kind: str
     provenance_source: str
     family_terms_count: int
+    append_family_info: dict[str, Any] | None = None
+    append_family_pool: tuple[AnsatzTerm, ...] | None = None
+    append_pool_meta: dict[str, Any] | None = None
+    append_family_terms_count: int | None = None
 
 
 class RunLogger:
@@ -1171,6 +1176,7 @@ def _build_cfg(args: argparse.Namespace, payload: Mapping[str, Any]) -> RunConfi
         tag=tag,
         generator_family=str(args.generator_family),
         fallback_family=str(args.fallback_family),
+        append_pool_family=str(getattr(args, "append_pool_family", "match_replay")),
         legacy_paop_key=str(args.legacy_paop_key),
         replay_seed_policy=str(args.replay_seed_policy),
         replay_continuation_mode=str(args.replay_continuation_mode),
@@ -1262,6 +1268,86 @@ def _resolve_family(cfg: RunConfig, payload: Mapping[str, Any]) -> dict[str, Any
     }
 
 
+_APPEND_POOL_MATCH_REPLAY_ALIASES = {
+    "",
+    "match_replay",
+    "same_as_replay",
+    "replay_family",
+    "match_scaffold",
+    "same_as_scaffold",
+}
+
+
+def _resolve_append_family(
+    cfg: RunConfig,
+    payload: Mapping[str, Any],
+    replay_family_info: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Resolve the append/candidate-pool family independently of replay scaffolding.
+
+    ``match_replay`` preserves legacy behavior: the append pool is the same pool
+    reconstructed for the replay/scaffold family.  Explicit families (for
+    example ``full_meta``) opt into a separate problem-local candidate surface.
+    """
+    requested = str(getattr(cfg, "append_pool_family", "match_replay")).strip().lower()
+    replay_resolved = str(replay_family_info.get("resolved", "")).strip().lower()
+    fallback = _canonical_family(cfg.fallback_family)
+    if fallback is None:
+        raise ValueError(f"Invalid --fallback-family '{cfg.fallback_family}'.")
+
+    if requested in _APPEND_POOL_MATCH_REPLAY_ALIASES:
+        return {
+            "requested": "match_replay" if requested == "" else requested,
+            "resolved": replay_resolved,
+            "resolution_source": "replay_family",
+            "fallback_family": fallback,
+            "fallback_used": False,
+            "uses_replay_pool": True,
+            "warning": None,
+        }
+
+    warning: str | None = None
+    source: str | None = None
+    fallback_used = False
+    if requested == "match_adapt":
+        from_meta, source = _resolve_family_from_metadata(payload)
+        if from_meta is not None:
+            resolved = from_meta
+        else:
+            resolved = fallback
+            fallback_used = True
+            source = "fallback_family"
+            warning = (
+                "Could not resolve append pool family from input metadata; using "
+                f"fallback family '{resolved}'."
+            )
+        return {
+            "requested": requested,
+            "resolved": resolved,
+            "resolution_source": source,
+            "fallback_family": fallback,
+            "fallback_used": bool(fallback_used),
+            "uses_replay_pool": False,
+            "warning": warning,
+        }
+
+    canonical = _canonical_family(requested)
+    if canonical is None:
+        allowed = ", ".join(sorted(EXPLICIT_FAMILIES | {"match_replay", "match_adapt"}))
+        raise ValueError(
+            f"Unsupported append pool family '{requested}'. Expected one of: {allowed}."
+        )
+    return {
+        "requested": requested,
+        "resolved": canonical,
+        "resolution_source": "cli.append_pool_family",
+        "fallback_family": fallback,
+        "fallback_used": False,
+        "uses_replay_pool": False,
+        "warning": None,
+    }
+
+
 def _resolve_replay_continuation_mode(raw: str | None) -> str:
     mode = "legacy" if raw is None else str(raw).strip().lower()
     if mode == "":
@@ -1316,6 +1402,66 @@ def build_replay_scaffold_context(
         pool_meta["candidate_pool_complete"] = True
         family_terms_count = int(len(family_pool))
 
+    append_family_info = _resolve_append_family(cfg, payload_map, family_info)
+    append_resolved = str(append_family_info["resolved"])
+    append_pool: list[AnsatzTerm]
+    append_pool_meta: dict[str, Any]
+    append_family_terms_count: int
+    if bool(append_family_info.get("uses_replay_pool", False)):
+        append_pool = list(family_pool)
+        append_pool_meta = dict(pool_meta)
+        append_pool_meta.update(
+            {
+                "append_pool_source": "replay_family_pool",
+                "replay_family": str(family_resolved),
+                "append_family": str(append_resolved),
+            }
+        )
+        append_family_terms_count = int(family_terms_count)
+    elif append_resolved == family_resolved and bool(pool_meta.get("candidate_pool_complete", True)):
+        append_pool = list(family_pool)
+        append_pool_meta = dict(pool_meta)
+        append_pool_meta.update(
+            {
+                "append_pool_source": "reused_complete_replay_pool_same_family",
+                "replay_family": str(family_resolved),
+                "append_family": str(append_resolved),
+            }
+        )
+        append_family_terms_count = int(family_terms_count)
+    elif append_resolved == "full_meta" and int(cfg.n_ph_max) >= 2:
+        # Full-meta replay at n_ph_max>=2 can be reconstructed sparsely from
+        # artifact labels, but the complete problem-local append pool is not
+        # currently materialized cheaply.  Mark it incomplete rather than
+        # silently treating the sparse replay subset as the append candidate pool.
+        append_pool = []
+        append_pool_meta = {
+            "family": str(append_resolved),
+            "candidate_pool_complete": False,
+            "append_pool_source": "explicit_family_incomplete",
+            "replay_family": str(family_resolved),
+            "append_family": str(append_resolved),
+            "incomplete_reason": "full_meta_append_pool_incomplete_for_n_ph_max_ge_2",
+            "dedup_total": 0,
+        }
+        append_family_terms_count = 0
+    else:
+        append_pool, append_pool_meta = _build_pool_for_family(
+            cfg,
+            family=append_resolved,
+            h_poly=h_poly_local,
+        )
+        append_pool_meta = dict(append_pool_meta)
+        append_pool_meta.update(
+            {
+                "candidate_pool_complete": True,
+                "append_pool_source": "append_pool_family",
+                "replay_family": str(family_resolved),
+                "append_family": str(append_resolved),
+            }
+        )
+        append_family_terms_count = int(len(append_pool))
+
     if payload_layout is not None:
         adapt_theta_runtime = np.asarray(adapt_theta_payload, dtype=float)
         if int(adapt_theta_runtime.size) != int(payload_layout.runtime_parameter_count):
@@ -1354,6 +1500,10 @@ def build_replay_scaffold_context(
         handoff_state_kind=str(handoff_state_kind),
         provenance_source=str(provenance_source),
         family_terms_count=int(family_terms_count),
+        append_family_info=dict(append_family_info),
+        append_family_pool=tuple(append_pool),
+        append_pool_meta=dict(append_pool_meta),
+        append_family_terms_count=int(append_family_terms_count),
     )
 
 
@@ -1370,6 +1520,12 @@ def run(cfg: RunConfig) -> dict[str, Any]:
         f"Generator family resolved: requested={family_info['requested']} "
         f"resolved={family_info['resolved']} source={family_info['resolution_source']}"
     )
+    if replay_context.append_family_info is not None:
+        append_info = dict(replay_context.append_family_info)
+        logger.log(
+            f"Append pool family resolved: requested={append_info.get('requested')} "
+            f"resolved={append_info.get('resolved')} source={append_info.get('resolution_source')}"
+        )
 
     logger.log("Building HH Hamiltonian.")
     h_poly = replay_context.h_poly
@@ -1698,9 +1854,16 @@ def run(cfg: RunConfig) -> dict[str, Any]:
             "replay_qn_spsa_refresh_every": int(cfg.replay_qn_spsa_refresh_every),
             "replay_qn_spsa_refresh_mode": str(cfg.replay_qn_spsa_refresh_mode),
             "phase3_symmetry_mitigation_mode": str(cfg.phase3_symmetry_mitigation_mode),
+            "append_pool_family": str(getattr(cfg, "append_pool_family", "match_replay")),
         },
         "generator_family": family_info,
         "pool": pool_meta,
+        "append_generator_family": (
+            {} if replay_context.append_family_info is None else dict(replay_context.append_family_info)
+        ),
+        "append_pool": (
+            {} if replay_context.append_pool_meta is None else dict(replay_context.append_pool_meta)
+        ),
         "replay_contract": {
             "contract_version": int(REPLAY_CONTRACT_VERSION),
             "continuation_mode": str(replay_mode),
@@ -1861,6 +2024,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p.add_argument("--generator-family", type=str, default="match_adapt")
     p.add_argument("--fallback-family", type=str, default="full_meta")
+    p.add_argument(
+        "--append-pool-family",
+        "--candidate-pool-family",
+        dest="append_pool_family",
+        type=str,
+        default="match_replay",
+        help=(
+            "Append/candidate-pool family. Default 'match_replay' preserves the "
+            "artifact-resolved replay family; explicit values such as 'full_meta' "
+            "opt into a separate problem-local append surface."
+        ),
+    )
     p.add_argument("--legacy-paop-key", type=str, default="paop_lf_std")
     p.add_argument(
         "--replay-seed-policy",

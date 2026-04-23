@@ -42,6 +42,8 @@ from pipelines.hardcoded.hh_vqe_from_adapt_family import (  # noqa: E402
     RunConfig as ReplayRunConfig,
     _amplitudes_qn_to_q0_to_statevector,
     _build_hh_hamiltonian,
+    _build_pool_for_family,
+    _resolve_append_family,
     build_replay_scaffold_context,
 )
 from src.quantum.ansatz_parameterization import (  # noqa: E402
@@ -68,6 +70,7 @@ class FixedManifoldRunSpec:
     loader_mode: str
     generator_family: str = "match_adapt"
     fallback_family: str = "full_meta"
+    append_pool_family: str = "match_replay"
 
 
 @dataclass(frozen=True)
@@ -297,11 +300,29 @@ def _lock_replay_context_to_fixed_manifold(
     pool_meta["candidate_pool_complete"] = True
     pool_meta["fixed_manifold_locked"] = True
     pool_meta["family_pool_origin"] = "replay_terms_only"
+    append_info = dict(replay_context.append_family_info or {})
+    append_meta_src = replay_context.append_pool_meta
+    append_meta = dict(replay_context.pool_meta if append_meta_src is None else append_meta_src)
+    append_pool = replay_context.append_family_pool
+    append_family_terms_count = replay_context.append_family_terms_count
+    if bool(append_info.get("uses_replay_pool", True)):
+        append_meta["candidate_pool_complete"] = True
+        append_meta["fixed_manifold_locked"] = True
+        append_meta["append_pool_source"] = "locked_replay_terms_only"
+        append_pool = tuple(replay_context.replay_terms)
+        append_family_terms_count = int(len(replay_context.replay_terms))
     return replace(
         replay_context,
         family_pool=tuple(replay_context.replay_terms),
         pool_meta=dict(pool_meta),
         family_terms_count=int(len(replay_context.replay_terms)),
+        append_family_pool=(
+            None if append_pool is None else tuple(append_pool)
+        ),
+        append_pool_meta=dict(append_meta),
+        append_family_terms_count=(
+            None if append_family_terms_count is None else int(append_family_terms_count)
+        ),
     )
 
 
@@ -344,6 +365,7 @@ def _make_replay_run_cfg(
     tag: str,
     generator_family: str,
     fallback_family: str,
+    append_pool_family: str = "match_replay",
 ) -> ReplayRunConfig:
     settings = payload.get("settings", {})
     if not isinstance(settings, Mapping):
@@ -374,6 +396,7 @@ def _make_replay_run_cfg(
         tag=f"{tag}_{stem}",
         generator_family=str(generator_family),
         fallback_family=str(fallback_family),
+        append_pool_family=str(append_pool_family),
         legacy_paop_key="paop_lf_full",
         replay_seed_policy="auto",
         replay_continuation_mode="phase3_v1",
@@ -518,6 +541,41 @@ def build_fixed_scaffold_context_from_payload(
         "subject_kind": fixed_meta.get("subject_kind", None),
         "source_artifact_json": fixed_meta.get("source_artifact_json", None),
     }
+    append_family_info = _resolve_append_family(cfg, payload, family_info)
+    append_resolved = str(append_family_info.get("resolved", "fixed_scaffold_locked"))
+    if bool(append_family_info.get("uses_replay_pool", False)):
+        append_pool = list(replay_terms)
+        append_pool_meta = dict(pool_meta)
+        append_pool_meta["append_pool_source"] = "fixed_scaffold_replay_terms"
+        append_family_terms_count = int(len(append_pool))
+    elif append_resolved == "full_meta" and int(cfg.n_ph_max) >= 2:
+        append_pool = []
+        append_pool_meta = {
+            "family": str(append_resolved),
+            "candidate_pool_complete": False,
+            "append_pool_source": "explicit_family_incomplete",
+            "replay_family": "fixed_scaffold_locked",
+            "append_family": str(append_resolved),
+            "incomplete_reason": "full_meta_append_pool_incomplete_for_n_ph_max_ge_2",
+            "dedup_total": 0,
+        }
+        append_family_terms_count = 0
+    else:
+        append_pool, append_pool_meta = _build_pool_for_family(
+            cfg,
+            family=append_resolved,
+            h_poly=h_poly,
+        )
+        append_pool_meta = dict(append_pool_meta)
+        append_pool_meta.update(
+            {
+                "candidate_pool_complete": True,
+                "append_pool_source": "append_pool_family",
+                "replay_family": "fixed_scaffold_locked",
+                "append_family": str(append_resolved),
+            }
+        )
+        append_family_terms_count = int(len(append_pool))
 
     handoff_state_kind = str(init_state.get("handoff_state_kind", "prepared_state"))
     provenance_source = (
@@ -540,6 +598,10 @@ def build_fixed_scaffold_context_from_payload(
         handoff_state_kind=str(handoff_state_kind),
         provenance_source=str(provenance_source),
         family_terms_count=int(len(replay_terms)),
+        append_family_info=dict(append_family_info),
+        append_family_pool=tuple(append_pool),
+        append_pool_meta=dict(append_pool_meta),
+        append_family_terms_count=int(append_family_terms_count),
     )
 
 
@@ -564,6 +626,7 @@ def load_run_context(
             tag=tag,
             generator_family=str(spec.generator_family),
             fallback_family=str(spec.fallback_family),
+            append_pool_family=str(spec.append_pool_family),
         )
         psi_ref = _statevector_from_named_payload_state(normalized, "ansatz_input_state")
         h_poly = _build_hh_hamiltonian(cfg)
@@ -581,12 +644,46 @@ def load_run_context(
             "normalized_continuation_lifted": bool(continuation_lifted),
             "resolved_family": str(replay_context.family_info.get("resolved", "")),
             "resolution_source": str(replay_context.family_info.get("resolution_source", "")),
+            "append_pool_family_requested": str(spec.append_pool_family),
+            "append_resolved_family": str(
+                (replay_context.append_family_info or {}).get("resolved", "")
+            ),
+            "append_resolution_source": str(
+                (replay_context.append_family_info or {}).get("resolution_source", "")
+            ),
             "candidate_pool_complete": bool(
+                (
+                    replay_context.pool_meta
+                    if replay_context.append_pool_meta is None
+                    else replay_context.append_pool_meta
+                ).get(
+                    "candidate_pool_complete",
+                    False,
+                )
+            ),
+            "replay_candidate_pool_complete": bool(
                 replay_context.pool_meta.get("candidate_pool_complete", False)
+            ),
+            "append_candidate_pool_complete": bool(
+                ({} if replay_context.append_pool_meta is None else replay_context.append_pool_meta).get(
+                    "candidate_pool_complete",
+                    False,
+                )
             ),
             "fixed_manifold_locked": bool(replay_context.pool_meta.get("fixed_manifold_locked", False)),
             "lock_fixed_manifold_requested": bool(lock_fixed_manifold),
             "family_pool_origin": replay_context.pool_meta.get("family_pool_origin", None),
+            "append_pool_source": (
+                {} if replay_context.append_pool_meta is None else replay_context.append_pool_meta
+            ).get(
+                "append_pool_source",
+                None,
+            ),
+            "append_family_terms_count": (
+                None
+                if replay_context.append_family_terms_count is None
+                else int(replay_context.append_family_terms_count)
+            ),
             "logical_operator_count": int(replay_context.base_layout.logical_parameter_count),
             "runtime_parameter_count": int(replay_context.base_layout.runtime_parameter_count),
         }
@@ -598,6 +695,7 @@ def load_run_context(
             tag=tag,
             generator_family="fixed_scaffold_locked",
             fallback_family=str(spec.fallback_family),
+            append_pool_family=str(spec.append_pool_family),
         )
         replay_context = build_fixed_scaffold_context_from_payload(payload, cfg=cfg)
         if bool(lock_fixed_manifold):
@@ -609,11 +707,45 @@ def load_run_context(
             "structure_locked": bool(replay_context.pool_meta.get("structure_locked", True)),
             "route_family": replay_context.pool_meta.get("route_family", None),
             "candidate_pool_complete": bool(
+                (
+                    replay_context.pool_meta
+                    if replay_context.append_pool_meta is None
+                    else replay_context.append_pool_meta
+                ).get(
+                    "candidate_pool_complete",
+                    False,
+                )
+            ),
+            "append_pool_family_requested": str(spec.append_pool_family),
+            "append_resolved_family": str(
+                (replay_context.append_family_info or {}).get("resolved", "")
+            ),
+            "append_resolution_source": str(
+                (replay_context.append_family_info or {}).get("resolution_source", "")
+            ),
+            "replay_candidate_pool_complete": bool(
                 replay_context.pool_meta.get("candidate_pool_complete", False)
+            ),
+            "append_candidate_pool_complete": bool(
+                ({} if replay_context.append_pool_meta is None else replay_context.append_pool_meta).get(
+                    "candidate_pool_complete",
+                    False,
+                )
             ),
             "fixed_manifold_locked": bool(replay_context.pool_meta.get("fixed_manifold_locked", False)),
             "lock_fixed_manifold_requested": bool(lock_fixed_manifold),
             "family_pool_origin": replay_context.pool_meta.get("family_pool_origin", None),
+            "append_pool_source": (
+                {} if replay_context.append_pool_meta is None else replay_context.append_pool_meta
+            ).get(
+                "append_pool_source",
+                None,
+            ),
+            "append_family_terms_count": (
+                None
+                if replay_context.append_family_terms_count is None
+                else int(replay_context.append_family_terms_count)
+            ),
             "logical_operator_count": int(replay_context.base_layout.logical_parameter_count),
             "runtime_parameter_count": int(replay_context.base_layout.runtime_parameter_count),
         }
@@ -870,19 +1002,26 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--miss-threshold",
         type=float,
         default=1.0e9,
-        help="Recorded controller knob. Append is still impossible here because the family pool is locked to replay_terms.",
+        help="Recorded controller knob; default append pool remains locked to replay_terms.",
     )
     parser.add_argument(
         "--gain-ratio-threshold",
         type=float,
         default=1.0e-9,
-        help="Recorded controller knob. Append is still impossible here because the family pool is locked to replay_terms.",
+        help="Recorded controller knob; default append pool remains locked to replay_terms.",
     )
     parser.add_argument(
         "--append-margin-abs",
         type=float,
         default=1.0e-12,
-        help="Recorded controller knob. Append is still impossible here because the family pool is locked to replay_terms.",
+        help="Recorded controller knob; default append pool remains locked to replay_terms.",
+    )
+    parser.add_argument(
+        "--append-pool-family",
+        "--candidate-pool-family",
+        dest="append_pool_family",
+        default="match_replay",
+        help="Append/candidate-pool family forwarded to each run spec.",
     )
     parser.add_argument(
         "--pareto-artifact-json",
@@ -930,6 +1069,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             loader_mode="replay_family",
             generator_family="match_adapt",
             fallback_family="full_meta",
+            append_pool_family=str(args.append_pool_family),
         ),
         FixedManifoldRunSpec(
             name="locked_7term",
@@ -937,6 +1077,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             loader_mode="fixed_scaffold",
             generator_family="fixed_scaffold_locked",
             fallback_family="full_meta",
+            append_pool_family=str(args.append_pool_family),
         ),
     ]
 
