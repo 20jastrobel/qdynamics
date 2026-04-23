@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,6 +30,26 @@ def _minimal_cli_args(tmp_path: Path) -> list[str]:
         str(_spin_boson_fixture_path()),
         "--output-json",
         str(tmp_path / "realtime_out.json"),
+    ]
+
+
+def _driven_cli_args(
+    tmp_path: Path,
+    *,
+    drive_A: float,
+) -> list[str]:
+    return _minimal_cli_args(tmp_path) + [
+        "--checkpoint-controller-mode",
+        "off",
+        "--checkpoint-controller-reference-mode",
+        "off",
+        "--enable-drive",
+        "--drive-A",
+        str(drive_A),
+        "--num-times",
+        "5",
+        "--t-final",
+        "0.2",
     ]
 
 
@@ -166,10 +187,167 @@ def test_realtime_from_adapt_artifact_rejects_spin_boson_benchmark_exact_with_no
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_non_hh_drive(
+def test_build_controller_bundle_from_args_spin_boson_fixture_accepts_narrow_driven_neutral_route(
     tmp_path: Path,
 ) -> None:
-    args = build_parser().parse_args(_minimal_cli_args(tmp_path) + ["--enable-drive"])
+    args = build_parser().parse_args(_driven_cli_args(tmp_path, drive_A=0.6))
 
-    with pytest.raises(ValueError, match="enable-drive"):
+    bundle = build_controller_bundle_from_args(args)
+
+    assert bundle["drive_config"] is not None
+    assert bundle["controller"].resolved_problem.family_key == "spin_boson"
+    assert getattr(bundle["controller"], "_drive_model", None) is not None
+
+
+def test_realtime_from_adapt_artifact_spin_boson_drive_a0_matches_static_output(
+    tmp_path: Path,
+) -> None:
+    static_output = tmp_path / "spin_boson_static.json"
+    driven_output = tmp_path / "spin_boson_drive_a0.json"
+
+    static_exit = realtime_main(
+        [
+            "--artifact-json",
+            str(_spin_boson_fixture_path()),
+            "--output-json",
+            str(static_output),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "off",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "spin_boson_static_cmp",
+        ]
+    )
+    driven_exit = realtime_main(
+        _driven_cli_args(tmp_path, drive_A=0.0)
+        + [
+            "--output-json",
+            str(driven_output),
+            "--run-tag",
+            "spin_boson_drive_a0",
+        ]
+    )
+
+    static_payload = json.loads(static_output.read_text(encoding="utf-8"))
+    driven_payload = json.loads(driven_output.read_text(encoding="utf-8"))
+
+    assert int(static_exit) == 0
+    assert int(driven_exit) == 0
+    assert static_payload["route_config"]["drive_enabled"] is False
+    assert driven_payload["route_config"]["drive_enabled"] is True
+    assert len(static_payload["trajectory"]) == len(driven_payload["trajectory"])
+    for static_row, driven_row in zip(static_payload["trajectory"], driven_payload["trajectory"]):
+        assert float(driven_row["drive_term_count"]) == pytest.approx(0.0)
+        assert math.isfinite(float(driven_row["physical_time"]))
+        assert float(driven_row["energy_total"]) == pytest.approx(float(static_row["energy_total"]), abs=1.0e-12)
+        assert float(driven_row["primary_density"]) == pytest.approx(float(static_row["primary_density"]), abs=1.0e-12)
+        assert float(driven_row["boson_number"]) == pytest.approx(float(static_row["boson_number"]), abs=1.0e-12)
+        assert float(driven_row["emitter_imbalance"]) == pytest.approx(float(static_row["emitter_imbalance"]), abs=1.0e-12)
+        assert [float(x) for x in driven_row["site_occupations"]] == pytest.approx(
+            [float(x) for x in static_row["site_occupations"]],
+            abs=1.0e-12,
+        )
+
+
+def test_realtime_from_adapt_artifact_spin_boson_drive_nonzero_runs_and_serializes_drive_rows(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "spin_boson_drive_nonzero.json"
+    exit_code = realtime_main(
+        _driven_cli_args(tmp_path, drive_A=0.6)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "spin_boson_drive_nonzero",
+        ]
+    )
+
+    payload = json.loads(output_json.read_text(encoding="utf-8"))
+
+    assert int(exit_code) == 0
+    assert payload["route_config"]["drive_enabled"] is True
+    assert payload["trajectory"]
+    assert any(int(row.get("drive_term_count", 0)) > 0 for row in payload["trajectory"])
+    assert all(math.isfinite(float(row["physical_time"])) for row in payload["trajectory"])
+    assert all(math.isfinite(float(row["energy_total"])) for row in payload["trajectory"])
+    assert all(math.isfinite(float(row["emitter_imbalance"])) for row in payload["trajectory"])
+    assert payload["reference"]["reference_mode"] == "off"
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_benchmark_exact(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _driven_cli_args(tmp_path, drive_A=0.6)
+        + ["--checkpoint-controller-reference-mode", "benchmark_exact"]
+    )
+
+    with pytest.raises(ValueError, match="reference-mode off|benchmark_exact"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_exact_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _driven_cli_args(tmp_path, drive_A=0.6)
+        + ["--checkpoint-controller-mode", "exact_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_drive_include_identity(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _driven_cli_args(tmp_path, drive_A=0.6)
+        + ["--drive-include-identity"]
+    )
+
+    with pytest.raises(ValueError, match="include-identity"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_num_sites_not_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    fake_runtime_input = SimpleNamespace(
+        resolved_problem=SimpleNamespace(
+            family_key="spin_boson",
+            request=SimpleNamespace(num_sites=2),
+        ),
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.load_scaffold_runtime_input",
+        lambda *args, **kwargs: fake_runtime_input,
+    )
+    args = build_parser().parse_args(_driven_cli_args(tmp_path, drive_A=0.6))
+
+    with pytest.raises(ValueError, match="num_sites == 1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_other_non_hh_family(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    fake_runtime_input = SimpleNamespace(
+        resolved_problem=SimpleNamespace(family_key="bose_hubbard"),
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.load_scaffold_runtime_input",
+        lambda *args, **kwargs: fake_runtime_input,
+    )
+    args = build_parser().parse_args(_driven_cli_args(tmp_path, drive_A=0.6))
+
+    with pytest.raises(ValueError, match="supports only family 'spin_boson'|bose_hubbard"):
         build_controller_bundle_from_args(args)

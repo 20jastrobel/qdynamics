@@ -215,29 +215,53 @@ def build_controller_seed_from_args(
         fallback_family=str(args.fallback_family),
     )
     family_key = str(runtime_input.resolved_problem.family_key)
+    drive_requested = bool(getattr(args, "enable_drive", False))
     if family_key not in {"hh", "spin_boson"}:
+        if drive_requested:
+            raise ValueError(
+                f"Driven neutral realtime currently supports only family 'spin_boson'; got {family_key!r}."
+            )
         raise ValueError(
             f"Neutral realtime entrypoint currently supports observable families 'hh' and 'spin_boson'; got {family_key!r}."
         )
     resolved_cfg = build_controller_config(args) if cfg is None else cfg
-    if family_key != "hh" and bool(getattr(args, "enable_drive", False)):
-        raise ValueError("Milestone B non-HH realtime support does not support --enable-drive yet.")
     if family_key != "hh":
         reference_mode = str(resolved_cfg.reference_mode)
         controller_mode = str(resolved_cfg.mode)
         primary_density_mode = str(
             getattr(resolved_cfg, "exact_forecast_primary_density_target_mode", "auto")
         ).strip().lower()
+        if drive_requested:
+            if family_key != "spin_boson":
+                raise ValueError(
+                    f"Driven neutral realtime currently supports only family 'spin_boson'; got {family_key!r}."
+                )
+            if int(runtime_input.resolved_problem.request.num_sites) != 1:
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently requires num_sites == 1."
+                )
+            if controller_mode != "off":
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-mode off."
+                )
+            if reference_mode != "off":
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off."
+                )
+            if bool(getattr(args, "drive_include_identity", False)):
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently does not support --drive-include-identity."
+                )
         if family_key != "spin_boson":
             if reference_mode != "off":
                 raise ValueError(
                     "Milestone B non-HH realtime support currently allows benchmark exact only for spin_boson."
                 )
-        elif reference_mode not in {"off", "benchmark_exact"}:
+        elif not drive_requested and reference_mode not in {"off", "benchmark_exact"}:
             raise ValueError(
                 "Milestone B spin_boson realtime support currently allows only reference modes off or benchmark_exact."
             )
-        elif reference_mode == "benchmark_exact":
+        elif not drive_requested and reference_mode == "benchmark_exact":
             if controller_mode not in {"off", "exact_v1"}:
                 raise ValueError(
                     "Milestone B spin_boson benchmark_exact currently supports checkpoint controller modes off or exact_v1 only."
@@ -320,7 +344,7 @@ def finalize_controller_bundle_from_seed(
     }
 
 
-"Built Math: non-HH milestone A enforces static/no-reference contract: reference_mode=off, drive=0."
+"Built Math: bundle(args) := seed(args) + controller(seed); non-HH drive is narrowed to the spin_boson neutral route only."
 def build_controller_bundle_from_args(
     args: argparse.Namespace,
     *,

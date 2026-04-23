@@ -84,8 +84,12 @@ from src.quantum.drives_time_potential import (
     default_spatial_weights,
     reference_method_name,
 )
+from pipelines.time_dynamics.realtime_drive_terms import (
+    RealtimeDriveModel,
+    resolve_realtime_drive_model,
+)
 from src.quantum.hubbard_latex_python_pairs import build_hubbard_holstein_drive
-from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial
+from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial, hamiltonian_matrix
 
 if TYPE_CHECKING:
     from pipelines.hardcoded.hh_fixed_manifold_measured import (
@@ -150,6 +154,16 @@ def _resolve_drive_config_for_register(
     # exercising the driven-time bookkeeping path. Clamp the drive footprint to
     # the available spin-orbital register instead of failing during startup.
     return replace(drive_config, n_sites=int(max_sites))
+
+
+def _controller_family_key(
+    *,
+    resolved_problem: Any | None,
+    replay_context: ReplayScaffoldContext,
+) -> str:
+    if resolved_problem is not None and getattr(resolved_problem, "family_key", None) not in {None, ""}:
+        return str(getattr(resolved_problem, "family_key")).strip().lower()
+    return "hh"
 
 
 @dataclass(frozen=True)
@@ -555,12 +569,51 @@ class RealtimeCheckpointController:
             num_qubits=int(self._num_qubits),
         )
         self._drive_coeff_provider_exyz = None
+        self._drive_model: RealtimeDriveModel | None = None
         self._drive_profile: dict[str, Any] | None = None
         replay_context_local = replay_context
         best_theta_arr = np.asarray(best_theta, dtype=float).reshape(-1)
         self._drive_aligned_density_active = False
         self._drive_aligned_density_label: str | None = None
-        if self._drive_config is not None and str(cfg.mode) == "exact_v1":
+        self.resolved_problem = resolved_problem
+        self._family_key = _controller_family_key(
+            resolved_problem=resolved_problem,
+            replay_context=replay_context_local,
+        )
+        if self._drive_config is not None and self._family_key == "spin_boson":
+            if str(cfg.mode) != "off":
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-mode off."
+                )
+            if str(cfg.reference_mode) != "off":
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off."
+                )
+            if bool(self._drive_config.drive_include_identity):
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently does not support --drive-include-identity."
+                )
+            if (
+                self.resolved_problem is not None
+                and int(getattr(getattr(self.resolved_problem, "request", None), "num_sites", 0)) != 1
+            ):
+                raise ValueError(
+                    "Driven spin_boson neutral realtime currently requires num_sites == 1."
+                )
+            self._drive_model = resolve_realtime_drive_model(
+                resolved_problem=self.resolved_problem,
+                drive_config=self._drive_config,
+            )
+            self._drive_profile = dict(self._drive_model.profile_payload)
+        elif self._drive_config is not None and self._family_key not in {"hh", "spin_boson"}:
+            raise ValueError(
+                f"Driven neutral realtime currently supports only HH and the narrow spin_boson seam; got {self._family_key!r}."
+            )
+        if (
+            self._drive_config is not None
+            and self._drive_model is None
+            and str(cfg.mode) == "exact_v1"
+        ):
             (
                 replay_context_local,
                 best_theta_arr,
@@ -573,7 +626,6 @@ class RealtimeCheckpointController:
                 num_qubits=int(self._num_qubits),
             )
         self.replay_context = replay_context_local
-        self.resolved_problem = resolved_problem
         self._num_sites = int(
             getattr(
                 getattr(self.replay_context, "cfg", None),
@@ -1080,6 +1132,10 @@ class RealtimeCheckpointController:
         if self._drive_config is None:
             self._drive_coeff_provider_exyz = None
             self._drive_profile = None
+            return
+        if self._drive_model is not None:
+            self._drive_coeff_provider_exyz = None
+            self._drive_profile = dict(self._drive_model.profile_payload)
             return
         drive = build_gaussian_sinusoid_density_drive(
             n_sites=int(self._drive_config.n_sites),
@@ -5889,6 +5945,34 @@ class RealtimeCheckpointController:
         return float(time_value) + float(self._drive_config.drive_t0)
 
     def _step_hamiltonian_artifacts(self, time_value: float) -> StepHamiltonianArtifacts:
+        if self._drive_model is not None:
+            physical_time = self._physical_time(float(time_value))
+            drive_coeff = float(self._drive_model.coefficient_at(float(physical_time)))
+            if abs(float(drive_coeff)) <= 1.0e-15:
+                return StepHamiltonianArtifacts(
+                    physical_time=float(physical_time),
+                    h_poly=self.h_poly,
+                    hmat=np.asarray(self.hmat, dtype=complex),
+                    compiled_h=self._compiled_h,
+                    oracle_observable=self._oracle_qop,
+                    drive_term_count=0,
+                )
+            h_poly_step = self.h_poly + (float(drive_coeff) * self._drive_model.drive_poly)
+            h_poly_step._reduce()
+            hmat_step = np.asarray(hamiltonian_matrix(h_poly_step), dtype=complex)
+            compiled_h_step = compile_polynomial_action(
+                h_poly_step,
+                tol=1e-12,
+                pauli_action_cache=self._pauli_action_cache,
+            )
+            return StepHamiltonianArtifacts(
+                physical_time=float(physical_time),
+                h_poly=h_poly_step,
+                hmat=np.asarray(hmat_step, dtype=complex),
+                compiled_h=compiled_h_step,
+                oracle_observable=None,
+                drive_term_count=int(self._drive_model.drive_term_count),
+            )
         if self._drive_config is None or self._drive_coeff_provider_exyz is None:
             return StepHamiltonianArtifacts(
                 physical_time=float(time_value),
