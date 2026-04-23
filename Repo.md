@@ -157,6 +157,13 @@ This reuses an ADAPT artifact and runs the canonical Chapter 17A projective McLa
 
 This is the path tied to `MATH/Math.md` Section `17A`. No drive flag means static/no-drive. Tangent/secant forecast options are diagnostics/proposals only, not the route identity. `secant_lead*` artifacts are historical/archival only. Default high-miss/no-admit policy is `bounded_stay_advance`: it keeps append thresholds strict, advances a physical `state_sample` when no append is admitted, and emits loud `high_miss_no_admit_soft_fallback*` telemetry. `repair_stop` is explicit strict terminal diagnostic mode; `repair_retry` and rescue are explicit experimental no-advance modes. `legacy_advance_stay` is accepted only as an input compatibility alias.
 
+Route note:
+
+- Validated/default HH entrypoint: `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact`
+- Neutral underlying module path: `python -m pipelines.time_dynamics.realtime_from_adapt_artifact`
+- Current validated non-HH boundary on the neutral route: `spin_boson` only, static/no-drive only; `benchmark_exact` is allowed there, but non-HH drive remains unsupported.
+- Downstream note: `pipelines/time_dynamics/optimization/hh_realtime_optuna.py` and `pipelines/time_dynamics/hh_realtime_robustness_matrix.py` now consume the neutral route underneath, while HH-facing command compatibility/provenance remains intact.
+
 ### Core inputs
 
 | Flag | Meaning |
@@ -399,7 +406,7 @@ python pipelines/reporting/hh_staged_noiseless_exact_report.py \
 
 These paths do not currently have a dedicated generic report-PDF CLI:
 
-- `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` -> JSON-first output
+- artifact-seeded Chapter 17A realtime CLI (`python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact`; neutral underlying path `python -m pipelines.time_dynamics.realtime_from_adapt_artifact`) -> JSON-first output
 - `python pipelines/static_adapt/hh_prune_nighthawk.py` -> JSON / Markdown / exported JSONs
 - `python pipelines/time_dynamics/hh_time_dynamics_spectra.py` -> JSON / PNG
 

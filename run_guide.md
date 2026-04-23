@@ -27,6 +27,8 @@ Use this section first. Sections 1-6 remain the narrow Marrakesh 7-term line; th
 |--------|-----------------------|-----------------|-------|
 | canonical direct HH ADAPT | `pipelines/static_adapt/adapt_pipeline.py` | direct CLI; HH omission defaults to `phase3_v1` (per `adaptive_selection_staged_continuation.tex`); use reduced winning pools from `Math.md` for L=2, L=3. | current default |
 | projective McLachlan hybrid checkpoint-controller time dynamics | `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` | Chapter 17A artifact-seeded controller surface; no flag is static/no-drive, driven runs require `--enable-drive`, and default high-miss/no-admit resolution is `bounded_stay_advance`; `secant_lead*` artifacts are archival/non-default | definitive standard |
+| neutral family-aware artifact-seeded realtime module | `python -m pipelines.time_dynamics.realtime_from_adapt_artifact` | underlying generalized module path beneath the HH route; keep the HH entrypoint as the validated/default user-facing surface; current validated non-HH boundary is `spin_boson`, static/no-drive, with `benchmark_exact` allowed; non-HH drive remains unsupported | advanced / underlying |
+| HH L=2 t=8 Suzuki/controller/exact overlay report | `python -m pipelines.time_dynamics.hh_realtime_suzuki_overlay` | report-only control surface for the validated compile-audited t=8 controller artifact; overlays selected Suzuki orders, controller, and exact energy; reports state-at-time FakeMarrakesh compile costs and can export full Qiskit compiled circuits as QPY/JSONL | current HH L=2,n_ph_max=1 report |
 | deterministic Math17A HH L=2,nph1 robustness matrix | `python -m pipelines.time_dynamics.hh_realtime_robustness_matrix` | fixed Stage 0/1 drive matrix, not Optuna; defaults to `bounded_stay_advance`; writes per-case realtime JSON, spectra JSON/PDF, progress/partial paths, and `summary.json`; Stage 2 is opt-in via `--stage2-mode if-miss` or `--stage2-mode all` | current HH L=2,n_ph_max=1 |
 | periodic oracle-retarget ADAPT/McLachlan diagnostic | `python -m pipelines.time_dynamics.hh_periodic_oracle_retarget_adapt` | cheating exact-target diagnostic; retargets the scaffold to `psi_exact(t_k)` on a schedule, then uses fixed-scaffold McLachlan between retargets | diagnostic |
 | staged HH compatibility workflow | `pipelines/hardcoded/hh_staged_noiseless.py` | historical wrapper | compatibility |
@@ -61,6 +63,29 @@ python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
   --compile-audit-backend-name FakeMarrakesh \
   --compile-audit-seed-transpiler 7 \
   --compile-audit-optimization-level 2
+
+# Same audit, also exporting the selected transpiled controller QuantumCircuit as QPY/ops JSONL
+python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact \
+  --artifact-json artifacts/json/adapt_hh_L2_ecut1_pareto_lean_l2_phase3_powell_rerun_with_ansatz_input_20260321T214822Z.json \
+  --output-json artifacts/json/time_dynamics_from_adapt_L2_compile_audited.json \
+  --compile-audit-mode final_scaffold \
+  --compile-audit-backend-name FakeMarrakesh \
+  --compile-audit-seed-transpiler 7 \
+  --compile-audit-optimization-level 2 \
+  --compile-audit-export-circuit-dir artifacts/circuits/time_dynamics_from_adapt_L2_compile_audited
+
+# Suzuki-1/Suzuki-2 overlay report for the validated t=8 compile-audited controller artifact
+python -m pipelines.time_dynamics.hh_realtime_suzuki_overlay \
+  --controller-json artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1/result.json \
+  --trotter-steps 160 \
+  --suzuki-orders 1,2
+
+# Order-2-only overlay with full compiled Qiskit circuit exports
+python -m pipelines.time_dynamics.hh_realtime_suzuki_overlay \
+  --controller-json artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1_circuit_capture/result.json \
+  --trotter-steps 160 \
+  --suzuki-orders 2 \
+  --export-compiled-circuits
 
 # Deterministic Math17A HH L=2,n_ph_max=1 robustness matrix (Stage 0/1 only by default)
 python -m pipelines.time_dynamics.hh_realtime_robustness_matrix \
@@ -138,9 +163,12 @@ python -m pipelines.time_dynamics.hh_l2_driven_realtime_pareto_sweep
 Notes:
 - Use `python -m` for the newer fixed-manifold / realtime sweep modules; direct file-path invocation can fail on imports.
 - For `hh_realtime_from_adapt_artifact`, drive parameters are explicit physics choices. They are inert unless `--enable-drive` is supplied and must not be inferred from archival `secant_lead*` runs.
+- `python -m pipelines.time_dynamics.realtime_from_adapt_artifact` is the neutral family-aware module path underneath the Chapter 17A HH route above. Keep the HH entrypoint and command examples in this guide as the validated/default user-facing surface.
+- Current validated non-HH boundary on the neutral route: `spin_boson` only, static/no-drive only, with `benchmark_exact` allowed; non-HH `--enable-drive` remains unsupported.
 - `hh_realtime_from_adapt_artifact` compile audit flags are opt-in only: `--compile-audit-mode final_scaffold`, `--compile-audit-backend-name`, `--compile-audit-seed-transpiler`, `--compile-audit-optimization-level`, and `--compile-audit-preferred-fake-backends`. The audit is local-fake-only and does not instantiate IBM Runtime; non-`Fake*` backend names are resolved through installed local `Fake*` mapping/fallback only.
 - Useful compile-audited regression reference (do not regenerate unless asked): `artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1/result.json` and `output/pdf/20260421_hh_l2_t8_good_trial_compile_audit_regression.pdf` cover HH `L=2`, `n_ph_max=1`, `t_final=8` on the Chapter 17A route with final-scaffold compile audit.
-- `hh_realtime_robustness_matrix.py` is deterministic and HH-only (`L=2`, `n_ph_max=1`); it defaults to Stage 0/1 only, `t_final=8.0`, `num_times=161`, controller `exact_v1`, reference `benchmark_exact`, high-miss/no-admit policy `bounded_stay_advance`, and final-scaffold compile audit on `FakeMarrakesh` with local fake fallback. It does not run Optuna, noisy guardrails, scaffold adapters, or real QPU/Runtime. Use `--controller-profile hh_l2_t8_anchor_v1` for the validated t=8 anchor knobs (`bounded_stay_advance`, `confirm_score_mode=exact_gain_ratio`, miss persistence `3:3`, `append_margin_abs=1e-5`, and profile drive-case `drive_t0=4.0` unless `--drive-t0` is explicit); use `--skip-spectra-pdf` when JSON summaries/spectra are sufficient.
+- Downstream note: `pipelines/time_dynamics/optimization/hh_realtime_optuna.py` and `pipelines/time_dynamics/hh_realtime_robustness_matrix.py` now consume the neutral route underneath, while HH-facing command compatibility remains intact.
+- `hh_realtime_robustness_matrix.py` is deterministic and HH-only (`L=2`, `n_ph_max=1`); it defaults to Stage 0/1 only, `t_final=8.0`, `num_times=161`, controller `exact_v1`, reference `benchmark_exact`, high-miss/no-admit policy `bounded_stay_advance`, append pool `match_replay`, and final-scaffold compile audit on `FakeMarrakesh` with local fake fallback. It does not run Optuna, noisy guardrails, scaffold adapters, or real QPU/Runtime. Internally it now validates/runs through the neutral artifact-seeded route, but its HH-facing provenance/command text remains intentionally compatible. Use `--controller-profile hh_l2_t8_anchor_v1` for the validated t=8 anchor knobs (`bounded_stay_advance`, `confirm_score_mode=exact_gain_ratio`, miss persistence `3:3`, `append_margin_abs=1e-5`, and profile drive-case `drive_t0=4.0` unless `--drive-t0` is explicit); use `--skip-spectra-pdf` when JSON summaries/spectra are sufficient. `--append-pool-family full_meta` is currently an explicit diagnostic/tuning mode only: JSON-only validation proved structural full_meta appends can occur, but admission scoring still needs tuning before promoting full_meta append into the production anchor profile.
 - `bounded_stay_advance` is the canonical default high-miss/no-admit policy. It does not relax append gates. When HighMiss is active and no append is admitted, it advances one physical `state_sample` on the current scaffold, leaves `repair_count` unchanged, and emits `high_miss_no_admit_soft_fallback*` telemetry plus the original strict no-admit reason.
 - `repair_stop` is explicit strict terminal diagnostic mode via `--checkpoint-controller-high-miss-no-admit-policy repair_stop`.
 - `repair_retry` is experimental and explicit opt-in only via `--checkpoint-controller-high-miss-no-admit-policy repair_retry`. Retry reuses the same physical checkpoint, emits diagnostic repair-event rows, and stops with `repair_retry_exhausted_high_miss_no_admit` if the bounded retry ladder does not admit a real candidate/state decision.
