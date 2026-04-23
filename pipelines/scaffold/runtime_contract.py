@@ -9,6 +9,7 @@ import numpy as np
 
 from pipelines.static_adapt.builders.problem_registry import ResolvedProblemContext
 from src.quantum.ansatz_parameterization import AnsatzParameterLayout
+from src.quantum.vqe_latex_python_pairs import AnsatzTerm
 
 PoolSourceKind = Literal["resolved_pool", "selected_terms_only"]
 PoolCompleteness = Literal["complete", "partial", "selected_only"]
@@ -35,9 +36,17 @@ class ScaffoldRuntimeInput:
     base_layout: AnsatzParameterLayout
     theta_runtime: np.ndarray
     theta_logical: np.ndarray | None
-    candidate_pool_source: CandidatePoolSource
     structure_locked: bool
     exact_energy: float | None
+    selected_terms: tuple[AnsatzTerm, ...] = field(default_factory=tuple)
+    candidate_pool_terms: tuple[AnsatzTerm, ...] = field(default_factory=tuple)
+    candidate_pool_source: CandidatePoolSource = field(
+        default_factory=lambda: CandidatePoolSource(
+            source_kind="selected_terms_only",
+            pool_key=None,
+            completeness="selected_only",
+        )
+    )
     provenance: Mapping[str, Any] = field(default_factory=dict)
     extensions: Mapping[str, Any] = field(default_factory=dict)
 

@@ -1792,6 +1792,120 @@ def _deduplicate_pool_terms_lightweight(pool: list[AnsatzTerm]) -> list[AnsatzTe
     return dedup_pool
 
 
+def build_runtime_pool_terms(
+    *,
+    pool_key: str,
+    problem_key: str,
+    h_poly: Any,
+    num_sites: int,
+    num_particles: tuple[int, int],
+    t: float,
+    u: float,
+    dv: float,
+    v_nn: float = 0.0,
+    t_prime: float = 0.0,
+    omega0: float = 0.0,
+    g_ep: float = 0.0,
+    n_ph_max: int = 0,
+    boson_encoding: str = "binary",
+    ordering: str = "blocked",
+    boundary: str = "open",
+    include_zero_point: bool = True,
+    molecular_problem: Any | None = None,
+) -> tuple[list[AnsatzTerm], dict[str, Any]]:
+    """Build a complete runtime candidate pool for non-HH problem families."""
+    key = str(pool_key).strip().lower()
+    family = str(problem_key).strip().lower()
+    if family == "hh":
+        raise ValueError(
+            "HH runtime pool materialization stays on the legacy HH replay/preset path."
+        )
+
+    base_meta: dict[str, Any] = {
+        "family": key,
+        "problem_key": family,
+        "candidate_pool_complete": True,
+    }
+    kwargs = {
+        "problem_key": str(family),
+        "num_sites": int(num_sites),
+        "t": float(t),
+        "u": float(u),
+        "dv": float(dv),
+        "v_nn": float(v_nn),
+        "t_prime": float(t_prime),
+        "omega0": float(omega0),
+        "g_ep": float(g_ep),
+        "n_ph_max": int(n_ph_max),
+        "boson_encoding": str(boson_encoding),
+        "ordering": str(ordering),
+        "boundary": str(boundary),
+        "include_zero_point": bool(include_zero_point),
+        "molecular_problem": molecular_problem,
+    }
+    if key == "full_hamiltonian":
+        pool = _build_full_hamiltonian_pool(h_poly)
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    if key == "hamiltonian_blocks":
+        pool = _build_hamiltonian_blocks_pool(**kwargs)
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    if key == "hamiltonian_quadratures":
+        pool = _build_hamiltonian_quadratures_pool(**kwargs)
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    if key == "hva":
+        pool = _build_family_hva_pool(**kwargs)
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    if key == "family_max":
+        pool = _build_family_max_pool(
+            **kwargs,
+            num_particles=tuple(int(x) for x in num_particles),
+        )
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    if key == "full_meta":
+        pool = _build_full_meta_pool(
+            **kwargs,
+            h_poly=h_poly,
+            num_particles=tuple(int(x) for x in num_particles),
+        )
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    if key == "uccsd":
+        pool = _build_uccsd_pool(
+            int(num_sites),
+            tuple(int(x) for x in num_particles),
+            str(ordering),
+        )
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    if key == "cse":
+        pool = _build_cse_pool(
+            int(num_sites),
+            str(ordering),
+            float(t),
+            float(u),
+            float(dv),
+            str(boundary),
+        )
+        meta = dict(base_meta)
+        meta["dedup_total"] = int(len(pool))
+        return list(pool), meta
+    raise ValueError(
+        f"Unsupported runtime pool key {pool_key!r} for non-HH problem family {problem_key!r}."
+    )
+
+
 __all__ = [
     "_HH_UCCSD_PAOP_PRODUCT_SPECS",
     "_build_cse_pool",
@@ -1810,6 +1924,7 @@ __all__ = [
     "_build_uccsd_pool",
     "_build_vlf_sq_pool",
     "_clean_real_pool_polynomial",
+    "build_runtime_pool_terms",
     "_deduplicate_pool_terms",
     "_deduplicate_pool_terms_lightweight",
     "_fermion_mode_to_site",

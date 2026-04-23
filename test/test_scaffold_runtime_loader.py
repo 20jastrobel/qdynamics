@@ -237,6 +237,10 @@ def _toy_replay_context(
     )
 
 
+def _spin_boson_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "spin_boson_realtime_seed.json"
+
+
 def test_load_scaffold_runtime_input_fixed_scaffold_normalizes_locked_payload(
     tmp_path: Path,
 ) -> None:
@@ -255,6 +259,8 @@ def test_load_scaffold_runtime_input_fixed_scaffold_normalizes_locked_payload(
     assert np.allclose(runtime_input.theta_logical, np.array([0.0]))
     assert int(runtime_input.base_layout.logical_parameter_count) == 1
     assert int(runtime_input.base_layout.runtime_parameter_count) == 1
+    assert len(runtime_input.selected_terms) == 1
+    assert len(runtime_input.candidate_pool_terms) == 1
 
 
 def test_load_scaffold_runtime_input_replay_family_maps_complete_pool(
@@ -311,6 +317,8 @@ def test_load_scaffold_runtime_input_replay_family_maps_complete_pool(
     assert runtime_input.structure_locked is False
     assert runtime_input.can_structural_edit is True
     assert runtime_input.resolved_problem.family_key == "hh"
+    assert len(runtime_input.selected_terms) == 1
+    assert len(runtime_input.candidate_pool_terms) == 1
 
 
 def test_load_scaffold_runtime_input_replay_family_maps_sparse_pool_to_selected_only(
@@ -364,3 +372,27 @@ def test_load_scaffold_runtime_input_replay_family_maps_sparse_pool_to_selected_
     assert runtime_input.candidate_pool_source.source_kind == "selected_terms_only"
     assert runtime_input.candidate_pool_source.completeness == "selected_only"
     assert runtime_input.can_structural_edit is False
+    assert len(runtime_input.selected_terms) == 1
+    assert len(runtime_input.candidate_pool_terms) == 1
+
+
+def test_load_scaffold_runtime_input_spin_boson_fixture_maps_generic_runtime_contract() -> None:
+    runtime_input = runtime_loader.load_scaffold_runtime_input(_spin_boson_fixture_path())
+
+    assert runtime_input.provenance["loader_mode"] == "replay_family"
+    assert runtime_input.provenance["resolved_family"] == "full_meta"
+    assert runtime_input.resolved_problem.family_key == "spin_boson"
+    assert runtime_input.candidate_pool_source.source_kind == "resolved_pool"
+    assert runtime_input.candidate_pool_source.completeness == "complete"
+    assert runtime_input.structure_locked is False
+    assert runtime_input.can_structural_edit is True
+    assert int(runtime_input.base_layout.logical_parameter_count) == 2
+    assert int(runtime_input.base_layout.runtime_parameter_count) == 3
+    assert [term.label for term in runtime_input.selected_terms] == [
+        "full_meta::boson_displacement",
+        "full_meta::transverse_x",
+    ]
+    assert len(runtime_input.candidate_pool_terms) >= 2
+    assert np.allclose(runtime_input.theta_runtime, np.array([0.05, -0.11, 0.07]))
+    assert np.allclose(runtime_input.theta_logical, np.array([0.05, -0.02]))
+    assert runtime_input.extensions["generic_loader_summary"]["initial_state_source"] == "payload"

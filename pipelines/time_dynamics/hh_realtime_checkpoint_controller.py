@@ -58,6 +58,12 @@ from pipelines.time_dynamics.hh_realtime_measurement import (
     validate_controller_oracle_base_config,
     validate_controller_tiers_mean_only,
 )
+from pipelines.time_dynamics.realtime_observables import (
+    auto_primary_density_mode,
+    observable_snapshot_for_state,
+    primary_density_value_from_snapshot,
+    summary_fields_from_row,
+)
 from pipelines.time_dynamics import hh_realtime_motion as _realtime_motion
 from pipelines.time_dynamics import hh_realtime_progress as _realtime_progress
 from pipelines.scaffold.hh_vqe_from_adapt_family import ReplayScaffoldContext
@@ -498,6 +504,7 @@ class RealtimeCheckpointController:
         partial_payload_path: str | Path | None = None,
         progress_every_s: float = 5.0,
         exact_reference_cache: MutableMapping[str, object] | None = None,
+        resolved_problem: Any | None = None,
     ) -> None:
         cfg = replace(
             cfg,
@@ -566,6 +573,7 @@ class RealtimeCheckpointController:
                 num_qubits=int(self._num_qubits),
             )
         self.replay_context = replay_context_local
+        self.resolved_problem = resolved_problem
         self._num_sites = int(
             getattr(
                 getattr(self.replay_context, "cfg", None),
@@ -1589,18 +1597,14 @@ class RealtimeCheckpointController:
         )
 
     def _observable_snapshot(self, psi: np.ndarray) -> dict[str, Any]:
-        snapshot = _site_resolved_number_observables(
+        return observable_snapshot_for_state(
             np.asarray(psi, dtype=complex).reshape(-1),
+            resolved_problem=self.resolved_problem,
             num_sites=int(max(1, self._num_sites)),
             ordering=str(self._ordering),
+            compiled_poly_cache=self._compiled_poly_cache,
+            pauli_action_cache=self._pauli_action_cache,
         )
-        return {
-            "n_up_site": [float(x) for x in np.asarray(snapshot.n_up_site, dtype=float).tolist()],
-            "n_dn_site": [float(x) for x in np.asarray(snapshot.n_dn_site, dtype=float).tolist()],
-            "site_occupations": [float(x) for x in np.asarray(snapshot.n_site, dtype=float).tolist()],
-            "doublon": float(snapshot.doublon),
-            "staggered": float(snapshot.staggered),
-        }
 
     """
     snapshot_k = benchmark pre-action capture at checkpoint k, owned by the exact-audit helper.
@@ -1620,17 +1624,19 @@ class RealtimeCheckpointController:
     def _exact_forecast_primary_density_target_mode(self) -> str:
         mode = str(getattr(self.cfg, "exact_forecast_primary_density_target_mode", "auto")).strip().lower()
         if mode == "auto":
-            return "pair_difference" if int(max(1, self._num_sites)) == 2 else "staggered"
+            return auto_primary_density_mode(
+                resolved_problem=self.resolved_problem,
+                num_sites=int(max(1, self._num_sites)),
+            )
         return mode
 
     def _primary_density_value_from_snapshot(self, snapshot: Mapping[str, Any]) -> float:
-        mode = self._exact_forecast_primary_density_target_mode()
-        if mode == "pair_difference":
-            site_occ = np.asarray(snapshot.get("site_occupations", ()), dtype=float).reshape(-1)
-            if site_occ.size < 2:
-                return float("nan")
-            return float(site_occ[0] - site_occ[1])
-        return float(snapshot["staggered"])
+        return primary_density_value_from_snapshot(
+            snapshot,
+            resolved_problem=self.resolved_problem,
+            num_sites=int(max(1, self._num_sites)),
+            requested_mode=self._exact_forecast_primary_density_target_mode(),
+        )
 
     def _exact_step_forecast(
         self,
@@ -12519,6 +12525,18 @@ class RealtimeCheckpointController:
                             if site_occ_abs_error is None or site_occ_abs_error.size <= 0
                             else float(np.max(site_occ_abs_error))
                         ),
+                        **{
+                            str(key): value
+                            for key, value in controller_obs.items()
+                            if str(key)
+                            not in {
+                                "n_up_site",
+                                "n_dn_site",
+                                "site_occupations",
+                                "doublon",
+                                "staggered",
+                            }
+                        },
                         "logical_block_count": int(logical_before),
                         "runtime_parameter_count": int(runtime_before),
                         "selected_noisy_energy_mean": oracle_commit_payload.get("selected_noisy_energy_mean", None),
@@ -13418,6 +13436,7 @@ class RealtimeCheckpointController:
                 "max_abs_site_occupations_error": (
                     None if not site_occupation_error_vals else float(np.max(np.asarray(site_occupation_error_vals, dtype=float)))
                 ),
+                **summary_fields_from_row(final_row),
                 "oracle_backend_info": dict(final_oracle_backend_info),
                 "oracle_backend_snapshot": dict(
                     final_oracle_backend_details.get("backend_snapshot", {})
