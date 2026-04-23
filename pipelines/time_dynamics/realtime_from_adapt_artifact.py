@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,18 @@ from pipelines.time_dynamics.hh_realtime_compile_audit import (
     run_final_scaffold_compile_audit,
 )
 from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
+
+
+@dataclass(frozen=True)
+class RealtimeControllerSeed:
+    loaded: Any
+    runtime_input: Any
+    cfg: Any
+    oracle_config: Any
+    drive_config: Any
+    replay_context: ReplayScaffoldContext
+    h_poly: Any
+    hmat: np.ndarray
 
 
 def _resolved_family(runtime_input: Any) -> str:
@@ -75,7 +88,46 @@ def _replay_context_from_runtime_input(
     append_pool_meta = None
     append_family_terms_count = None
     append_request = str(append_pool_family).strip().lower()
-    if append_request not in {"", "match_replay", str(resolved_family).strip().lower()}:
+    pool_complete = bool(runtime_input.candidate_pool_source.candidate_pool_complete)
+    if append_request in {"", "match_replay"}:
+        append_family_info = {
+            "requested": "match_replay" if append_request == "" else append_request,
+            "resolved": str(resolved_family),
+            "resolution_source": "replay_family",
+            "fallback_used": False,
+            "uses_replay_pool": True,
+        }
+        append_family_pool = tuple(family_pool)
+        append_pool_meta = dict(pool_meta)
+        append_pool_meta.update(
+            {
+                "candidate_pool_complete": bool(pool_complete),
+                "append_pool_source": "replay_family_pool",
+                "replay_family": str(resolved_family),
+                "append_family": str(resolved_family),
+            }
+        )
+        append_family_terms_count = int(len(family_pool))
+    elif append_request == str(resolved_family).strip().lower() and bool(pool_complete):
+        append_family_info = {
+            "requested": append_request,
+            "resolved": str(resolved_family),
+            "resolution_source": "append_pool_family",
+            "fallback_used": False,
+            "uses_replay_pool": False,
+        }
+        append_family_pool = tuple(family_pool)
+        append_pool_meta = dict(pool_meta)
+        append_pool_meta.update(
+            {
+                "candidate_pool_complete": True,
+                "append_pool_source": "reused_complete_replay_pool_same_family",
+                "replay_family": str(resolved_family),
+                "append_family": str(resolved_family),
+            }
+        )
+        append_family_terms_count = int(len(family_pool))
+    else:
         if str(runtime_input.resolved_problem.family_key) == "hh":
             raise ValueError(
                 "Neutral realtime entrypoint only supports --append-pool-family match_replay for HH; "
@@ -100,6 +152,8 @@ def _replay_context_from_runtime_input(
             {
                 "candidate_pool_complete": True,
                 "append_pool_source": "explicit_runtime_pool",
+                "replay_family": str(resolved_family),
+                "append_family": str(append_request),
             }
         )
         append_family_terms_count = int(len(append_terms))
@@ -146,12 +200,12 @@ def _replay_context_from_runtime_input(
     )
 
 
-"Built Math: non-HH milestone A enforces static/no-reference contract: reference_mode=off, drive=0."
-def build_controller_bundle_from_args(
+"Built Math: seed(args) := {runtime_input, replay_context, cfg, drive, oracle, H}; seed is reusable before controller instantiation."
+def build_controller_seed_from_args(
     args: argparse.Namespace,
     *,
-    exact_reference_cache: dict[str, object] | None = None,
-) -> dict[str, Any]:
+    cfg: Any | None = None,
+) -> RealtimeControllerSeed:
     artifact_json = Path(args.artifact_json).expanduser().resolve()
     runtime_input = load_scaffold_runtime_input(
         artifact_json,
@@ -165,14 +219,14 @@ def build_controller_bundle_from_args(
         raise ValueError(
             f"Neutral realtime entrypoint currently supports observable families 'hh' and 'spin_boson'; got {family_key!r}."
         )
-    cfg = build_controller_config(args)
+    resolved_cfg = build_controller_config(args) if cfg is None else cfg
     if family_key != "hh" and bool(getattr(args, "enable_drive", False)):
         raise ValueError("Milestone B non-HH realtime support does not support --enable-drive yet.")
     if family_key != "hh":
-        reference_mode = str(cfg.reference_mode)
-        controller_mode = str(cfg.mode)
+        reference_mode = str(resolved_cfg.reference_mode)
+        controller_mode = str(resolved_cfg.mode)
         primary_density_mode = str(
-            getattr(cfg, "exact_forecast_primary_density_target_mode", "auto")
+            getattr(resolved_cfg, "exact_forecast_primary_density_target_mode", "auto")
         ).strip().lower()
         if family_key != "spin_boson":
             if reference_mode != "off":
@@ -205,45 +259,79 @@ def build_controller_bundle_from_args(
     oracle_config = build_oracle_config(args)
     h_poly = runtime_input.h_poly
     hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
-    controller = RealtimeCheckpointController(
-        cfg=cfg,
-        replay_context=replay_context,
-        h_poly=h_poly,
-        hmat=hmat,
-        psi_initial=np.asarray(runtime_input.psi_initial, dtype=complex),
-        best_theta=np.asarray(runtime_input.theta_runtime, dtype=float),
-        allow_repeats=bool(args.allow_repeats),
-        t_final=float(args.t_final),
-        num_times=int(args.num_times),
-        drive_config=drive_config,
-        oracle_base_config=oracle_config,
-        progress_path=getattr(args, "progress_json", None),
-        partial_payload_path=getattr(args, "partial_payload_json", None),
-        exact_reference_cache=exact_reference_cache,
-        resolved_problem=runtime_input.resolved_problem,
-    )
-    exact_helper = (
-        None
-        if str(cfg.reference_mode) != "benchmark_exact"
-        else build_exact_audit_helper_for_controller(
-            controller,
-            exact_reference_cache=exact_reference_cache,
-        )
-    )
     loaded = SimpleNamespace(
         replay_context=replay_context,
         runtime_input=runtime_input,
         psi_initial=np.asarray(runtime_input.psi_initial, dtype=complex).reshape(-1),
     )
+    return RealtimeControllerSeed(
+        loaded=loaded,
+        runtime_input=runtime_input,
+        cfg=resolved_cfg,
+        oracle_config=oracle_config,
+        drive_config=drive_config,
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+    )
+
+
+"Built Math: controller(seed, cfg) := McLachlan(seed.H, psi_0, theta_0, cfg); exact_helper is attached only for benchmark_exact."
+def finalize_controller_bundle_from_seed(
+    args: argparse.Namespace,
+    *,
+    seed: RealtimeControllerSeed,
+    exact_reference_cache: dict[str, object] | None = None,
+) -> dict[str, Any]:
+    controller = RealtimeCheckpointController(
+        cfg=seed.cfg,
+        replay_context=seed.replay_context,
+        h_poly=seed.h_poly,
+        hmat=seed.hmat,
+        psi_initial=np.asarray(seed.runtime_input.psi_initial, dtype=complex),
+        best_theta=np.asarray(seed.runtime_input.theta_runtime, dtype=float),
+        allow_repeats=bool(args.allow_repeats),
+        t_final=float(args.t_final),
+        num_times=int(args.num_times),
+        drive_config=seed.drive_config,
+        oracle_base_config=seed.oracle_config,
+        progress_path=getattr(args, "progress_json", None),
+        partial_payload_path=getattr(args, "partial_payload_json", None),
+        exact_reference_cache=exact_reference_cache,
+        resolved_problem=seed.runtime_input.resolved_problem,
+    )
+    exact_helper = (
+        None
+        if str(seed.cfg.reference_mode) != "benchmark_exact"
+        else build_exact_audit_helper_for_controller(
+            controller,
+            exact_reference_cache=exact_reference_cache,
+        )
+    )
+    resolved_drive_config = getattr(controller, "_drive_config", seed.drive_config)
     return {
-        "loaded": loaded,
-        "runtime_input": runtime_input,
-        "cfg": cfg,
-        "oracle_config": oracle_config,
-        "drive_config": drive_config,
+        "loaded": seed.loaded,
+        "runtime_input": seed.runtime_input,
+        "cfg": seed.cfg,
+        "oracle_config": seed.oracle_config,
+        "drive_config": resolved_drive_config,
         "controller": controller,
         "exact_helper": exact_helper,
     }
+
+
+"Built Math: non-HH milestone A enforces static/no-reference contract: reference_mode=off, drive=0."
+def build_controller_bundle_from_args(
+    args: argparse.Namespace,
+    *,
+    exact_reference_cache: dict[str, object] | None = None,
+) -> dict[str, Any]:
+    seed = build_controller_seed_from_args(args)
+    return finalize_controller_bundle_from_seed(
+        args,
+        seed=seed,
+        exact_reference_cache=exact_reference_cache,
+    )
 
 
 def run_from_args(args: argparse.Namespace) -> dict[str, Any]:

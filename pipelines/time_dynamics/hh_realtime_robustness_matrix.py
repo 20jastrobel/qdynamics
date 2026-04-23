@@ -30,7 +30,7 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
     normalize_high_miss_no_admit_policy,
     physical_trajectory_rows,
 )
-from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E402
+from pipelines.time_dynamics.realtime_from_adapt_artifact import (  # noqa: E402
     build_parser as build_realtime_parser,
     run_from_args as run_realtime_from_args,
 )

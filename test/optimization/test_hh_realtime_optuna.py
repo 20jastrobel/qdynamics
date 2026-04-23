@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import sys
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 
@@ -1098,6 +1099,74 @@ def test_hidden_exact_v1_cfg_overrides_collect_nonparser_fields() -> None:
         "reconstruction_tol": pytest.approx(1.0e-12),
         "grouping_mode": "qwc_basis_cover_reuse",
     }
+
+
+def test_build_controller_bundle_with_optuna_overrides_uses_neutral_seed_seam(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    args = build_realtime_parser().parse_args(
+        [
+            "--artifact-json",
+            str(tmp_path / "missing_artifact.json"),
+            "--output-json",
+            str(tmp_path / "out.json"),
+        ]
+    )
+
+    def _fake_build_controller_seed_from_args(
+        seed_args: object,
+        *,
+        cfg: object | None = None,
+    ) -> object:
+        assert seed_args is args
+        assert cfg is not None
+        captured["cfg"] = cfg
+        return SimpleNamespace(cfg=cfg, marker="neutral_seed")
+
+    def _fake_finalize_controller_bundle_from_seed(
+        finalize_args: object,
+        *,
+        seed: object,
+        exact_reference_cache: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        assert finalize_args is args
+        assert exact_reference_cache is None
+        captured["seed"] = seed
+        return {
+            "loaded": "loaded",
+            "cfg": getattr(seed, "cfg"),
+            "oracle_config": None,
+            "drive_config": None,
+            "controller": "controller",
+        }
+
+    monkeypatch.setattr(
+        realtime_optuna,
+        "build_controller_seed_from_args",
+        _fake_build_controller_seed_from_args,
+    )
+    monkeypatch.setattr(
+        realtime_optuna,
+        "finalize_controller_bundle_from_seed",
+        _fake_finalize_controller_bundle_from_seed,
+    )
+
+    bundle = realtime_optuna._build_controller_bundle_with_optuna_overrides(
+        args=args,
+        params=TrialParams(
+            primary_density_scale_floor=1.0e-8,
+            prune_protection_steps=4,
+        ),
+    )
+
+    cfg = captured["cfg"]
+    assert getattr(cfg, "exact_forecast_primary_density_scale_floor") == pytest.approx(1.0e-8)
+    assert getattr(cfg, "prune_protection_steps") == 4
+    assert getattr(captured["seed"], "marker") == "neutral_seed"
+    assert bundle["cfg"] is cfg
+    assert bundle["controller"] == "controller"
 
 
 def test_full_surface_exact_controller_coverage_excludes_only_mode_noise_and_tiers() -> None:

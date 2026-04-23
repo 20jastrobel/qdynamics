@@ -13,6 +13,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from pipelines.time_dynamics.realtime_from_adapt_artifact import (
     build_controller_bundle_from_args,
+    build_controller_seed_from_args,
     build_parser,
     main as realtime_main,
 )
@@ -43,6 +44,29 @@ def test_build_controller_bundle_from_args_spin_boson_fixture_accepts_default_st
     assert bundle["controller"].resolved_problem.family_key == "spin_boson"
     assert len(bundle["loaded"].replay_context.replay_terms) == 2
     assert len(bundle["loaded"].replay_context.family_pool) >= 2
+
+
+def test_build_controller_seed_from_args_spin_boson_fixture_exposes_reusable_match_replay_seed(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(_minimal_cli_args(tmp_path))
+
+    seed = build_controller_seed_from_args(args)
+
+    assert seed.runtime_input.resolved_problem.family_key == "spin_boson"
+    assert seed.cfg.reference_mode == "off"
+    assert seed.drive_config is None
+    assert seed.loaded.replay_context is seed.replay_context
+    resolved_family = str(seed.replay_context.family_info["resolved"])
+    assert seed.replay_context.append_family_info == {
+        "requested": "match_replay",
+        "resolved": resolved_family,
+        "resolution_source": "replay_family",
+        "fallback_used": False,
+        "uses_replay_pool": True,
+    }
+    assert seed.replay_context.append_pool_meta["append_pool_source"] == "replay_family_pool"
+    assert seed.replay_context.append_family_terms_count == seed.replay_context.family_terms_count
 
 
 def test_realtime_from_adapt_artifact_spin_boson_fixture_writes_static_output(

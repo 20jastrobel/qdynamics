@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E402
+from pipelines.time_dynamics.realtime_from_adapt_artifact import (  # noqa: E402
     build_parser as build_realtime_parser,
 )
 import pipelines.time_dynamics.hh_realtime_robustness_matrix as matrix  # noqa: E402
@@ -160,6 +160,14 @@ def _obs(case_id: str, *, stage: int, status: str = "completed", high: bool = Fa
         case_summary_json=f"{case_id}/case_summary.json",
         realtime_command="python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact ...",
         elapsed_s=0.1,
+    )
+
+
+def test_matrix_uses_neutral_realtime_seam_but_keeps_hh_command_text() -> None:
+    assert matrix.build_realtime_parser.__module__ == "pipelines.time_dynamics.realtime_from_adapt_artifact"
+    assert matrix.run_realtime_from_args.__module__ == "pipelines.time_dynamics.realtime_from_adapt_artifact"
+    assert matrix._realtime_command(["--artifact-json", "artifact.json"]).startswith(
+        "python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact "
     )
 
 

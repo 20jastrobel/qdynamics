@@ -23,13 +23,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from pipelines.hardcoded.hh_fixed_manifold_mclachlan import (  # noqa: E402
-    FixedManifoldRunSpec,
-    load_run_context,
-)
-from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (  # noqa: E402
-    RealtimeCheckpointController,
-)
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
     high_miss_no_admit_soft_fallback_counts,
     normalize_high_miss_no_admit_policy,
@@ -38,8 +31,6 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
 )
 from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E402
     build_controller_config,
-    build_drive_config,
-    build_oracle_config,
     build_output_payload,
     build_parser as build_realtime_parser,
 )
@@ -65,7 +56,10 @@ from pipelines.time_dynamics.hh_time_dynamics_spectra import (  # noqa: E402
     load_trajectory_payload,
     render_spectrum_pdf,
 )
-from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix  # noqa: E402
+from pipelines.time_dynamics.realtime_from_adapt_artifact import (  # noqa: E402
+    build_controller_seed_from_args,
+    finalize_controller_bundle_from_seed,
+)
 
 _PIPELINE_NAME = "hh_realtime_optuna_v1"
 _LARGE_OBJECTIVE = 1.0e9
@@ -431,66 +425,12 @@ def _build_controller_bundle_with_optuna_overrides(
     args: argparse.Namespace,
     params: TrialParams,
 ) -> dict[str, Any]:
-    artifact_json = Path(args.artifact_json).expanduser().resolve()
-    spec = FixedManifoldRunSpec(
-        name=str(args.run_tag),
-        artifact_json=artifact_json,
-        loader_mode=str(args.loader_mode),
-        generator_family=str(args.generator_family),
-        fallback_family=str(args.fallback_family),
-        append_pool_family=str(getattr(args, "append_pool_family", "match_replay")),
-    )
-    loaded = load_run_context(
-        spec,
-        tag=str(args.run_tag),
-        lock_fixed_manifold=bool(args.lock_fixed_manifold),
-    )
     cfg = build_controller_config(args)
     hidden_overrides = _hidden_exact_v1_cfg_overrides(params)
     if hidden_overrides:
         cfg = replace(cfg, **hidden_overrides)
-    oracle_config = build_oracle_config(args)
-    n_sites = int(
-        getattr(
-            getattr(loaded, "cfg", None),
-            "L",
-            getattr(getattr(loaded.replay_context, "cfg", None), "L", 1),
-        )
-    )
-    ordering = str(
-        getattr(
-            getattr(loaded, "cfg", None),
-            "ordering",
-            getattr(getattr(loaded.replay_context, "cfg", None), "ordering", "blocked"),
-        )
-    )
-    drive_config = build_drive_config(args, n_sites=n_sites, ordering=ordering)
-    replay_context = loaded.replay_context
-    h_poly = replay_context.h_poly
-    hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
-    controller = RealtimeCheckpointController(
-        cfg=cfg,
-        replay_context=replay_context,
-        h_poly=h_poly,
-        hmat=hmat,
-        psi_initial=np.asarray(loaded.psi_initial, dtype=complex),
-        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
-        allow_repeats=bool(args.allow_repeats),
-        t_final=float(args.t_final),
-        num_times=int(args.num_times),
-        drive_config=drive_config,
-        oracle_base_config=oracle_config,
-        progress_path=getattr(args, "progress_json", None),
-        partial_payload_path=getattr(args, "partial_payload_json", None),
-    )
-    resolved_drive_config = getattr(controller, "_drive_config", drive_config)
-    return {
-        "loaded": loaded,
-        "cfg": cfg,
-        "oracle_config": oracle_config,
-        "drive_config": resolved_drive_config,
-        "controller": controller,
-    }
+    seed = build_controller_seed_from_args(args, cfg=cfg)
+    return finalize_controller_bundle_from_seed(args, seed=seed)
 
 
 def _run_realtime_from_args_with_optuna_overrides(
