@@ -8,6 +8,7 @@ from src.quantum.compiled_polynomial import (
     apply_compiled_polynomial,
     compile_polynomial_action,
 )
+from src.quantum.operator_pools.boson_chains import make_boson_chain_observables
 from src.quantum.operator_pools.spin_boson import make_spin_boson_observables
 
 
@@ -175,6 +176,63 @@ def spin_boson_observable_snapshot(
     }
 
 
+def _staggered_density(site_occupations: Sequence[float]) -> float:
+    values = np.asarray(site_occupations, dtype=float).reshape(-1)
+    if values.size == 0:
+        return float("nan")
+    signs = np.array(
+        [1.0 if (site % 2 == 0) else -1.0 for site in range(int(values.size))],
+        dtype=float,
+    )
+    return float(np.sum(signs * values) / float(values.size))
+
+
+def boson_chain_observable_snapshot(
+    psi: np.ndarray,
+    *,
+    resolved_problem: Any,
+    compiled_poly_cache: MutableMapping[str, Any] | None = None,
+    pauli_action_cache: MutableMapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    request = getattr(resolved_problem, "request")
+    observables = make_boson_chain_observables(
+        num_sites=int(request.num_sites),
+        n_ph_max=int(request.n_ph_max),
+        boson_encoding=str(request.boson_encoding),
+    )
+    site_occupations = [
+        _compiled_expectation(
+            psi,
+            cache_key=f"boson_chain::{observable_family_key(resolved_problem)}::n_site_{site}",
+            poly=observables[f"n_site_{site}"],
+            compiled_poly_cache=compiled_poly_cache,
+            pauli_action_cache=pauli_action_cache,
+        )
+        for site in range(int(request.num_sites))
+    ]
+    boson_number_total = _compiled_expectation(
+        psi,
+        cache_key=f"boson_chain::{observable_family_key(resolved_problem)}::n_total",
+        poly=observables["n_total"],
+        compiled_poly_cache=compiled_poly_cache,
+        pauli_action_cache=pauli_action_cache,
+    )
+    return {
+        "observable_family": observable_family_key(resolved_problem),
+        "n_up_site": [],
+        "n_dn_site": [],
+        "site_occupations": [float(x) for x in site_occupations],
+        "site_occupations_label": "boson_site_occupations",
+        "site_occupations_component_labels": [
+            f"n_{site}" for site in range(int(request.num_sites))
+        ],
+        "doublon": float("nan"),
+        "staggered": float(_staggered_density(site_occupations)),
+        "boson_number_total": float(boson_number_total),
+        "site0_occupation": float(site_occupations[0]),
+    }
+
+
 def observable_snapshot_for_state(
     psi: np.ndarray,
     *,
@@ -192,6 +250,13 @@ def observable_snapshot_for_state(
             compiled_poly_cache=compiled_poly_cache,
             pauli_action_cache=pauli_action_cache,
         )
+    if family == "bose_hubbard":
+        return boson_chain_observable_snapshot(
+            psi,
+            resolved_problem=resolved_problem,
+            compiled_poly_cache=compiled_poly_cache,
+            pauli_action_cache=pauli_action_cache,
+        )
     return hh_observable_snapshot(
         psi,
         num_sites=int(num_sites),
@@ -203,6 +268,8 @@ def auto_primary_density_mode(*, resolved_problem: Any | None, num_sites: int) -
     family = observable_family_key(resolved_problem)
     if family == "spin_boson":
         return "imbalance"
+    if family == "bose_hubbard":
+        return "pair_difference" if int(max(1, num_sites)) == 2 else "staggered"
     return "pair_difference" if int(max(1, num_sites)) == 2 else "staggered"
 
 

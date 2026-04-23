@@ -552,15 +552,23 @@ def make_boson_chain_observables(
     n_ph_max: int,
     boson_encoding: str,
 ) -> dict[str, PauliPolynomial]:
+    observables: dict[str, PauliPolynomial] = {}
     total = PauliPolynomial("JW")
-    site0 = _clean_real_poly(_boson_number(0, num_sites=int(num_sites), n_ph_max=int(n_ph_max), boson_encoding=str(boson_encoding)))
     for site in range(int(num_sites)):
-        total = total + _boson_number(site, num_sites=int(num_sites), n_ph_max=int(n_ph_max), boson_encoding=str(boson_encoding))
+        n_site = _clean_real_poly(
+            _boson_number(
+                site,
+                num_sites=int(num_sites),
+                n_ph_max=int(n_ph_max),
+                boson_encoding=str(boson_encoding),
+            )
+        )
+        observables[f"n_site_{site}"] = n_site
+        total = total + n_site
     total._reduce()
-    return {
-        "n_site0": site0,
-        "n_total": _clean_real_poly(total),
-    }
+    observables["n_site0"] = observables["n_site_0"]
+    observables["n_total"] = _clean_real_poly(total)
+    return observables
 
 
 __all__ = [

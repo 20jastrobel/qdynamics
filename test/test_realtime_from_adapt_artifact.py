@@ -24,6 +24,10 @@ def _spin_boson_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "spin_boson_realtime_seed.json"
 
 
+def _bose_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "bose_hubbard_realtime_seed.json"
+
+
 def _minimal_cli_args(tmp_path: Path) -> list[str]:
     return [
         "--artifact-json",
@@ -47,6 +51,23 @@ def _driven_cli_args(
         "--enable-drive",
         "--drive-A",
         str(drive_A),
+        "--num-times",
+        "5",
+        "--t-final",
+        "0.2",
+    ]
+
+
+def _bose_hubbard_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
+    return [
+        "--artifact-json",
+        str(_bose_hubbard_fixture_path()),
+        "--output-json",
+        str(tmp_path / "bose_hubbard_realtime_out.json"),
+        "--checkpoint-controller-mode",
+        "off",
+        "--checkpoint-controller-reference-mode",
+        "benchmark_exact",
         "--num-times",
         "5",
         "--t-final",
@@ -185,6 +206,74 @@ def test_realtime_from_adapt_artifact_rejects_spin_boson_benchmark_exact_with_no
     )
 
     with pytest.raises(ValueError, match="primary-density-target-mode auto"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_bose_hubbard_fixture_writes_benchmark_exact_output(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "bose_hubbard_benchmark_exact.json"
+    exit_code = realtime_main(
+        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "bose_hubbard_benchmark_exact",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+    first_row = payload["trajectory"][0]
+
+    assert int(exit_code) == 0
+    assert payload["runtime_contract"]["problem_family"] == "bose_hubbard"
+    assert payload["route_config"]["drive_enabled"] is False
+    assert payload["reference"]["reference_mode"] == "benchmark_exact"
+    assert payload["reference"]["observable_family"] == "bose_hubbard"
+    assert payload["reference"]["primary_density_mode"] == "pair_difference"
+    assert payload["summary"]["final_observable_family"] == "bose_hubbard"
+    assert first_row["site_occupations_label"] == "boson_site_occupations"
+    assert first_row["site_occupations_component_labels"] == ["n_0", "n_1"]
+    assert len(first_row["site_occupations"]) == 2
+    assert len(first_row["site_occupations_exact"]) == 2
+    assert math.isfinite(float(first_row["site0_occupation"]))
+    assert math.isfinite(float(first_row["boson_number_total"]))
+    assert math.isfinite(float(first_row["staggered"]))
+    assert math.isfinite(float(first_row["staggered_exact"]))
+    assert math.isfinite(float(first_row["fidelity_exact"]))
+    assert math.isfinite(float(first_row["abs_primary_density_error"]))
+    assert first_row["doublon"] is None
+    assert first_row["doublon_exact"] is None
+    assert first_row["abs_doublon_error"] is None
+    assert "NaN" not in payload_text
+
+
+def test_realtime_from_adapt_artifact_rejects_bose_hubbard_benchmark_exact_with_non_auto_primary_density_mode(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "staggered",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="primary-density-target-mode auto"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_bose_hubbard_reference_mode_off(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-reference-mode", "off"]
+    )
+
+    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
         build_controller_bundle_from_args(args)
 
 
@@ -467,18 +556,61 @@ def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_num_sites_not_on
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_other_non_hh_family(
+def test_realtime_from_adapt_artifact_rejects_driven_bose_hubbard_benchmark_exact(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--enable-drive",
+            "--drive-A",
+            "0.6",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="bose_hubbard|enable-drive"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_bose_hubbard_exact_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "exact_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_bose_hubbard_oracle_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "oracle_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|oracle_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_static_harmonic_kerr_chain_benchmark_exact(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     fake_runtime_input = SimpleNamespace(
-        resolved_problem=SimpleNamespace(family_key="bose_hubbard"),
+        resolved_problem=SimpleNamespace(family_key="harmonic_kerr_chain"),
     )
     monkeypatch.setattr(
         "pipelines.time_dynamics.realtime_from_adapt_artifact.load_scaffold_runtime_input",
         lambda *args, **kwargs: fake_runtime_input,
     )
-    args = build_parser().parse_args(_driven_cli_args(tmp_path, drive_A=0.6))
+    args = build_parser().parse_args(
+        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--artifact-json", str(_spin_boson_fixture_path())]
+    )
 
-    with pytest.raises(ValueError, match="supports only family 'spin_boson'|bose_hubbard"):
+    with pytest.raises(ValueError, match="harmonic_kerr_chain|bose_hubbard"):
         build_controller_bundle_from_args(args)

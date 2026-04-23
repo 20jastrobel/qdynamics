@@ -13,6 +13,7 @@ if str(REPO_ROOT) not in sys.path:
 from pipelines.time_dynamics.hh_realtime_exact_audit import (
     exact_step_forecast,
     exact_v1_pre_action_snapshot,
+    run_controller_with_exact_audit,
 )
 from pipelines.time_dynamics.realtime_from_adapt_artifact import (
     build_controller_bundle_from_args,
@@ -23,6 +24,10 @@ from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 def _spin_boson_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "spin_boson_realtime_seed.json"
+
+
+def _bose_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "bose_hubbard_realtime_seed.json"
 
 
 def _spin_boson_exact_args(tmp_path: Path):
@@ -82,6 +87,27 @@ def _spin_boson_driven_benchmark_exact_args(
     )
 
 
+def _bose_hubbard_benchmark_exact_args(tmp_path: Path):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_bose_hubbard_fixture_path()),
+            "--output-json",
+            str(tmp_path / "bose_hubbard_exact_audit.json"),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "bose_hubbard_exact_audit",
+        ]
+    )
+
+
 def test_spin_boson_exact_audit_payloads_use_generic_site_vector_and_null_hh_only_channels(
     tmp_path: Path,
 ) -> None:
@@ -127,6 +153,57 @@ def test_spin_boson_exact_audit_payloads_use_generic_site_vector_and_null_hh_onl
     assert np.isfinite(float(forecast["fidelity_exact_next"]))
     assert np.isfinite(float(forecast["abs_primary_density_error_next"]))
     assert np.isfinite(float(tracking_score))
+
+
+def test_bose_hubbard_exact_audit_payloads_use_boson_site_vector_and_null_hh_only_channels(
+    tmp_path: Path,
+) -> None:
+    bundle = build_controller_bundle_from_args(_bose_hubbard_benchmark_exact_args(tmp_path))
+    controller = bundle["controller"]
+    exact_helper = bundle["exact_helper"]
+
+    assert exact_helper is not None
+
+    result = run_controller_with_exact_audit(controller, exact_helper)
+    first_row = result.trajectory[0]
+    forecast = exact_step_forecast(
+        controller,
+        exact_helper,
+        time_stop=float(controller.times[1]),
+        executor=controller.current_executor,
+        theta_runtime=np.asarray(controller.current_theta, dtype=float),
+    )
+
+    assert result.summary["reference_mode"] == "benchmark_exact"
+    assert result.summary["reference_enabled"] is True
+    assert first_row["observable_family"] == "bose_hubbard"
+    assert first_row["primary_density_mode"] == "pair_difference"
+    assert first_row["site_occupations_label"] == "boson_site_occupations"
+    assert first_row["site_occupations_component_labels"] == ["n_0", "n_1"]
+    assert first_row["site_occupations_up_exact"] == []
+    assert first_row["site_occupations_dn_exact"] == []
+    assert first_row["doublon"] is None
+    assert first_row["doublon_exact"] is None
+    assert np.isfinite(float(first_row["staggered"]))
+    assert np.isfinite(float(first_row["site0_occupation"]))
+    assert np.isfinite(float(first_row["boson_number_total"]))
+    assert first_row["site_occupations_abs_error_max"] is not None
+
+    assert forecast["observable_family"] == "bose_hubbard"
+    assert forecast["primary_density_mode"] == "pair_difference"
+    assert forecast["site_occupations_label"] == "boson_site_occupations"
+    assert forecast["site_occupations_component_labels"] == ["n_0", "n_1"]
+    assert len(forecast["site_occupations_controller_next"]) == 2
+    assert len(forecast["site_occupations_exact_next"]) == 2
+    assert forecast["doublon_controller_next"] is None
+    assert forecast["doublon_exact_next"] is None
+    assert forecast["abs_doublon_error_next"] is None
+    assert np.isfinite(float(forecast["staggered_controller_next"]))
+    assert np.isfinite(float(forecast["staggered_exact_next"]))
+    assert forecast["site_occupations_abs_error_max_next"] is not None
+    assert np.isfinite(float(forecast["fidelity_exact_next"]))
+    assert np.isfinite(float(forecast["abs_primary_density_error_next"]))
+
 
 
 def test_spin_boson_driven_exact_audit_matches_single_interval_dense_reference(
