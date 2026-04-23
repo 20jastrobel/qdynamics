@@ -585,9 +585,9 @@ class RealtimeCheckpointController:
                 raise ValueError(
                     "Driven spin_boson neutral realtime currently requires --checkpoint-controller-mode off."
                 )
-            if str(cfg.reference_mode) != "off":
+            if str(cfg.reference_mode) not in {"off", "benchmark_exact"}:
                 raise ValueError(
-                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off."
+                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off or benchmark_exact."
                 )
             if bool(self._drive_config.drive_include_identity):
                 raise ValueError(

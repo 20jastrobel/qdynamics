@@ -176,7 +176,7 @@ def _resolve_spin_boson_drive_model(
         profile_payload=profile_payload,
         drive_term_count=count_nonidentity_pauli_terms(imbalance),
         supports_mode_off=True,
-        supports_benchmark_exact=False,
+        supports_benchmark_exact=True,
         supports_exact_v1=False,
         drive_A=float(drive_config.drive_A),
         drive_omega=float(drive_config.drive_omega),

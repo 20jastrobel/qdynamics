@@ -37,12 +37,13 @@ def _driven_cli_args(
     tmp_path: Path,
     *,
     drive_A: float,
+    reference_mode: str = "off",
 ) -> list[str]:
     return _minimal_cli_args(tmp_path) + [
         "--checkpoint-controller-mode",
         "off",
         "--checkpoint-controller-reference-mode",
-        "off",
+        str(reference_mode),
         "--enable-drive",
         "--drive-A",
         str(drive_A),
@@ -280,15 +281,133 @@ def test_realtime_from_adapt_artifact_spin_boson_drive_nonzero_runs_and_serializ
     assert payload["reference"]["reference_mode"] == "off"
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_benchmark_exact(
+def test_realtime_from_adapt_artifact_spin_boson_benchmark_exact_drive_a0_matches_static_benchmark_exact(
+    tmp_path: Path,
+) -> None:
+    static_output = tmp_path / "spin_boson_static_benchmark_exact.json"
+    driven_output = tmp_path / "spin_boson_drive_a0_benchmark_exact.json"
+
+    static_exit = realtime_main(
+        [
+            "--artifact-json",
+            str(_spin_boson_fixture_path()),
+            "--output-json",
+            str(static_output),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "spin_boson_static_benchmark_exact_cmp",
+        ]
+    )
+    driven_exit = realtime_main(
+        _driven_cli_args(tmp_path, drive_A=0.0, reference_mode="benchmark_exact")
+        + [
+            "--output-json",
+            str(driven_output),
+            "--run-tag",
+            "spin_boson_drive_a0_benchmark_exact",
+        ]
+    )
+
+    static_payload = json.loads(static_output.read_text(encoding="utf-8"))
+    driven_payload = json.loads(driven_output.read_text(encoding="utf-8"))
+
+    assert int(static_exit) == 0
+    assert int(driven_exit) == 0
+    assert static_payload["reference"]["reference_mode"] == "benchmark_exact"
+    assert driven_payload["reference"]["reference_mode"] == "benchmark_exact"
+    assert driven_payload["reference"]["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+    assert len(static_payload["trajectory"]) == len(driven_payload["trajectory"])
+    for static_row, driven_row in zip(static_payload["trajectory"], driven_payload["trajectory"]):
+        assert math.isfinite(float(driven_row["physical_time"]))
+        assert float(driven_row["fidelity_exact"]) == pytest.approx(
+            float(static_row["fidelity_exact"]),
+            abs=1.0e-10,
+        )
+        assert float(driven_row["abs_energy_total_error"]) == pytest.approx(
+            float(static_row["abs_energy_total_error"]),
+            abs=1.0e-10,
+        )
+        assert float(driven_row["abs_primary_density_error"]) == pytest.approx(
+            float(static_row["abs_primary_density_error"]),
+            abs=1.0e-10,
+        )
+        assert [float(x) for x in driven_row["site_occupations_exact"]] == pytest.approx(
+            [float(x) for x in static_row["site_occupations_exact"]],
+            abs=1.0e-10,
+        )
+
+
+def test_realtime_from_adapt_artifact_spin_boson_drive_nonzero_benchmark_exact_runs_and_serializes_null_hh_channels(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "spin_boson_drive_nonzero_benchmark_exact.json"
+    exit_code = realtime_main(
+        _driven_cli_args(tmp_path, drive_A=0.6, reference_mode="benchmark_exact")
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "spin_boson_drive_nonzero_benchmark_exact",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+    first_row = payload["trajectory"][0]
+
+    assert int(exit_code) == 0
+    assert payload["route_config"]["drive_enabled"] is True
+    assert payload["reference"]["reference_mode"] == "benchmark_exact"
+    assert payload["reference"]["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+    assert payload["trajectory"]
+    assert any(int(row.get("drive_term_count", 0)) > 0 for row in payload["trajectory"])
+    assert all(math.isfinite(float(row["physical_time"])) for row in payload["trajectory"])
+    assert all(math.isfinite(float(row["fidelity_exact"])) for row in payload["trajectory"])
+    assert all(math.isfinite(float(row["abs_energy_total_error"])) for row in payload["trajectory"])
+    assert all(math.isfinite(float(row["abs_primary_density_error"])) for row in payload["trajectory"])
+    assert first_row["doublon"] is None
+    assert first_row["staggered"] is None
+    assert first_row["doublon_exact"] is None
+    assert first_row["abs_doublon_error"] is None
+    assert first_row["staggered_exact"] is None
+    assert first_row["abs_staggered_error"] is None
+    assert "NaN" not in payload_text
+
+
+def test_build_controller_bundle_from_args_spin_boson_fixture_accepts_driven_benchmark_exact_route(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
-        _driven_cli_args(tmp_path, drive_A=0.6)
-        + ["--checkpoint-controller-reference-mode", "benchmark_exact"]
+        _driven_cli_args(tmp_path, drive_A=0.6, reference_mode="benchmark_exact")
     )
 
-    with pytest.raises(ValueError, match="reference-mode off|benchmark_exact"):
+    bundle = build_controller_bundle_from_args(args)
+
+    assert bundle["drive_config"] is not None
+    assert bundle["controller"].resolved_problem.family_key == "spin_boson"
+    assert getattr(bundle["controller"], "_drive_model", None) is not None
+    assert bundle["exact_helper"] is not None
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_benchmark_exact_with_non_auto_primary_density_mode(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _driven_cli_args(tmp_path, drive_A=0.6, reference_mode="benchmark_exact")
+        + [
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "pair_difference",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="primary-density-target-mode auto"):
         build_controller_bundle_from_args(args)
 
 
@@ -301,6 +420,18 @@ def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_exact_v1(
     )
 
     with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_oracle_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _driven_cli_args(tmp_path, drive_A=0.6)
+        + ["--checkpoint-controller-mode", "oracle_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|oracle_v1"):
         build_controller_bundle_from_args(args)
 
 

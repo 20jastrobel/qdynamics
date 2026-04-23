@@ -12,6 +12,7 @@ import numpy as np
 
 from pipelines.time_dynamics.realtime_observables import observable_family_key
 from src.quantum.drives_time_potential import reference_method_name
+from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,71 @@ def _drive_config_payload(drive_config: Any | None) -> dict[str, Any] | None:
         "drive_t0": float(drive_config.drive_t0),
         "exact_steps_multiplier": int(drive_config.exact_steps_multiplier),
     }
+
+
+def _polynomial_identity_payload(poly: Any, *, tol: float = 1.0e-12) -> list[dict[str, Any]]:
+    if poly is None:
+        return []
+    coeff_map: dict[str, complex] = {}
+    for term in tuple(poly.return_polynomial()):
+        label = str(term.pw2strng())
+        coeff = complex(term.p_coeff)
+        if abs(coeff) <= float(tol):
+            continue
+        coeff_map[label] = coeff_map.get(label, 0.0 + 0.0j) + coeff
+    return [
+        {
+            "label": str(label),
+            "real": float(np.real(coeff)),
+            "imag": float(np.imag(coeff)),
+        }
+        for label, coeff in sorted(coeff_map.items())
+        if abs(complex(coeff)) > float(tol)
+    ]
+
+
+def _drive_model_identity_payload(drive_model: Any | None) -> dict[str, Any] | None:
+    if drive_model is None:
+        return None
+    profile_payload = getattr(drive_model, "profile_payload", None)
+    return {
+        "family_key": str(getattr(drive_model, "family_key", "")),
+        "operator_label": str(getattr(drive_model, "operator_label", "")),
+        "drive_term_count": int(getattr(drive_model, "drive_term_count", 0)),
+        "spatial_weights": [
+            float(x)
+            for x in tuple(getattr(drive_model, "spatial_weights", ()))
+        ],
+        "profile_payload": (
+            None if profile_payload is None else dict(profile_payload)
+        ),
+        "drive_poly": _polynomial_identity_payload(getattr(drive_model, "drive_poly", None)),
+    }
+
+
+def _projection_sample_time(*, time_start: float, time_stop: float, sampling: str) -> float:
+    sampling_norm = str(sampling).strip().lower()
+    if sampling_norm not in {"left", "midpoint", "right"}:
+        raise ValueError(f"Unsupported drive_time_sampling {sampling!r}.")
+    if sampling_norm == "left":
+        return float(time_start)
+    if sampling_norm == "midpoint":
+        return 0.5 * (float(time_start) + float(time_stop))
+    return float(time_stop)
+
+
+def _evolve_state_under_constant_hamiltonian(
+    psi_state: np.ndarray,
+    hmat: np.ndarray,
+    dt: float,
+) -> np.ndarray:
+    psi_arr = np.asarray(psi_state, dtype=complex).reshape(-1)
+    if abs(float(dt)) <= 1.0e-15:
+        return np.asarray(psi_arr, dtype=complex).reshape(-1).copy()
+    evals, evecs = np.linalg.eigh(np.asarray(hmat, dtype=complex))
+    coeffs0 = np.asarray(np.conjugate(evecs).T @ psi_arr, dtype=complex).reshape(-1)
+    phases = np.exp(-1.0j * np.asarray(evals, dtype=float) * float(dt))
+    return np.asarray(evecs @ (phases * coeffs0), dtype=complex).reshape(-1)
 
 
 def _finite_or_none(value: Any) -> float | None:
@@ -173,6 +239,7 @@ class RealtimeExactAuditHelper:
         drive_config: Any | None,
         drive_profile: Mapping[str, Any] | None,
         drive_coeff_provider_exyz: Any | None,
+        drive_model: Any | None,
         exact_reference_cache: MutableMapping[str, object] | None = None,
     ) -> None:
         self.h_poly = h_poly
@@ -182,6 +249,7 @@ class RealtimeExactAuditHelper:
         self.drive_config = drive_config
         self.drive_profile = None if drive_profile is None else dict(drive_profile)
         self.drive_coeff_provider_exyz = drive_coeff_provider_exyz
+        self.drive_model = drive_model
         self._exact_reference_cache = exact_reference_cache
         self._reference_states: tuple[np.ndarray, ...] | None = None
         self._exact_evals: np.ndarray | None = None
@@ -217,12 +285,66 @@ class RealtimeExactAuditHelper:
             "psi_initial": _exact_array_fingerprint(self.psi_initial, dtype=complex),
             "times": _exact_array_fingerprint(self.times, dtype=float),
             "drive_config": _drive_config_payload(self.drive_config),
+            "drive_model_identity": _drive_model_identity_payload(self.drive_model),
         }
         text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return str(hashlib.sha1(text.encode("utf-8")).hexdigest())
 
+    def _build_driven_reference_states_from_drive_model(self) -> tuple[np.ndarray, ...]:
+        if self.drive_config is None or self.drive_model is None:
+            raise ValueError("Driven exact reference from drive_model requires drive_config and drive_model.")
+        family_key = str(getattr(self.drive_model, "family_key", "")).strip().lower()
+        if family_key != "spin_boson":
+            raise ValueError(
+                f"Driven exact reference from drive_model currently supports only family 'spin_boson'; got {family_key!r}."
+            )
+        if self.times.size <= 0:
+            return tuple()
+        substeps = int(self.drive_config.exact_steps_multiplier)
+        if substeps < 1:
+            raise ValueError("Driven exact reference requires exact_steps_multiplier >= 1.")
+        sampling = str(self.drive_config.drive_time_sampling)
+        drive_t0 = float(self.drive_config.drive_t0)
+        hmat_static = np.asarray(self.hmat, dtype=complex)
+        hmat_drive = np.asarray(hamiltonian_matrix(self.drive_model.drive_poly), dtype=complex)
+        if hmat_drive.shape != hmat_static.shape:
+            raise ValueError("Driven exact reference drive operator shape mismatch.")
+        psi_current = np.asarray(self.psi_initial, dtype=complex).reshape(-1).copy()
+        states = [_freeze_array(psi_current, dtype=complex)]
+        for interval_idx in range(int(self.times.size) - 1):
+            time_start = float(self.times[int(interval_idx)])
+            time_stop = float(self.times[int(interval_idx) + 1])
+            dt = (float(time_stop) - float(time_start)) / float(substeps)
+            for substep_idx in range(substeps):
+                sub_start = float(time_start) + float(substep_idx) * float(dt)
+                sub_stop = float(time_start) + float(substep_idx + 1) * float(dt)
+                sample_time = _projection_sample_time(
+                    time_start=float(sub_start),
+                    time_stop=float(sub_stop),
+                    sampling=str(sampling),
+                )
+                physical_time = float(sample_time) + float(drive_t0)
+                drive_coeff = float(self.drive_model.coefficient_at(float(physical_time)))
+                hmat_step = (
+                    hmat_static
+                    if abs(float(drive_coeff)) <= 1.0e-15
+                    else np.asarray(hmat_static + (float(drive_coeff) * hmat_drive), dtype=complex)
+                )
+                psi_current = _evolve_state_under_constant_hamiltonian(
+                    psi_current,
+                    hmat_step,
+                    float(dt),
+                )
+            states.append(_freeze_array(psi_current, dtype=complex))
+        return tuple(states)
+
     def _build_exact_reference_artifacts(self, metadata: _ExactReferenceMetadata) -> _ExactReferenceArtifacts:
         if self.drive_config is not None:
+            if self.drive_model is not None:
+                return _ExactReferenceArtifacts(
+                    metadata=metadata,
+                    reference_states=self._build_driven_reference_states_from_drive_model(),
+                )
             from pipelines.hardcoded.hh_fixed_manifold_measured import (
                 FixedManifoldDriveConfig,
                 FixedManifoldMeasuredConfig,
@@ -380,6 +502,7 @@ def build_exact_audit_helper_for_controller(
         drive_config=getattr(controller, "_drive_config", None),
         drive_profile=getattr(controller, "_drive_profile", None),
         drive_coeff_provider_exyz=getattr(controller, "_drive_coeff_provider_exyz", None),
+        drive_model=getattr(controller, "_drive_model", None),
         exact_reference_cache=exact_reference_cache,
     )
 

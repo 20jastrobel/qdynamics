@@ -244,13 +244,17 @@ def build_controller_seed_from_args(
                 raise ValueError(
                     "Driven spin_boson neutral realtime currently requires --checkpoint-controller-mode off."
                 )
-            if reference_mode != "off":
+            if reference_mode not in {"off", "benchmark_exact"}:
                 raise ValueError(
-                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off."
+                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off or benchmark_exact."
                 )
             if bool(getattr(args, "drive_include_identity", False)):
                 raise ValueError(
                     "Driven spin_boson neutral realtime currently does not support --drive-include-identity."
+                )
+            if reference_mode == "benchmark_exact" and primary_density_mode != "auto":
+                raise ValueError(
+                    "Milestone B driven spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                 )
         if family_key != "spin_boson":
             if reference_mode != "off":
