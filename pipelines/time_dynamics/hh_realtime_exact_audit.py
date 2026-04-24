@@ -862,10 +862,19 @@ class RealtimeExactAuditObserver:
         trajectory: Sequence[Mapping[str, Any]],
         ledger: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
-        del reference, trajectory, ledger
+        del reference, ledger
         reference_payload = dict(self.exact_helper.reference_payload())
+        trajectory_first = trajectory[0] if len(trajectory) > 0 else None
         reference_payload["observable_family"] = str(
-            observable_family_key(getattr(self.controller, "resolved_problem", None))
+            (
+                trajectory_first.get("observable_family")
+                if isinstance(trajectory_first, Mapping)
+                and trajectory_first.get("observable_family") not in {None, ""}
+                else summary.get(
+                    "final_observable_family",
+                    observable_family_key(getattr(self.controller, "resolved_problem", None)),
+                )
+            )
         )
         reference_payload["primary_density_mode"] = str(
             self.controller._exact_forecast_primary_density_target_mode()

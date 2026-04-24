@@ -13,6 +13,13 @@ from src.quantum.operator_pools.spin_boson import make_spin_boson_observables
 
 
 _BOSON_CHAIN_FAMILIES = {"bose_hubbard", "harmonic_kerr_chain"}
+_SPINFUL_LATTICE_OBSERVABLE_FAMILIES = {
+    "hubbard",
+    "ionic_hubbard",
+    "extended_hubbard",
+    "ttprime_hubbard",
+}
+_SPINLESS_LATTICE_OBSERVABLE_FAMILIES = {"spinless_tv"}
 
 
 def observable_family_key(resolved_problem: Any | None) -> str:
@@ -215,6 +222,44 @@ def _staggered_density(site_occupations: Sequence[float]) -> float:
     return float(np.sum(signs * values) / float(values.size))
 
 
+r"Built Math: n_i = \sum_b |\psi_b|^2 bit_i(b); s = L^{-1}\sum_i (-1)^i n_i; spinless t-V has no doublon channel."
+def spinless_lattice_observable_snapshot(
+    psi: np.ndarray,
+    *,
+    resolved_problem: Any,
+    num_sites: int,
+) -> dict[str, Any]:
+    probs = np.abs(np.asarray(psi, dtype=complex).reshape(-1)) ** 2
+    n_site = np.zeros(int(num_sites), dtype=float)
+    for idx, prob in enumerate(probs):
+        p = float(prob)
+        if p <= 0.0:
+            continue
+        for site in range(int(num_sites)):
+            n_site[int(site)] += float((int(idx) >> int(site)) & 1) * p
+    site_occupations = [float(x) for x in np.asarray(n_site, dtype=float).tolist()]
+    staggered = float(_staggered_density(site_occupations))
+    family_key = getattr(resolved_problem, "family_key", None)
+    return {
+        "observable_family": (
+            str(family_key)
+            if family_key not in {None, ""}
+            else observable_family_key(resolved_problem)
+        ),
+        "n_up_site": [],
+        "n_dn_site": [],
+        "site_occupations": site_occupations,
+        "site_occupations_label": "spinless_site_occupations",
+        "site_occupations_component_labels": [
+            f"n_{site}" for site in range(int(num_sites))
+        ],
+        "doublon": float("nan"),
+        "staggered": float(staggered),
+        "spinless_particle_number": float(np.sum(n_site)),
+        "spinless_staggered_density": float(staggered),
+    }
+
+
 def boson_chain_observable_snapshot(
     psi: np.ndarray,
     *,
@@ -272,6 +317,7 @@ def observable_snapshot_for_state(
 ) -> dict[str, Any]:
     family = observable_family_key(resolved_problem)
     raw_family = getattr(resolved_problem, "family_key", None)
+    raw_family_key = "" if raw_family in {None, ""} else str(raw_family)
     if family == "spin_boson":
         return spin_boson_observable_snapshot(
             psi,
@@ -279,7 +325,13 @@ def observable_snapshot_for_state(
             compiled_poly_cache=compiled_poly_cache,
             pauli_action_cache=pauli_action_cache,
         )
-    if raw_family == "hubbard":
+    if raw_family_key in _SPINLESS_LATTICE_OBSERVABLE_FAMILIES:
+        return spinless_lattice_observable_snapshot(
+            psi,
+            resolved_problem=resolved_problem,
+            num_sites=int(num_sites),
+        )
+    if raw_family_key in _SPINFUL_LATTICE_OBSERVABLE_FAMILIES:
         return spinful_lattice_observable_snapshot(
             psi,
             resolved_problem=resolved_problem,
@@ -302,6 +354,10 @@ def observable_snapshot_for_state(
 
 def auto_primary_density_mode(*, resolved_problem: Any | None, num_sites: int) -> str:
     family = observable_family_key(resolved_problem)
+    raw_family = getattr(resolved_problem, "family_key", None)
+    raw_family_key = "" if raw_family in {None, ""} else str(raw_family)
+    if raw_family_key in _SPINLESS_LATTICE_OBSERVABLE_FAMILIES:
+        return "staggered"
     if family == "spin_boson":
         return "imbalance"
     if family in _BOSON_CHAIN_FAMILIES:

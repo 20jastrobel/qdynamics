@@ -33,6 +33,15 @@ from pipelines.time_dynamics.hh_realtime_compile_audit import (
 from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 
+_STATIC_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES = frozenset(
+    {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
+)
+_STATIC_BENCHMARK_EXACT_SPINLESS_LATTICE_FAMILIES = frozenset({"spinless_tv"})
+_STATIC_BENCHMARK_EXACT_BOSON_CHAIN_FAMILIES = frozenset(
+    {"bose_hubbard", "harmonic_kerr_chain"}
+)
+
+
 @dataclass(frozen=True)
 class RealtimeControllerSeed:
     loaded: Any
@@ -258,7 +267,7 @@ def build_controller_seed_from_args(
                     raise ValueError(
                         "Milestone B spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                     )
-        elif family_key == "hubbard":
+        elif family_key in _STATIC_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES:
             family_label = str(family_key)
             if drive_requested:
                 raise ValueError(
@@ -276,7 +285,25 @@ def build_controller_seed_from_args(
                 raise ValueError(
                     f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                 )
-        elif family_key in {"bose_hubbard", "harmonic_kerr_chain"}:
+        elif family_key in _STATIC_BENCHMARK_EXACT_SPINLESS_LATTICE_FAMILIES:
+            family_label = str(family_key)
+            if drive_requested:
+                raise ValueError(
+                    f"Static {family_label} neutral realtime benchmark_exact currently does not support --enable-drive."
+                )
+            if controller_mode != "off":
+                raise ValueError(
+                    f"Static {family_label} neutral realtime benchmark_exact currently requires --checkpoint-controller-mode off."
+                )
+            if reference_mode != "benchmark_exact":
+                raise ValueError(
+                    f"Static {family_label} neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
+                )
+            if primary_density_mode != "auto":
+                raise ValueError(
+                    f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                )
+        elif family_key in _STATIC_BENCHMARK_EXACT_BOSON_CHAIN_FAMILIES:
             family_label = str(family_key)
             if drive_requested:
                 raise ValueError(
@@ -301,7 +328,9 @@ def build_controller_seed_from_args(
                 )
             raise ValueError(
                 "Neutral realtime entrypoint currently supports observable families 'hh' and 'spin_boson', "
-                "static benchmark_exact spinful-lattice family 'hubbard', "
+                "static benchmark_exact spinful-lattice families 'hubbard', 'ionic_hubbard', "
+                "'extended_hubbard', and 'ttprime_hubbard', "
+                "the static benchmark_exact spinless-lattice family 'spinless_tv', "
                 f"and static benchmark_exact boson-chain families 'bose_hubbard' and 'harmonic_kerr_chain'; got {family_key!r}."
             )
     replay_context = _replay_context_from_runtime_input(

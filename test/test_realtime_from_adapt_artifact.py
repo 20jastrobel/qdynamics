@@ -32,6 +32,22 @@ def _hubbard_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "hubbard_realtime_seed.json"
 
 
+def _ionic_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "ionic_hubbard_realtime_seed.json"
+
+
+def _extended_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "extended_hubbard_realtime_seed.json"
+
+
+def _ttprime_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "ttprime_hubbard_realtime_seed.json"
+
+
+def _spinless_tv_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "spinless_tv_realtime_seed.json"
+
+
 def _harmonic_kerr_chain_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "harmonic_kerr_chain_realtime_seed.json"
 
@@ -100,6 +116,74 @@ def _hubbard_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
     ]
 
 
+def _ionic_hubbard_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
+    return [
+        "--artifact-json",
+        str(_ionic_hubbard_fixture_path()),
+        "--output-json",
+        str(tmp_path / "ionic_hubbard_realtime_out.json"),
+        "--checkpoint-controller-mode",
+        "off",
+        "--checkpoint-controller-reference-mode",
+        "benchmark_exact",
+        "--num-times",
+        "5",
+        "--t-final",
+        "0.2",
+    ]
+
+
+def _extended_hubbard_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
+    return [
+        "--artifact-json",
+        str(_extended_hubbard_fixture_path()),
+        "--output-json",
+        str(tmp_path / "extended_hubbard_realtime_out.json"),
+        "--checkpoint-controller-mode",
+        "off",
+        "--checkpoint-controller-reference-mode",
+        "benchmark_exact",
+        "--num-times",
+        "5",
+        "--t-final",
+        "0.2",
+    ]
+
+
+def _ttprime_hubbard_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
+    return [
+        "--artifact-json",
+        str(_ttprime_hubbard_fixture_path()),
+        "--output-json",
+        str(tmp_path / "ttprime_hubbard_realtime_out.json"),
+        "--checkpoint-controller-mode",
+        "off",
+        "--checkpoint-controller-reference-mode",
+        "benchmark_exact",
+        "--num-times",
+        "5",
+        "--t-final",
+        "0.2",
+    ]
+
+
+def _spinless_tv_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
+    return [
+        "--artifact-json",
+        str(_spinless_tv_fixture_path()),
+        "--output-json",
+        str(tmp_path / "spinless_tv_realtime_out.json"),
+        "--checkpoint-controller-mode",
+        "off",
+        "--checkpoint-controller-reference-mode",
+        "benchmark_exact",
+        "--num-times",
+        "5",
+        "--t-final",
+        "0.2",
+    ]
+
+
 def _harmonic_kerr_chain_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
     return [
         "--artifact-json",
@@ -115,6 +199,72 @@ def _harmonic_kerr_chain_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
         "--t-final",
         "0.2",
     ]
+
+
+def _assert_spinful_lattice_benchmark_exact_payload(
+    payload_text: str,
+    payload: dict[str, object],
+    *,
+    family_key: str,
+    expected_num_sites: int = 2,
+    expected_primary_density_mode: str | None = None,
+) -> None:
+    first_row = payload["trajectory"][0]
+    num_sites = int(expected_num_sites)
+    primary_density_mode = (
+        str(expected_primary_density_mode)
+        if expected_primary_density_mode is not None
+        else ("pair_difference" if num_sites == 2 else "staggered")
+    )
+    component_labels = [f"n_{site}" for site in range(num_sites)]
+
+    assert payload["runtime_contract"]["problem_family"] == family_key
+    assert payload["route_config"]["drive_enabled"] is False
+    assert payload["reference"]["reference_mode"] == "benchmark_exact"
+    assert payload["reference"]["observable_family"] == family_key
+    assert payload["reference"]["primary_density_mode"] == primary_density_mode
+    assert payload["summary"]["final_observable_family"] == family_key
+    assert first_row["site_occupations_label"] == "fermion_site_occupations"
+    assert first_row["site_occupations_component_labels"] == component_labels
+    assert len(first_row["site_occupations"]) == num_sites
+    assert len(first_row["site_occupations_exact"]) == num_sites
+    assert math.isfinite(float(first_row["doublon"]))
+    assert math.isfinite(float(first_row["staggered"]))
+    assert math.isfinite(float(first_row["fidelity_exact"]))
+    assert math.isfinite(float(first_row["abs_primary_density_error"]))
+    assert "NaN" not in payload_text
+
+
+def _assert_spinless_tv_benchmark_exact_payload(
+    payload_text: str,
+    payload: dict[str, object],
+) -> None:
+    first_row = payload["trajectory"][0]
+    component_labels = [f"n_{site}" for site in range(4)]
+
+    assert payload["runtime_contract"]["problem_family"] == "spinless_tv"
+    assert payload["route_config"]["drive_enabled"] is False
+    assert payload["reference"]["reference_mode"] == "benchmark_exact"
+    assert payload["reference"]["observable_family"] == "spinless_tv"
+    assert payload["reference"]["primary_density_mode"] == "staggered"
+    assert payload["summary"]["final_observable_family"] == "spinless_tv"
+    assert first_row["primary_density_mode"] == "staggered"
+    assert first_row["site_occupations_label"] == "spinless_site_occupations"
+    assert first_row["site_occupations_component_labels"] == component_labels
+    assert len(first_row["site_occupations"]) == 4
+    assert len(first_row["site_occupations_exact"]) == 4
+    assert first_row["site_occupations_up_exact"] == []
+    assert first_row["site_occupations_dn_exact"] == []
+    assert first_row["doublon"] is None
+    assert first_row["doublon_exact"] is None
+    assert first_row["abs_doublon_error"] is None
+    assert math.isfinite(float(first_row["staggered"]))
+    assert math.isfinite(float(first_row["staggered_exact"]))
+    assert math.isfinite(float(first_row["spinless_particle_number"]))
+    assert math.isfinite(float(first_row["spinless_staggered_density"]))
+    assert math.isfinite(float(first_row["fidelity_exact"]))
+    assert math.isfinite(float(first_row["abs_primary_density_error"]))
+    assert "NaN" not in payload_text
 
 
 def test_build_controller_bundle_from_args_spin_boson_fixture_accepts_default_static_route(
@@ -308,24 +458,256 @@ def test_realtime_from_adapt_artifact_hubbard_fixture_writes_benchmark_exact_out
 
     payload_text = output_json.read_text(encoding="utf-8")
     payload = json.loads(payload_text)
-    first_row = payload["trajectory"][0]
 
     assert int(exit_code) == 0
-    assert payload["runtime_contract"]["problem_family"] == "hubbard"
-    assert payload["route_config"]["drive_enabled"] is False
-    assert payload["reference"]["reference_mode"] == "benchmark_exact"
-    assert payload["reference"]["observable_family"] == "hubbard"
-    assert payload["reference"]["primary_density_mode"] == "pair_difference"
-    assert payload["summary"]["final_observable_family"] == "hubbard"
-    assert first_row["site_occupations_label"] == "fermion_site_occupations"
-    assert first_row["site_occupations_component_labels"] == ["n_0", "n_1"]
-    assert len(first_row["site_occupations"]) == 2
-    assert len(first_row["site_occupations_exact"]) == 2
-    assert math.isfinite(float(first_row["doublon"]))
-    assert math.isfinite(float(first_row["staggered"]))
-    assert math.isfinite(float(first_row["fidelity_exact"]))
-    assert math.isfinite(float(first_row["abs_primary_density_error"]))
-    assert "NaN" not in payload_text
+    _assert_spinful_lattice_benchmark_exact_payload(
+        payload_text,
+        payload,
+        family_key="hubbard",
+    )
+
+
+def test_realtime_from_adapt_artifact_ionic_hubbard_fixture_writes_benchmark_exact_output(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "ionic_hubbard_benchmark_exact.json"
+    exit_code = realtime_main(
+        _ionic_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "ionic_hubbard_benchmark_exact",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    _assert_spinful_lattice_benchmark_exact_payload(
+        payload_text,
+        payload,
+        family_key="ionic_hubbard",
+    )
+
+
+def test_realtime_from_adapt_artifact_extended_hubbard_fixture_writes_benchmark_exact_output(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "extended_hubbard_benchmark_exact.json"
+    exit_code = realtime_main(
+        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "extended_hubbard_benchmark_exact",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    _assert_spinful_lattice_benchmark_exact_payload(
+        payload_text,
+        payload,
+        family_key="extended_hubbard",
+    )
+
+
+def test_realtime_from_adapt_artifact_extended_hubbard_prefers_raw_family_key_over_metric_alias_in_reference_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from pipelines.scaffold.runtime_loader import load_scaffold_runtime_input
+
+    runtime_input = load_scaffold_runtime_input(
+        _extended_hubbard_fixture_path(),
+        loader_mode="replay_family",
+        tag="extended_hubbard_alias_probe",
+        generator_family="match_adapt",
+        fallback_family="uccsd",
+    )
+    runtime_input = replace(
+        runtime_input,
+        resolved_problem=replace(
+            runtime_input.resolved_problem,
+            runtime_data={"trajectory_metric_family": "hh"},
+        ),
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.load_scaffold_runtime_input",
+        lambda *args, **kwargs: runtime_input,
+    )
+
+    output_json = tmp_path / "extended_hubbard_alias_reference.json"
+    exit_code = realtime_main(
+        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "extended_hubbard_alias_reference",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    _assert_spinful_lattice_benchmark_exact_payload(
+        payload_text,
+        payload,
+        family_key="extended_hubbard",
+    )
+
+
+def test_realtime_from_adapt_artifact_ttprime_hubbard_fixture_writes_benchmark_exact_output(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "ttprime_hubbard_benchmark_exact.json"
+    exit_code = realtime_main(
+        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "ttprime_hubbard_benchmark_exact",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    _assert_spinful_lattice_benchmark_exact_payload(
+        payload_text,
+        payload,
+        family_key="ttprime_hubbard",
+        expected_num_sites=3,
+        expected_primary_density_mode="staggered",
+    )
+
+
+def test_realtime_from_adapt_artifact_ttprime_hubbard_prefers_raw_family_key_over_metric_alias_in_reference_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from pipelines.scaffold.runtime_loader import load_scaffold_runtime_input
+
+    runtime_input = load_scaffold_runtime_input(
+        _ttprime_hubbard_fixture_path(),
+        loader_mode="replay_family",
+        tag="ttprime_hubbard_alias_probe",
+        generator_family="match_adapt",
+        fallback_family="uccsd",
+    )
+    runtime_input = replace(
+        runtime_input,
+        resolved_problem=replace(
+            runtime_input.resolved_problem,
+            runtime_data={"trajectory_metric_family": "hh"},
+        ),
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.load_scaffold_runtime_input",
+        lambda *args, **kwargs: runtime_input,
+    )
+
+    output_json = tmp_path / "ttprime_hubbard_alias_reference.json"
+    exit_code = realtime_main(
+        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "ttprime_hubbard_alias_reference",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    _assert_spinful_lattice_benchmark_exact_payload(
+        payload_text,
+        payload,
+        family_key="ttprime_hubbard",
+        expected_num_sites=3,
+        expected_primary_density_mode="staggered",
+    )
+
+
+def test_realtime_from_adapt_artifact_spinless_tv_fixture_writes_benchmark_exact_output(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "spinless_tv_benchmark_exact.json"
+    exit_code = realtime_main(
+        _spinless_tv_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "spinless_tv_benchmark_exact",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    _assert_spinless_tv_benchmark_exact_payload(payload_text, payload)
+
+
+def test_realtime_from_adapt_artifact_spinless_tv_prefers_raw_family_key_over_metric_alias_in_reference_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from pipelines.scaffold.runtime_loader import load_scaffold_runtime_input
+
+    runtime_input = load_scaffold_runtime_input(
+        _spinless_tv_fixture_path(),
+        loader_mode="replay_family",
+        tag="spinless_tv_alias_probe",
+        generator_family="match_adapt",
+        fallback_family="hva",
+    )
+    runtime_input = replace(
+        runtime_input,
+        resolved_problem=replace(
+            runtime_input.resolved_problem,
+            runtime_data={"trajectory_metric_family": "hh"},
+        ),
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.load_scaffold_runtime_input",
+        lambda *args, **kwargs: runtime_input,
+    )
+
+    output_json = tmp_path / "spinless_tv_alias_reference.json"
+    exit_code = realtime_main(
+        _spinless_tv_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "spinless_tv_alias_reference",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    _assert_spinless_tv_benchmark_exact_payload(payload_text, payload)
 
 
 def test_realtime_from_adapt_artifact_harmonic_kerr_chain_fixture_writes_benchmark_exact_output(
@@ -399,6 +781,66 @@ def test_realtime_from_adapt_artifact_rejects_hubbard_benchmark_exact_with_non_a
         build_controller_bundle_from_args(args)
 
 
+def test_realtime_from_adapt_artifact_rejects_ionic_hubbard_benchmark_exact_with_non_auto_primary_density_mode(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ionic_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "staggered",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="primary-density-target-mode auto"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_extended_hubbard_benchmark_exact_with_non_auto_primary_density_mode(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "staggered",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="primary-density-target-mode auto"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_ttprime_hubbard_benchmark_exact_with_non_auto_primary_density_mode(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "staggered",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="primary-density-target-mode auto"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_spinless_tv_benchmark_exact_with_non_auto_primary_density_mode(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _spinless_tv_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-exact-forecast-primary-density-target-mode",
+            "pair_difference",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="primary-density-target-mode auto"):
+        build_controller_bundle_from_args(args)
+
+
 def test_realtime_from_adapt_artifact_rejects_bose_hubbard_reference_mode_off(
     tmp_path: Path,
 ) -> None:
@@ -416,6 +858,42 @@ def test_realtime_from_adapt_artifact_rejects_hubbard_reference_mode_off(
 ) -> None:
     args = build_parser().parse_args(
         _hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-reference-mode", "off"]
+    )
+
+    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_ionic_hubbard_reference_mode_off(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ionic_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-reference-mode", "off"]
+    )
+
+    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_extended_hubbard_reference_mode_off(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-reference-mode", "off"]
+    )
+
+    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_ttprime_hubbard_reference_mode_off(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
         + ["--checkpoint-controller-reference-mode", "off"]
     )
 
@@ -761,23 +1239,79 @@ def test_realtime_from_adapt_artifact_rejects_driven_hubbard_benchmark_exact(
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_other_spinful_lattice_family_benchmark_exact(
-    monkeypatch: pytest.MonkeyPatch,
+def test_realtime_from_adapt_artifact_rejects_driven_ionic_hubbard_benchmark_exact(
     tmp_path: Path,
 ) -> None:
-    fake_runtime_input = SimpleNamespace(
-        resolved_problem=SimpleNamespace(
-            family_key="ionic_hubbard",
-            request=SimpleNamespace(num_sites=2),
-        ),
+    args = build_parser().parse_args(
+        _ionic_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--enable-drive",
+            "--drive-A",
+            "0.6",
+        ]
     )
-    monkeypatch.setattr(
-        "pipelines.time_dynamics.realtime_from_adapt_artifact.load_scaffold_runtime_input",
-        lambda *args, **kwargs: fake_runtime_input,
-    )
-    args = build_parser().parse_args(_hubbard_benchmark_exact_cli_args(tmp_path))
 
-    with pytest.raises(ValueError, match="ionic_hubbard"):
+    with pytest.raises(ValueError, match="ionic_hubbard|enable-drive"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_extended_hubbard_benchmark_exact(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--enable-drive",
+            "--drive-A",
+            "0.6",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="extended_hubbard|enable-drive"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_benchmark_exact(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--enable-drive",
+            "--drive-A",
+            "0.6",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="ttprime_hubbard|enable-drive"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_spinless_tv_benchmark_exact(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _spinless_tv_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--enable-drive",
+            "--drive-A",
+            "0.6",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="spinless_tv|enable-drive"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_spinless_tv_reference_mode_off(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _spinless_tv_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-reference-mode", "off"]
+    )
+
+    with pytest.raises(ValueError, match="spinless_tv|benchmark_exact"):
         build_controller_bundle_from_args(args)
 
 
@@ -805,6 +1339,54 @@ def test_realtime_from_adapt_artifact_rejects_hubbard_exact_v1(
         build_controller_bundle_from_args(args)
 
 
+def test_realtime_from_adapt_artifact_rejects_ionic_hubbard_exact_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ionic_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "exact_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_extended_hubbard_exact_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "exact_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_ttprime_hubbard_exact_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "exact_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_spinless_tv_exact_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _spinless_tv_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "exact_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+        build_controller_bundle_from_args(args)
+
+
 def test_realtime_from_adapt_artifact_rejects_bose_hubbard_oracle_v1(
     tmp_path: Path,
 ) -> None:
@@ -822,6 +1404,54 @@ def test_realtime_from_adapt_artifact_rejects_hubbard_oracle_v1(
 ) -> None:
     args = build_parser().parse_args(
         _hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "oracle_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|oracle_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_ionic_hubbard_oracle_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ionic_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "oracle_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|oracle_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_extended_hubbard_oracle_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "oracle_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|oracle_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_ttprime_hubbard_oracle_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
+        + ["--checkpoint-controller-mode", "oracle_v1"]
+    )
+
+    with pytest.raises(ValueError, match="controller-mode off|oracle_v1"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_spinless_tv_oracle_v1(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _spinless_tv_benchmark_exact_cli_args(tmp_path)
         + ["--checkpoint-controller-mode", "oracle_v1"]
     )
 

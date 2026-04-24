@@ -38,6 +38,22 @@ def _hubbard_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "hubbard_realtime_seed.json"
 
 
+def _ionic_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "ionic_hubbard_realtime_seed.json"
+
+
+def _extended_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "extended_hubbard_realtime_seed.json"
+
+
+def _ttprime_hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "ttprime_hubbard_realtime_seed.json"
+
+
+def _spinless_tv_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "spinless_tv_realtime_seed.json"
+
+
 def _harmonic_kerr_chain_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "harmonic_kerr_chain_realtime_seed.json"
 
@@ -141,6 +157,90 @@ def _hubbard_benchmark_exact_args(tmp_path: Path):
     )
 
 
+def _ionic_hubbard_benchmark_exact_args(tmp_path: Path):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_ionic_hubbard_fixture_path()),
+            "--output-json",
+            str(tmp_path / "ionic_hubbard_exact_audit.json"),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "ionic_hubbard_exact_audit",
+        ]
+    )
+
+
+def _extended_hubbard_benchmark_exact_args(tmp_path: Path):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_extended_hubbard_fixture_path()),
+            "--output-json",
+            str(tmp_path / "extended_hubbard_exact_audit.json"),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "extended_hubbard_exact_audit",
+        ]
+    )
+
+
+def _ttprime_hubbard_benchmark_exact_args(tmp_path: Path):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_ttprime_hubbard_fixture_path()),
+            "--output-json",
+            str(tmp_path / "ttprime_hubbard_exact_audit.json"),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "ttprime_hubbard_exact_audit",
+        ]
+    )
+
+
+def _spinless_tv_benchmark_exact_args(tmp_path: Path):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_spinless_tv_fixture_path()),
+            "--output-json",
+            str(tmp_path / "spinless_tv_exact_audit.json"),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "spinless_tv_exact_audit",
+        ]
+    )
+
+
 def _harmonic_kerr_chain_benchmark_exact_args(tmp_path: Path):
     return build_parser().parse_args(
         [
@@ -209,10 +309,8 @@ def test_spin_boson_exact_audit_payloads_use_generic_site_vector_and_null_hh_onl
     assert np.isfinite(float(tracking_score))
 
 
-def test_hubbard_exact_audit_payloads_use_fermion_site_vector_and_family_correct_labels(
-    tmp_path: Path,
-) -> None:
-    bundle = build_controller_bundle_from_args(_hubbard_benchmark_exact_args(tmp_path))
+def _assert_spinful_lattice_exact_audit_payloads(args, *, family_key: str) -> None:
+    bundle = build_controller_bundle_from_args(args)
     controller = bundle["controller"]
     exact_helper = bundle["exact_helper"]
 
@@ -227,32 +325,128 @@ def test_hubbard_exact_audit_payloads_use_fermion_site_vector_and_family_correct
         executor=controller.current_executor,
         theta_runtime=np.asarray(controller.current_theta, dtype=float),
     )
+    num_sites = int(getattr(controller, "_num_sites", controller.resolved_problem.request.num_sites))
+    primary_density_mode = "pair_difference" if num_sites == 2 else "staggered"
+    component_labels = [f"n_{site}" for site in range(num_sites)]
 
     assert result.summary["reference_mode"] == "benchmark_exact"
     assert result.summary["reference_enabled"] is True
-    assert first_row["observable_family"] == "hubbard"
-    assert first_row["primary_density_mode"] == "pair_difference"
+    assert result.summary["final_observable_family"] == family_key
+    assert first_row["observable_family"] == family_key
+    assert first_row["primary_density_mode"] == primary_density_mode
     assert first_row["site_occupations_label"] == "fermion_site_occupations"
-    assert first_row["site_occupations_component_labels"] == ["n_0", "n_1"]
-    assert len(first_row["site_occupations"]) == 2
-    assert len(first_row["site_occupations_exact"]) == 2
-    assert len(first_row["site_occupations_up_exact"]) == 2
-    assert len(first_row["site_occupations_dn_exact"]) == 2
+    assert first_row["site_occupations_component_labels"] == component_labels
+    assert len(first_row["site_occupations"]) == num_sites
+    assert len(first_row["site_occupations_exact"]) == num_sites
+    assert len(first_row["site_occupations_up_exact"]) == num_sites
+    assert len(first_row["site_occupations_dn_exact"]) == num_sites
     assert np.isfinite(float(first_row["doublon"]))
     assert np.isfinite(float(first_row["doublon_exact"]))
     assert np.isfinite(float(first_row["staggered"]))
     assert np.isfinite(float(first_row["staggered_exact"]))
     assert first_row["site_occupations_abs_error_max"] is not None
 
-    assert forecast["observable_family"] == "hubbard"
-    assert forecast["primary_density_mode"] == "pair_difference"
+    assert forecast["observable_family"] == family_key
+    assert forecast["primary_density_mode"] == primary_density_mode
     assert forecast["site_occupations_label"] == "fermion_site_occupations"
-    assert forecast["site_occupations_component_labels"] == ["n_0", "n_1"]
-    assert len(forecast["site_occupations_controller_next"]) == 2
-    assert len(forecast["site_occupations_exact_next"]) == 2
+    assert forecast["site_occupations_component_labels"] == component_labels
+    assert len(forecast["site_occupations_controller_next"]) == num_sites
+    assert len(forecast["site_occupations_exact_next"]) == num_sites
     assert np.isfinite(float(forecast["doublon_controller_next"]))
     assert np.isfinite(float(forecast["doublon_exact_next"]))
     assert np.isfinite(float(forecast["abs_doublon_error_next"]))
+    assert np.isfinite(float(forecast["staggered_controller_next"]))
+    assert np.isfinite(float(forecast["staggered_exact_next"]))
+    assert forecast["site_occupations_abs_error_max_next"] is not None
+    assert np.isfinite(float(forecast["fidelity_exact_next"]))
+    assert np.isfinite(float(forecast["abs_primary_density_error_next"]))
+
+
+def test_hubbard_exact_audit_payloads_use_fermion_site_vector_and_family_correct_labels(
+    tmp_path: Path,
+) -> None:
+    _assert_spinful_lattice_exact_audit_payloads(
+        _hubbard_benchmark_exact_args(tmp_path),
+        family_key="hubbard",
+    )
+
+
+def test_ionic_hubbard_exact_audit_payloads_use_fermion_site_vector_and_family_correct_labels(
+    tmp_path: Path,
+) -> None:
+    _assert_spinful_lattice_exact_audit_payloads(
+        _ionic_hubbard_benchmark_exact_args(tmp_path),
+        family_key="ionic_hubbard",
+    )
+
+
+def test_extended_hubbard_exact_audit_payloads_use_fermion_site_vector_and_family_correct_labels(
+    tmp_path: Path,
+) -> None:
+    _assert_spinful_lattice_exact_audit_payloads(
+        _extended_hubbard_benchmark_exact_args(tmp_path),
+        family_key="extended_hubbard",
+    )
+
+
+def test_ttprime_hubbard_exact_audit_payloads_use_fermion_site_vector_and_family_correct_labels(
+    tmp_path: Path,
+) -> None:
+    _assert_spinful_lattice_exact_audit_payloads(
+        _ttprime_hubbard_benchmark_exact_args(tmp_path),
+        family_key="ttprime_hubbard",
+    )
+
+
+def test_spinless_tv_exact_audit_payloads_use_spinless_site_vector_and_null_doublon(
+    tmp_path: Path,
+) -> None:
+    bundle = build_controller_bundle_from_args(_spinless_tv_benchmark_exact_args(tmp_path))
+    controller = bundle["controller"]
+    exact_helper = bundle["exact_helper"]
+
+    assert exact_helper is not None
+
+    result = run_controller_with_exact_audit(controller, exact_helper)
+    first_row = result.trajectory[0]
+    forecast = exact_step_forecast(
+        controller,
+        exact_helper,
+        time_stop=float(controller.times[1]),
+        executor=controller.current_executor,
+        theta_runtime=np.asarray(controller.current_theta, dtype=float),
+    )
+    component_labels = [f"n_{site}" for site in range(4)]
+
+    assert result.summary["reference_mode"] == "benchmark_exact"
+    assert result.summary["reference_enabled"] is True
+    assert result.summary["final_observable_family"] == "spinless_tv"
+    assert first_row["observable_family"] == "spinless_tv"
+    assert first_row["primary_density_mode"] == "staggered"
+    assert first_row["site_occupations_label"] == "spinless_site_occupations"
+    assert first_row["site_occupations_component_labels"] == component_labels
+    assert len(first_row["site_occupations"]) == 4
+    assert len(first_row["site_occupations_exact"]) == 4
+    assert first_row["site_occupations_up_exact"] == []
+    assert first_row["site_occupations_dn_exact"] == []
+    assert first_row["doublon"] is None
+    assert first_row["doublon_exact"] is None
+    assert first_row["abs_doublon_error"] is None
+    assert np.isfinite(float(first_row["staggered"]))
+    assert np.isfinite(float(first_row["staggered_exact"]))
+    assert np.isfinite(float(first_row["spinless_particle_number"]))
+    assert np.isfinite(float(first_row["spinless_staggered_density"]))
+    assert first_row["site_occupations_abs_error_max"] is not None
+
+    assert forecast["observable_family"] == "spinless_tv"
+    assert forecast["primary_density_mode"] == "staggered"
+    assert forecast["site_occupations_label"] == "spinless_site_occupations"
+    assert forecast["site_occupations_component_labels"] == component_labels
+    assert len(forecast["site_occupations_controller_next"]) == 4
+    assert len(forecast["site_occupations_exact_next"]) == 4
+    assert forecast["doublon_controller_next"] is None
+    assert forecast["doublon_exact_next"] is None
+    assert forecast["abs_doublon_error_next"] is None
     assert np.isfinite(float(forecast["staggered_controller_next"]))
     assert np.isfinite(float(forecast["staggered_exact_next"]))
     assert forecast["site_occupations_abs_error_max_next"] is not None
@@ -319,8 +513,11 @@ def test_boson_chain_exact_audit_payloads_use_boson_site_vector_and_null_hh_only
     assert np.isfinite(float(forecast["abs_primary_density_error_next"]))
 
 
-def test_hubbard_auto_primary_density_mode_uses_staggered_beyond_two_sites() -> None:
-    resolved_problem = type("ResolvedProblem", (), {"family_key": "hubbard"})()
+@pytest.mark.parametrize("family_key", ["hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"])
+def test_spinful_lattice_auto_primary_density_mode_uses_staggered_beyond_two_sites(
+    family_key: str,
+) -> None:
+    resolved_problem = type("ResolvedProblem", (), {"family_key": family_key})()
 
     mode = auto_primary_density_mode(
         resolved_problem=resolved_problem,
@@ -330,14 +527,17 @@ def test_hubbard_auto_primary_density_mode_uses_staggered_beyond_two_sites() -> 
     assert mode == "staggered"
 
 
-def test_hubbard_observable_snapshot_prefers_raw_family_key_over_metric_alias() -> None:
+@pytest.mark.parametrize("family_key", ["hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"])
+def test_spinful_lattice_observable_snapshot_prefers_raw_family_key_over_metric_alias(
+    family_key: str,
+) -> None:
     psi = np.zeros(16, dtype=complex)
     psi[5] = 1.0
     resolved_problem = type(
         "ResolvedProblem",
         (),
         {
-            "family_key": "hubbard",
+            "family_key": family_key,
             "runtime_data": {"trajectory_metric_family": "hh"},
         },
     )()
@@ -349,7 +549,7 @@ def test_hubbard_observable_snapshot_prefers_raw_family_key_over_metric_alias() 
         ordering="blocked",
     )
 
-    assert snapshot["observable_family"] == "hubbard"
+    assert snapshot["observable_family"] == family_key
     assert snapshot["site_occupations_label"] == "fermion_site_occupations"
     assert snapshot["site_occupations_component_labels"] == ["n_0", "n_1"]
 
@@ -364,6 +564,47 @@ def test_harmonic_kerr_chain_auto_primary_density_mode_uses_staggered_beyond_two
 
     assert mode == "staggered"
 
+
+def test_spinless_tv_auto_primary_density_mode_uses_staggered_even_for_two_sites() -> None:
+    resolved_problem = type("ResolvedProblem", (), {"family_key": "spinless_tv"})()
+
+    mode = auto_primary_density_mode(
+        resolved_problem=resolved_problem,
+        num_sites=2,
+    )
+
+    assert mode == "staggered"
+
+
+def test_spinless_tv_observable_snapshot_uses_spinless_contract_and_raw_family_key() -> None:
+    psi = np.zeros(16, dtype=complex)
+    psi[3] = 1.0
+    resolved_problem = type(
+        "ResolvedProblem",
+        (),
+        {
+            "family_key": "spinless_tv",
+            "runtime_data": {"trajectory_metric_family": "hh"},
+        },
+    )()
+
+    snapshot = observable_snapshot_for_state(
+        psi,
+        resolved_problem=resolved_problem,
+        num_sites=4,
+        ordering="blocked",
+    )
+
+    assert snapshot["observable_family"] == "spinless_tv"
+    assert snapshot["site_occupations_label"] == "spinless_site_occupations"
+    assert snapshot["site_occupations_component_labels"] == ["n_0", "n_1", "n_2", "n_3"]
+    assert snapshot["site_occupations"] == [1.0, 1.0, 0.0, 0.0]
+    assert snapshot["n_up_site"] == []
+    assert snapshot["n_dn_site"] == []
+    assert np.isnan(float(snapshot["doublon"]))
+    assert snapshot["staggered"] == pytest.approx(0.0)
+    assert snapshot["spinless_particle_number"] == pytest.approx(2.0)
+    assert snapshot["spinless_staggered_density"] == pytest.approx(0.0)
 
 
 def test_spin_boson_driven_exact_audit_matches_single_interval_dense_reference(
