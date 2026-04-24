@@ -15,7 +15,10 @@ from pipelines.time_dynamics.hh_realtime_exact_audit import (
     exact_v1_pre_action_snapshot,
     run_controller_with_exact_audit,
 )
-from pipelines.time_dynamics.realtime_observables import auto_primary_density_mode
+from pipelines.time_dynamics.realtime_observables import (
+    auto_primary_density_mode,
+    observable_snapshot_for_state,
+)
 from pipelines.time_dynamics.realtime_from_adapt_artifact import (
     build_controller_bundle_from_args,
     build_parser,
@@ -29,6 +32,10 @@ def _spin_boson_fixture_path() -> Path:
 
 def _bose_hubbard_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "bose_hubbard_realtime_seed.json"
+
+
+def _hubbard_fixture_path() -> Path:
+    return REPO_ROOT / "test_support" / "fixtures" / "hubbard_realtime_seed.json"
 
 
 def _harmonic_kerr_chain_fixture_path() -> Path:
@@ -113,6 +120,27 @@ def _bose_hubbard_benchmark_exact_args(tmp_path: Path):
     )
 
 
+def _hubbard_benchmark_exact_args(tmp_path: Path):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_hubbard_fixture_path()),
+            "--output-json",
+            str(tmp_path / "hubbard_exact_audit.json"),
+            "--checkpoint-controller-mode",
+            "off",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            "hubbard_exact_audit",
+        ]
+    )
+
+
 def _harmonic_kerr_chain_benchmark_exact_args(tmp_path: Path):
     return build_parser().parse_args(
         [
@@ -181,6 +209,57 @@ def test_spin_boson_exact_audit_payloads_use_generic_site_vector_and_null_hh_onl
     assert np.isfinite(float(tracking_score))
 
 
+def test_hubbard_exact_audit_payloads_use_fermion_site_vector_and_family_correct_labels(
+    tmp_path: Path,
+) -> None:
+    bundle = build_controller_bundle_from_args(_hubbard_benchmark_exact_args(tmp_path))
+    controller = bundle["controller"]
+    exact_helper = bundle["exact_helper"]
+
+    assert exact_helper is not None
+
+    result = run_controller_with_exact_audit(controller, exact_helper)
+    first_row = result.trajectory[0]
+    forecast = exact_step_forecast(
+        controller,
+        exact_helper,
+        time_stop=float(controller.times[1]),
+        executor=controller.current_executor,
+        theta_runtime=np.asarray(controller.current_theta, dtype=float),
+    )
+
+    assert result.summary["reference_mode"] == "benchmark_exact"
+    assert result.summary["reference_enabled"] is True
+    assert first_row["observable_family"] == "hubbard"
+    assert first_row["primary_density_mode"] == "pair_difference"
+    assert first_row["site_occupations_label"] == "fermion_site_occupations"
+    assert first_row["site_occupations_component_labels"] == ["n_0", "n_1"]
+    assert len(first_row["site_occupations"]) == 2
+    assert len(first_row["site_occupations_exact"]) == 2
+    assert len(first_row["site_occupations_up_exact"]) == 2
+    assert len(first_row["site_occupations_dn_exact"]) == 2
+    assert np.isfinite(float(first_row["doublon"]))
+    assert np.isfinite(float(first_row["doublon_exact"]))
+    assert np.isfinite(float(first_row["staggered"]))
+    assert np.isfinite(float(first_row["staggered_exact"]))
+    assert first_row["site_occupations_abs_error_max"] is not None
+
+    assert forecast["observable_family"] == "hubbard"
+    assert forecast["primary_density_mode"] == "pair_difference"
+    assert forecast["site_occupations_label"] == "fermion_site_occupations"
+    assert forecast["site_occupations_component_labels"] == ["n_0", "n_1"]
+    assert len(forecast["site_occupations_controller_next"]) == 2
+    assert len(forecast["site_occupations_exact_next"]) == 2
+    assert np.isfinite(float(forecast["doublon_controller_next"]))
+    assert np.isfinite(float(forecast["doublon_exact_next"]))
+    assert np.isfinite(float(forecast["abs_doublon_error_next"]))
+    assert np.isfinite(float(forecast["staggered_controller_next"]))
+    assert np.isfinite(float(forecast["staggered_exact_next"]))
+    assert forecast["site_occupations_abs_error_max_next"] is not None
+    assert np.isfinite(float(forecast["fidelity_exact_next"]))
+    assert np.isfinite(float(forecast["abs_primary_density_error_next"]))
+
+
 @pytest.mark.parametrize(
     ("family_key", "args_builder"),
     [
@@ -238,6 +317,41 @@ def test_boson_chain_exact_audit_payloads_use_boson_site_vector_and_null_hh_only
     assert forecast["site_occupations_abs_error_max_next"] is not None
     assert np.isfinite(float(forecast["fidelity_exact_next"]))
     assert np.isfinite(float(forecast["abs_primary_density_error_next"]))
+
+
+def test_hubbard_auto_primary_density_mode_uses_staggered_beyond_two_sites() -> None:
+    resolved_problem = type("ResolvedProblem", (), {"family_key": "hubbard"})()
+
+    mode = auto_primary_density_mode(
+        resolved_problem=resolved_problem,
+        num_sites=3,
+    )
+
+    assert mode == "staggered"
+
+
+def test_hubbard_observable_snapshot_prefers_raw_family_key_over_metric_alias() -> None:
+    psi = np.zeros(16, dtype=complex)
+    psi[5] = 1.0
+    resolved_problem = type(
+        "ResolvedProblem",
+        (),
+        {
+            "family_key": "hubbard",
+            "runtime_data": {"trajectory_metric_family": "hh"},
+        },
+    )()
+
+    snapshot = observable_snapshot_for_state(
+        psi,
+        resolved_problem=resolved_problem,
+        num_sites=2,
+        ordering="blocked",
+    )
+
+    assert snapshot["observable_family"] == "hubbard"
+    assert snapshot["site_occupations_label"] == "fermion_site_occupations"
+    assert snapshot["site_occupations_component_labels"] == ["n_0", "n_1"]
 
 
 def test_harmonic_kerr_chain_auto_primary_density_mode_uses_staggered_beyond_two_sites() -> None:

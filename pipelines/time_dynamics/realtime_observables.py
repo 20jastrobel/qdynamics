@@ -79,6 +79,31 @@ def hh_observable_snapshot(
     }
 
 
+def spinful_lattice_observable_snapshot(
+    psi: np.ndarray,
+    *,
+    resolved_problem: Any,
+    num_sites: int,
+    ordering: str,
+) -> dict[str, Any]:
+    snapshot = hh_observable_snapshot(
+        psi,
+        num_sites=int(num_sites),
+        ordering=str(ordering),
+    )
+    family_key = getattr(resolved_problem, "family_key", None)
+    snapshot["observable_family"] = (
+        str(family_key)
+        if family_key not in {None, ""}
+        else observable_family_key(resolved_problem)
+    )
+    snapshot["site_occupations_label"] = "fermion_site_occupations"
+    snapshot["site_occupations_component_labels"] = [
+        f"n_{site}" for site in range(int(num_sites))
+    ]
+    return snapshot
+
+
 def _compiled_expectation(
     psi: np.ndarray,
     *,
@@ -246,12 +271,20 @@ def observable_snapshot_for_state(
     pauli_action_cache: MutableMapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     family = observable_family_key(resolved_problem)
+    raw_family = getattr(resolved_problem, "family_key", None)
     if family == "spin_boson":
         return spin_boson_observable_snapshot(
             psi,
             resolved_problem=resolved_problem,
             compiled_poly_cache=compiled_poly_cache,
             pauli_action_cache=pauli_action_cache,
+        )
+    if raw_family == "hubbard":
+        return spinful_lattice_observable_snapshot(
+            psi,
+            resolved_problem=resolved_problem,
+            num_sites=int(num_sites),
+            ordering=str(ordering),
         )
     if family in _BOSON_CHAIN_FAMILIES:
         return boson_chain_observable_snapshot(
