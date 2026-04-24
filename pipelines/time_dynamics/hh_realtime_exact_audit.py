@@ -215,6 +215,30 @@ def _vector_abs_error_or_none(lhs: Sequence[float], rhs: Sequence[float]) -> lis
     return [float(x) for x in np.abs(lhs_arr - rhs_arr).tolist()]
 
 
+def _finite_values(rows: Sequence[Mapping[str, Any]], key: str) -> list[float]:
+    values: list[float] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        value = _finite_or_none(row.get(key))
+        if value is not None:
+            values.append(float(value))
+    return values
+
+
+def _summary_stats_for_values(values: Sequence[float], *, prefix: str) -> dict[str, float]:
+    arr = np.asarray(values, dtype=float).reshape(-1)
+    arr = arr[np.isfinite(arr)]
+    if arr.size <= 0:
+        return {}
+    return {
+        f"initial_{prefix}": float(arr[0]),
+        f"final_{prefix}": float(arr[-1]),
+        f"mean_{prefix}": float(np.mean(arr)),
+        f"max_{prefix}": float(np.max(arr)),
+    }
+
+
 def _benchmark_snapshot_payload(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     payload = dict(snapshot)
     payload["doublon"] = _finite_or_none(payload.get("doublon"))
@@ -688,9 +712,63 @@ def exact_step_forecast(
 
 
 class RealtimeExactAuditObserver:
-    def __init__(self, controller: Any, exact_helper: RealtimeExactAuditHelper) -> None:
+    _ED_GROUND_ENERGY_MATCH_ATOL = 1.0e-8
+
+    def __init__(
+        self,
+        controller: Any,
+        exact_helper: RealtimeExactAuditHelper,
+        *,
+        ed_ground_exact_energy: float | None = None,
+        ed_ground_exact_energy_source: str | None = None,
+    ) -> None:
         self.controller = controller
         self.exact_helper = exact_helper
+        self._ed_ground_energy: float | None = _finite_or_none(ed_ground_exact_energy)
+        self._ed_ground_energy_source: str = (
+            str(ed_ground_exact_energy_source)
+            if ed_ground_exact_energy_source not in {None, ""}
+            else (
+                "artifact_static_ed_ground_energy"
+                if self._ed_ground_energy is not None
+                else "controller_hmat_lowest_eigenpair"
+            )
+        )
+        self._ed_ground_full_hilbert_energy: float | None = None
+        self._ed_ground_state: np.ndarray | None = None
+        self._ed_ground_helper: RealtimeExactAuditHelper | None = None
+        self._ed_ground_init_error: str | None = None
+        self._ed_ground_state_disabled_reason: str | None = None
+        try:
+            evals, evecs = np.linalg.eigh(np.asarray(controller.hmat, dtype=complex))
+            idx = int(np.argmin(np.asarray(evals, dtype=float)))
+            full_hilbert_ground_energy = float(np.real(evals[idx]))
+            self._ed_ground_full_hilbert_energy = float(full_hilbert_ground_energy)
+            if self._ed_ground_energy is None:
+                self._ed_ground_energy = float(full_hilbert_ground_energy)
+                self._ed_ground_energy_source = "controller_hmat_lowest_eigenpair"
+            energy_mismatch = abs(
+                float(full_hilbert_ground_energy) - float(self._ed_ground_energy)
+            )
+            if energy_mismatch > self._ED_GROUND_ENERGY_MATCH_ATOL:
+                self._ed_ground_state_disabled_reason = (
+                    "full_hilbert_ground_energy_mismatch_with_artifact_target"
+                )
+                return
+            self._ed_ground_state = np.asarray(evecs[:, idx], dtype=complex).reshape(-1)
+            self._ed_ground_helper = RealtimeExactAuditHelper(
+                h_poly=controller.h_poly,
+                hmat=np.asarray(controller.hmat, dtype=complex),
+                psi_initial=np.asarray(self._ed_ground_state, dtype=complex),
+                times=np.asarray(controller.times, dtype=float),
+                drive_config=getattr(controller, "_drive_config", None),
+                drive_profile=getattr(controller, "_drive_profile", None),
+                drive_coeff_provider_exyz=getattr(controller, "_drive_coeff_provider_exyz", None),
+                drive_model=getattr(controller, "_drive_model", None),
+                exact_reference_cache=getattr(exact_helper, "_exact_reference_cache", None),
+            )
+        except Exception as exc:  # pragma: no cover - defensive diagnostics
+            self._ed_ground_init_error = f"{type(exc).__name__}: {exc}"
 
     def on_checkpoint(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         time_value = float(payload["time"])
@@ -798,11 +876,95 @@ class RealtimeExactAuditObserver:
                 site_occ_exact,
             ),
         }
+        if self._ed_ground_helper is not None:
+            psi_ed_ground = np.asarray(
+                self._ed_ground_helper.state_at(float(time_value)), dtype=complex
+            ).reshape(-1)
+            energy_ed_ground = float(
+                np.real(
+                    np.vdot(
+                        psi_ed_ground,
+                        np.asarray(step_hamiltonian.hmat, dtype=complex) @ psi_ed_ground,
+                    )
+                )
+            )
+            ed_obs = _benchmark_snapshot_payload(
+                self.controller._observable_snapshot(psi_ed_ground)
+            )
+            site_occ_ed, _ed_site_label, _ed_site_components = _matching_vector_or_none(
+                ed_obs
+            )
+            site_occ_abs_error_ed = _vector_abs_error_or_none(
+                site_occ_controller,
+                site_occ_ed,
+            )
+            primary_density_ed = _finite_or_none(
+                self.controller._primary_density_value_from_snapshot(ed_obs)
+            )
+            trajectory_update.update(
+                {
+                    "energy_total_ed_ground": float(energy_ed_ground),
+                    "abs_energy_total_error_to_ed_ground": float(
+                        abs(float(energy_controller) - float(energy_ed_ground))
+                    ),
+                    "fidelity_ed_ground": float(abs(np.vdot(psi_ed_ground, psi_current)) ** 2),
+                    "primary_density_ed_ground": primary_density_ed,
+                    "abs_primary_density_error_to_ed_ground": _abs_error_or_none(
+                        primary_density_controller,
+                        primary_density_ed,
+                    ),
+                    "staggered_ed_ground": ed_obs.get("staggered"),
+                    "abs_staggered_error_to_ed_ground": _abs_error_or_none(
+                        controller_obs.get("staggered"),
+                        ed_obs.get("staggered"),
+                    ),
+                    "doublon_ed_ground": ed_obs.get("doublon"),
+                    "abs_doublon_error_to_ed_ground": _abs_error_or_none(
+                        controller_obs.get("doublon"),
+                        ed_obs.get("doublon"),
+                    ),
+                    "site_occupations_ed_ground": [float(x) for x in site_occ_ed],
+                    "site_occupations_abs_error_to_ed_ground": (
+                        None
+                        if site_occ_abs_error_ed is None
+                        else [float(x) for x in site_occ_abs_error_ed]
+                    ),
+                    "site_occupations_abs_error_to_ed_ground_max": _vector_error_max_or_none(
+                        site_occ_controller,
+                        site_occ_ed,
+                    ),
+                }
+            )
+        elif self._ed_ground_energy is not None:
+            # Sector-constrained artifacts (for example Hubbard) may carry a
+            # filtered exact target energy whose eigenvector is not the lowest
+            # vector of the full matrix.  Keep the energy target, but do not
+            # fabricate fidelity/observable targets from the wrong state.
+            energy_ed_ground = float(self._ed_ground_energy)
+            trajectory_update.update(
+                {
+                    "energy_total_ed_ground": float(energy_ed_ground),
+                    "abs_energy_total_error_to_ed_ground": float(
+                        abs(float(energy_controller) - float(energy_ed_ground))
+                    ),
+                }
+            )
         ledger_update = {
             "energy_total_exact": float(energy_exact),
             "abs_energy_total_error": float(abs(float(energy_controller) - float(energy_exact))),
             "fidelity_exact": float(fidelity_exact),
         }
+        if "energy_total_ed_ground" in trajectory_update:
+            ledger_update.update(
+                {
+                    "energy_total_ed_ground": trajectory_update.get("energy_total_ed_ground"),
+                    "abs_energy_total_error_to_ed_ground": trajectory_update.get(
+                        "abs_energy_total_error_to_ed_ground"
+                    ),
+                }
+            )
+            if "fidelity_ed_ground" in trajectory_update:
+                ledger_update["fidelity_ed_ground"] = trajectory_update.get("fidelity_ed_ground")
         post_prune_psi = payload.get("post_prune_psi")
         if post_prune_psi is not None:
             reduced_psi = np.asarray(post_prune_psi, dtype=complex).reshape(-1)
@@ -879,11 +1041,106 @@ class RealtimeExactAuditObserver:
         reference_payload["primary_density_mode"] = str(
             self.controller._exact_forecast_primary_density_target_mode()
         )
+        energy_target_enabled = self._ed_ground_energy is not None
+        state_target_enabled = self._ed_ground_helper is not None
+        drive_enabled = getattr(self.controller, "_drive_config", None) is not None
+        if state_target_enabled:
+            ed_ground_kind = "exact_trajectory_from_static_hamiltonian_ed_ground_state"
+            drive_scope = "same_time_dependent_hamiltonian" if drive_enabled else "static_hamiltonian"
+            initial_state = "static_hamiltonian_ed_ground_state"
+        elif energy_target_enabled:
+            ed_ground_kind = "artifact_static_ed_ground_energy"
+            drive_scope = (
+                "static_ground_energy_only; state trajectory target unavailable"
+                if drive_enabled
+                else "static_hamiltonian_energy_only"
+            )
+            initial_state = None
+        else:
+            ed_ground_kind = "unavailable_static_ed_ground_energy"
+            drive_scope = "unavailable"
+            initial_state = None
+        ed_ground_payload: dict[str, Any] = {
+            "enabled": bool(energy_target_enabled),
+            "state_target_enabled": bool(state_target_enabled),
+            "kind": str(ed_ground_kind),
+            "static_ground_energy": self._ed_ground_energy,
+            "exact_energy": self._ed_ground_energy,
+            "source": str(self._ed_ground_energy_source),
+            "full_hilbert_ground_energy": self._ed_ground_full_hilbert_energy,
+            "energy_match_tolerance": float(self._ED_GROUND_ENERGY_MATCH_ATOL),
+            "reference_method": None,
+            "reference_steps_multiplier": None,
+            "initial_state": initial_state,
+            "drive_scope": drive_scope,
+        }
+        if self._ed_ground_state_disabled_reason is not None:
+            ed_ground_payload["state_target_disabled_reason"] = str(
+                self._ed_ground_state_disabled_reason
+            )
+        if self._ed_ground_helper is not None:
+            target_reference_payload = dict(self._ed_ground_helper.reference_payload())
+            ed_ground_payload.update(
+                {
+                    "reference_method": target_reference_payload.get("reference_method"),
+                    "reference_steps_multiplier": target_reference_payload.get(
+                        "reference_steps_multiplier"
+                    ),
+                    "projection_time_sampling": target_reference_payload.get(
+                        "projection_time_sampling"
+                    ),
+                    "geometry_sample_time_policy": target_reference_payload.get(
+                        "geometry_sample_time_policy"
+                    ),
+                    "drive_profile": target_reference_payload.get("drive_profile"),
+                }
+            )
+        elif self._ed_ground_init_error is not None:
+            ed_ground_payload["error"] = str(self._ed_ground_init_error)
+
+        summary_update: dict[str, Any] = {
+            "reference_mode": "benchmark_exact",
+            "reference_enabled": True,
+            "ed_ground_energy_target_enabled": bool(energy_target_enabled),
+            "ed_ground_energy_target_state_enabled": bool(state_target_enabled),
+            "ed_ground_energy_target_kind": str(ed_ground_payload["kind"]),
+            "ed_ground_energy_target_exact_energy": self._ed_ground_energy,
+            "ed_ground_energy_target_source": str(ed_ground_payload["source"]),
+        }
+        if self._ed_ground_state_disabled_reason is not None:
+            summary_update["ed_ground_energy_target_state_disabled_reason"] = str(
+                self._ed_ground_state_disabled_reason
+            )
+        summary_update.update(
+            _summary_stats_for_values(
+                _finite_values(trajectory, "abs_energy_total_error_to_ed_ground"),
+                prefix="abs_energy_total_error_to_ed_ground",
+            )
+        )
+        summary_update.update(
+            _summary_stats_for_values(
+                _finite_values(trajectory, "abs_primary_density_error_to_ed_ground"),
+                prefix="abs_primary_density_error_to_ed_ground",
+            )
+        )
+        summary_update.update(
+            _summary_stats_for_values(
+                _finite_values(trajectory, "site_occupations_abs_error_to_ed_ground_max"),
+                prefix="site_occupations_abs_error_to_ed_ground_max",
+            )
+        )
+        summary_update.update(
+            _summary_stats_for_values(
+                _finite_values(trajectory, "fidelity_ed_ground"),
+                prefix="fidelity_ed_ground",
+            )
+        )
+        if self._ed_ground_init_error is not None:
+            summary_update["ed_ground_energy_target_error"] = str(self._ed_ground_init_error)
+
+        reference_payload["ed_ground_energy_target"] = ed_ground_payload
         return {
-            "summary_update": {
-                "reference_mode": "benchmark_exact",
-                "reference_enabled": True,
-            },
+            "summary_update": summary_update,
             "reference": reference_payload,
         }
 
@@ -891,9 +1148,17 @@ class RealtimeExactAuditObserver:
 def run_controller_with_exact_audit(
     controller: Any,
     exact_helper: RealtimeExactAuditHelper | None = None,
+    *,
+    ed_ground_exact_energy: float | None = None,
+    ed_ground_exact_energy_source: str | None = None,
 ):
     helper = exact_helper or build_exact_audit_helper_for_controller(controller)
-    observer = RealtimeExactAuditObserver(controller, helper)
+    observer = RealtimeExactAuditObserver(
+        controller,
+        helper,
+        ed_ground_exact_energy=ed_ground_exact_energy,
+        ed_ground_exact_energy_source=ed_ground_exact_energy_source,
+    )
     return controller.run(checkpoint_observer=observer)
 
 

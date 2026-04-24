@@ -254,6 +254,35 @@ def _assert_spinful_lattice_benchmark_exact_payload(
     assert math.isfinite(float(first_row["fidelity_exact"]))
     assert math.isfinite(float(first_row["abs_primary_density_error"]))
     assert "NaN" not in payload_text
+    _assert_ed_ground_energy_target_payload(payload)
+
+
+def _assert_ed_ground_energy_target_payload(payload: dict[str, object]) -> None:
+    first_row = payload["trajectory"][0]
+    summary = payload["summary"]
+    reference = payload["reference"]
+    target = reference["ed_ground_energy_target"]
+
+    assert target["enabled"] is True
+    assert target["kind"] in {
+        "static_hamiltonian_ed_ground_energy",
+        "artifact_static_ed_ground_energy",
+        "exact_trajectory_from_static_hamiltonian_ed_ground_state",
+    }
+    exact_energy = float(target.get("exact_energy", target.get("static_ground_energy")))
+    assert math.isfinite(exact_energy)
+    assert summary["ed_ground_energy_target_enabled"] is True
+    assert float(summary["ed_ground_energy_target_exact_energy"]) == pytest.approx(exact_energy)
+    assert "abs_energy_total_error_to_ed_ground" in first_row
+    assert "energy_total_ed_ground" in first_row
+    controller_energy = float(
+        first_row.get("energy_total_controller", first_row.get("energy_total"))
+    )
+    assert float(first_row["energy_total_ed_ground"]) == pytest.approx(exact_energy)
+    assert float(first_row["abs_energy_total_error_to_ed_ground"]) == pytest.approx(
+        abs(controller_energy - exact_energy)
+    )
+    assert math.isfinite(float(summary["final_abs_energy_total_error_to_ed_ground"]))
 
 
 def _assert_spinful_lattice_exact_v1_ham_full_append_payload(
@@ -317,6 +346,7 @@ def _assert_spinless_tv_benchmark_exact_payload(
     assert math.isfinite(float(first_row["staggered"]))
     assert math.isfinite(float(first_row["staggered_exact"]))
     assert math.isfinite(float(first_row["spinless_particle_number"]))
+    _assert_ed_ground_energy_target_payload(payload)
     assert math.isfinite(float(first_row["spinless_staggered_density"]))
     assert math.isfinite(float(first_row["fidelity_exact"]))
     assert math.isfinite(float(first_row["abs_primary_density_error"]))
@@ -438,6 +468,7 @@ def test_realtime_from_adapt_artifact_spin_boson_fixture_writes_benchmark_exact_
     assert first_row["staggered_exact"] is None
     assert first_row["abs_staggered_error"] is None
     assert "NaN" not in payload_text
+    _assert_ed_ground_energy_target_payload(payload)
 
 
 def test_realtime_from_adapt_artifact_rejects_spin_boson_benchmark_exact_with_non_auto_primary_density_mode(
@@ -496,6 +527,7 @@ def test_realtime_from_adapt_artifact_bose_hubbard_fixture_writes_benchmark_exac
     assert first_row["doublon_exact"] is None
     assert first_row["abs_doublon_error"] is None
     assert "NaN" not in payload_text
+    _assert_ed_ground_energy_target_payload(payload)
 
 
 def test_realtime_from_adapt_artifact_hubbard_fixture_writes_benchmark_exact_output(
@@ -521,6 +553,15 @@ def test_realtime_from_adapt_artifact_hubbard_fixture_writes_benchmark_exact_out
         payload,
         family_key="hubbard",
     )
+    target = payload["reference"]["ed_ground_energy_target"]
+    assert target["kind"] == "artifact_static_ed_ground_energy"
+    assert target["state_target_enabled"] is False
+    assert target["state_target_disabled_reason"] == (
+        "full_hilbert_ground_energy_mismatch_with_artifact_target"
+    )
+    assert float(target["exact_energy"]) == pytest.approx(-0.8284271247461902)
+    assert float(target["full_hilbert_ground_energy"]) == pytest.approx(-1.0)
+    assert "fidelity_ed_ground" not in payload["trajectory"][0]
 
 
 def test_realtime_from_adapt_artifact_ionic_hubbard_fixture_writes_benchmark_exact_output(
@@ -1162,11 +1203,25 @@ def test_realtime_from_adapt_artifact_spin_boson_drive_nonzero_benchmark_exact_r
     assert payload["route_config"]["drive_enabled"] is True
     assert payload["reference"]["reference_mode"] == "benchmark_exact"
     assert payload["reference"]["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+    assert payload["reference"]["ed_ground_energy_target"]["enabled"] is True
+    assert (
+        payload["reference"]["ed_ground_energy_target"]["kind"]
+        == "exact_trajectory_from_static_hamiltonian_ed_ground_state"
+    )
+    assert payload["reference"]["ed_ground_energy_target"]["drive_scope"] == (
+        "same_time_dependent_hamiltonian"
+    )
     assert payload["trajectory"]
     assert any(int(row.get("drive_term_count", 0)) > 0 for row in payload["trajectory"])
     assert all(math.isfinite(float(row["physical_time"])) for row in payload["trajectory"])
     assert all(math.isfinite(float(row["fidelity_exact"])) for row in payload["trajectory"])
     assert all(math.isfinite(float(row["abs_energy_total_error"])) for row in payload["trajectory"])
+    assert all(
+        math.isfinite(float(row["abs_energy_total_error_to_ed_ground"]))
+        for row in payload["trajectory"]
+    )
+    assert all(math.isfinite(float(row["fidelity_ed_ground"])) for row in payload["trajectory"])
+    assert math.isfinite(float(payload["summary"]["final_abs_energy_total_error_to_ed_ground"]))
     assert all(math.isfinite(float(row["abs_primary_density_error"])) for row in payload["trajectory"])
     assert first_row["doublon"] is None
     assert first_row["staggered"] is None
@@ -1207,16 +1262,22 @@ def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_benchmark_exact_
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_exact_v1(
+def test_realtime_from_adapt_artifact_accepts_driven_spin_boson_exact_v1(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
-        _driven_cli_args(tmp_path, drive_A=0.6)
+        _driven_cli_args(tmp_path, drive_A=0.6, reference_mode="benchmark_exact")
         + ["--checkpoint-controller-mode", "exact_v1"]
     )
 
-    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
-        build_controller_bundle_from_args(args)
+    bundle = build_controller_bundle_from_args(args)
+    controller = bundle["controller"]
+
+    assert bundle["drive_config"] is not None
+    assert bundle["exact_helper"] is not None
+    assert controller.resolved_problem.family_key == "spin_boson"
+    assert getattr(controller, "_drive_model", None) is not None
+    assert getattr(controller.replay_context, "append_family_terms_count", 0) > 0
 
 
 def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_oracle_v1(
@@ -1520,6 +1581,7 @@ def test_realtime_from_adapt_artifact_hubbard_driven_exact_v1_a0_matches_static_
     assert static_payload["route_config"]["drive_enabled"] is False
     assert driven_payload["route_config"]["drive_enabled"] is True
     assert driven_payload["reference"]["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+    assert driven_payload["reference"]["ed_ground_energy_target"]["enabled"] is True
     assert len(static_payload["trajectory"]) == len(driven_payload["trajectory"])
     for static_row, driven_row in zip(static_payload["trajectory"], driven_payload["trajectory"]):
         assert int(driven_row.get("drive_term_count", 0)) == 0
@@ -1535,6 +1597,15 @@ def test_realtime_from_adapt_artifact_hubbard_driven_exact_v1_a0_matches_static_
             float(static_row["abs_energy_total_error"]),
             abs=1.0e-10,
         )
+        assert float(driven_row["abs_energy_total_error_to_ed_ground"]) == pytest.approx(
+            float(static_row["abs_energy_total_error_to_ed_ground"]),
+            abs=1.0e-10,
+        )
+        if "fidelity_ed_ground" in static_row or "fidelity_ed_ground" in driven_row:
+            assert float(driven_row["fidelity_ed_ground"]) == pytest.approx(
+                float(static_row["fidelity_ed_ground"]),
+                abs=1.0e-10,
+            )
         assert float(driven_row["abs_primary_density_error"]) == pytest.approx(
             float(static_row["abs_primary_density_error"]),
             abs=1.0e-10,

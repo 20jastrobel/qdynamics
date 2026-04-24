@@ -13,6 +13,7 @@ from pipelines.exact_bench.noise_oracle_runtime import (
     assess_oracle_execution_capability,
     normalize_oracle_execution_request,
 )
+from pipelines.static_adapt.builders.problem_setup import _resolve_exact_energy_from_payload
 from pipelines.hardcoded.hh_fixed_manifold_mclachlan import (
     FixedManifoldRunSpec,
     load_run_context,
@@ -86,6 +87,110 @@ def _to_jsonable(value: Any) -> Any:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return [_to_jsonable(item) for item in value]
     return value
+
+
+def _finite_float_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return float(out) if np.isfinite(out) else None
+
+
+def _controller_energy_from_row(row: Mapping[str, Any]) -> float | None:
+    for key in ("energy_total_controller", "energy_total"):
+        out = _finite_float_or_none(row.get(key))
+        if out is not None:
+            return float(out)
+    return None
+
+
+def _exact_energy_target_from_loaded(loaded: Any) -> tuple[float | None, str | None]:
+    payload_candidates = (
+        getattr(loaded, "payload", None),
+        getattr(getattr(loaded, "replay_context", None), "payload_in", None),
+    )
+    for payload in payload_candidates:
+        if isinstance(payload, Mapping):
+            exact_energy = _resolve_exact_energy_from_payload(payload)
+            if exact_energy is not None:
+                return float(exact_energy), "artifact_payload"
+    return None, None
+
+
+def annotate_ed_ground_energy_target(
+    payload: dict[str, Any],
+    *,
+    exact_energy: float | None,
+    source: str | None,
+    drive_enabled: bool,
+) -> None:
+    """Add physical ED-ground energy target metrics alongside seed-trajectory metrics.
+
+    The existing benchmark_exact columns compare against exact time evolution of the
+    ADAPT/scaffold seed.  These target columns compare controller energy to the
+    exact diagonalized static ground energy carried by the source artifact, so a
+    bad seed cannot look physically perfect merely by being tracked exactly.
+    """
+
+    exact = _finite_float_or_none(exact_energy)
+    enabled = exact is not None
+    target_payload = {
+        "enabled": bool(enabled),
+        "kind": "static_hamiltonian_ed_ground_energy",
+        "exact_energy": exact,
+        "source": source,
+        "note": (
+            "Energy target is the static ED ground-state energy from the seed artifact. "
+            "Existing abs_energy_total_error remains the exact propagation error from the ADAPT/scaffold seed."
+        ),
+    }
+    if bool(drive_enabled):
+        target_payload["drive_scope"] = (
+            "static_ground_energy_only; driven ED-ground trajectory target is not yet emitted"
+        )
+    if not enabled:
+        return
+    reference = payload.setdefault("reference", {})
+    if isinstance(reference, dict):
+        reference.setdefault("ed_ground_energy_target", dict(target_payload))
+
+    summary = payload.setdefault("summary", {})
+    if not isinstance(summary, dict):
+        return
+    if summary.get("final_abs_energy_total_error_to_ed_ground") is not None:
+        return
+    summary["ed_ground_energy_target_enabled"] = True
+    summary["ed_ground_energy_target_kind"] = str(target_payload["kind"])
+    summary["ed_ground_energy_target_exact_energy"] = exact
+    summary["ed_ground_energy_target_source"] = source
+    if bool(drive_enabled):
+        summary["ed_ground_energy_target_drive_scope"] = target_payload["drive_scope"]
+
+    errors: list[float] = []
+    rows = payload.get("trajectory", [])
+    if isinstance(rows, list):
+        for raw_row in rows:
+            if not isinstance(raw_row, dict):
+                continue
+            energy = _controller_energy_from_row(raw_row)
+            if energy is None:
+                continue
+            raw_row["energy_total_ed_ground"] = float(exact)
+            raw_row["abs_energy_total_error_to_ed_ground"] = float(
+                abs(float(energy) - float(exact))
+            )
+            errors.append(float(raw_row["abs_energy_total_error_to_ed_ground"]))
+
+    if errors:
+        summary["initial_abs_energy_total_error_to_ed_ground"] = float(errors[0])
+        summary["final_abs_energy_total_error_to_ed_ground"] = float(errors[-1])
+        summary["mean_abs_energy_total_error_to_ed_ground"] = float(np.mean(errors))
+        summary["max_abs_energy_total_error_to_ed_ground"] = float(np.max(errors))
+    else:
+        summary["ed_ground_energy_target_missing_reason"] = "trajectory_energy_unavailable"
 
 
 def _parse_string_tuple(raw: str | None) -> tuple[str, ...]:
@@ -560,6 +665,8 @@ def build_output_payload(
     oracle_config: OracleConfig | None,
     result: Any,
     compile_audit: Mapping[str, Any] | None = None,
+    ed_ground_exact_energy: float | None = None,
+    ed_ground_exact_energy_source: str | None = None,
 ) -> dict[str, Any]:
     replay_context = loaded.replay_context
     oracle_request = (
@@ -668,6 +775,12 @@ def build_output_payload(
     }
     if compile_audit is not None:
         payload["compile_audit"] = _to_jsonable(compile_audit)
+    annotate_ed_ground_energy_target(
+        payload,
+        exact_energy=ed_ground_exact_energy,
+        source=ed_ground_exact_energy_source,
+        drive_enabled=bool(drive_config is not None and drive_config.enabled),
+    )
     return payload
 
 
@@ -681,10 +794,18 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
     resolved_drive_config = bundle["drive_config"]
     controller = bundle["controller"]
     exact_helper = bundle.get("exact_helper")
+    ed_ground_exact_energy, ed_ground_exact_energy_source = _exact_energy_target_from_loaded(
+        loaded
+    )
     result = (
         controller.run()
         if exact_helper is None
-        else run_controller_with_exact_audit(controller, exact_helper)
+        else run_controller_with_exact_audit(
+            controller,
+            exact_helper,
+            ed_ground_exact_energy=ed_ground_exact_energy,
+            ed_ground_exact_energy_source=ed_ground_exact_energy_source,
+        )
     )
     compile_audit_config = build_compile_audit_config_from_args(args)
     compile_audit = None
@@ -701,6 +822,8 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         oracle_config=oracle_config,
         result=result,
         compile_audit=compile_audit,
+        ed_ground_exact_energy=ed_ground_exact_energy,
+        ed_ground_exact_energy_source=ed_ground_exact_energy_source,
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")

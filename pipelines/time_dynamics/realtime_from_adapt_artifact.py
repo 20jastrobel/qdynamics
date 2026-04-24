@@ -245,9 +245,13 @@ def build_controller_seed_from_args(
                     raise ValueError(
                         "Driven spin_boson neutral realtime currently requires num_sites == 1."
                     )
-                if controller_mode != "off":
+                if controller_mode not in {"off", "exact_v1"}:
                     raise ValueError(
-                        "Driven spin_boson neutral realtime currently requires --checkpoint-controller-mode off."
+                        "Driven spin_boson neutral realtime currently supports --checkpoint-controller-mode off or exact_v1."
+                    )
+                if controller_mode == "exact_v1" and reference_mode != "benchmark_exact":
+                    raise ValueError(
+                        "Driven spin_boson exact_v1 currently requires --checkpoint-controller-reference-mode benchmark_exact."
                     )
                 if reference_mode not in {"off", "benchmark_exact"}:
                     raise ValueError(
@@ -259,7 +263,15 @@ def build_controller_seed_from_args(
                     )
                 if reference_mode == "benchmark_exact" and primary_density_mode != "auto":
                     raise ValueError(
-                        "Milestone B driven spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                        "Driven spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                    )
+                if append_pool_family in {"", "match_replay"} and controller_mode == "exact_v1":
+                    effective_append_pool_family = "full_meta"
+                elif append_pool_family not in {"", "match_replay", "full_meta"}:
+                    raise ValueError(
+                        "spin_boson exact_v1 neutral realtime currently supports only "
+                        "the default/match_replay route, which promotes to full_meta, or "
+                        "--append-pool-family full_meta."
                     )
             elif reference_mode not in {"off", "benchmark_exact"}:
                 raise ValueError(
@@ -517,10 +529,17 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
     resolved_drive_config = bundle["drive_config"]
     controller = bundle["controller"]
     exact_helper = bundle.get("exact_helper")
+    ed_ground_exact_energy = bundle["runtime_input"].exact_energy
+    ed_ground_exact_energy_source = "runtime_input.exact_energy"
     result = (
         controller.run()
         if exact_helper is None
-        else run_controller_with_exact_audit(controller, exact_helper)
+        else run_controller_with_exact_audit(
+            controller,
+            exact_helper,
+            ed_ground_exact_energy=ed_ground_exact_energy,
+            ed_ground_exact_energy_source=ed_ground_exact_energy_source,
+        )
     )
     compile_audit_config = build_compile_audit_config_from_args(args)
     compile_audit = None
@@ -537,6 +556,8 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         oracle_config=oracle_config,
         result=result,
         compile_audit=compile_audit,
+        ed_ground_exact_energy=ed_ground_exact_energy,
+        ed_ground_exact_energy_source=ed_ground_exact_energy_source,
     )
     payload["runtime_contract"] = {
         "problem_family": str(bundle["runtime_input"].resolved_problem.family_key),

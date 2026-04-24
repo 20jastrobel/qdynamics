@@ -591,9 +591,13 @@ class RealtimeCheckpointController:
             replay_context=replay_context_local,
         )
         if self._drive_config is not None and self._family_key == "spin_boson":
-            if str(cfg.mode) != "off":
+            if str(cfg.mode) not in {"off", "exact_v1"}:
                 raise ValueError(
-                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-mode off."
+                    "Driven spin_boson neutral realtime currently supports --checkpoint-controller-mode off or exact_v1."
+                )
+            if str(cfg.mode) == "exact_v1" and str(cfg.reference_mode) != "benchmark_exact":
+                raise ValueError(
+                    "Driven spin_boson exact_v1 currently requires --checkpoint-controller-reference-mode benchmark_exact."
                 )
             if str(cfg.reference_mode) not in {"off", "benchmark_exact"}:
                 raise ValueError(
