@@ -3817,7 +3817,7 @@ def test_realtime_controller_emits_early_stop_progress_and_partial_before_final(
         "runtime_parameter_count",
         "labels",
     }
-    assert set(early_stop_partial["summary"].keys()) == {
+    expected_summary_keys = {
         "append_count",
         "prune_count",
         "repair_count",
@@ -3832,6 +3832,9 @@ def test_realtime_controller_emits_early_stop_progress_and_partial_before_final(
         "final_logical_block_count",
         "final_runtime_parameter_count",
     }
+    assert expected_summary_keys <= set(early_stop_partial["summary"].keys())
+    assert "high_miss_no_admit_count" in early_stop_partial["summary"]
+    assert "first_bad_high_miss_no_admit_checkpoint_diagnostic" in early_stop_partial["summary"]
     assert early_stop_partial["summary"]["append_count"] == result.summary["append_count"]
     assert early_stop_partial["summary"]["prune_count"] == result.summary["prune_count"]
     assert early_stop_partial["summary"]["repair_count"] == result.summary["repair_count"]
@@ -3889,6 +3892,11 @@ def test_realtime_controller_default_high_miss_no_admit_soft_fallback_advances_p
     assert result.summary["high_miss_no_admit_policy"] == "bounded_stay_advance"
     assert result.summary["repair_count"] == 0
     assert result.summary["repair_event_row_count"] == 0
+    assert result.summary["full_horizon_gate_passed"] is True
+    assert result.summary["full_horizon_gate_reason"] == "passed"
+    assert result.summary["high_miss_count"] >= 1
+    assert result.summary["high_miss_no_admit_count"] >= 1
+    assert result.summary["first_bad_high_miss_no_admit_checkpoint_diagnostic"] is not None
     assert result.summary["high_miss_no_admit_soft_fallback_count"] >= 1
     assert result.summary["high_miss_no_admit_soft_fallback_warning_count"] == result.summary[
         "high_miss_no_admit_soft_fallback_count"
@@ -3963,6 +3971,12 @@ def test_realtime_controller_repair_stop_on_high_miss_no_admit_does_not_advance(
 
     assert result.summary["status"] == "stopped_early"
     assert result.summary["early_stop_reason"] == "repair_required_high_miss_no_admit"
+    assert result.summary["full_horizon_gate_passed"] is False
+    assert result.summary["full_horizon_gate_reason"] == "early_stop:repair_required_high_miss_no_admit"
+    assert result.summary["high_miss_count"] == 1
+    assert result.summary["high_miss_no_admit_count"] == 1
+    assert result.summary["high_miss_no_admit_reason_counts"] == {"no_confirmed_candidates": 1}
+    assert result.summary["first_bad_high_miss_no_admit_checkpoint_diagnostic"]["checkpoint_index"] == 0
     assert result.summary["repair_count"] == 1
     assert result.summary["append_count"] == 0
     assert result.summary["stay_count"] == 0

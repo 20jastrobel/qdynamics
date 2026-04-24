@@ -142,13 +142,20 @@ def _write_artifact(
     return path
 
 
-def _obs(case_id: str, *, stage: int, status: str = "completed", high: bool = False) -> MatrixCaseObservation:
+def _obs(
+    case_id: str,
+    *,
+    stage: int,
+    status: str = "completed",
+    high: bool = False,
+    metrics: dict[str, object] | None = None,
+) -> MatrixCaseObservation:
     return MatrixCaseObservation(
         case_id=case_id,
         stage=stage,
         status=status,
         case={"case_id": case_id, "stage": stage},
-        metrics={},
+        metrics={} if metrics is None else dict(metrics),
         high_signal={"is_high_signal": bool(high), "reasons": ["test"] if high else []},
         invalid_reasons=[] if status == "completed" else ["test"],
         result_json=f"{case_id}/result.json",
@@ -569,6 +576,67 @@ def test_matrix_summary_classifies_cases_and_high_signal(tmp_path: Path) -> None
     assert summary["defaults"]["drive_t0_explicit"] is False
     assert summary["defaults"]["repair_retry_max_attempts"] == 2
     assert summary["defaults"]["repair_retry_admission_policy"] == "strict"
+
+
+def test_matrix_summary_promotes_full_horizon_and_high_miss_diagnostics(tmp_path: Path) -> None:
+    args = matrix.build_parser().parse_args(
+        ["--artifact-json", "artifact.json", "--output-dir", str(tmp_path), "--tag", "unit_diag"]
+    )
+    observations = [
+        _obs(
+            "completed_full",
+            stage=1,
+            metrics={
+                "full_horizon_gate_passed": True,
+                "full_horizon_gate_reason": "passed",
+                "high_miss_count": 2,
+                "high_miss_no_admit_count": 0,
+                "append_no_harm_veto_count": 0,
+            },
+        ),
+        _obs(
+            "early_case",
+            stage=1,
+            status="invalid",
+            metrics={
+                "full_horizon_gate_passed": False,
+                "full_horizon_gate_reason": "early_stop:repair_required_high_miss_no_admit",
+                "full_horizon_final_time": 1.0,
+                "full_horizon_expected_t_final": 2.0,
+                "full_horizon_observed_row_count": 2,
+                "full_horizon_expected_row_count": 3,
+                "high_miss_count": 1,
+                "high_miss_no_admit_count": 1,
+                "append_no_harm_veto_count": 1,
+                "high_miss_no_admit_reason_counts": {"no_harm_condition_worse": 1},
+                "high_miss_no_admit_resolution_counts": {"bounded_stay_advance": 1},
+                "append_no_harm_veto_reason_counts": {"no_harm_condition_worse": 1},
+                "first_bad_high_miss_no_admit_checkpoint_diagnostic": {
+                    "checkpoint_index": 4,
+                    "high_miss_no_admit_reason": "no_harm_condition_worse",
+                },
+            },
+        ),
+    ]
+    summary = build_matrix_summary(
+        args=args,
+        run_root=tmp_path / "unit_diag",
+        observations=observations,
+        planned_cases=stage0_cases(),
+        done=True,
+    )
+
+    assert summary["full_horizon_observed_case_count"] == 2
+    assert summary["full_horizon_passed_case_count"] == 1
+    assert summary["full_horizon_failed_case_count"] == 1
+    assert summary["full_horizon_all_observed_cases_passed"] is False
+    assert summary["full_horizon_failed_cases"][0]["case_id"] == "early_case"
+    diag = summary["high_miss_diagnostics"]
+    assert diag["high_miss_count"] == 3
+    assert diag["high_miss_no_admit_count"] == 1
+    assert diag["append_no_harm_veto_count"] == 1
+    assert diag["high_miss_no_admit_reason_counts"] == {"no_harm_condition_worse": 1}
+    assert diag["first_bad_high_miss_no_admit_case"]["case_id"] == "early_case"
 
 
 def test_matrix_summary_records_explicit_repair_retry_config(tmp_path: Path) -> None:

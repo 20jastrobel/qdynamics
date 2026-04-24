@@ -15,7 +15,7 @@ import argparse
 import json
 import math
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -28,6 +28,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
+    high_miss_no_admit_diagnostic_counts,
     high_miss_no_admit_soft_fallback_counts,
     physical_trajectory_rows,
     trajectory_repair_counts,
@@ -56,6 +57,11 @@ class LoadedTrajectoryPayload:
     repair_event_row_count: int = 0
     trajectory_state_sample_count: int = 0
     high_miss_no_admit_soft_fallback_count: int = 0
+    high_miss_count: int = 0
+    high_miss_no_admit_count: int = 0
+    append_no_harm_veto_count: int = 0
+    high_miss_no_admit_reason_counts: dict[str, int] = field(default_factory=dict)
+    append_no_harm_veto_reason_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -204,6 +210,7 @@ def load_trajectory_payload(input_json: Path, *, time_key: str = "time") -> Load
     schema, rows_raw, container = _resolve_controller_rows(payload)
     repair_counts = trajectory_repair_counts(rows_raw)
     soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(rows_raw)
+    high_miss_no_admit_counts = high_miss_no_admit_diagnostic_counts(rows_raw)
     rows = physical_trajectory_rows(rows_raw)
     chosen_time_key = _select_time_key(rows, time_key)
 
@@ -266,6 +273,15 @@ def load_trajectory_payload(input_json: Path, *, time_key: str = "time") -> Load
         trajectory_state_sample_count=int(repair_counts["trajectory_state_sample_count"]),
         high_miss_no_admit_soft_fallback_count=int(
             soft_fallback_counts["high_miss_no_admit_soft_fallback_count"]
+        ),
+        high_miss_count=int(high_miss_no_admit_counts["high_miss_count"]),
+        high_miss_no_admit_count=int(high_miss_no_admit_counts["high_miss_no_admit_count"]),
+        append_no_harm_veto_count=int(high_miss_no_admit_counts["append_no_harm_veto_count"]),
+        high_miss_no_admit_reason_counts=dict(
+            high_miss_no_admit_counts["high_miss_no_admit_reason_counts"]
+        ),
+        append_no_harm_veto_reason_counts=dict(
+            high_miss_no_admit_counts["append_no_harm_veto_reason_counts"]
         ),
     )
 
@@ -794,6 +810,11 @@ def _analysis_metadata(
         "high_miss_no_admit_soft_fallback_count": int(
             payload.high_miss_no_admit_soft_fallback_count
         ),
+        "high_miss_count": int(payload.high_miss_count),
+        "high_miss_no_admit_count": int(payload.high_miss_no_admit_count),
+        "append_no_harm_veto_count": int(payload.append_no_harm_veto_count),
+        "high_miss_no_admit_reason_counts": dict(payload.high_miss_no_admit_reason_counts),
+        "append_no_harm_veto_reason_counts": dict(payload.append_no_harm_veto_reason_counts),
         "num_sites": int(num_sites),
         "dt": None if dt is None else float(dt),
         "t_initial": None if payload.times.size == 0 else float(payload.times[0]),

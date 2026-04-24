@@ -930,6 +930,45 @@ def build_matrix_summary(
         for obs in observations
         if bool(obs.high_signal.get("is_high_signal")) and obs.status == "completed"
     ]
+    full_horizon_observed = [
+        obs for obs in observations if "full_horizon_gate_passed" in dict(obs.metrics)
+    ]
+    full_horizon_failed_cases = [
+        {
+            "case_id": str(obs.case_id),
+            "status": str(obs.status),
+            "reason": str(obs.metrics.get("full_horizon_gate_reason", "failed")),
+            "final_time": obs.metrics.get("full_horizon_final_time"),
+            "expected_t_final": obs.metrics.get("full_horizon_expected_t_final"),
+            "observed_row_count": obs.metrics.get("full_horizon_observed_row_count"),
+            "expected_row_count": obs.metrics.get("full_horizon_expected_row_count"),
+        }
+        for obs in full_horizon_observed
+        if obs.metrics.get("full_horizon_gate_passed") is False
+    ]
+
+    def _sum_metric(key: str) -> int:
+        return int(sum(int(obs.metrics.get(key, 0) or 0) for obs in observations))
+
+    def _merge_metric_counts(key: str) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for obs in observations:
+            counts = obs.metrics.get(key, {})
+            if not isinstance(counts, Mapping):
+                continue
+            for count_key, value in counts.items():
+                out[str(count_key)] = int(out.get(str(count_key), 0)) + int(value)
+        return dict(sorted(out.items()))
+
+    first_bad_high_miss_no_admit_case = None
+    for obs in observations:
+        diag = obs.metrics.get("first_bad_high_miss_no_admit_checkpoint_diagnostic")
+        if isinstance(diag, Mapping):
+            first_bad_high_miss_no_admit_case = {
+                "case_id": str(obs.case_id),
+                "diagnostic": dict(diag),
+            }
+            break
     trial_params = _matrix_trial_params(args)
     miss_window, miss_count = _miss_persistence_window_count(trial_params.miss_persistence_spec)
     high_miss_policy = normalize_high_miss_no_admit_policy(
@@ -1020,6 +1059,30 @@ def build_matrix_summary(
         "failed_case_count": int(counts["failed"]),
         "high_signal_case_count": int(len(high_signal_cases)),
         "high_signal_cases": list(high_signal_cases),
+        "full_horizon_observed_case_count": int(len(full_horizon_observed)),
+        "full_horizon_passed_case_count": int(
+            sum(1 for obs in full_horizon_observed if obs.metrics.get("full_horizon_gate_passed") is True)
+        ),
+        "full_horizon_failed_case_count": int(len(full_horizon_failed_cases)),
+        "full_horizon_all_observed_cases_passed": bool(
+            full_horizon_observed and not full_horizon_failed_cases
+        ),
+        "full_horizon_failed_cases": list(full_horizon_failed_cases),
+        "high_miss_diagnostics": {
+            "high_miss_count": _sum_metric("high_miss_count"),
+            "high_miss_no_admit_count": _sum_metric("high_miss_no_admit_count"),
+            "append_no_harm_veto_count": _sum_metric("append_no_harm_veto_count"),
+            "high_miss_no_admit_reason_counts": _merge_metric_counts(
+                "high_miss_no_admit_reason_counts"
+            ),
+            "high_miss_no_admit_resolution_counts": _merge_metric_counts(
+                "high_miss_no_admit_resolution_counts"
+            ),
+            "append_no_harm_veto_reason_counts": _merge_metric_counts(
+                "append_no_harm_veto_reason_counts"
+            ),
+            "first_bad_high_miss_no_admit_case": first_bad_high_miss_no_admit_case,
+        },
         "planned_cases": [case.to_json() for case in planned_cases],
         "cases": [obs.to_json() for obs in observations],
     }

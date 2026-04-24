@@ -500,6 +500,8 @@ def test_trial_metrics_from_payload_computes_density_and_spectral_metrics(tmp_pa
     assert metrics["compiled_depth"] == 99
     assert metrics["compile_backend"] == "FakeMarrakesh"
     assert metrics["append_count"] == 1
+    assert metrics["full_horizon_gate_passed"] is False
+    assert metrics["full_horizon_gate_reason"] == "final_time_short"
     assert metrics["high_miss_no_admit_soft_fallback_count"] == 0
     assert metrics["high_miss_no_admit_soft_fallback_fraction"] == pytest.approx(0.0)
     assert metrics["ordinary_stay_count"] == 0
@@ -545,10 +547,13 @@ def test_trial_metrics_from_payload_short_early_stop_is_penalized_not_failed(tmp
     reasons = _invalid_reasons(metrics)
     assert metrics["trajectory_reached_final_time"] is False
     assert metrics["trajectory_reached_expected_rows"] is False
+    assert metrics["full_horizon_gate_passed"] is False
+    assert metrics["full_horizon_gate_reason"] == "early_stop:high_miss_no_admit_repair_stop"
     assert "missing_or_nonfinite:dominant_peak_abs_omega_error" in reasons
     assert "trajectory_early_stop:high_miss_no_admit_repair_stop" in reasons
     assert "trajectory_incomplete:final_time" in reasons
     assert "trajectory_incomplete:row_count" in reasons
+    assert "full_horizon_gate:early_stop:high_miss_no_admit_repair_stop" in reasons
 
 
 def test_trial_metrics_filters_repair_events_for_expected_rows(tmp_path: Path) -> None:
@@ -580,8 +585,11 @@ def test_trial_metrics_filters_repair_events_for_expected_rows(tmp_path: Path) -
     assert metrics["trajectory_state_sample_count"] == 3
     assert metrics["trajectory_reached_expected_rows"] is True
     assert metrics["trajectory_reached_final_time"] is True
+    assert metrics["full_horizon_gate_passed"] is True
+    assert metrics["full_horizon_gate_reason"] == "passed"
     assert "trajectory_incomplete:row_count" not in reasons
     assert "trajectory_incomplete:final_time" not in reasons
+    assert not any(reason.startswith("full_horizon_gate:") for reason in reasons)
 
 
 def test_trial_metrics_soft_fallback_is_physical_and_not_invalid_by_itself(tmp_path: Path) -> None:
@@ -592,10 +600,12 @@ def test_trial_metrics_soft_fallback_is_physical_and_not_invalid_by_itself(tmp_p
             "action_kind": "stay",
             "trajectory_sample_kind": "state_sample",
             "advances_time": True,
+            "controller_lane": "append",
             "high_miss_no_admit_soft_fallback": True,
             "high_miss_no_admit_soft_fallback_policy": "bounded_stay_advance",
             "high_miss_no_admit_soft_fallback_reason": "bounded_high_miss_no_admit_stay_advance",
             "repair_no_admit_diagnostics": {
+                "controller_lane": "append",
                 "strict_no_admit_reason": "no_confirmed_candidates",
                 "no_admit_resolution": "bounded_stay_advance",
                 "no_admit_resolution_advances_time": True,
@@ -625,10 +635,17 @@ def test_trial_metrics_soft_fallback_is_physical_and_not_invalid_by_itself(tmp_p
     reasons = _invalid_reasons(metrics)
 
     assert analysis["metadata"]["high_miss_no_admit_soft_fallback_count"] == 1
+    assert analysis["metadata"]["high_miss_count"] == 1
+    assert analysis["metadata"]["high_miss_no_admit_count"] == 1
     assert metrics["high_miss_no_admit_soft_fallback_count"] == 1
     assert metrics["high_miss_no_admit_soft_fallback_fraction"] == pytest.approx(1.0 / 3.0)
     assert metrics["ordinary_stay_count"] == 0
     assert metrics["soft_fallback_reason_counts"] == {"bounded_high_miss_no_admit_stay_advance": 1}
+    assert metrics["high_miss_count"] == 1
+    assert metrics["high_miss_no_admit_count"] == 1
+    assert metrics["high_miss_no_admit_reason_counts"] == {"no_confirmed_candidates": 1}
+    assert metrics["high_miss_no_admit_resolution_counts"] == {"bounded_stay_advance": 1}
+    assert metrics["first_bad_high_miss_no_admit_checkpoint_diagnostic"]["checkpoint_index"] is None
     assert metrics["repair_event_row_count"] == 0
     assert metrics["trajectory_state_sample_count"] == 3
     assert not any("soft_fallback" in reason for reason in reasons)
@@ -1705,6 +1722,30 @@ def test_trial_metrics_from_payload_tracks_guarded_admissions(tmp_path: Path) ->
     assert metrics["guardrail_d_shape_override_count"] == 1
     assert metrics["selection_reason_counts"]["d_shape_barrier_protected_horizon"] == 1
     assert metrics["decision_override_reason_counts"]["exact_forecast_d_shape_barrier_veto"] == 1
+
+
+def test_best_by_metric_skips_completed_trials_that_fail_full_horizon_gate() -> None:
+    early = realtime_optuna.TrialObservation(
+        trial_number=1,
+        params={},
+        objective=0.1,
+        status="completed",
+        metrics={"pair_mae_over_exact_span": 0.1, "full_horizon_gate_passed": False},
+        invalid_reasons=[],
+    )
+    complete = realtime_optuna.TrialObservation(
+        trial_number=2,
+        params={},
+        objective=0.2,
+        status="completed",
+        metrics={"pair_mae_over_exact_span": 0.2, "full_horizon_gate_passed": True},
+        invalid_reasons=[],
+    )
+
+    best = realtime_optuna._best_by_metric([early, complete], key="pair_mae_over_exact_span")
+
+    assert best is not None
+    assert best["trial_number"] == 2
 
 
 def test_write_json_serializes_paths_and_nonfinite(tmp_path: Path) -> None:

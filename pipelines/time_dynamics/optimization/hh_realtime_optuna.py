@@ -24,6 +24,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
+    full_horizon_completion_fields,
+    high_miss_no_admit_diagnostic_counts,
     high_miss_no_admit_soft_fallback_counts,
     normalize_high_miss_no_admit_policy,
     physical_trajectory_rows,
@@ -3264,6 +3266,7 @@ def _trial_metrics_from_payload(
     raw_trajectory = [dict(row) for row in payload.get("trajectory", []) if isinstance(row, Mapping)]
     repair_counts = trajectory_repair_counts(raw_trajectory)
     soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(raw_trajectory)
+    high_miss_no_admit_counts = high_miss_no_admit_diagnostic_counts(raw_trajectory)
     trajectory = physical_trajectory_rows(raw_trajectory)
     summary = dict(payload.get("summary", {}))
     fidelity_vals = [_as_finite_float_or_nan(row.get("fidelity_exact")) for row in trajectory]
@@ -3325,18 +3328,21 @@ def _trial_metrics_from_payload(
     final_time = float(loaded.times[-1]) if loaded.times.size else float("nan")
     expected_t_final = float(base_cfg.t_final)
     expected_row_count = int(base_cfg.num_times)
-    trajectory_reached_final_time = bool(
-        math.isfinite(final_time) and final_time >= expected_t_final - 1.0e-9
+    full_horizon_fields = full_horizon_completion_fields(
+        raw_trajectory,
+        expected_t_final=float(expected_t_final),
+        expected_row_count=int(expected_row_count),
+        early_stop_reason=early_stop_reason,
     )
-    trajectory_reached_expected_rows = bool(len(trajectory) >= expected_row_count)
     metrics: dict[str, Any] = {
         "trajectory_row_count": int(len(raw_trajectory)),
         **repair_counts,
+        **full_horizon_fields,
         "expected_trajectory_row_count": int(expected_row_count),
         "final_time": float(final_time),
         "expected_t_final": float(expected_t_final),
-        "trajectory_reached_final_time": bool(trajectory_reached_final_time),
-        "trajectory_reached_expected_rows": bool(trajectory_reached_expected_rows),
+        "trajectory_reached_final_time": bool(full_horizon_fields["full_horizon_reached_final_time"]),
+        "trajectory_reached_expected_rows": bool(full_horizon_fields["full_horizon_reached_expected_rows"]),
         "analysis_status": analysis_metadata.get("analysis_status", "ok"),
         "analysis_error": analysis_metadata.get("analysis_error"),
         "compiled_count_2q": parameter_manifest.get("compiled_count_2q"),
@@ -3347,7 +3353,39 @@ def _trial_metrics_from_payload(
         "compile_note": parameter_manifest.get("compile_note"),
         "append_count": int(summary.get("append_count", 0)),
         "prune_count": int(summary.get("prune_count", 0)),
-        "append_no_harm_veto_count": int(summary.get("append_no_harm_veto_count", 0)),
+        "high_miss_count": int(summary.get("high_miss_count", high_miss_no_admit_counts["high_miss_count"])),
+        "high_miss_fraction": float(summary.get("high_miss_fraction", high_miss_no_admit_counts["high_miss_fraction"])),
+        "high_miss_no_admit_count": int(
+            summary.get("high_miss_no_admit_count", high_miss_no_admit_counts["high_miss_no_admit_count"])
+        ),
+        "high_miss_no_admit_fraction": float(
+            summary.get("high_miss_no_admit_fraction", high_miss_no_admit_counts["high_miss_no_admit_fraction"])
+        ),
+        "high_miss_no_admit_reason_counts": dict(
+            summary.get(
+                "high_miss_no_admit_reason_counts",
+                high_miss_no_admit_counts["high_miss_no_admit_reason_counts"],
+            )
+        ),
+        "high_miss_no_admit_resolution_counts": dict(
+            summary.get(
+                "high_miss_no_admit_resolution_counts",
+                high_miss_no_admit_counts["high_miss_no_admit_resolution_counts"],
+            )
+        ),
+        "first_bad_high_miss_no_admit_checkpoint_diagnostic": summary.get(
+            "first_bad_high_miss_no_admit_checkpoint_diagnostic",
+            high_miss_no_admit_counts["first_bad_high_miss_no_admit_checkpoint_diagnostic"],
+        ),
+        "append_no_harm_veto_count": int(
+            summary.get("append_no_harm_veto_count", high_miss_no_admit_counts["append_no_harm_veto_count"])
+        ),
+        "append_no_harm_veto_reason_counts": dict(
+            summary.get(
+                "append_no_harm_veto_reason_counts",
+                high_miss_no_admit_counts["append_no_harm_veto_reason_counts"],
+            )
+        ),
         "prune_appended_origin_bias_influenced_count": int(
             summary.get("prune_appended_origin_bias_influenced_count", 0)
         ),
@@ -3597,6 +3635,8 @@ def _invalid_reasons(metrics: Mapping[str, Any], gates: ValidityGates | None = N
         out.append("trajectory_incomplete:final_time")
     if metrics.get("trajectory_reached_expected_rows") is False:
         out.append("trajectory_incomplete:row_count")
+    if metrics.get("full_horizon_gate_passed") is False:
+        out.append(f"full_horizon_gate:{metrics.get('full_horizon_gate_reason', 'failed')}")
     if gates is not None and gates.max_mean_abs_energy_total_error is not None:
         mean_energy = _finite_metric(metrics, "mean_abs_energy_total_error")
         if mean_energy is not None and float(mean_energy) > float(gates.max_mean_abs_energy_total_error):
@@ -3857,6 +3897,8 @@ def _best_by_metric_filtered(
     rows: list[dict[str, Any]] = []
     for obs in observations:
         if str(obs.status) != "completed":
+            continue
+        if obs.metrics.get("full_horizon_gate_passed") is False:
             continue
         if predicate is not None and not bool(predicate(obs)):
             continue

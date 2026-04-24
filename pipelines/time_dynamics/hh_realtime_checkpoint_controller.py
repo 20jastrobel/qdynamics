@@ -34,7 +34,9 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     OracleValueKey,
     RealtimeCheckpointConfig,
     dataclass_to_payload,
+    full_horizon_completion_fields,
     hash_measurement_state,
+    high_miss_no_admit_diagnostic_counts,
     high_miss_no_admit_soft_fallback_counts,
     make_checkpoint_context,
     normalize_high_miss_no_admit_policy,
@@ -1425,6 +1427,7 @@ class RealtimeCheckpointController:
             else float(time.perf_counter() - float(self._run_wallclock_start))
         )
         soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(self._ledger)
+        high_miss_no_admit_counts = high_miss_no_admit_diagnostic_counts(self._ledger)
         return _realtime_progress.build_progress_payload(
             mode=str(self.cfg.mode),
             append_count=int(self._append_counter),
@@ -1445,7 +1448,7 @@ class RealtimeCheckpointController:
             total_checkpoints=int(len(self.times)),
             wallclock_elapsed_s=elapsed,
             observable_metrics=self._progress_observable_metrics(),
-            extra={**soft_fallback_counts, "stage": str(stage), **extra},
+            extra={**soft_fallback_counts, **high_miss_no_admit_counts, "stage": str(stage), **extra},
         )
 
     def _write_progress(self, *, stage: str, force: bool = False, **extra: Any) -> None:
@@ -13348,6 +13351,7 @@ class RealtimeCheckpointController:
             )
             stay_count = int(sum(1 for row in self._ledger if str(row.get("action_kind")) == "stay"))
             soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(self._ledger)
+            high_miss_no_admit_counts = high_miss_no_admit_diagnostic_counts(self._ledger)
             exact_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "exact"))
             oracle_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "oracle"))
             oracle_attempted_checkpoints = int(sum(1 for row in self._ledger if bool(row.get("oracle_attempted", False))))
@@ -13378,6 +13382,12 @@ class RealtimeCheckpointController:
             physical_rows = physical_trajectory_rows(self._trajectory)
             repair_row_counts = trajectory_repair_counts(self._trajectory)
             final_row = physical_rows[-1] if physical_rows else {}
+            full_horizon_fields = full_horizon_completion_fields(
+                self._trajectory,
+                expected_t_final=float(self.times[-1]) if len(self.times) else 0.0,
+                expected_row_count=int(len(self.times)),
+                early_stop_reason=early_stop_reason,
+            )
             staggered_error_vals = [
                 float(row["abs_staggered_error"])
                 for row in physical_rows
@@ -13643,6 +13653,8 @@ class RealtimeCheckpointController:
                 **repair_row_counts,
                 "stay_count": int(stay_count),
                 **soft_fallback_counts,
+                **high_miss_no_admit_counts,
+                **full_horizon_fields,
                 "exact_decision_checkpoints": int(exact_decision_checkpoints),
                 "oracle_decision_checkpoints": int(oracle_decision_checkpoints),
                 "oracle_attempted_checkpoints": int(oracle_attempted_checkpoints),

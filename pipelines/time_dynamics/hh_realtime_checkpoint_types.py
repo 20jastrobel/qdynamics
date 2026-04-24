@@ -62,6 +62,186 @@ def high_miss_no_admit_soft_fallback_counts(rows: Sequence[Mapping[str, Any]]) -
     }
 
 
+def _compact_reason_counts(values: Sequence[Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for value in values:
+        if value in {None, ""}:
+            continue
+        key = str(value)
+        counts[key] = int(counts.get(key, 0)) + 1
+    return dict(sorted(counts.items()))
+
+
+def _high_miss_no_admit_reason(row: Mapping[str, Any]) -> str:
+    diag = row.get("repair_no_admit_diagnostics", None)
+    if isinstance(diag, Mapping):
+        for key in (
+            "strict_no_admit_reason",
+            "forecast_veto_reason",
+            "no_admit_resolution",
+        ):
+            value = diag.get(key, None)
+            if value not in {None, ""}:
+                return str(value)
+    for key in (
+        "append_no_harm_veto_reason",
+        "decision_override_reason",
+        "exact_v1_selection_reason",
+        "selection_reason",
+    ):
+        value = row.get(key, None)
+        if value not in {None, ""}:
+            return str(value)
+    return "unknown_no_admit"
+
+
+def _compact_first_high_miss_no_admit_diagnostic(row: Mapping[str, Any]) -> dict[str, Any]:
+    diag = row.get("repair_no_admit_diagnostics", None)
+    compact = {
+        "checkpoint_index": row.get("checkpoint_index"),
+        "time": row.get("time"),
+        "physical_time": row.get("physical_time"),
+        "action_kind": row.get("action_kind"),
+        "proposed_action_kind": row.get("proposed_action_kind"),
+        "candidate_label": row.get("candidate_label"),
+        "proposed_candidate_label": row.get("proposed_candidate_label"),
+        "controller_lane": row.get("controller_lane"),
+        "controller_lane_reason": row.get("controller_lane_reason"),
+        "rho_miss": row.get("rho_miss"),
+        "rho_real": row.get("rho_real"),
+        "rho_num": row.get("rho_num"),
+        "gain_ratio_selected": row.get("gain_ratio_selected"),
+        "exact_v1_selection_reason": row.get("exact_v1_selection_reason"),
+        "selection_reason": row.get("selection_reason"),
+        "decision_override_reason": row.get("decision_override_reason"),
+        "append_no_harm_veto_reason": row.get("append_no_harm_veto_reason"),
+        "high_miss_no_admit_reason": _high_miss_no_admit_reason(row),
+        "high_miss_no_admit_soft_fallback": bool(row.get("high_miss_no_admit_soft_fallback", False)),
+    }
+    if isinstance(diag, Mapping):
+        compact["repair_no_admit_diagnostics"] = dict(diag)
+    return compact
+
+
+"""
+Built Math: high_miss_fraction = #(controller_lane=append)/N_decisions; no_admit is the append-lane subset that does not commit an append.
+"""
+def high_miss_no_admit_diagnostic_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compact JSON-only telemetry for high-miss append-lane no-admit behavior."""
+    raw_rows = [dict(row) for row in rows if isinstance(row, Mapping)]
+    denominator = max(int(len(raw_rows)), 1)
+
+    def _is_high_miss_row(row: Mapping[str, Any]) -> bool:
+        if str(row.get("controller_lane", "")) == "append":
+            return True
+        if bool(row.get("high_miss_no_admit_soft_fallback", False)):
+            return True
+        diag = row.get("repair_no_admit_diagnostics", None)
+        return bool(isinstance(diag, Mapping) and str(diag.get("controller_lane", "")) == "append")
+
+    high_rows = [row for row in raw_rows if _is_high_miss_row(row)]
+
+    def _is_no_admit(row: Mapping[str, Any]) -> bool:
+        if bool(row.get("high_miss_no_admit_soft_fallback", False)):
+            return True
+        if isinstance(row.get("repair_no_admit_diagnostics", None), Mapping):
+            return True
+        if str(row.get("controller_lane", "")) != "append":
+            return False
+        action = str(row.get("action_kind", ""))
+        proposed = str(row.get("proposed_action_kind", ""))
+        return bool(
+            action in {"stay", "repair_miss"}
+            or (proposed == "append_candidate" and action != "append_candidate")
+        )
+
+    no_admit_rows = [row for row in high_rows if _is_no_admit(row)]
+    append_veto_rows = [
+        row for row in raw_rows if row.get("append_no_harm_veto_reason") not in {None, ""}
+    ]
+    no_admit_resolution_values: list[Any] = []
+    for row in no_admit_rows:
+        diag = row.get("repair_no_admit_diagnostics", None)
+        if isinstance(diag, Mapping):
+            no_admit_resolution_values.append(diag.get("no_admit_resolution", None))
+    return {
+        "high_miss_count": int(len(high_rows)),
+        "high_miss_fraction": float(len(high_rows) / denominator),
+        "high_miss_no_admit_count": int(len(no_admit_rows)),
+        "high_miss_no_admit_fraction": float(len(no_admit_rows) / denominator),
+        "high_miss_no_admit_reason_counts": _compact_reason_counts(
+            [_high_miss_no_admit_reason(row) for row in no_admit_rows]
+        ),
+        "high_miss_no_admit_resolution_counts": _compact_reason_counts(no_admit_resolution_values),
+        "append_no_harm_veto_count": int(len(append_veto_rows)),
+        "append_no_harm_veto_reason_counts": _compact_reason_counts(
+            [row.get("append_no_harm_veto_reason") for row in append_veto_rows]
+        ),
+        "first_bad_high_miss_no_admit_checkpoint_diagnostic": (
+            None
+            if not no_admit_rows
+            else _compact_first_high_miss_no_admit_diagnostic(no_admit_rows[0])
+        ),
+    }
+
+
+def _finite_float_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        numeric = float(value)
+    except Exception:
+        return None
+    return numeric if np.isfinite(numeric) else None
+
+
+"""
+Built Math: full_horizon_gate = reached(t_final) ∧ reached(N_expected) ∧ no_early_stop.
+"""
+def full_horizon_completion_fields(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    expected_t_final: float,
+    expected_row_count: int,
+    early_stop_reason: Any = None,
+    final_time_tol: float = 1.0e-9,
+) -> dict[str, Any]:
+    """Return explicit full-horizon completion gate fields for result summaries/rankings."""
+    physical_rows = physical_trajectory_rows(rows, fallback_to_raw=False)
+    final_row = physical_rows[-1] if physical_rows else {}
+    final_time = _finite_float_or_none(final_row.get("time", None))
+    expected_final = float(expected_t_final)
+    expected_count = int(expected_row_count)
+    observed_count = int(len(physical_rows))
+    early_reason = None if str(early_stop_reason).strip().lower() in {"", "none", "null"} else early_stop_reason
+    reached_final_time = bool(
+        final_time is not None and final_time >= expected_final - float(final_time_tol)
+    )
+    reached_expected_rows = bool(observed_count >= expected_count)
+    if early_reason not in {None, ""}:
+        gate_reason = f"early_stop:{early_reason}"
+    elif not physical_rows:
+        gate_reason = "no_physical_rows"
+    elif not reached_final_time:
+        gate_reason = "final_time_short"
+    elif not reached_expected_rows:
+        gate_reason = "row_count_short"
+    else:
+        gate_reason = "passed"
+    passed = bool(str(gate_reason) == "passed")
+    return {
+        "full_horizon_gate_passed": bool(passed),
+        "full_horizon_gate_reason": str(gate_reason),
+        "full_horizon_expected_t_final": float(expected_final),
+        "full_horizon_final_time": (None if final_time is None else float(final_time)),
+        "full_horizon_expected_row_count": int(expected_count),
+        "full_horizon_observed_row_count": int(observed_count),
+        "full_horizon_reached_final_time": bool(reached_final_time),
+        "full_horizon_reached_expected_rows": bool(reached_expected_rows),
+        "full_horizon_early_stop_reason": (None if early_reason in {None, ""} else str(early_reason)),
+    }
+
+
 @dataclass(frozen=True)
 class MeasurementTierConfig:
     tier_name: str
@@ -742,6 +922,8 @@ __all__ = [
     "HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING",
     "MeasurementTierConfig",
     "RealtimeCheckpointConfig",
+    "full_horizon_completion_fields",
+    "high_miss_no_admit_diagnostic_counts",
     "high_miss_no_admit_soft_fallback_counts",
     "normalize_high_miss_no_admit_policy",
     "normalize_reference_mode",
