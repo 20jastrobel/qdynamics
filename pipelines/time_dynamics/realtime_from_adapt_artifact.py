@@ -258,22 +258,23 @@ def build_controller_seed_from_args(
                     raise ValueError(
                         "Milestone B spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                     )
-        elif family_key == "bose_hubbard":
+        elif family_key in {"bose_hubbard", "harmonic_kerr_chain"}:
+            family_label = str(family_key)
             if drive_requested:
                 raise ValueError(
-                    "Static bose_hubbard neutral realtime benchmark_exact currently does not support --enable-drive."
+                    f"Static {family_label} neutral realtime benchmark_exact currently does not support --enable-drive."
                 )
             if controller_mode != "off":
                 raise ValueError(
-                    "Static bose_hubbard neutral realtime benchmark_exact currently requires --checkpoint-controller-mode off."
+                    f"Static {family_label} neutral realtime benchmark_exact currently requires --checkpoint-controller-mode off."
                 )
             if reference_mode != "benchmark_exact":
                 raise ValueError(
-                    "Static bose_hubbard neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
+                    f"Static {family_label} neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
                 )
             if primary_density_mode != "auto":
                 raise ValueError(
-                    "Static bose_hubbard benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                    f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                 )
         else:
             if drive_requested:
@@ -282,7 +283,7 @@ def build_controller_seed_from_args(
                 )
             raise ValueError(
                 "Neutral realtime entrypoint currently supports observable families 'hh' and 'spin_boson', "
-                f"plus static benchmark_exact 'bose_hubbard'; got {family_key!r}."
+                f"plus static benchmark_exact boson-chain families 'bose_hubbard' and 'harmonic_kerr_chain'; got {family_key!r}."
             )
     replay_context = _replay_context_from_runtime_input(
         runtime_input,

@@ -12,6 +12,9 @@ from src.quantum.operator_pools.boson_chains import make_boson_chain_observables
 from src.quantum.operator_pools.spin_boson import make_spin_boson_observables
 
 
+_BOSON_CHAIN_FAMILIES = {"bose_hubbard", "harmonic_kerr_chain"}
+
+
 def observable_family_key(resolved_problem: Any | None) -> str:
     if resolved_problem is None:
         return "hh"
@@ -250,7 +253,7 @@ def observable_snapshot_for_state(
             compiled_poly_cache=compiled_poly_cache,
             pauli_action_cache=pauli_action_cache,
         )
-    if family == "bose_hubbard":
+    if family in _BOSON_CHAIN_FAMILIES:
         return boson_chain_observable_snapshot(
             psi,
             resolved_problem=resolved_problem,
@@ -268,7 +271,7 @@ def auto_primary_density_mode(*, resolved_problem: Any | None, num_sites: int) -
     family = observable_family_key(resolved_problem)
     if family == "spin_boson":
         return "imbalance"
-    if family == "bose_hubbard":
+    if family in _BOSON_CHAIN_FAMILIES:
         return "pair_difference" if int(max(1, num_sites)) == 2 else "staggered"
     return "pair_difference" if int(max(1, num_sites)) == 2 else "staggered"
 
