@@ -226,12 +226,16 @@ def build_controller_seed_from_args(
     family_key = str(runtime_input.resolved_problem.family_key)
     drive_requested = bool(getattr(args, "enable_drive", False))
     resolved_cfg = build_controller_config(args) if cfg is None else cfg
+    effective_append_pool_family = str(
+        getattr(args, "append_pool_family", "match_replay")
+    ).strip().lower()
     if family_key != "hh":
         reference_mode = str(resolved_cfg.reference_mode)
         controller_mode = str(resolved_cfg.mode)
         primary_density_mode = str(
             getattr(resolved_cfg, "exact_forecast_primary_density_target_mode", "auto")
         ).strip().lower()
+        append_pool_family = str(effective_append_pool_family)
         if family_key == "spin_boson":
             if drive_requested:
                 if int(runtime_input.resolved_problem.request.num_sites) != 1:
@@ -267,6 +271,32 @@ def build_controller_seed_from_args(
                     raise ValueError(
                         "Milestone B spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                     )
+        elif family_key == "hubbard":
+            if drive_requested:
+                raise ValueError(
+                    "Static hubbard neutral realtime benchmark_exact currently does not support --enable-drive."
+                )
+            if controller_mode not in {"off", "exact_v1"}:
+                raise ValueError(
+                    "Static hubbard neutral realtime benchmark_exact currently supports "
+                    f"--checkpoint-controller-mode off or exact_v1 only; got {controller_mode!r}."
+                )
+            if reference_mode != "benchmark_exact":
+                raise ValueError(
+                    "Static hubbard neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
+                )
+            if primary_density_mode != "auto":
+                raise ValueError(
+                    "Static hubbard benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                )
+            if append_pool_family in {"", "match_replay"} and controller_mode == "exact_v1":
+                effective_append_pool_family = "full_meta"
+            elif append_pool_family not in {"", "match_replay", "full_meta"}:
+                raise ValueError(
+                    "Static hubbard exact_v1 neutral realtime currently supports only "
+                    "the default/match_replay route, which promotes to full_meta, or "
+                    "--append-pool-family full_meta."
+                )
         elif family_key in _STATIC_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES:
             family_label = str(family_key)
             if drive_requested:
@@ -335,7 +365,7 @@ def build_controller_seed_from_args(
             )
     replay_context = _replay_context_from_runtime_input(
         runtime_input,
-        append_pool_family=str(getattr(args, "append_pool_family", "match_replay")),
+        append_pool_family=str(effective_append_pool_family),
     )
     request = runtime_input.resolved_problem.request
     drive_config = build_drive_config(

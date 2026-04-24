@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace as dataclass_replace
 import json
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -1994,6 +1995,62 @@ def test_exact_v1_no_harm_allows_stable_motion_with_meaningful_support(
     assert diag is not None
     assert diag["veto_reason"] is None
     assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.0)
+
+
+def test_exact_v1_no_harm_allows_hubbard_zero_motion_projective_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _no_harm_controller()
+    controller._family_key = "hubbard"
+    stay_forecast = _no_harm_forecast(
+        score=10.0,
+        rho_miss=1.0,
+        condition=5.0e7,
+        step_gain=0.0,
+        displacement=0.0,
+        step_residual=1.0,
+    )
+    selected_forecast = _no_harm_forecast(
+        score=-100.0,
+        rho_miss=0.006,
+        condition=5.0e7 * 1.10,
+        step_gain=0.994,
+        displacement=0.033,
+        step_residual=0.006,
+    )
+
+    def _fake_scale(**kwargs):
+        return dict(kwargs["selected"]), dict(selected_forecast)
+
+    monkeypatch.setattr(controller, "_select_exact_v1_candidate_step_scale", _fake_scale)
+    action_kind, selected = controller._select_action_exact_v1(
+        baseline={
+            "summary": SimpleNamespace(rho_miss=1.0),
+            "theta_dot_step": np.asarray([0.0], dtype=float),
+        },
+        confirmed=[
+            _no_harm_candidate_record(
+                "ham_term(zeze)",
+                gain_ratio=0.996,
+                gain_exact=1.0,
+                confirm_score=1.0,
+            )
+        ],
+        dt=0.1,
+        time_stop=0.1,
+        stay_forecast=stay_forecast,
+        motion=_calm_motion(),
+    )
+
+    assert str(action_kind) == "append_candidate"
+    assert selected is not None
+    assert str(controller._last_exact_v1_selection_reason) == "live_local_gates_passed"
+    diag = controller._last_append_no_harm_diagnostics
+    assert diag is not None
+    assert diag["veto_reason"] is None
+    assert bool(diag["zero_motion_projective_support"]) is True
+    assert float(diag["condition_ratio_selected_vs_stay"]) > 1.0
+    assert float(diag["displacement_ratio_selected_vs_stay"]) == math.inf
 
 
 def test_exact_v1_no_harm_logs_bad_benchmark_exact_fields_without_veto(

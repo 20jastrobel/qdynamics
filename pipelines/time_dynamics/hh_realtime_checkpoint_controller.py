@@ -2164,6 +2164,33 @@ class RealtimeCheckpointController:
                 or float(displacement_ratio) <= float(kink_displacement_cap)
             )
         )
+        zero_motion_condition_ratio_cap = max(
+            float(condition_ratio_cap) + 1.0e-6,
+            float(rho_only_condition_cap),
+        )
+        zero_motion_projective_support = bool(
+            str(getattr(self, "_family_key", "")) == "hubbard"
+            and str(getattr(self.cfg, "mode", "")) == "exact_v1"
+            and not bool(motion_bad)
+            and stay_displacement is not None
+            and abs(float(stay_displacement)) <= 1.0e-12
+            and (stay_step_gain is None or abs(float(stay_step_gain)) <= 1.0e-12)
+            and rho_miss_delta is not None
+            and float(rho_miss_delta) > 0.0
+            and step_gain_delta is not None
+            and float(step_gain_delta) >= max(
+                float(kink_min_step_gain_delta),
+                2.0 * max(0.0, float(getattr(self.cfg, "gain_ratio_threshold", 0.0))),
+            )
+            and step_residual_ratio is not None
+            and float(step_residual_ratio) <= 1.0 + 1.0e-12
+            and selected_gain_ratio is not None
+            and float(selected_gain_ratio) >= float(candidate_gain_support_floor)
+            and (
+                condition_ratio is None
+                or float(condition_ratio) <= float(zero_motion_condition_ratio_cap)
+            )
+        )
         reason: str | None = None
         if bool(getattr(self.cfg, "append_no_harm_guard_enabled", True)):
             if (
@@ -2171,11 +2198,13 @@ class RealtimeCheckpointController:
                 and float(condition_ratio) > float(condition_ratio_cap)
                 and selected_condition is not None
                 and float(selected_condition) >= float(condition_abs_floor)
+                and not bool(zero_motion_projective_support)
             ):
                 reason = "no_harm_condition_worse"
             elif (
                 displacement_ratio is not None
                 and float(displacement_ratio) > float(displacement_ratio_cap)
+                and not bool(zero_motion_projective_support)
             ):
                 reason = "no_harm_displacement_worse"
             elif bool(motion_bad) and not bool(stability_support):
@@ -2229,6 +2258,8 @@ class RealtimeCheckpointController:
             "motion_kink_score": motion_kink_score,
             "motion_bad": bool(motion_bad),
             "stability_support": bool(stability_support),
+            "zero_motion_projective_support": bool(zero_motion_projective_support),
+            "zero_motion_condition_ratio_cap": float(zero_motion_condition_ratio_cap),
             "condition_ratio_cap": float(condition_ratio_cap),
             "displacement_ratio_cap": float(displacement_ratio_cap),
             "exact_reference_logging": exact_logging,
@@ -9023,6 +9054,54 @@ class RealtimeCheckpointController:
         shortlist_records_local[-1] = preferred
         return shortlist_records_local
 
+    def _inject_hubbard_hamiltonian_flow_shortlist_record(
+        self,
+        *,
+        records: Sequence[Mapping[str, Any]],
+        shortlist: Sequence[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        shortlist_records_local = [dict(item) for item in shortlist]
+        if (
+            str(getattr(self, "_family_key", "")) != "hubbard"
+            or str(getattr(self.cfg, "mode", "")) != "exact_v1"
+            or not shortlist_records_local
+        ):
+            return shortlist_records_local
+
+        def _record_key(item: Mapping[str, Any]) -> tuple[str, int]:
+            return (
+                str(item.get("candidate_identity", item.get("candidate_label"))),
+                int(item.get("position_id", -1)),
+            )
+
+        flow_records = [
+            dict(item)
+            for item in records
+            if str(item.get("candidate_label", "")) == "ham_full"
+        ]
+        if not flow_records:
+            return shortlist_records_local
+        preferred = max(
+            flow_records,
+            key=lambda item: (
+                float(item.get("scout_gain_ratio", 0.0)),
+                float(item.get("scout_score", float("-inf"))),
+                -float(item.get("position_jump_penalty", 0.0)),
+            ),
+        )
+        preferred_key = _record_key(preferred)
+        if any(_record_key(item) == preferred_key for item in shortlist_records_local):
+            return shortlist_records_local
+        shortlist_records_local.sort(
+            key=lambda item: (
+                float(item.get("scout_score", float("-inf"))),
+                float(item.get("simple_score", float("-inf"))),
+            ),
+            reverse=True,
+        )
+        shortlist_records_local[-1] = dict(preferred)
+        return shortlist_records_local
+
     def _scout_candidates_with_records(
         self,
         *,
@@ -9159,6 +9238,10 @@ class RealtimeCheckpointController:
                 checkpoint_ctx=checkpoint_ctx,
                 baseline=baseline,
             ),
+        )
+        shortlisted = self._inject_hubbard_hamiltonian_flow_shortlist_record(
+            records=records,
+            shortlist=shortlisted,
         )
         return shortlisted, [dict(item) for item in records]
 

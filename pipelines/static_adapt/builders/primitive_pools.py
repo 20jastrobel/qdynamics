@@ -196,6 +196,35 @@ def _build_full_hamiltonian_pool(
     return pool
 
 
+"Built Math: H_flow := H - h_I I; U_flow(θ) = exp(-i θ H_flow), with identity removed as global phase."
+def _build_full_hamiltonian_flow_pool(
+    h_poly: Any,
+    *,
+    label: str = "ham_full",
+    tol: float = 1e-12,
+) -> list[AnsatzTerm]:
+    """Build a single grouped Hamiltonian-flow generator for static realtime TDVP."""
+    terms = h_poly.return_polynomial()
+    if not terms:
+        return []
+    nq = int(terms[0].nqubit())
+    id_label = "e" * nq
+    generator = PauliPolynomial("JW")
+    for term in terms:
+        pauli_label = str(term.pw2strng())
+        coeff = complex(term.p_coeff)
+        if pauli_label == id_label or abs(coeff) <= float(tol):
+            continue
+        if abs(coeff.imag) > float(tol):
+            raise ValueError(
+                f"Non-negligible imaginary Hamiltonian coefficient for term {pauli_label}: {coeff}"
+            )
+        generator.add_term(PauliTerm(nq, ps=pauli_label, pc=float(coeff.real)))
+    if len(generator.return_polynomial()) == 0:
+        return []
+    return [AnsatzTerm(label=str(label), polynomial=generator)]
+
+
 def _build_hamiltonian_blocks_pool(
     *,
     problem_key: str,
@@ -604,6 +633,7 @@ def _build_full_meta_pool(
         raise ValueError("HH full_meta is resolved through the HH pool preset path.")
     pool: list[AnsatzTerm] = []
     if key == "hubbard":
+        pool.extend(_build_full_hamiltonian_flow_pool(h_poly=h_poly))
         pool.extend(
             _build_uccsd_pool(
                 int(num_sites),
@@ -1913,6 +1943,7 @@ __all__ = [
     "_build_family_max_pool",
     "_build_family_hva_pool",
     "_build_full_hamiltonian_pool",
+    "_build_full_hamiltonian_flow_pool",
     "_build_hamiltonian_blocks_pool",
     "_build_hamiltonian_quadratures_pool",
     "_build_molecular_uccsd_pool",

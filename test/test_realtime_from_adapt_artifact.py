@@ -1327,15 +1327,66 @@ def test_realtime_from_adapt_artifact_rejects_bose_hubbard_exact_v1(
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_hubbard_exact_v1(
+def test_realtime_from_adapt_artifact_hubbard_exact_v1_promotes_default_append_pool(
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "hubbard_exact_v1.json"
+    exit_code = realtime_main(
+        _hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-mode",
+            "exact_v1",
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "hubbard_exact_v1",
+        ]
+    )
+
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    assert payload["controller_config"]["mode"] == "exact_v1"
+    assert payload["summary"]["mode"] == "exact_v1"
+    assert payload["summary"]["reference_mode"] == "benchmark_exact"
+    assert payload["loader_summary"]["append_pool_family_requested"] == "match_replay"
+    assert payload["loader_summary"]["resolved_append_family"] == "full_meta"
+    assert payload["loader_summary"]["append_pool_source"] == "explicit_runtime_pool"
+    assert payload["summary"]["append_count"] >= 1
+    append_rows = [
+        row for row in payload["trajectory"] if row.get("action_kind") == "append_candidate"
+    ]
+    assert append_rows[0]["candidate_label"] == "ham_full"
+    assert payload["summary"]["final_fidelity_exact"] > 0.99
+    assert payload["summary"]["max_abs_site_occupations_error"] < 0.01
+    assert payload["runtime_contract"]["structure_locked"] is False
+    assert payload["runtime_contract"]["candidate_pool_complete"] is True
+    assert (
+        payload["runtime_contract"]["candidate_pool_term_count"]
+        > payload["runtime_contract"]["selected_term_count"]
+    )
+    _assert_spinful_lattice_benchmark_exact_payload(
+        payload_text,
+        payload,
+        family_key="hubbard",
+    )
+
+
+def test_realtime_from_adapt_artifact_rejects_hubbard_exact_v1_unsupported_append_pool(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
         _hubbard_benchmark_exact_cli_args(tmp_path)
-        + ["--checkpoint-controller-mode", "exact_v1"]
+        + [
+            "--checkpoint-controller-mode",
+            "exact_v1",
+            "--append-pool-family",
+            "uccsd",
+        ]
     )
 
-    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
+    with pytest.raises(ValueError, match="default/match_replay route|full_meta"):
         build_controller_bundle_from_args(args)
 
 
