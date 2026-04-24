@@ -1997,11 +1997,16 @@ def test_exact_v1_no_harm_allows_stable_motion_with_meaningful_support(
     assert float(diag["condition_ratio_selected_vs_stay"]) == pytest.approx(1.0)
 
 
-def test_exact_v1_no_harm_allows_hubbard_zero_motion_projective_support(
+@pytest.mark.parametrize(
+    "family_key",
+    ["hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"],
+)
+def test_exact_v1_no_harm_allows_spinful_lattice_zero_motion_projective_support(
     monkeypatch: pytest.MonkeyPatch,
+    family_key: str,
 ) -> None:
     controller = _no_harm_controller()
-    controller._family_key = "hubbard"
+    controller._family_key = str(family_key)
     stay_forecast = _no_harm_forecast(
         score=10.0,
         rho_miss=1.0,

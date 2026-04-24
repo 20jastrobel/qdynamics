@@ -158,6 +158,11 @@ def _resolve_drive_config_for_register(
     return replace(drive_config, n_sites=int(max_sites))
 
 
+_STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES = frozenset(
+    {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
+)
+
+
 def _controller_family_key(
     *,
     resolved_problem: Any | None,
@@ -2172,7 +2177,7 @@ class RealtimeCheckpointController:
             float(rho_only_condition_cap),
         )
         zero_motion_projective_support = bool(
-            str(getattr(self, "_family_key", "")) == "hubbard"
+            str(getattr(self, "_family_key", "")) in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
             and str(getattr(self.cfg, "mode", "")) == "exact_v1"
             and not bool(motion_bad)
             and stay_displacement is not None
@@ -9057,7 +9062,7 @@ class RealtimeCheckpointController:
         shortlist_records_local[-1] = preferred
         return shortlist_records_local
 
-    def _inject_hubbard_hamiltonian_flow_shortlist_record(
+    def _inject_spinful_lattice_hamiltonian_flow_shortlist_record(
         self,
         *,
         records: Sequence[Mapping[str, Any]],
@@ -9065,7 +9070,7 @@ class RealtimeCheckpointController:
     ) -> list[dict[str, Any]]:
         shortlist_records_local = [dict(item) for item in shortlist]
         if (
-            str(getattr(self, "_family_key", "")) != "hubbard"
+            str(getattr(self, "_family_key", "")) not in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
             or str(getattr(self.cfg, "mode", "")) != "exact_v1"
             or not shortlist_records_local
         ):
@@ -9242,7 +9247,7 @@ class RealtimeCheckpointController:
                 baseline=baseline,
             ),
         )
-        shortlisted = self._inject_hubbard_hamiltonian_flow_shortlist_record(
+        shortlisted = self._inject_spinful_lattice_hamiltonian_flow_shortlist_record(
             records=records,
             shortlist=shortlisted,
         )

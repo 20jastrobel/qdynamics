@@ -107,6 +107,10 @@ _HH_UCCSD_PAOP_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
 _UCCSD_SINGLE_LABEL_RE = re.compile(r"^uccsd_sing\((alpha|beta):(\d+)->(\d+)\)$")
 _UCCSD_DOUBLE_LABEL_RE = re.compile(r"^uccsd_dbl\((aa|bb|ab):(\d+),(\d+)->(\d+),(\d+)\)$")
 
+_STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES = frozenset(
+    {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
+)
+
 
 def _build_uccsd_pool(
     num_sites: int,
@@ -718,6 +722,8 @@ def _build_full_meta_pool(
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
         return _deduplicate_pool_terms(pool)
     if key in {"ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}:
+        if key in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES:
+            pool.extend(_build_full_hamiltonian_flow_pool(h_poly=h_poly))
         pool.extend(
             _build_uccsd_pool(
                 int(num_sites),

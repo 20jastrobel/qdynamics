@@ -905,6 +905,109 @@ def test_build_family_max_pool_unions_spin_boson_generators() -> None:
     assert len(sigs) == len(set(sigs))
 
 
+def test_build_full_meta_pool_prepends_ham_full_for_static_spinful_lattice_families() -> None:
+    cases = [
+        (
+            "ionic_hubbard",
+            2,
+            build_ionic_hubbard_hamiltonian(
+                num_sites=2,
+                t=1.0,
+                u=4.0,
+                dv=0.25,
+                ordering="blocked",
+                boundary="open",
+            ),
+            {"v_nn": 0.0, "t_prime": 0.0},
+        ),
+        (
+            "extended_hubbard",
+            2,
+            build_extended_hubbard_hamiltonian(
+                num_sites=2,
+                t=1.0,
+                u=4.0,
+                dv=0.25,
+                v_nn=1.5,
+                ordering="blocked",
+                boundary="open",
+            ),
+            {"v_nn": 1.5, "t_prime": 0.0},
+        ),
+        (
+            "ttprime_hubbard",
+            3,
+            build_ttprime_hubbard_hamiltonian(
+                num_sites=3,
+                t=1.0,
+                u=4.0,
+                dv=0.25,
+                t_prime=0.2,
+                ordering="blocked",
+                boundary="open",
+            ),
+            {"v_nn": 0.0, "t_prime": 0.2},
+        ),
+    ]
+
+    for problem_key, num_sites, h_poly, extra in cases:
+        pool = primitive_pools._build_full_meta_pool(
+            problem_key=problem_key,
+            h_poly=h_poly,
+            num_sites=int(num_sites),
+            num_particles=half_filled_num_particles(int(num_sites)),
+            t=1.0,
+            u=4.0,
+            dv=0.25,
+            v_nn=float(extra["v_nn"]),
+            t_prime=float(extra["t_prime"]),
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+        )
+        labels = [str(term.label) for term in pool]
+        assert labels[0] == "ham_full"
+        assert labels.count("ham_full") == 1
+        assert any(label.startswith("ham_term(") for label in labels)
+        sigs = [primitive_pools._polynomial_signature(term.polynomial) for term in pool]
+        assert len(sigs) == len(set(sigs))
+
+
+def test_build_full_meta_pool_keeps_spinless_tv_without_grouped_ham_full() -> None:
+    h_poly = build_spinless_tv_hamiltonian(
+        num_sites=4,
+        t=1.0,
+        v_nn=1.5,
+        dv=0.1,
+        boundary="open",
+    )
+    pool = primitive_pools._build_full_meta_pool(
+        problem_key="spinless_tv",
+        h_poly=h_poly,
+        num_sites=4,
+        num_particles=(2, 0),
+        t=1.0,
+        u=0.0,
+        dv=0.1,
+        v_nn=1.5,
+        t_prime=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    labels = [str(term.label) for term in pool]
+    assert "ham_full" not in labels
+    assert any(label.startswith("ham_term(") for label in labels)
+
+
 def test_build_full_meta_pool_unions_spin_boson_generators_and_full_hamiltonian() -> None:
     h_poly = build_spin_boson_hamiltonian(
         num_sites=1,
