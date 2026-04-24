@@ -161,6 +161,9 @@ def _resolve_drive_config_for_register(
 _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES = frozenset(
     {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
 )
+_DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES = frozenset(
+    {"hubbard", "ionic_hubbard", "extended_hubbard"}
+)
 
 
 def _controller_family_key(
@@ -612,9 +615,34 @@ class RealtimeCheckpointController:
                 drive_config=self._drive_config,
             )
             self._drive_profile = dict(self._drive_model.profile_payload)
+        elif (
+            self._drive_config is not None
+            and self._family_key in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
+        ):
+            if self._family_key == "ttprime_hubbard":
+                raise ValueError(
+                    "Driven ttprime_hubbard neutral realtime is explicitly deferred: "
+                    "the static seed/scaffold baseline is not validated for this slice."
+                )
+            if self._family_key not in _DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES:
+                raise ValueError(
+                    f"Driven neutral realtime has no spinful-lattice drive seam for {self._family_key!r}."
+                )
+            if str(cfg.mode) != "exact_v1":
+                raise ValueError(
+                    f"Driven {self._family_key} neutral realtime requires --checkpoint-controller-mode exact_v1."
+                )
+            if str(cfg.reference_mode) != "benchmark_exact":
+                raise ValueError(
+                    f"Driven {self._family_key} neutral realtime requires "
+                    "--checkpoint-controller-reference-mode benchmark_exact."
+                )
         elif self._drive_config is not None and self._family_key not in {"hh", "spin_boson"}:
             raise ValueError(
-                f"Driven neutral realtime currently supports only HH and the narrow spin_boson seam; got {self._family_key!r}."
+                "Driven neutral realtime currently supports only HH, the narrow spin_boson seam, "
+                "and exact_v1 benchmark_exact spinful-lattice families "
+                "'hubbard', 'ionic_hubbard', and 'extended_hubbard'; "
+                f"got {self._family_key!r}."
             )
         if (
             self._drive_config is not None
@@ -2109,6 +2137,11 @@ class RealtimeCheckpointController:
             if selected is None
             else self._finite_float_or_none(selected.get("gain_ratio", None))
         )
+        selected_candidate_label = (
+            None
+            if selected is None or selected.get("candidate_label", None) in {None, ""}
+            else str(selected.get("candidate_label"))
+        )
         motion_regime = None if motion is None else str(motion.regime)
         motion_direction_reversal = bool(False if motion is None else motion.direction_reversal)
         motion_curvature_sign_flip = bool(False if motion is None else motion.curvature_sign_flip)
@@ -2199,6 +2232,27 @@ class RealtimeCheckpointController:
                 or float(condition_ratio) <= float(zero_motion_condition_ratio_cap)
             )
         )
+        hamiltonian_flow_projective_support = bool(
+            str(getattr(self, "_family_key", "")) in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
+            and str(getattr(self.cfg, "mode", "")) == "exact_v1"
+            and selected_candidate_label == "ham_full"
+            and rho_miss_delta is not None
+            and float(rho_miss_delta) > 0.0
+            and selected_rho is not None
+            and float(selected_rho) <= 1.0e-8
+            and selected_step_gain is not None
+            and float(selected_step_gain) >= 1.0 - 1.0e-8
+            and step_gain_delta is not None
+            and float(step_gain_delta) >= max(
+                float(kink_min_step_gain_delta),
+                2.0 * max(0.0, float(getattr(self.cfg, "gain_ratio_threshold", 0.0))),
+            )
+            and step_residual_ratio is not None
+            and float(step_residual_ratio) <= 1.0e-6
+            and selected_gain_ratio is not None
+            and float(selected_gain_ratio) >= float(candidate_gain_support_floor)
+        )
+        projective_complete_support = bool(zero_motion_projective_support)
         reason: str | None = None
         if bool(getattr(self.cfg, "append_no_harm_guard_enabled", True)):
             if (
@@ -2206,16 +2260,16 @@ class RealtimeCheckpointController:
                 and float(condition_ratio) > float(condition_ratio_cap)
                 and selected_condition is not None
                 and float(selected_condition) >= float(condition_abs_floor)
-                and not bool(zero_motion_projective_support)
+                and not bool(projective_complete_support)
             ):
                 reason = "no_harm_condition_worse"
             elif (
                 displacement_ratio is not None
                 and float(displacement_ratio) > float(displacement_ratio_cap)
-                and not bool(zero_motion_projective_support)
+                and not bool(projective_complete_support)
             ):
                 reason = "no_harm_displacement_worse"
-            elif bool(motion_bad) and not bool(stability_support):
+            elif bool(motion_bad) and not bool(stability_support) and not bool(projective_complete_support):
                 reason = "no_harm_motion_kink"
             else:
                 rho_improves = bool(rho_miss_delta is not None and float(rho_miss_delta) > 0.0)
@@ -2239,6 +2293,7 @@ class RealtimeCheckpointController:
                     bool(rho_improves)
                     and bool(weak_nonrho_support)
                     and (bool(bad_condition) or bool(bad_step_residual) or bool(bad_displacement) or bool(motion_bad))
+                    and not bool(projective_complete_support)
                 ):
                     reason = "no_harm_rho_miss_only"
         diagnostics: dict[str, Any] = {
@@ -2267,6 +2322,8 @@ class RealtimeCheckpointController:
             "motion_bad": bool(motion_bad),
             "stability_support": bool(stability_support),
             "zero_motion_projective_support": bool(zero_motion_projective_support),
+            "hamiltonian_flow_projective_support": bool(hamiltonian_flow_projective_support),
+            "projective_complete_support": bool(projective_complete_support),
             "zero_motion_condition_ratio_cap": float(zero_motion_condition_ratio_cap),
             "condition_ratio_cap": float(condition_ratio_cap),
             "displacement_ratio_cap": float(displacement_ratio_cap),
@@ -8621,6 +8678,40 @@ class RealtimeCheckpointController:
             / max(int(self.current_layout.logical_parameter_count), 1)
         )
 
+    """
+    Built Math: H_flow(t_k) := H_static + H_drive(t_k), with identity
+    skipped by the runtime parameter layout as a global phase.
+    """
+    def _driven_spinful_hamiltonian_flow_candidate(
+        self,
+        *,
+        time_start: float | None,
+        time_stop: float | None,
+    ) -> tuple[AnsatzTerm, dict[str, Any]] | None:
+        if (
+            self._drive_config is None
+            or self._drive_coeff_provider_exyz is None
+            or str(getattr(self, "_family_key", "")) not in _DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
+            or str(getattr(self.cfg, "mode", "")) != "exact_v1"
+            or time_start is None
+            or time_stop is None
+        ):
+            return None
+        sample_time = self._projection_sample_time(float(time_start), float(time_stop))
+        step_hamiltonian = self._step_hamiltonian_artifacts(float(sample_time))
+        if int(step_hamiltonian.drive_term_count) <= 0:
+            return None
+        return (
+            AnsatzTerm(label="ham_full", polynomial=step_hamiltonian.h_poly),
+            {
+                "dynamic_ham_full_active": True,
+                "dynamic_ham_full_source": "step_hamiltonian_artifacts",
+                "dynamic_ham_full_sample_time": float(sample_time),
+                "dynamic_ham_full_physical_time": float(step_hamiltonian.physical_time),
+                "dynamic_ham_full_drive_term_count": int(step_hamiltonian.drive_term_count),
+            },
+        )
+
     def _candidate_pool_terms(
         self,
         *,
@@ -8646,9 +8737,27 @@ class RealtimeCheckpointController:
         append_meta = dict(
             self.replay_context.pool_meta if raw_append_pool_meta is None else raw_append_pool_meta
         )
+        dynamic_ham_full_meta: dict[str, Any] = {"dynamic_ham_full_active": False}
+        dynamic_ham_full = self._driven_spinful_hamiltonian_flow_candidate(
+            time_start=time_start,
+            time_stop=time_stop,
+        )
+        if dynamic_ham_full is not None:
+            dynamic_term, dynamic_ham_full_meta = dynamic_ham_full
+            for term_index, term in enumerate(append_pool_terms):
+                if str(getattr(term, "label", "")) == "ham_full":
+                    append_pool_terms[int(term_index)] = dynamic_term
+                    break
+            else:
+                append_pool_terms.insert(0, dynamic_term)
+                dynamic_ham_full_meta = {
+                    **dict(dynamic_ham_full_meta),
+                    "dynamic_ham_full_inserted_missing_static_record": True,
+                }
         current_source_labels = self._current_source_labels()
         available: list[tuple[int, AnsatzTerm]] = []
         repeated: list[tuple[int, AnsatzTerm]] = []
+        dynamic_ham_full_repeat_reopened = False
         for pool_index, term in enumerate(append_pool_terms):
             candidate = (int(pool_index), term)
             source_label = str(term.label)
@@ -8733,14 +8842,20 @@ class RealtimeCheckpointController:
                 "repeated_label_samples": [str(term.label) for _, term in repeated[:8]],
                 "repeat_reopen_reason": (
                     (
-                        "allow_repeats"
-                        if bool(self.allow_repeats)
-                        else "preferred_site_turn_reopen"
+                        "dynamic_ham_full_time_dependent"
+                        if bool(dynamic_ham_full_repeat_reopened)
+                        else (
+                            "allow_repeats"
+                            if bool(self.allow_repeats)
+                            else "preferred_site_turn_reopen"
+                        )
                     )
                     if repeated_returned
                     else None
                 ),
                 "allow_repeats": bool(self.allow_repeats),
+                "dynamic_ham_full_repeat_reopened": bool(dynamic_ham_full_repeat_reopened),
+                **dict(dynamic_ham_full_meta),
             }
             return returned
         if self._exact_v1_sign_reversal_repeat_reopen_active(
@@ -8786,6 +8901,8 @@ class RealtimeCheckpointController:
                 "repeated_label_samples": [str(term.label) for _, term in repeated[:8]],
                 "repeat_reopen_reason": "sign_reversal_window",
                 "allow_repeats": bool(self.allow_repeats),
+            "dynamic_ham_full_repeat_reopened": bool(dynamic_ham_full_repeat_reopened),
+            **dict(dynamic_ham_full_meta),
             }
             return repeated
         self._last_candidate_pool_diagnostics = {
@@ -8821,6 +8938,7 @@ class RealtimeCheckpointController:
             "repeated_label_samples": [str(term.label) for _, term in repeated[:8]],
             "repeat_reopen_reason": None,
             "allow_repeats": bool(self.allow_repeats),
+            **dict(dynamic_ham_full_meta),
         }
         return []
 

@@ -36,6 +36,9 @@ from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 _STATIC_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES = frozenset(
     {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
 )
+_DRIVEN_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES = frozenset(
+    {"hubbard", "ionic_hubbard", "extended_hubbard"}
+)
 _STATIC_BENCHMARK_EXACT_SPINLESS_LATTICE_FAMILIES = frozenset({"spinless_tv"})
 _STATIC_BENCHMARK_EXACT_BOSON_CHAIN_FAMILIES = frozenset(
     {"bose_hubbard", "harmonic_kerr_chain"}
@@ -273,19 +276,31 @@ def build_controller_seed_from_args(
                     )
         elif family_key == "hubbard":
             if drive_requested:
-                raise ValueError(
-                    "Static hubbard neutral realtime benchmark_exact currently does not support --enable-drive."
-                )
-            if controller_mode not in {"off", "exact_v1"}:
+                if controller_mode != "exact_v1":
+                    raise ValueError(
+                        "Driven hubbard neutral realtime benchmark_exact currently requires "
+                        "--checkpoint-controller-mode exact_v1."
+                    )
+                if reference_mode != "benchmark_exact":
+                    raise ValueError(
+                        "Driven hubbard neutral realtime currently requires "
+                        "--checkpoint-controller-reference-mode benchmark_exact."
+                    )
+                if primary_density_mode != "auto":
+                    raise ValueError(
+                        "Driven hubbard benchmark_exact currently requires "
+                        "--checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                    )
+            elif controller_mode not in {"off", "exact_v1"}:
                 raise ValueError(
                     "Static hubbard neutral realtime benchmark_exact currently supports "
                     f"--checkpoint-controller-mode off or exact_v1 only; got {controller_mode!r}."
                 )
-            if reference_mode != "benchmark_exact":
+            elif reference_mode != "benchmark_exact":
                 raise ValueError(
                     "Static hubbard neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
                 )
-            if primary_density_mode != "auto":
+            elif primary_density_mode != "auto":
                 raise ValueError(
                     "Static hubbard benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                 )
@@ -293,26 +308,47 @@ def build_controller_seed_from_args(
                 effective_append_pool_family = "full_meta"
             elif append_pool_family not in {"", "match_replay", "full_meta"}:
                 raise ValueError(
-                    "Static hubbard exact_v1 neutral realtime currently supports only "
+                    "hubbard exact_v1 neutral realtime currently supports only "
                     "the default/match_replay route, which promotes to full_meta, or "
                     "--append-pool-family full_meta."
                 )
         elif family_key in _STATIC_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES:
             family_label = str(family_key)
             if drive_requested:
-                raise ValueError(
-                    f"Static {family_label} neutral realtime benchmark_exact currently does not support --enable-drive."
-                )
-            if controller_mode not in {"off", "exact_v1"}:
+                if family_key == "ttprime_hubbard":
+                    raise ValueError(
+                        "Driven ttprime_hubbard neutral realtime is explicitly deferred: "
+                        "the static seed/scaffold baseline is not validated for this slice."
+                    )
+                if family_key not in _DRIVEN_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES:
+                    raise ValueError(
+                        f"Driven {family_label} neutral realtime is not enabled in this slice."
+                    )
+                if controller_mode != "exact_v1":
+                    raise ValueError(
+                        f"Driven {family_label} neutral realtime benchmark_exact currently requires "
+                        "--checkpoint-controller-mode exact_v1."
+                    )
+                if reference_mode != "benchmark_exact":
+                    raise ValueError(
+                        f"Driven {family_label} neutral realtime currently requires "
+                        "--checkpoint-controller-reference-mode benchmark_exact."
+                    )
+                if primary_density_mode != "auto":
+                    raise ValueError(
+                        f"Driven {family_label} benchmark_exact currently requires "
+                        "--checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                    )
+            elif controller_mode not in {"off", "exact_v1"}:
                 raise ValueError(
                     f"Static {family_label} neutral realtime benchmark_exact currently supports "
                     f"--checkpoint-controller-mode off or exact_v1 only; got {controller_mode!r}."
                 )
-            if reference_mode != "benchmark_exact":
+            elif reference_mode != "benchmark_exact":
                 raise ValueError(
                     f"Static {family_label} neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
                 )
-            if primary_density_mode != "auto":
+            elif primary_density_mode != "auto":
                 raise ValueError(
                     f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
                 )
@@ -320,7 +356,7 @@ def build_controller_seed_from_args(
                 effective_append_pool_family = "full_meta"
             elif append_pool_family not in {"", "match_replay", "full_meta"}:
                 raise ValueError(
-                    f"Static {family_label} exact_v1 neutral realtime currently supports only "
+                    f"{family_label} exact_v1 neutral realtime currently supports only "
                     "the default/match_replay route, which promotes to full_meta, or "
                     "--append-pool-family full_meta."
                 )
@@ -363,7 +399,10 @@ def build_controller_seed_from_args(
         else:
             if drive_requested:
                 raise ValueError(
-                    f"Driven neutral realtime currently supports only family 'spin_boson'; got {family_key!r}."
+                    "Driven neutral realtime currently supports only family 'spin_boson' "
+                    "and exact_v1 benchmark_exact spinful-lattice families "
+                    "'hubbard', 'ionic_hubbard', and 'extended_hubbard'; "
+                    f"got {family_key!r}."
                 )
             raise ValueError(
                 "Neutral realtime entrypoint currently supports observable families 'hh' and 'spin_boson', "
@@ -446,7 +485,7 @@ def finalize_controller_bundle_from_seed(
     }
 
 
-"Built Math: bundle(args) := seed(args) + controller(seed); non-HH drive is narrowed to the spin_boson neutral route only."
+"Built Math: bundle(args) := seed(args) + controller(seed); non-HH drive is narrowed to spin_boson plus exact_v1 benchmark spinful-lattice routes."
 def build_controller_bundle_from_args(
     args: argparse.Namespace,
     *,

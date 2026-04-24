@@ -157,6 +157,42 @@ def _hubbard_benchmark_exact_args(tmp_path: Path):
     )
 
 
+def _hubbard_driven_exact_v1_benchmark_exact_args(
+    tmp_path: Path,
+    *,
+    drive_A: float = 0.6,
+    drive_t0: float = 0.05,
+    run_tag: str = "hubbard_driven_exact_v1_audit",
+):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_hubbard_fixture_path()),
+            "--output-json",
+            str(tmp_path / f"{run_tag}.json"),
+            "--checkpoint-controller-mode",
+            "exact_v1",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+            "--enable-drive",
+            "--drive-A",
+            str(drive_A),
+            "--drive-time-sampling",
+            "right",
+            "--drive-t0",
+            str(drive_t0),
+            "--exact-steps-multiplier",
+            "1",
+            "--num-times",
+            "2",
+            "--t-final",
+            "0.2",
+            "--run-tag",
+            str(run_tag),
+        ]
+    )
+
+
 def _ionic_hubbard_benchmark_exact_args(tmp_path: Path):
     return build_parser().parse_args(
         [
@@ -636,6 +672,49 @@ def test_spin_boson_driven_exact_audit_matches_single_interval_dense_reference(
     actual_state = np.asarray(exact_helper.state_at(float(time_stop)), dtype=complex).reshape(-1)
 
     assert actual_state == pytest.approx(expected_state, abs=1.0e-10)
+
+
+def test_hubbard_driven_exact_v1_exact_audit_uses_time_dependent_spinful_drive_reference(
+    tmp_path: Path,
+) -> None:
+    bundle = build_controller_bundle_from_args(
+        _hubbard_driven_exact_v1_benchmark_exact_args(tmp_path)
+    )
+    controller = bundle["controller"]
+    exact_helper = bundle["exact_helper"]
+
+    assert exact_helper is not None
+    assert getattr(controller, "_drive_model", None) is None
+    assert callable(getattr(controller, "_drive_coeff_provider_exyz", None))
+    assert exact_helper.reference_payload()["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+
+    psi_initial = np.asarray(controller.psi_initial, dtype=complex).reshape(-1)
+    time_start = float(controller.times[0])
+    time_stop = float(controller.times[1])
+    sample_time = float(time_stop)
+    step = controller._step_hamiltonian_artifacts(float(sample_time))
+    expected_physical_time = float(sample_time) + float(controller._drive_config.drive_t0)
+    assert step.physical_time == pytest.approx(expected_physical_time)
+    assert int(step.drive_term_count) > 0
+
+    evals, evecs = np.linalg.eigh(np.asarray(step.hmat, dtype=complex))
+    coeffs0 = np.asarray(np.conjugate(evecs).T @ psi_initial, dtype=complex).reshape(-1)
+    expected_state = np.asarray(
+        evecs @ (np.exp(-1.0j * np.asarray(evals, dtype=float) * (time_stop - time_start)) * coeffs0),
+        dtype=complex,
+    ).reshape(-1)
+    actual_state = np.asarray(exact_helper.state_at(float(time_stop)), dtype=complex).reshape(-1)
+
+    static_evals, static_evecs = np.linalg.eigh(np.asarray(controller.hmat, dtype=complex))
+    static_coeffs0 = np.asarray(np.conjugate(static_evecs).T @ psi_initial, dtype=complex).reshape(-1)
+    static_state = np.asarray(
+        static_evecs
+        @ (np.exp(-1.0j * np.asarray(static_evals, dtype=float) * (time_stop - time_start)) * static_coeffs0),
+        dtype=complex,
+    ).reshape(-1)
+
+    assert actual_state == pytest.approx(expected_state, abs=1.0e-10)
+    assert float(np.linalg.norm(actual_state - static_state)) > 1.0e-8
 
 
 def test_spin_boson_driven_exact_audit_cache_key_tracks_drive_identity(

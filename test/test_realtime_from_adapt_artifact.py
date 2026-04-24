@@ -82,6 +82,27 @@ def _driven_cli_args(
     ]
 
 
+def _spinful_driven_exact_v1_cli_args(
+    tmp_path: Path,
+    args_builder,
+    *,
+    drive_A: float = 0.6,
+) -> list[str]:
+    return args_builder(tmp_path) + [
+        "--checkpoint-controller-mode",
+        "exact_v1",
+        "--checkpoint-controller-reference-mode",
+        "benchmark_exact",
+        "--enable-drive",
+        "--drive-A",
+        str(drive_A),
+        "--drive-t0",
+        "0.05",
+        "--exact-steps-multiplier",
+        "1",
+    ]
+
+
 def _bose_hubbard_benchmark_exact_cli_args(tmp_path: Path) -> list[str]:
     return [
         "--artifact-json",
@@ -1242,6 +1263,43 @@ def test_realtime_from_adapt_artifact_rejects_driven_spin_boson_num_sites_not_on
         build_controller_bundle_from_args(args)
 
 
+@pytest.mark.parametrize(
+    ("family_key", "args_builder"),
+    [
+        ("hubbard", _hubbard_benchmark_exact_cli_args),
+        ("ionic_hubbard", _ionic_hubbard_benchmark_exact_cli_args),
+        ("extended_hubbard", _extended_hubbard_benchmark_exact_cli_args),
+    ],
+)
+def test_build_controller_bundle_from_args_spinful_lattice_accepts_driven_exact_v1_benchmark_exact_route(
+    tmp_path: Path,
+    family_key: str,
+    args_builder,
+) -> None:
+    args = build_parser().parse_args(
+        _spinful_driven_exact_v1_cli_args(tmp_path, args_builder, drive_A=0.6)
+    )
+
+    bundle = build_controller_bundle_from_args(args)
+    controller = bundle["controller"]
+    drive_provider = getattr(controller, "_drive_coeff_provider_exyz", None)
+
+    assert bundle["drive_config"] is not None
+    assert bundle["exact_helper"] is not None
+    assert controller.resolved_problem.family_key == family_key
+    assert getattr(controller, "_drive_model", None) is None
+    assert callable(drive_provider)
+    assert getattr(controller, "_drive_aligned_density_active", False) is True
+    assert str(getattr(controller, "_drive_aligned_density_label", "")).startswith(
+        "drive_aligned_density"
+    )
+    drive_map = dict(drive_provider(0.1))
+    assert set(drive_map) == {"eeez", "eeze", "ezee", "zeee"}
+    assert drive_map["eeez"] == pytest.approx(drive_map["ezee"], abs=1.0e-12)
+    assert drive_map["eeze"] == pytest.approx(drive_map["zeee"], abs=1.0e-12)
+    assert drive_map["eeez"] == pytest.approx(-drive_map["eeze"], abs=1.0e-12)
+
+
 def test_realtime_from_adapt_artifact_rejects_driven_bose_hubbard_benchmark_exact(
     tmp_path: Path,
 ) -> None:
@@ -1319,6 +1377,21 @@ def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_benchmark_e
     )
 
     with pytest.raises(ValueError, match="ttprime_hubbard|enable-drive"):
+        build_controller_bundle_from_args(args)
+
+
+def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_exact_v1_as_deferred(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _spinful_driven_exact_v1_cli_args(
+            tmp_path,
+            _ttprime_hubbard_benchmark_exact_cli_args,
+            drive_A=0.6,
+        )
+    )
+
+    with pytest.raises(ValueError, match="ttprime_hubbard|deferred"):
         build_controller_bundle_from_args(args)
 
 
@@ -1406,6 +1479,74 @@ def test_realtime_from_adapt_artifact_hubbard_exact_v1_promotes_default_append_p
         payload,
         family_key="hubbard",
     )
+
+
+def test_realtime_from_adapt_artifact_hubbard_driven_exact_v1_a0_matches_static_exact_v1(
+    tmp_path: Path,
+) -> None:
+    static_output = tmp_path / "hubbard_static_exact_v1_cmp.json"
+    driven_output = tmp_path / "hubbard_drive_a0_exact_v1_cmp.json"
+
+    static_exit = realtime_main(
+        _hubbard_benchmark_exact_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-mode",
+            "exact_v1",
+            "--output-json",
+            str(static_output),
+            "--run-tag",
+            "hubbard_static_exact_v1_cmp",
+        ]
+    )
+    driven_exit = realtime_main(
+        _spinful_driven_exact_v1_cli_args(
+            tmp_path,
+            _hubbard_benchmark_exact_cli_args,
+            drive_A=0.0,
+        )
+        + [
+            "--output-json",
+            str(driven_output),
+            "--run-tag",
+            "hubbard_drive_a0_exact_v1_cmp",
+        ]
+    )
+
+    static_payload = json.loads(static_output.read_text(encoding="utf-8"))
+    driven_payload = json.loads(driven_output.read_text(encoding="utf-8"))
+
+    assert int(static_exit) == 0
+    assert int(driven_exit) == 0
+    assert static_payload["route_config"]["drive_enabled"] is False
+    assert driven_payload["route_config"]["drive_enabled"] is True
+    assert driven_payload["reference"]["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+    assert len(static_payload["trajectory"]) == len(driven_payload["trajectory"])
+    for static_row, driven_row in zip(static_payload["trajectory"], driven_payload["trajectory"]):
+        assert int(driven_row.get("drive_term_count", 0)) == 0
+        assert float(driven_row["energy_total"]) == pytest.approx(
+            float(static_row["energy_total"]),
+            abs=1.0e-10,
+        )
+        assert float(driven_row["fidelity_exact"]) == pytest.approx(
+            float(static_row["fidelity_exact"]),
+            abs=1.0e-10,
+        )
+        assert float(driven_row["abs_energy_total_error"]) == pytest.approx(
+            float(static_row["abs_energy_total_error"]),
+            abs=1.0e-10,
+        )
+        assert float(driven_row["abs_primary_density_error"]) == pytest.approx(
+            float(static_row["abs_primary_density_error"]),
+            abs=1.0e-10,
+        )
+        assert [float(x) for x in driven_row["site_occupations"]] == pytest.approx(
+            [float(x) for x in static_row["site_occupations"]],
+            abs=1.0e-10,
+        )
+        assert [float(x) for x in driven_row["site_occupations_exact"]] == pytest.approx(
+            [float(x) for x in static_row["site_occupations_exact"]],
+            abs=1.0e-10,
+        )
 
 
 def test_realtime_from_adapt_artifact_rejects_hubbard_exact_v1_unsupported_append_pool(
