@@ -977,7 +977,7 @@ def test_build_full_meta_pool_prepends_ham_full_for_static_spinful_lattice_famil
         assert len(sigs) == len(set(sigs))
 
 
-def test_build_full_meta_pool_keeps_spinless_tv_without_grouped_ham_full() -> None:
+def test_build_full_meta_pool_prepends_ham_full_for_spinless_tv() -> None:
     h_poly = build_spinless_tv_hamiltonian(
         num_sites=4,
         t=1.0,
@@ -1004,7 +1004,8 @@ def test_build_full_meta_pool_keeps_spinless_tv_without_grouped_ham_full() -> No
         include_zero_point=True,
     )
     labels = [str(term.label) for term in pool]
-    assert "ham_full" not in labels
+    assert labels[0] == "ham_full"
+    assert labels.count("ham_full") == 1
     assert any(label.startswith("ham_term(") for label in labels)
 
 
@@ -1038,6 +1039,8 @@ def test_build_full_meta_pool_unions_spin_boson_generators_and_full_hamiltonian(
         include_zero_point=True,
     )
     labels = [str(term.label) for term in pool]
+    assert labels[0] == "ham_full"
+    assert labels.count("ham_full") == 1
     direct_labels = {
         f"full_meta::{label}"
         for label, poly in build_spin_boson_full_meta_terms(

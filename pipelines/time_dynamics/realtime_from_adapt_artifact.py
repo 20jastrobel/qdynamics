@@ -366,9 +366,10 @@ def build_controller_seed_from_args(
                 raise ValueError(
                     f"Static {family_label} neutral realtime benchmark_exact currently does not support --enable-drive."
                 )
-            if controller_mode != "off":
+            if controller_mode not in {"off", "exact_v1"}:
                 raise ValueError(
-                    f"Static {family_label} neutral realtime benchmark_exact currently requires --checkpoint-controller-mode off."
+                    f"Static {family_label} neutral realtime benchmark_exact currently supports "
+                    f"--checkpoint-controller-mode off or exact_v1 only; got {controller_mode!r}."
                 )
             if reference_mode != "benchmark_exact":
                 raise ValueError(
@@ -377,6 +378,14 @@ def build_controller_seed_from_args(
             if primary_density_mode != "auto":
                 raise ValueError(
                     f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
+                )
+            if append_pool_family in {"", "match_replay"} and controller_mode == "exact_v1":
+                effective_append_pool_family = "full_meta"
+            elif append_pool_family not in {"", "match_replay", "full_meta"}:
+                raise ValueError(
+                    f"{family_label} exact_v1 neutral realtime currently supports only "
+                    "the default/match_replay route, which promotes to full_meta, or "
+                    "--append-pool-family full_meta."
                 )
         elif family_key in _STATIC_BENCHMARK_EXACT_BOSON_CHAIN_FAMILIES:
             family_label = str(family_key)

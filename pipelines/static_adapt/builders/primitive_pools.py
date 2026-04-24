@@ -788,6 +788,7 @@ def _build_full_meta_pool(
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
         return _deduplicate_pool_terms(pool)
     if key == "spinless_tv":
+        pool.extend(_build_full_hamiltonian_flow_pool(h_poly=h_poly))
         pool.extend(
             _build_hamiltonian_quadratures_pool(
                 problem_key=str(problem_key),
@@ -845,6 +846,7 @@ def _build_full_meta_pool(
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
         return _deduplicate_pool_terms(pool)
     if key == "spin_boson":
+        pool.extend(_build_full_hamiltonian_flow_pool(h_poly=h_poly))
         for label, poly in build_spin_boson_full_meta_terms(
             num_sites=int(num_sites),
             t=float(t),

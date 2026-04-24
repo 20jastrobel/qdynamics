@@ -1634,16 +1634,40 @@ def test_realtime_from_adapt_artifact_rejects_adjacent_spinful_exact_v1_unsuppor
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_spinless_tv_exact_v1(
+def test_realtime_from_adapt_artifact_spinless_tv_exact_v1_promotes_default_append_pool(
     tmp_path: Path,
 ) -> None:
-    args = build_parser().parse_args(
+    output_json = tmp_path / "spinless_tv_exact_v1.json"
+    exit_code = realtime_main(
         _spinless_tv_benchmark_exact_cli_args(tmp_path)
-        + ["--checkpoint-controller-mode", "exact_v1"]
+        + [
+            "--checkpoint-controller-mode",
+            "exact_v1",
+            "--output-json",
+            str(output_json),
+            "--run-tag",
+            "spinless_tv_exact_v1",
+        ]
     )
 
-    with pytest.raises(ValueError, match="controller-mode off|exact_v1"):
-        build_controller_bundle_from_args(args)
+    payload_text = output_json.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+
+    assert int(exit_code) == 0
+    assert payload["controller_config"]["mode"] == "exact_v1"
+    assert payload["summary"]["mode"] == "exact_v1"
+    assert payload["summary"]["reference_mode"] == "benchmark_exact"
+    assert payload["loader_summary"]["append_pool_family_requested"] == "match_replay"
+    assert payload["loader_summary"]["resolved_append_family"] == "full_meta"
+    assert payload["loader_summary"]["append_pool_source"] == "explicit_runtime_pool"
+    assert payload["runtime_contract"]["structure_locked"] is False
+    assert payload["runtime_contract"]["candidate_pool_complete"] is True
+    assert int(payload["loader_summary"]["append_family_terms_count"]) > int(
+        payload["loader_summary"]["family_terms_count"]
+    )
+    assert math.isfinite(float(payload["summary"]["final_fidelity_exact"]))
+    assert math.isfinite(float(payload["summary"]["max_abs_site_occupations_error"]))
+    _assert_spinless_tv_benchmark_exact_payload(payload_text, payload)
 
 
 def test_realtime_from_adapt_artifact_rejects_bose_hubbard_oracle_v1(
