@@ -458,19 +458,33 @@ def _load_generic_runtime_input_from_payload(
         layout=layout,
         theta_runtime=np.asarray(theta_runtime, dtype=float).reshape(-1),
     )
-    if isinstance(payload.get("ansatz_input_state", None), Mapping):
+    ansatz_input_payload = payload.get("ansatz_input_state", None)
+    if isinstance(ansatz_input_payload, Mapping):
         psi_ref = _statevector_from_named_payload_state(payload, "ansatz_input_state")
         psi_ref_source = "payload"
+        psi_ref_source_location = "payload.ansatz_input_state"
+        psi_ref_source_label = str(ansatz_input_payload.get("source", "payload"))
+        psi_ref_handoff_state_kind = str(
+            ansatz_input_payload.get("handoff_state_kind", "reference_state")
+        )
     else:
         psi_ref = np.asarray(resolved_problem.reference_state.build_state(), dtype=complex).reshape(-1)
         psi_ref_source = "resolved_problem.reference_state"
+        psi_ref_source_location = "resolved_problem.reference_state"
+        psi_ref_source_label = str(
+            getattr(resolved_problem.reference_state, "source_label", "reference_state")
+        )
+        psi_ref_handoff_state_kind = str(
+            getattr(resolved_problem.reference_state, "state_kind", "reference_state")
+        )
     psi_reconstructed = _reconstruct_prepared_state_from_runtime_input(
         selected_terms=selected_terms,
         layout=layout,
         theta_runtime=np.asarray(theta_runtime, dtype=float).reshape(-1),
         psi_ref=np.asarray(psi_ref, dtype=complex).reshape(-1),
     )
-    if isinstance(payload.get("initial_state", None), Mapping):
+    initial_state_payload = payload.get("initial_state", None)
+    if isinstance(initial_state_payload, Mapping):
         psi_initial = _statevector_from_named_payload_state(payload, "initial_state")
         reconstruction_error = float(
             np.linalg.norm(
@@ -479,10 +493,18 @@ def _load_generic_runtime_input_from_payload(
             )
         )
         initial_state_source = "payload"
+        initial_state_source_location = "payload.initial_state"
+        initial_state_source_label = str(initial_state_payload.get("source", "payload"))
+        initial_state_handoff_state_kind = str(
+            initial_state_payload.get("handoff_state_kind", "prepared_state")
+        )
     else:
         psi_initial = np.asarray(psi_reconstructed, dtype=complex).reshape(-1)
         reconstruction_error = 0.0
         initial_state_source = "reconstructed_from_scaffold"
+        initial_state_source_location = "runtime_loader.reconstructed_from_scaffold"
+        initial_state_source_label = "reconstructed_from_scaffold"
+        initial_state_handoff_state_kind = "prepared_state"
     structure_locked = bool(
         payload.get("adapt_vqe", {}).get("structure_locked", False)
         if isinstance(payload.get("adapt_vqe", None), Mapping)
@@ -529,6 +551,12 @@ def _load_generic_runtime_input_from_payload(
             "candidate_pool_term_count": int(len(candidate_pool_terms)),
             "initial_state_source": str(initial_state_source),
             "reference_state_source": str(psi_ref_source),
+            "ansatz_input_state_source_location": str(psi_ref_source_location),
+            "ansatz_input_state_source": str(psi_ref_source_label),
+            "ansatz_input_state_handoff_state_kind": str(psi_ref_handoff_state_kind),
+            "initial_state_source_location": str(initial_state_source_location),
+            "initial_state_payload_source": str(initial_state_source_label),
+            "initial_state_handoff_state_kind": str(initial_state_handoff_state_kind),
             "prepared_state_reconstruction_error": float(reconstruction_error),
         },
         "generic_family_info": dict(family_info),

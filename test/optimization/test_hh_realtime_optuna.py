@@ -21,6 +21,9 @@ from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
 )
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
 from pipelines.time_dynamics.hh_time_dynamics_spectra import render_spectrum_pdf
+from pipelines.time_dynamics.realtime_from_adapt_artifact import (
+    build_parser as build_generic_realtime_parser,
+)
 import pipelines.time_dynamics.optimization.hh_realtime_optuna as realtime_optuna
 from pipelines.time_dynamics.optimization.hh_realtime_optuna import (
     BaseRunConfig,
@@ -176,6 +179,98 @@ def _short_early_stop_payload() -> dict[str, object]:
     }
 
 
+def _strict_synthetic_payload(
+    *,
+    family: str = "hh",
+    strict_qpu_hh: bool | None = None,
+) -> dict[str, object]:
+    strict_hh = bool(family == "hh") if strict_qpu_hh is None else bool(strict_qpu_hh)
+    trajectory: list[dict[str, object]] = []
+    for idx, (time_value, rho_miss, runtime_count) in enumerate(
+        [(0.0, 0.02, 2), (1.0, 0.04, 3), (2.0, 0.01, 3)]
+    ):
+        trajectory.append(
+            {
+                "checkpoint_index": idx,
+                "time": time_value,
+                "physical_time": time_value,
+                "trajectory_sample_kind": "state_sample",
+                "advances_time": True,
+                "action_kind": "stay",
+                "proposed_action_kind": "stay",
+                "controller_lane": "stay",
+                "decision_backend": "oracle",
+                "decision_noise_mode": "ideal",
+                "oracle_attempted": True,
+                "oracle_decision_used": True,
+                "decision_path_kind": "strict_qpu_faithful_observable_v1",
+                "strict_qpu_faithful": True,
+                "strict_qpu_hh": strict_hh,
+                "strict_qpu_family": str(family),
+                "integrator_policy": "euler",
+                "integrator_used": "none" if idx == 2 else "euler",
+                "rho_miss": rho_miss,
+                "rho_real": rho_miss,
+                "rho_num": 0.0,
+                "predicted_displacement": 0.005 * (idx + 1),
+                "runtime_parameter_count": runtime_count,
+                "logical_block_count": runtime_count,
+                "selected_noisy_improvement_abs": 0.0,
+                "selected_noisy_improvement_ratio": 0.0,
+                "degraded_reason": None,
+                # Exact/reference-only payload fields must be ignored by strict scoring.
+                "energy_total_exact": 123.0 + idx,
+                "abs_energy_total_error": 456.0 + idx,
+                "fidelity_exact": 0.01 * idx,
+                "site_occupations_exact": [999.0, -999.0],
+                "site_occupations_abs_error_max": 777.0,
+            }
+        )
+    return {
+        "run_tag": "strict_synthetic_trial",
+        "route_config": {
+            "strict_qpu_faithful": True,
+            "strict_qpu_hh": strict_hh,
+            "problem_family": str(family),
+        },
+        "summary": {
+            "mode": "oracle_v1",
+            "reference_mode": "off",
+            "reference_enabled": False,
+            "decision_path_kind": "strict_qpu_faithful_observable_v1",
+            "strict_qpu_faithful": True,
+            "strict_qpu_hh": strict_hh,
+            "strict_qpu_family": str(family),
+            "strict_fail_closed": False,
+            "strict_fail_closed_reason": None,
+            "qpu_faithful_decisions_expected": True,
+            "qpu_faithful_decisions_passed": True,
+            "status": "completed",
+            "decision_noise_mode": "ideal",
+            "exact_decision_checkpoints": 0,
+            "oracle_decision_checkpoints": 3,
+            "append_count": 0,
+            "prune_count": 0,
+            "high_miss_count": 0,
+            "high_miss_fraction": 0.0,
+            "high_miss_no_admit_count": 0,
+            "high_miss_no_admit_fraction": 0.0,
+            "high_miss_no_admit_soft_fallback_count": 0,
+            "degraded_checkpoints": 0,
+            "final_runtime_parameter_count": 3,
+            "final_abs_energy_total_error": None,
+            "final_fidelity_exact": None,
+        },
+        "trajectory": trajectory,
+        "ledger": [dict(row) for row in trajectory],
+        "reference": {
+            "reference_mode": "off",
+            "reference_enabled": False,
+            "kind": None,
+        },
+    }
+
+
 def test_resolved_pair_auto_uses_l2_default() -> None:
     assert _resolved_pair("auto", num_sites=2) == (0, 1)
     assert _resolved_pair("none", num_sites=2) is None
@@ -245,6 +340,131 @@ def test_build_realtime_tokens_default_base_is_static_no_drive() -> None:
     assert args.enable_drive is False
     assert args.disable_drive is False
     assert args.append_pool_family == "match_replay"
+
+
+def test_optuna_parser_accepts_generic_and_legacy_strict_profiles() -> None:
+    parser = realtime_optuna.build_parser()
+    for profile in (
+        realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE,
+        realtime_optuna._STRICT_QPU_HH_RECOVERABILITY_PROFILE,
+    ):
+        args = parser.parse_args(["--artifact-json", "artifact.json", "--study-profile", profile])
+        assert args.study_profile == profile
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE,
+        realtime_optuna._STRICT_QPU_HH_RECOVERABILITY_PROFILE,
+    ],
+)
+def test_strict_qpu_faithful_profile_tokens_are_qpu_faithful_and_exact_free(
+    profile: str,
+) -> None:
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), study_profile=profile),
+        params=_baseline_trial_params(profile=profile),
+        output_json=Path("out.json"),
+        run_tag="strict_trial",
+    )
+
+    assert "--checkpoint-controller-strict-qpu-faithful" in tokens
+    assert "--checkpoint-controller-strict-qpu-hh" not in tokens
+    assert tokens[tokens.index("--checkpoint-controller-mode") + 1] == "observable_v1"
+    assert tokens[tokens.index("--checkpoint-controller-reference-mode") + 1] == "off"
+    assert tokens[tokens.index("--checkpoint-controller-exact-input-mode") + 1] == "off"
+    assert tokens[tokens.index("--checkpoint-controller-noise-mode") + 1] == "ideal"
+    assert tokens[tokens.index("--checkpoint-controller-integrator-policy") + 1] == "euler"
+    assert tokens[tokens.index("--checkpoint-controller-prune-mode") + 1] == "off"
+    assert "exact_v1" not in tokens
+    assert "benchmark_exact" not in tokens
+    assert not any("exact-forecast" in token for token in tokens)
+
+    args = build_realtime_parser().parse_args(tokens)
+    generic_args = build_generic_realtime_parser().parse_args(tokens)
+    cfg = build_controller_config(args)
+    assert args.checkpoint_controller_strict_qpu_faithful is True
+    assert args.checkpoint_controller_strict_qpu_hh is False
+    assert generic_args.checkpoint_controller_strict_qpu_faithful is True
+    assert args.checkpoint_controller_noise_mode == "ideal"
+    assert cfg.mode == "observable_v1"
+    assert cfg.reference_mode == "off"
+    assert cfg.integrator_policy == "euler"
+    assert cfg.prune_mode == "off"
+    # observable_v1 may keep the local observable-only no-harm guard enabled;
+    # strictness is enforced by the decision contract, not by disabling
+    # measurement-compatible guardrails.
+    assert cfg.append_no_harm_guard_enabled is True
+
+
+def test_strict_qpu_faithful_profile_with_drive_forwards_drive_args_and_exact_free() -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            enable_drive=True,
+            drive_A=0.55,
+            drive_omega=1.25,
+            drive_tbar=4.0,
+            drive_phi=0.125,
+            drive_pattern="custom",
+            drive_custom_weights="1.0,-1.0",
+            drive_include_identity=True,
+            drive_time_sampling="midpoint",
+            drive_t0=4.0,
+        ),
+        params=_baseline_trial_params(profile=profile),
+        output_json=Path("out.json"),
+        run_tag="strict_driven_trial",
+    )
+
+    assert "--checkpoint-controller-strict-qpu-faithful" in tokens
+    assert "--checkpoint-controller-strict-qpu-hh" not in tokens
+    assert tokens[tokens.index("--checkpoint-controller-mode") + 1] == "observable_v1"
+    assert tokens[tokens.index("--checkpoint-controller-reference-mode") + 1] == "off"
+    assert tokens[tokens.index("--checkpoint-controller-exact-input-mode") + 1] == "off"
+    assert tokens[tokens.index("--checkpoint-controller-noise-mode") + 1] == "ideal"
+    assert tokens[tokens.index("--checkpoint-controller-integrator-policy") + 1] == "euler"
+    assert tokens[tokens.index("--checkpoint-controller-prune-mode") + 1] == "off"
+    assert "exact_v1" not in tokens
+    assert "benchmark_exact" not in tokens
+    assert not any("exact-forecast" in token for token in tokens)
+
+    assert "--enable-drive" in tokens
+    assert "--disable-drive" not in tokens
+    assert tokens[tokens.index("--drive-A") + 1] == "0.55"
+    assert tokens[tokens.index("--drive-omega") + 1] == "1.25"
+    assert tokens[tokens.index("--drive-tbar") + 1] == "4.0"
+    assert tokens[tokens.index("--drive-phi") + 1] == "0.125"
+    assert tokens[tokens.index("--drive-pattern") + 1] == "custom"
+    assert tokens[tokens.index("--drive-custom-weights") + 1] == "1.0,-1.0"
+    assert "--drive-include-identity" in tokens
+    assert tokens[tokens.index("--drive-time-sampling") + 1] == "midpoint"
+    assert tokens[tokens.index("--drive-t0") + 1] == "4.0"
+
+    args = build_realtime_parser().parse_args(tokens)
+    generic_args = build_generic_realtime_parser().parse_args(tokens)
+    cfg = build_controller_config(args)
+    assert args.enable_drive is True
+    assert args.disable_drive is False
+    assert args.drive_A == pytest.approx(0.55)
+    assert args.drive_omega == pytest.approx(1.25)
+    assert args.drive_tbar == pytest.approx(4.0)
+    assert args.drive_phi == pytest.approx(0.125)
+    assert args.drive_pattern == "custom"
+    assert args.drive_custom_weights == "1.0,-1.0"
+    assert args.drive_include_identity is True
+    assert args.drive_time_sampling == "midpoint"
+    assert args.drive_t0 == pytest.approx(4.0)
+    assert args.checkpoint_controller_strict_qpu_faithful is True
+    assert args.checkpoint_controller_strict_qpu_hh is False
+    assert generic_args.checkpoint_controller_strict_qpu_faithful is True
+    assert cfg.mode == "observable_v1"
+    assert cfg.reference_mode == "off"
+    assert cfg.integrator_policy == "euler"
+    assert cfg.prune_mode == "off"
 
 
 def test_build_realtime_tokens_explicit_append_pool_family_round_trip() -> None:
@@ -346,6 +566,12 @@ def test_build_realtime_tokens_keeps_isolated_override_surface() -> None:
     assert tokens[tokens.index("--checkpoint-controller-exact-forecast-horizon-steps") + 1] == "3"
     assert tokens[tokens.index("--checkpoint-controller-exact-forecast-tangent-secant-trust-radius") + 1] == "1.25"
     assert tokens[tokens.index("--checkpoint-controller-exact-forecast-tracking-primary-density-error-weight") + 1] == "4.0"
+    assert tokens[tokens.index("--checkpoint-controller-integrator-policy") + 1] == "auto_euler_rk4"
+    assert tokens[tokens.index("--checkpoint-controller-integrator-euler-min-time-fraction") + 1] == "0.35"
+    assert tokens[tokens.index("--checkpoint-controller-integrator-euler-observable-window") + 1] == "16"
+    assert "--checkpoint-controller-integrator-euler-site-span-max" not in tokens
+    assert "--checkpoint-controller-integrator-euler-primary-density-span-max" not in tokens
+    assert "--checkpoint-controller-integrator-euler-energy-span-max" not in tokens
     assert tokens[tokens.index("--progress-json") + 1] == "progress.json"
     assert tokens[tokens.index("--partial-payload-json") + 1] == "partial.json"
 
@@ -413,6 +639,16 @@ def test_build_controller_config_maps_expanded_knobs_from_parser_args() -> None:
             "0.004",
             "--checkpoint-controller-integrator-condition-max",
             "1234.5",
+            "--checkpoint-controller-integrator-euler-min-time-fraction",
+            "0.4",
+            "--checkpoint-controller-integrator-euler-observable-window",
+            "8",
+            "--checkpoint-controller-integrator-euler-site-span-max",
+            "0.006",
+            "--checkpoint-controller-integrator-euler-primary-density-span-max",
+            "0.007",
+            "--checkpoint-controller-integrator-euler-energy-span-max",
+            "0.008",
             "--checkpoint-controller-shortlist-size",
             "6",
             "--checkpoint-controller-shortlist-fraction",
@@ -458,6 +694,11 @@ def test_build_controller_config_maps_expanded_knobs_from_parser_args() -> None:
     assert cfg.integrator_curvature_threshold == pytest.approx(0.2)
     assert cfg.integrator_euler_fs_error_threshold == pytest.approx(0.004)
     assert cfg.integrator_condition_max == pytest.approx(1234.5)
+    assert cfg.integrator_euler_min_time_fraction == pytest.approx(0.4)
+    assert cfg.integrator_euler_observable_window == 8
+    assert cfg.integrator_euler_site_span_max == pytest.approx(0.006)
+    assert cfg.integrator_euler_primary_density_span_max == pytest.approx(0.007)
+    assert cfg.integrator_euler_energy_span_max == pytest.approx(0.008)
     assert cfg.shortlist_size == 6
     assert cfg.shortlist_fraction == pytest.approx(0.25)
     assert cfg.active_window_size == 4
@@ -549,11 +790,196 @@ def test_trial_metrics_from_payload_short_early_stop_is_penalized_not_failed(tmp
     assert metrics["trajectory_reached_expected_rows"] is False
     assert metrics["full_horizon_gate_passed"] is False
     assert metrics["full_horizon_gate_reason"] == "early_stop:high_miss_no_admit_repair_stop"
-    assert "missing_or_nonfinite:dominant_peak_abs_omega_error" in reasons
+    assert "missing_or_nonfinite:pair_mae_over_exact_span" not in reasons
+    assert "missing_or_nonfinite:epsilon_osc_pair" not in reasons
+    assert "missing_or_nonfinite:dominant_peak_abs_omega_error" not in reasons
     assert "trajectory_early_stop:high_miss_no_admit_repair_stop" in reasons
     assert "trajectory_incomplete:final_time" in reasons
     assert "trajectory_incomplete:row_count" in reasons
     assert "full_horizon_gate:early_stop:high_miss_no_admit_repair_stop" in reasons
+
+
+def test_trial_metrics_from_payload_propagates_controller_stable_early_stop_reason(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    reason = "progress_observables_stable:site_span<=0.0025,checkpoint>=160"
+    payload["summary"].update(
+        {
+            "status": "stopped_early",
+            "early_stop_reason": reason,
+            "full_horizon_gate_passed": True,
+            "full_horizon_successful_early_stop": True,
+            "full_horizon_completion_kind": "stable_early_stop",
+        }
+    )
+    payload["trajectory"] = list(payload["trajectory"])[:2]
+    output_json = tmp_path / "stable_stop_result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    _analysis, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile="append_prune_noharm_l2_v1",
+            pair="auto",
+            t_final=8.0,
+            num_times=321,
+        ),
+    )
+
+    assert metrics["full_horizon_gate_passed"] is True
+    assert metrics["full_horizon_successful_early_stop"] is True
+    assert metrics["full_horizon_completion_kind"] == "stable_early_stop"
+    assert metrics["full_horizon_early_stop_reason"] == reason
+    reasons = _invalid_reasons(metrics)
+    assert "trajectory_incomplete:final_time" not in reasons
+    assert "trajectory_incomplete:row_count" not in reasons
+
+
+def test_generic_exact_v1_primary_observable_metrics_do_not_require_pair_or_spectrum(
+    tmp_path: Path,
+) -> None:
+    payload = {
+        "run_tag": "spin_boson_primary_only",
+        "summary": {
+            "status": "completed",
+            "append_count": 0,
+            "prune_count": 0,
+            "final_runtime_parameter_count": 2,
+            "max_abs_energy_total_error": 0.02,
+            "max_abs_site_occupations_error": 0.05,
+        },
+        "trajectory": [
+            {
+                "time": 0.0,
+                "physical_time": 0.0,
+                "primary_density_mode": "imbalance",
+                "primary_density": 0.10,
+                "primary_density_exact": 0.10,
+                "site_occupations": [0.50],
+                "site_occupations_exact": [0.50],
+                "energy_total": 0.0,
+                "energy_total_exact": 0.0,
+                "abs_energy_total_error": 0.0,
+                "fidelity_exact": 1.0,
+                "site_occupations_abs_error_max": 0.0,
+                "runtime_parameter_count": 2,
+            },
+            {
+                "time": 1.0,
+                "physical_time": 1.0,
+                "primary_density_mode": "imbalance",
+                "primary_density": 0.20,
+                "primary_density_exact": 0.40,
+                "site_occupations": [0.55],
+                "site_occupations_exact": [0.50],
+                "energy_total": 0.02,
+                "energy_total_exact": 0.0,
+                "abs_energy_total_error": 0.02,
+                "fidelity_exact": 0.98,
+                "site_occupations_abs_error_max": 0.05,
+                "runtime_parameter_count": 2,
+            },
+        ],
+    }
+    output_json = tmp_path / "spin_boson_primary_only.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    analysis, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("spin_boson_artifact.json"),
+            study_profile="generic_l2_exact_v1",
+            pair="auto",
+            t_final=1.0,
+            num_times=2,
+        ),
+    )
+    reasons = _invalid_reasons(metrics)
+    objective = _objective_value(metrics, ObjectiveWeights())
+
+    assert metrics["generic_exact_v1_family_objective"] is True
+    assert metrics["primary_observable_name"] == "primary_density"
+    assert metrics["primary_observable_source"] == "trajectory.primary_density"
+    assert metrics["primary_observable_num_samples"] == 2
+    assert metrics["primary_observable_mae_over_exact_span"] == pytest.approx(1.0 / 3.0)
+    assert metrics["primary_observable_spectrum_available"] is False
+    assert analysis["metadata"]["primary_observable_source"] == "trajectory.primary_density"
+    assert "missing_or_nonfinite:pair_mae_over_exact_span" not in reasons
+    assert "missing_or_nonfinite:epsilon_osc_pair" not in reasons
+    assert "missing_or_nonfinite:dominant_peak_abs_omega_error" not in reasons
+    assert reasons == []
+    assert math.isfinite(float(objective))
+    assert float(objective) < realtime_optuna._LARGE_OBJECTIVE
+
+
+def test_generic_exact_v1_primary_observable_falls_back_to_staggered_site_data(
+    tmp_path: Path,
+) -> None:
+    payload = {
+        "run_tag": "ttprime_staggered_fallback",
+        "summary": {
+            "status": "completed",
+            "append_count": 0,
+            "prune_count": 0,
+            "final_runtime_parameter_count": 4,
+            "max_abs_energy_total_error": 0.03,
+            "max_abs_site_occupations_error": 0.1,
+        },
+        "trajectory": [
+            {
+                "time": 0.0,
+                "physical_time": 0.0,
+                "primary_density_mode": "staggered",
+                "site_occupations": [1.1, 0.0, 0.0],
+                "site_occupations_exact": [1.0, 0.0, 0.0],
+                "energy_total": 0.0,
+                "energy_total_exact": 0.0,
+                "abs_energy_total_error": 0.0,
+                "fidelity_exact": 1.0,
+                "site_occupations_abs_error_max": 0.1,
+                "runtime_parameter_count": 4,
+            },
+            {
+                "time": 1.0,
+                "physical_time": 1.0,
+                "primary_density_mode": "staggered",
+                "site_occupations": [0.0, 0.8, 0.0],
+                "site_occupations_exact": [0.0, 1.0, 0.0],
+                "energy_total": 0.03,
+                "energy_total_exact": 0.0,
+                "abs_energy_total_error": 0.03,
+                "fidelity_exact": 0.97,
+                "site_occupations_abs_error_max": 0.2,
+                "runtime_parameter_count": 4,
+            },
+        ],
+    }
+    output_json = tmp_path / "ttprime_staggered_fallback.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("ttprime_hubbard_artifact.json"),
+            study_profile="generic_l2_exact_v1",
+            pair="auto",
+            t_final=1.0,
+            num_times=2,
+        ),
+    )
+    reasons = _invalid_reasons(metrics)
+
+    assert metrics["primary_observable_name"] == "staggered"
+    assert metrics["primary_observable_source"] == "site_occupations.staggered_fallback"
+    assert math.isfinite(float(metrics["primary_observable_mae_over_exact_span"]))
+    assert "missing_or_nonfinite:pair_mae_over_exact_span" not in reasons
+    assert "missing_or_nonfinite:epsilon_osc_pair" not in reasons
+    assert "missing_or_nonfinite:dominant_peak_abs_omega_error" not in reasons
+    assert reasons == []
+    assert _objective_value(metrics, ObjectiveWeights()) < realtime_optuna._LARGE_OBJECTIVE
 
 
 def test_trial_metrics_filters_repair_events_for_expected_rows(tmp_path: Path) -> None:
@@ -590,6 +1016,419 @@ def test_trial_metrics_filters_repair_events_for_expected_rows(tmp_path: Path) -
     assert "trajectory_incomplete:row_count" not in reasons
     assert "trajectory_incomplete:final_time" not in reasons
     assert not any(reason.startswith("full_horizon_gate:") for reason in reasons)
+
+
+def test_strict_trial_metrics_skip_exact_analysis_and_pdf_rendering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE
+
+    def _raise_exact_analysis(*args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("strict profile called exact/spectra analysis")
+
+    def _fake_run(*, args: object, params: TrialParams) -> dict[str, object]:
+        del params
+        payload = _strict_synthetic_payload(family="hubbard", strict_qpu_hh=False)
+        output_json = Path(str(getattr(args, "output_json")))
+        output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return payload
+
+    monkeypatch.setattr(realtime_optuna, "load_trajectory_payload", _raise_exact_analysis)
+    monkeypatch.setattr(realtime_optuna, "analyze_payload", _raise_exact_analysis)
+    monkeypatch.setattr(realtime_optuna, "render_spectrum_pdf", _raise_exact_analysis)
+    monkeypatch.setattr(
+        realtime_optuna,
+        "_run_realtime_from_args_with_optuna_overrides",
+        _fake_run,
+    )
+
+    obs = _evaluate_trial(
+        trial_number=0,
+        params=_baseline_trial_params(profile=profile),
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            t_final=2.0,
+            num_times=3,
+            skip_spectra_pdf=False,
+        ),
+        objective_weights=ObjectiveWeights(),
+        validity_gates=ValidityGates(),
+        output_dir=tmp_path,
+    )
+
+    assert obs.status == "completed"
+    assert obs.spectra_json is not None
+    assert obs.spectra_pdf is None
+    assert obs.metrics["strict_qpu_faithful"] is True
+    assert obs.metrics["strict_qpu_hh"] is False
+    assert obs.metrics["strict_qpu_family"] == "hubbard"
+    analysis = json.loads(Path(obs.spectra_json).read_text(encoding="utf-8"))
+    assert analysis["metadata"]["analysis_status"] == "strict_qpu_faithful_exact_analysis_skipped"
+    assert analysis["metadata"]["recoverability_reference"]["controller_decision_use"] == "forbidden"
+    assert not (tmp_path / "trials" / "trial_0000" / "spectra.pdf").exists()
+
+
+@pytest.mark.parametrize(
+    ("family", "strict_qpu_hh"),
+    [("hh", True), ("hubbard", False)],
+)
+def test_strict_objective_is_invariant_to_exact_only_payload_fields(
+    tmp_path: Path,
+    family: str,
+    strict_qpu_hh: bool,
+) -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE
+    payload = _strict_synthetic_payload(family=family, strict_qpu_hh=strict_qpu_hh)
+    output_json = tmp_path / f"strict_{family}_result.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            t_final=2.0,
+            num_times=3,
+        ),
+    )
+
+    mutated = json.loads(json.dumps(payload))
+    mutated["summary"]["final_abs_energy_total_error"] = 999999.0
+    mutated["summary"]["final_fidelity_exact"] = -999999.0
+    mutated["diagnostic_reference"] = {
+        "feeds_controller_decisions": False,
+        "energy_total_exact": [1.0e9],
+    }
+    for idx, row in enumerate(mutated["trajectory"]):
+        row["energy_total_exact"] = -1.0e6 * (idx + 1)
+        row["abs_energy_total_error"] = 1.0e6 * (idx + 1)
+        row["fidelity_exact"] = -100.0 * (idx + 1)
+        row["site_occupations_exact"] = [1.0e6, -1.0e6]
+        row["site_occupations_abs_error_max"] = 1.0e6
+    mutated["ledger"] = [dict(row) for row in mutated["trajectory"]]
+    mutated_output_json = tmp_path / f"strict_{family}_result_mutated.json"
+    mutated_output_json.write_text(json.dumps(mutated, indent=2), encoding="utf-8")
+    _, mutated_metrics = _trial_metrics_from_payload(
+        payload=mutated,
+        output_json=mutated_output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            t_final=2.0,
+            num_times=3,
+        ),
+    )
+
+    weights = ObjectiveWeights()
+    assert metrics["strict_qpu_faithful"] is True
+    assert metrics["strict_qpu_hh"] is strict_qpu_hh
+    assert metrics["strict_qpu_family"] == family
+    assert _objective_value(mutated_metrics, weights) == pytest.approx(
+        _objective_value(metrics, weights)
+    )
+    assert _invalid_reasons(mutated_metrics) == _invalid_reasons(metrics)
+    assert mutated_metrics["mean_rho_miss"] == pytest.approx(metrics["mean_rho_miss"])
+    assert mutated_metrics["strict_measured_degradation_score"] == pytest.approx(
+        metrics["strict_measured_degradation_score"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected_contract_reason"),
+    [
+        (
+            lambda payload: payload["summary"].update({"exact_decision_checkpoints": 1}),
+            "summary.exact_decision_checkpoints=1",
+        ),
+        (
+            lambda payload: payload["summary"].update({"reference_enabled": True}),
+            "summary.reference_enabled=true",
+        ),
+        (
+            lambda payload: payload["reference"].update({"reference_enabled": True}),
+            "reference.reference_enabled=true",
+        ),
+        (
+            lambda payload: payload["summary"].update({"reference_mode": "benchmark_exact"}),
+            "summary.reference_mode=benchmark_exact",
+        ),
+        (
+            lambda payload: payload["reference"].update({"reference_mode": "benchmark_exact"}),
+            "reference.reference_mode=benchmark_exact",
+        ),
+        (
+            lambda payload: payload["summary"].update({"exact_audit_helper_active": True}),
+            "summary.exact_audit_helper_active=active",
+        ),
+        (
+            lambda payload: payload["ledger"][1].update({"decision_backend": "exact"}),
+            "row[1].decision_backend=exact",
+        ),
+        (
+            lambda payload: payload["ledger"][1].update({"exact_forecast_error": "used"}),
+            "row[1].exact_forecast_error=present",
+        ),
+        (
+            lambda payload: payload["ledger"][1].update(
+                {"decision_override_reason": "exact_forecast_dual_metric_regression"}
+            ),
+            "row[1].decision_override_reason=exact_forecast_dual_metric_regression",
+        ),
+        (
+            lambda payload: payload["ledger"][1].update(
+                {"exact_v1_selection_reason": "exact_v1_candidate_selected"}
+            ),
+            "row[1].exact_v1_selection_reason=present",
+        ),
+    ],
+)
+def test_strict_metrics_contract_invalidates_exact_decision_leaks(
+    tmp_path: Path,
+    mutate,
+    expected_contract_reason: str,
+) -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE
+    payload = _strict_synthetic_payload(family="hubbard", strict_qpu_hh=False)
+    mutate(payload)
+    output_json = tmp_path / "strict_contract_leak.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            t_final=2.0,
+            num_times=3,
+        ),
+    )
+    reasons = _invalid_reasons(metrics)
+
+    assert metrics["strict_qpu_faithful"] is True
+    assert metrics["strict_qpu_hh"] is False
+    assert metrics["strict_decision_contract_passed"] is False
+    assert metrics["qpu_faithful_decisions_passed"] is False
+    assert expected_contract_reason in metrics["strict_decision_contract_violations"]
+    assert f"strict_purity_contract:{expected_contract_reason}" in reasons
+
+
+def test_strict_metrics_do_not_emit_exact_objective_feedback_fields(tmp_path: Path) -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE
+    payload = _strict_synthetic_payload(family="hubbard", strict_qpu_hh=False)
+    output_json = tmp_path / "strict_no_exact_feedback.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            t_final=2.0,
+            num_times=3,
+        ),
+    )
+
+    exact_feedback_keys = {
+        "pair_mae_over_exact_span",
+        "mean_abs_energy_total_error",
+        "max_abs_energy_total_error",
+        "mean_abs_site_occupations_error",
+        "min_fidelity_exact",
+        "dominant_peak_abs_omega_error",
+        "epsilon_osc_pair",
+    }
+    assert metrics["qpu_faithful_decisions_passed"] is True
+    assert exact_feedback_keys.isdisjoint(metrics.keys())
+
+
+def test_strict_invalidation_uses_purity_and_measured_degradation_only() -> None:
+    metrics = {
+        "strict_qpu_faithful": True,
+        "strict_qpu_hh": False,
+        "strict_qpu_family": "hubbard",
+        "qpu_faithful_decisions_expected": True,
+        "qpu_faithful_decisions_passed": False,
+        "strict_fail_closed": True,
+        "strict_fail_closed_reason": "measured_baseline_error: ideal measurement unavailable",
+        "exact_decision_checkpoints": 0,
+        "reference_enabled": False,
+        "reference_mode": "off",
+        "decision_noise_mode": "ideal",
+        "trajectory_reached_final_time": True,
+        "trajectory_reached_expected_rows": True,
+        "full_horizon_gate_passed": True,
+        "mean_rho_miss": 0.02,
+        "max_rho_miss": 0.04,
+        "strict_degraded_fraction": 0.5,
+        "strict_degraded_checkpoint_count": 1,
+        "final_runtime_parameter_count": 3,
+        # Exact-only fields are intentionally bad and must not drive strict invalidation.
+        "pair_mae_over_exact_span": float("nan"),
+        "epsilon_osc_pair": float("nan"),
+        "dominant_peak_abs_omega_error": float("nan"),
+        "mean_abs_energy_total_error": 999.0,
+        "min_fidelity_exact": -999.0,
+    }
+
+    reasons = _invalid_reasons(metrics)
+
+    assert "strict_purity:qpu_faithful_decisions_failed" in reasons
+    assert "strict_fail_closed:measured_baseline_error: ideal measurement unavailable" in reasons
+    assert "strict_degraded_checkpoints:1" in reasons
+    assert not any("pair_mae" in reason for reason in reasons)
+    assert not any("epsilon_osc" in reason for reason in reasons)
+    assert not any("fidelity_exact" in reason for reason in reasons)
+    assert not any("energy_total_error" in reason for reason in reasons)
+
+
+def test_strict_evaluation_delegates_to_generic_runner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE
+    called: dict[str, object] = {}
+
+    def _fake_generic_run(args: object) -> dict[str, object]:
+        called["args"] = args
+        payload = _strict_synthetic_payload(family="hubbard", strict_qpu_hh=False)
+        Path(str(getattr(args, "output_json"))).write_text(
+            json.dumps(payload, indent=2),
+            encoding="utf-8",
+        )
+        return payload
+
+    def _forbidden_bundle(*args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("strict Optuna trial used exact-v1 override seam")
+
+    monkeypatch.setattr(realtime_optuna, "run_generic_realtime_from_args", _fake_generic_run)
+    monkeypatch.setattr(
+        realtime_optuna,
+        "_build_controller_bundle_with_optuna_overrides",
+        _forbidden_bundle,
+    )
+
+    obs = _evaluate_trial(
+        trial_number=0,
+        params=_baseline_trial_params(profile=profile),
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            t_final=2.0,
+            num_times=3,
+        ),
+        objective_weights=ObjectiveWeights(),
+        validity_gates=ValidityGates(),
+        output_dir=tmp_path,
+    )
+
+    assert obs.status == "completed"
+    assert called["args"] is not None
+    assert getattr(called["args"], "checkpoint_controller_strict_qpu_faithful") is True
+    assert obs.metrics["strict_qpu_family"] == "hubbard"
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "append_live_guard_l2_v1",
+        _FULL_SURFACE_PROFILE,
+        "high_amp_guarded_d_shape_v1",
+    ],
+)
+def test_actual_optuna_realtime_parser_accepts_advanced_exact_v1_profiles(
+    profile: str,
+) -> None:
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), study_profile=profile),
+        params=_baseline_trial_params(profile=profile),
+        output_json=Path("out.json"),
+        run_tag="advanced_exact_parser",
+    )
+
+    args = realtime_optuna.build_realtime_parser().parse_args(tokens)
+
+    assert args.checkpoint_controller_mode == "exact_v1"
+    assert args.checkpoint_controller_reference_mode == "benchmark_exact"
+
+
+def test_exact_v1_profile_remains_diagnostic_fast_lane_for_generic_artifacts() -> None:
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("hubbard_artifact.json"),
+            study_profile="generic_l2_exact_v1",
+            append_pool_family="match_replay",
+            exact_steps_multiplier=1,
+        ),
+        params=_baseline_trial_params(profile="generic_l2_exact_v1"),
+        output_json=Path("out.json"),
+        run_tag="generic_exact_diag_trial",
+    )
+
+    assert "--checkpoint-controller-strict-qpu-faithful" not in tokens
+    assert tokens[tokens.index("--checkpoint-controller-mode") + 1] == "exact_v1"
+    assert tokens[tokens.index("--checkpoint-controller-reference-mode") + 1] == "benchmark_exact"
+    assert "--checkpoint-controller-exact-forecast-horizon-steps" in tokens
+    assert "--checkpoint-controller-exact-forecast-horizon-weights" in tokens
+    args = build_generic_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_mode == "exact_v1"
+    assert args.checkpoint_controller_reference_mode == "benchmark_exact"
+    assert args.append_pool_family == "match_replay"
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "requested_mode", "expected_family"),
+    [
+        ("spin_boson_realtime_seed.json", "pair_difference", "spin_boson"),
+        ("ttprime_hubbard_realtime_seed.json", "staggered", "ttprime_hubbard"),
+    ],
+)
+def test_generic_exact_v1_route_context_locks_nonhh_primary_density_mode(
+    tmp_path: Path,
+    fixture_name: str,
+    requested_mode: str,
+    expected_family: str,
+) -> None:
+    base_cfg = BaseRunConfig(
+        artifact_json=REPO_ROOT / "test_support" / "fixtures" / fixture_name,
+        study_profile="generic_l2_exact_v1",
+        enable_drive=True,
+        drive_A=0.2,
+        t_final=0.2,
+        num_times=5,
+    )
+    route_ctx = realtime_optuna._resolve_optuna_route_context(base_cfg)
+
+    assert route_ctx is not None
+    assert route_ctx.problem_family == expected_family
+    assert route_ctx.locked_primary_density_target_mode == "auto"
+    locked_space = realtime_optuna._apply_route_context_to_search_space(
+        _search_space("generic_l2_exact_v1"),
+        route_ctx,
+    )
+    assert locked_space["primary_density_target_mode"] == ["auto"]
+    enqueue = realtime_optuna._trial_to_enqueue_params(
+        TrialParams(primary_density_target_mode=requested_mode),
+        profile="generic_l2_exact_v1",
+        route_ctx=route_ctx,
+    )
+    assert enqueue["primary_density_target_mode"] == "auto"
+
+    tokens = _build_realtime_tokens(
+        base_cfg=base_cfg,
+        params=TrialParams(primary_density_target_mode=requested_mode),
+        output_json=tmp_path / "out.json",
+        run_tag=f"{expected_family}_route_lock",
+        route_ctx=route_ctx,
+    )
+
+    flag = "--checkpoint-controller-exact-forecast-primary-density-target-mode"
+    assert tokens[tokens.index(flag) + 1] == "auto"
+    args = build_generic_realtime_parser().parse_args(tokens)
+    assert args.checkpoint_controller_exact_forecast_primary_density_target_mode == "auto"
 
 
 def test_trial_metrics_soft_fallback_is_physical_and_not_invalid_by_itself(tmp_path: Path) -> None:
@@ -809,6 +1648,97 @@ def test_invalid_reasons_respect_final_energy_fidelity_and_total_occupation_gate
     assert "above_gate:mean_total_occupation_abs_error>0.05" in reasons
 
 
+def test_invalid_reasons_respect_generic_exact_primary_observable_relative_gate() -> None:
+    metrics = {
+        "generic_exact_v1_family_objective": True,
+        "primary_observable_mae_over_exact_span": 0.7,
+        "mean_abs_site_occupations_error": 0.01,
+        "mean_abs_energy_total_error": 0.01,
+        "final_abs_energy_total_error": 0.01,
+        "mean_total_occupation_abs_error": 0.01,
+        "min_fidelity_exact": 0.99,
+        "final_runtime_parameter_count": 4,
+        "trajectory_reached_final_time": True,
+        "trajectory_reached_expected_rows": True,
+        "full_horizon_gate_passed": True,
+    }
+    reasons = _invalid_reasons(
+        metrics,
+        gates=ValidityGates(max_primary_observable_mae_over_exact_span=0.5),
+    )
+    assert "above_gate:primary_observable_mae_over_exact_span>0.5" in reasons
+
+
+def test_append_prune_profile_uses_generic_exact_v1_family_objective(tmp_path: Path) -> None:
+    payload = _synthetic_payload()
+    output_json = tmp_path / "append_prune_result.json"
+    output_json.write_text(json.dumps(payload), encoding="utf-8")
+
+    _analysis, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile="append_prune_noharm_l2_v1",
+            pair="auto",
+        ),
+    )
+
+    assert metrics["generic_exact_v1_family_objective"] is True
+    assert "missing_or_nonfinite:primary_observable_mae_over_exact_span" not in _invalid_reasons(metrics)
+
+
+def test_invalid_reasons_reject_exact_span_gate_for_strict_qpu_faithful_metrics() -> None:
+    metrics = {
+        "strict_qpu_faithful": True,
+        "qpu_faithful_decisions_expected": True,
+        "qpu_faithful_decisions_passed": True,
+        "strict_decision_contract_passed": True,
+        "strict_fail_closed": False,
+        "exact_decision_checkpoints": 0,
+        "reference_enabled": False,
+        "reference_mode": "off",
+        "decision_noise_mode": "ideal",
+        "non_ideal_decision_noise_count": 0,
+        "trajectory_reached_final_time": True,
+        "trajectory_reached_expected_rows": True,
+        "full_horizon_gate_passed": True,
+        "mean_rho_miss": 0.0,
+        "max_rho_miss": 0.0,
+        "strict_degraded_fraction": 0.0,
+        "final_runtime_parameter_count": 4,
+    }
+    reasons = _invalid_reasons(
+        metrics,
+        gates=ValidityGates(max_primary_observable_mae_over_exact_span=0.5),
+    )
+    assert "strict_purity:exact_span_gate_configured" in reasons
+
+
+def test_invalid_reasons_accept_controller_declared_stable_early_stop() -> None:
+    metrics = {
+        "generic_exact_v1_family_objective": True,
+        "primary_observable_mae_over_exact_span": 0.2,
+        "mean_abs_site_occupations_error": 0.01,
+        "mean_abs_energy_total_error": 0.01,
+        "min_fidelity_exact": 0.99,
+        "final_runtime_parameter_count": 4,
+        "early_stop_reason": "progress_observables_stable:site_span=0.0001",
+        "full_horizon_early_stop_reason": "progress_observables_stable:site_span=0.0001",
+        "trajectory_reached_final_time": False,
+        "trajectory_reached_expected_rows": False,
+        "full_horizon_gate_passed": True,
+        "full_horizon_successful_early_stop": True,
+        "full_horizon_completion_kind": "stable_early_stop",
+        "full_horizon_gate_reason": "stable_early_stop:progress_observables_stable:site_span=0.0001",
+    }
+    reasons = _invalid_reasons(metrics)
+    assert not any(reason.startswith("trajectory_early_stop:") for reason in reasons)
+    assert "trajectory_incomplete:final_time" not in reasons
+    assert "trajectory_incomplete:row_count" not in reasons
+    assert not any(reason.startswith("full_horizon_gate:") for reason in reasons)
+
+
 def test_objective_value_penalizes_quality_and_cost() -> None:
     weights = ObjectiveWeights(
         pair_mae_over_exact_span=1.0,
@@ -847,6 +1777,7 @@ def test_baseline_trial_params_match_current_exact_v1_anchor() -> None:
     assert params.include_tangent_secant_proposal is False
     assert params.trust_radius == pytest.approx(0.75)
     assert params.signed_energy_lead_limit == pytest.approx(1.0)
+    assert params.primary_density_target_mode == "auto"
 
 
 def test_high_amp_profile_exposes_d_shape_axes() -> None:
@@ -1044,6 +1975,32 @@ def test_append_prune_noharm_profile_exposes_append_cleanup_knobs() -> None:
     assert params.miss_persistence_spec == "3:3"
     assert params.append_no_harm_guard_enabled is True
     assert params.prune_appended_origin_target_policy == "append_only"
+
+
+def test_append_prune_recoverability_profile_uses_schur_projection_without_prune_reward() -> None:
+    profile = "append_prune_recoverability_l2_v1"
+    space = _search_space(profile=profile)
+    assert space["prune_mode"] == ["schur_projected_shadow_v1"]
+    assert space["prune_persistence_required"] == [2]
+    params = _baseline_trial_params(profile=profile)
+    assert params.prune_mode == "schur_projected_shadow_v1"
+    assert params.prune_persistence_window == 2
+    assert params.prune_persistence_required == 2
+    assert realtime_optuna._default_objective_weights(profile).prune_count == pytest.approx(0.0)
+
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), study_profile=profile),
+        params=params,
+        output_json=Path("out.json"),
+        run_tag="recoverability_roundtrip",
+    )
+    args = build_realtime_parser().parse_args(tokens)
+    cfg = build_controller_config(args)
+    assert cfg.prune_mode == "schur_projected_shadow_v1"
+    assert cfg.prune_differential_miss_tol == pytest.approx(0.01)
+    assert cfg.prune_projection_mode == "state_tangent_ls_v1"
+    assert cfg.prune_persistence_window == 2
+    assert cfg.prune_persistence_required == 2
 
 
 def test_append_prune_noharm_profile_seed_trials_cover_useful_append_diagnostic() -> None:

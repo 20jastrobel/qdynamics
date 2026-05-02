@@ -20,8 +20,10 @@ from pipelines.hardcoded.hh_realtime_checkpoint_types import (
     OracleValueKey,
     RealtimeCheckpointConfig,
     dataclass_to_payload,
+    full_horizon_completion_fields,
     hash_statevector,
     hash_theta_vector,
+    high_miss_no_admit_diagnostic_counts,
     high_miss_no_admit_soft_fallback_counts,
     normalize_high_miss_no_admit_policy,
     validate_scaffold_acceptance,
@@ -75,6 +77,104 @@ def test_high_miss_no_admit_soft_fallback_counts() -> None:
     assert counts["high_miss_no_admit_soft_fallback_reason_counts"] == {
         HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON: 1
     }
+
+
+def test_high_miss_no_admit_diagnostic_counts_promotes_first_bad_checkpoint() -> None:
+    rows = [
+        {
+            "checkpoint_index": 0,
+            "time": 0.0,
+            "action_kind": "append_candidate",
+            "controller_lane": "append",
+            "candidate_label": "op_x",
+        },
+        {
+            "checkpoint_index": 1,
+            "time": 1.0,
+            "action_kind": "stay",
+            "proposed_action_kind": "append_candidate",
+            "controller_lane": "append",
+            "controller_lane_reason": "exact_rho_miss_above_threshold",
+            "rho_miss": 0.2,
+            "append_no_harm_veto_reason": "no_harm_condition_worse",
+            "repair_no_admit_diagnostics": {
+                "strict_no_admit_reason": "no_harm_condition_worse",
+                "no_admit_resolution": "bounded_stay_advance",
+            },
+        },
+        {"checkpoint_index": 2, "time": 2.0, "action_kind": "stay", "controller_lane": "stay"},
+    ]
+
+    counts = high_miss_no_admit_diagnostic_counts(rows)
+
+    assert counts["high_miss_count"] == 2
+    assert counts["high_miss_fraction"] == pytest.approx(2.0 / 3.0)
+    assert counts["high_miss_no_admit_count"] == 1
+    assert counts["high_miss_no_admit_fraction"] == pytest.approx(1.0 / 3.0)
+    assert counts["high_miss_no_admit_reason_counts"] == {"no_harm_condition_worse": 1}
+    assert counts["high_miss_no_admit_resolution_counts"] == {"bounded_stay_advance": 1}
+    assert counts["append_no_harm_veto_count"] == 1
+    assert counts["append_no_harm_veto_reason_counts"] == {"no_harm_condition_worse": 1}
+    first = counts["first_bad_high_miss_no_admit_checkpoint_diagnostic"]
+    assert first["checkpoint_index"] == 1
+    assert first["high_miss_no_admit_reason"] == "no_harm_condition_worse"
+    assert first["repair_no_admit_diagnostics"]["no_admit_resolution"] == "bounded_stay_advance"
+
+
+def test_full_horizon_completion_fields_gate_uses_time_rows_and_early_stop() -> None:
+    passed = full_horizon_completion_fields(
+        [{"time": 0.0}, {"time": 1.0}, {"time": 2.0}],
+        expected_t_final=2.0,
+        expected_row_count=3,
+    )
+    stopped = full_horizon_completion_fields(
+        [{"time": 0.0}, {"time": 1.0}],
+        expected_t_final=2.0,
+        expected_row_count=3,
+        early_stop_reason="repair_required_high_miss_no_admit",
+    )
+
+    assert passed["full_horizon_gate_passed"] is True
+    assert passed["full_horizon_gate_reason"] == "passed"
+    assert passed["full_horizon_completion_kind"] == "completed"
+    assert passed["full_horizon_successful_early_stop"] is False
+    assert stopped["full_horizon_gate_passed"] is False
+    assert stopped["full_horizon_gate_reason"] == "early_stop:repair_required_high_miss_no_admit"
+    assert stopped["full_horizon_completion_kind"] == "failed"
+    assert stopped["full_horizon_successful_early_stop"] is False
+    assert stopped["full_horizon_reached_final_time"] is False
+    assert stopped["full_horizon_reached_expected_rows"] is False
+
+
+def test_full_horizon_completion_fields_accepts_stable_observable_early_stop() -> None:
+    stable = full_horizon_completion_fields(
+        [{"time": 0.0}, {"time": 4.0}],
+        expected_t_final=8.0,
+        expected_row_count=321,
+        early_stop_reason="progress_observables_stable:window=16",
+        stable_early_stop_accepted=True,
+    )
+
+    assert stable["full_horizon_gate_passed"] is True
+    assert stable["full_horizon_gate_reason"] == "stable_early_stop:progress_observables_stable:window=16"
+    assert stable["full_horizon_completion_kind"] == "stable_early_stop"
+    assert stable["full_horizon_successful_early_stop"] is True
+    assert stable["full_horizon_reached_final_time"] is False
+    assert stable["full_horizon_reached_expected_rows"] is False
+
+
+def test_full_horizon_completion_fields_does_not_infer_stable_stop_from_prefix_alone() -> None:
+    fields = full_horizon_completion_fields(
+        [{"time": 0.0}, {"time": 4.0}],
+        expected_t_final=8.0,
+        expected_row_count=321,
+        early_stop_reason="progress_observables_stable:window=16",
+    )
+
+    assert fields["full_horizon_gate_passed"] is False
+    assert fields["full_horizon_gate_reason"] == "early_stop:progress_observables_stable:window=16"
+    assert fields["full_horizon_completion_kind"] == "failed"
+    assert fields["full_horizon_successful_early_stop"] is False
 
 
 def test_hash_helpers_are_stable_for_equal_values() -> None:

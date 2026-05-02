@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import sys
@@ -87,6 +87,35 @@ def test_build_trial_command_uses_canonical_static_adapt_entrypoint(tmp_path: Pa
     assert dropped == []
     assert env_overrides == ()
     assert effective["selection_cost_mode"] == "proxy"
+
+
+def test_build_trial_command_can_select_recoverability_prune_policy(tmp_path: Path) -> None:
+    cfg = _base_cfg(
+        "--problem",
+        "extended_hubbard",
+        "--L",
+        "2",
+        "--adapt-continuation-mode",
+        "phase3_v1",
+        "--adapt-pool",
+        "full_meta",
+    )
+    params = replace(
+        _baseline_trial_params(cfg),
+        phase1_prune_policy="recoverability_ladder_v1",
+        phase1_prune_mode="live",
+    )
+    command, dropped, _env_overrides, effective = _build_trial_command(
+        python_bin=sys.executable,
+        base_cfg=cfg,
+        params=params,
+        case_dir=tmp_path / "trial_case",
+    )
+    assert "--phase1-prune-policy" in command
+    idx = command.index("--phase1-prune-policy")
+    assert command[idx + 1] == "recoverability_ladder_v1"
+    assert dropped == []
+    assert effective["phase1_prune_policy"] == "recoverability_ladder_v1"
 
 
 def test_extract_adapt_energy_metrics_falls_back_to_energy_difference() -> None:

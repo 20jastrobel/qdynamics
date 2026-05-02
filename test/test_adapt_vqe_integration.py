@@ -671,6 +671,52 @@ class TestAdaptResolvedProblemContext:
         assert str(payload["pool_type"]) == "uccsd"
         assert math.isfinite(float(payload["energy"]))
 
+    def test_molecular_full_meta_pool_is_problem_local_mega_pool(self, tmp_path: Path):
+        json_path = _write_molecular_problem_json(tmp_path)
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="molecular_restricted_closed_shell",
+                num_sites=2,
+                t=0.0,
+                u=0.0,
+                dv=0.0,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+                molecular_problem_json=str(json_path),
+            )
+        )
+        plan = resolve_pool_plan(
+            resolved_problem=resolved,
+            continuation_mode="phase3_v1",
+            adapt_pool="full_meta",
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            phase3_symmetry_mitigation_mode="verify_only",
+        )
+        labels = [str(op.label) for op in plan.pool]
+        assert plan.pool_key == "full_meta"
+        assert plan.phase1_core_limit == len(plan.pool)
+        assert plan.phase1_residual_indices == set()
+        assert any(label.startswith("uccsd_") for label in labels)
+        assert "ham_block::molecular_one_body" in labels
+        assert "ham_block::molecular_two_body" in labels
+        assert any(label.startswith("ham_term(") for label in labels)
+
+    def test_wrapped_h2o_molecular_asset_loads_as_closed_shell_problem(self):
+        json_path = REPO_ROOT / "src" / "quantum" / "chemistry" / "h2o_sto3g_fast_result.json"
+        molecular_problem = load_restricted_closed_shell_problem_from_json(json_path)
+        assert molecular_problem.n_spatial_orbitals == 7
+        assert molecular_problem.n_spin_orbitals == 14
+        assert molecular_problem.num_particles == (5, 5)
+        assert molecular_problem.reference == "rhf"
+
     def test_ttprime_quadrature_pool_stays_in_target_spin_sector(self):
         resolved = resolve_problem_context(
             ProblemRequest(
@@ -1113,6 +1159,24 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert str(args.adapt_pool) == "uccsd_paop_lf_full"
 
+    def test_parse_accepts_uccsd_otimes_paop_lf_std_pool(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--problem", "hh", "--adapt-pool", "uccsd_otimes_paop_lf_std"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.adapt_pool) == "uccsd_otimes_paop_lf_std"
+
+    def test_parse_accepts_sq_lf_std_pool(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--problem", "hh", "--adapt-pool", "sq_lf_std"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.adapt_pool) == "sq_lf_std"
+
     def test_parse_accepts_full_meta_pool(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
             sys,
@@ -1254,9 +1318,49 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert str(args.adapt_continuation_mode) == "phase3_v1"
 
+    def test_parse_accepts_tetris_disjoint_benchmark_batch_selection_mode(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--phase2-batch-selection-mode",
+                "tetris_disjoint_benchmark",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.phase2_batch_selection_mode) == "tetris_disjoint_benchmark"
+
+    def test_parse_accepts_overlap_orthogonal_benchmark_batch_selection_mode(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--phase2-batch-selection-mode",
+                "overlap_orthogonal_benchmark",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.phase2_batch_selection_mode) == "overlap_orthogonal_benchmark"
+
+    def test_parse_accepts_ceo_commuting_benchmark_batch_selection_mode(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--phase2-batch-selection-mode",
+                "ceo_commuting_benchmark",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.phase2_batch_selection_mode) == "ceo_commuting_benchmark"
+
     def test_parse_defaults_phase1_prune_surface_to_current_values(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
         args = _adapt_mod.parse_args()
+        assert str(args.phase1_prune_policy) == "legacy_small_angle_v1"
         assert str(args.phase1_prune_mode) == "live"
         assert int(args.phase1_prune_min_candidates) == 1
         assert float(args.phase1_prune_retained_gain_ratio) == pytest.approx(0.5)
@@ -1271,6 +1375,30 @@ class TestAdaptCLIParsing:
         assert int(args.phase1_prune_checkpoint_period) == 3
         assert float(args.phase1_prune_maturity_threshold) == pytest.approx(0.5)
         assert float(args.phase1_prune_snr_threshold) == pytest.approx(1.0)
+        assert bool(args.phase1_prune_amplitude_witness_required) is True
+        assert args.phase1_prune_collapse_peak_abs_min is None
+        assert args.phase1_prune_collapse_current_abs_max is None
+        assert float(args.phase1_prune_collapse_ratio) == pytest.approx(0.25)
+        assert args.phase1_prune_collapse_min_abs_drop is None
+        assert int(args.phase1_prune_collapse_min_observations) == 3
+        assert args.phase1_maturity_cap_min is None
+        assert args.phase1_maturity_cap_max is None
+        assert args.phase2_maturity_cap_min is None
+        assert args.phase2_maturity_cap_max is None
+        assert args.phase3_maturity_cap_min is None
+        assert args.phase3_maturity_cap_max is None
+        assert int(args.phase_maturity_shot_min) == 1
+        assert int(args.phase_maturity_shot_max) == 1
+        assert int(args.phase1_maturity_shot_cap) == 0
+        assert int(args.phase2_maturity_shot_cap) == 0
+        assert int(args.phase3_maturity_shot_cap) == 0
+        assert bool(args.phase_live_hysteresis_enabled) is True
+        assert float(args.phase2_null_nrem_high_threshold) == pytest.approx(0.0)
+        assert float(args.phase2_live_nrem_low_threshold) == pytest.approx(0.25)
+        assert float(args.phase3_null_nrem_high_threshold) == pytest.approx(0.5)
+        assert float(args.phase3_live_nrem_low_threshold) == pytest.approx(1.0)
+        assert int(args.phase2_hysteresis_steps) == 2
+        assert int(args.phase3_hysteresis_steps) == 2
 
     def test_parse_accepts_custom_phase1_prune_surface(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -1278,6 +1406,8 @@ class TestAdaptCLIParsing:
             "argv",
             [
                 "adapt_pipeline.py",
+                "--phase1-prune-policy",
+                "recoverability_ladder_v1",
                 "--phase1-prune-mode",
                 "both",
                 "--phase1-prune-min-candidates",
@@ -1306,9 +1436,56 @@ class TestAdaptCLIParsing:
                 "0.3",
                 "--phase1-prune-snr-threshold",
                 "1.7",
+                "--phase1-prune-amplitude-witness-optional",
+                "--phase1-prune-collapse-peak-abs-min",
+                "0.02",
+                "--phase1-prune-collapse-current-abs-max",
+                "0.003",
+                "--phase1-prune-collapse-ratio",
+                "0.4",
+                "--phase1-prune-collapse-min-abs-drop",
+                "0.01",
+                "--phase1-prune-collapse-min-observations",
+                "5",
+                "--phase1-maturity-cap-min",
+                "9",
+                "--phase1-maturity-cap-max",
+                "21",
+                "--phase2-maturity-cap-min",
+                "7",
+                "--phase2-maturity-cap-max",
+                "17",
+                "--phase3-maturity-cap-min",
+                "3",
+                "--phase3-maturity-cap-max",
+                "11",
+                "--phase-maturity-shot-min",
+                "2",
+                "--phase-maturity-shot-max",
+                "5",
+                "--phase1-maturity-shot-cap",
+                "2",
+                "--phase2-maturity-shot-cap",
+                "4",
+                "--phase3-maturity-shot-cap",
+                "5",
+                "--phase-live-hysteresis-disabled",
+                "--phase2-null-nrem-high-threshold",
+                "0.1",
+                "--phase2-live-nrem-low-threshold",
+                "0.3",
+                "--phase3-null-nrem-high-threshold",
+                "0.8",
+                "--phase3-live-nrem-low-threshold",
+                "1.4",
+                "--phase2-hysteresis-steps",
+                "3",
+                "--phase3-hysteresis-steps",
+                "4",
             ],
         )
         args = _adapt_mod.parse_args()
+        assert str(args.phase1_prune_policy) == "recoverability_ladder_v1"
         assert str(args.phase1_prune_mode) == "both"
         assert int(args.phase1_prune_min_candidates) == 3
         assert float(args.phase1_prune_retained_gain_ratio) == pytest.approx(0.2)
@@ -1323,6 +1500,30 @@ class TestAdaptCLIParsing:
         assert int(args.phase1_prune_checkpoint_period) == 9
         assert float(args.phase1_prune_maturity_threshold) == pytest.approx(0.3)
         assert float(args.phase1_prune_snr_threshold) == pytest.approx(1.7)
+        assert bool(args.phase1_prune_amplitude_witness_required) is False
+        assert float(args.phase1_prune_collapse_peak_abs_min) == pytest.approx(0.02)
+        assert float(args.phase1_prune_collapse_current_abs_max) == pytest.approx(0.003)
+        assert float(args.phase1_prune_collapse_ratio) == pytest.approx(0.4)
+        assert float(args.phase1_prune_collapse_min_abs_drop) == pytest.approx(0.01)
+        assert int(args.phase1_prune_collapse_min_observations) == 5
+        assert int(args.phase1_maturity_cap_min) == 9
+        assert int(args.phase1_maturity_cap_max) == 21
+        assert int(args.phase2_maturity_cap_min) == 7
+        assert int(args.phase2_maturity_cap_max) == 17
+        assert int(args.phase3_maturity_cap_min) == 3
+        assert int(args.phase3_maturity_cap_max) == 11
+        assert int(args.phase_maturity_shot_min) == 2
+        assert int(args.phase_maturity_shot_max) == 5
+        assert int(args.phase1_maturity_shot_cap) == 2
+        assert int(args.phase2_maturity_shot_cap) == 4
+        assert int(args.phase3_maturity_shot_cap) == 5
+        assert bool(args.phase_live_hysteresis_enabled) is False
+        assert float(args.phase2_null_nrem_high_threshold) == pytest.approx(0.1)
+        assert float(args.phase2_live_nrem_low_threshold) == pytest.approx(0.3)
+        assert float(args.phase3_null_nrem_high_threshold) == pytest.approx(0.8)
+        assert float(args.phase3_live_nrem_low_threshold) == pytest.approx(1.4)
+        assert int(args.phase2_hysteresis_steps) == 3
+        assert int(args.phase3_hysteresis_steps) == 4
 
     def test_parse_rejects_archival_phase3_runtime_split_mode(
         self,
@@ -2428,6 +2629,203 @@ class TestAdaptVQEHolsteinPAOP:
         assert str(payload["pool_type"]) == "uccsd_paop_lf_full"
         assert int(payload["pool_size"]) > 0
 
+    def test_adapt_uccsd_otimes_paop_lf_std_runs(self):
+        """UCCSD⊗PAOP LF standard HH product pool should run and report its pool type."""
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self.h_poly,
+            num_sites=self.L,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="uccsd_otimes_paop_lf_std",
+            t=self.t,
+            u=self.u,
+            dv=0.0,
+            boundary="periodic",
+            omega0=self.omega0,
+            g_ep=self.g_ep,
+            n_ph_max=self.n_ph_max,
+            boson_encoding="binary",
+            max_depth=2,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=80,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            adapt_continuation_mode="legacy",
+        )
+        assert payload["success"] is True
+        assert str(payload["pool_type"]) == "uccsd_otimes_paop_lf_std"
+        assert str(payload["method"]) == "hardcoded_adapt_vqe_uccsd_otimes_paop_lf_std"
+        assert int(payload["pool_size"]) > 0
+        assert np.isfinite(float(payload["energy"]))
+
+    def test_adapt_sq_lf_std_runs(self):
+        """Canonical SQ/LF HH pool should run through legacy ADAPT and report its pool type."""
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self.h_poly,
+            num_sites=self.L,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="sq_lf_std",
+            t=self.t,
+            u=self.u,
+            dv=0.0,
+            boundary="periodic",
+            omega0=self.omega0,
+            g_ep=self.g_ep,
+            n_ph_max=self.n_ph_max,
+            boson_encoding="binary",
+            max_depth=2,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=80,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            adapt_continuation_mode="legacy",
+        )
+        assert payload["success"] is True
+        assert str(payload["pool_type"]) == "sq_lf_std"
+        assert str(payload["method"]) == "hardcoded_adapt_vqe_sq_lf_std"
+        assert int(payload["pool_size"]) > 0
+        assert np.isfinite(float(payload["energy"]))
+
+    def test_adapt_tetris_paop_lf_std_phase3_runs(self):
+        """Opt-in TETRIS batch selector should run through HH PAOP phase3 ADAPT."""
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self.h_poly,
+            num_sites=self.L,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=self.t,
+            u=self.u,
+            dv=0.0,
+            boundary="periodic",
+            omega0=self.omega0,
+            g_ep=self.g_ep,
+            n_ph_max=self.n_ph_max,
+            boson_encoding="binary",
+            max_depth=2,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=80,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            adapt_reopt_policy="full",
+            adapt_continuation_mode="phase3_v1",
+            phase2_batch_selection_mode="tetris_disjoint_benchmark",
+            exact_gs_override=float(self.exact_gs),
+        )
+        assert payload["success"] is True
+        assert str(payload["pool_type"]) == "phase3_v1"
+        assert payload["continuation"]["mode"] == "phase3_v1"
+        assert payload["continuation"]["phase2"]["batch_selection_mode"] == "tetris_disjoint_benchmark"
+        assert np.isfinite(float(payload["energy"]))
+        assert np.isfinite(float(payload["abs_delta_e"]))
+
+    def test_adapt_overlap_paop_lf_std_phase3_runs(self):
+        """Opt-in overlap-orthogonal batch selector should run through HH PAOP phase3 ADAPT."""
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self.h_poly,
+            num_sites=self.L,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=self.t,
+            u=self.u,
+            dv=0.0,
+            boundary="periodic",
+            omega0=self.omega0,
+            g_ep=self.g_ep,
+            n_ph_max=self.n_ph_max,
+            boson_encoding="binary",
+            max_depth=2,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=80,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            adapt_reopt_policy="full",
+            adapt_continuation_mode="phase3_v1",
+            phase2_batch_selection_mode="overlap_orthogonal_benchmark",
+            exact_gs_override=float(self.exact_gs),
+        )
+        assert payload["success"] is True
+        assert str(payload["pool_type"]) == "phase3_v1"
+        assert payload["continuation"]["mode"] == "phase3_v1"
+        assert payload["continuation"]["phase2"]["batch_selection_mode"] == "overlap_orthogonal_benchmark"
+        assert np.isfinite(float(payload["energy"]))
+        assert np.isfinite(float(payload["abs_delta_e"]))
+
+    def test_adapt_ceo_paop_lf_std_phase3_runs(self):
+        """Opt-in CEO-style commuting batch selector should run through HH PAOP phase3 ADAPT."""
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self.h_poly,
+            num_sites=self.L,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=self.t,
+            u=self.u,
+            dv=0.0,
+            boundary="periodic",
+            omega0=self.omega0,
+            g_ep=self.g_ep,
+            n_ph_max=self.n_ph_max,
+            boson_encoding="binary",
+            max_depth=2,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=80,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            adapt_reopt_policy="full",
+            adapt_continuation_mode="phase3_v1",
+            phase2_batch_selection_mode="ceo_commuting_benchmark",
+            exact_gs_override=float(self.exact_gs),
+        )
+        assert payload["success"] is True
+        assert str(payload["pool_type"]) == "phase3_v1"
+        assert payload["continuation"]["mode"] == "phase3_v1"
+        assert payload["continuation"]["phase2"]["batch_selection_mode"] == "ceo_commuting_benchmark"
+        assert np.isfinite(float(payload["energy"]))
+        assert np.isfinite(float(payload["abs_delta_e"]))
+
     def test_adapt_full_meta_runs(self):
         """Full HH meta-pool should run and report full_meta pool type."""
         payload, _ = _run_hardcoded_adapt_vqe(
@@ -2741,6 +3139,7 @@ class TestAdaptEnergyStopGate:
                 finite_angle_fallback=False,
                 finite_angle=0.1,
                 finite_angle_min_improvement=1e-12,
+                adapt_continuation_mode="legacy",
             )
             assert payload["success"] is True
             assert str(payload["stop_reason"]) == "eps_energy"
@@ -2801,6 +3200,7 @@ class TestAdaptEnergyStopGate:
                 finite_angle_fallback=False,
                 finite_angle=0.1,
                 finite_angle_min_improvement=1e-12,
+                adapt_continuation_mode="legacy",
                 adapt_eps_energy_min_extra_depth=3,
                 adapt_eps_energy_patience=2,
             )
@@ -3894,11 +4294,17 @@ class TestHHPhase3Continuation:
         assert telemetry["last_probe_reason"] == audit["last_probe_reason"]
         assert telemetry["residual_opened"] is audit["residual_opened"]
         if telemetry["last_snapshot"] is not None:
-            assert telemetry["last_snapshot"]["snapshot_version"] == "phase123_controller_v1"
+            assert telemetry["last_snapshot"]["snapshot_version"] in {
+                "phase123_controller_v1",
+                "phase123_controller_maturity_v2",
+            }
             assert "n_rem_hat" in telemetry["last_snapshot"]
             assert "useful_horizon" in telemetry["last_snapshot"]
             assert "runway_fraction" in telemetry["last_snapshot"]
             assert "H_t" in telemetry["last_snapshot"]
+            assert "phase_live" in telemetry["last_snapshot"]
+            assert "terminal_phase" in telemetry["last_snapshot"]
+            assert "phase_shots_effective" in telemetry["last_snapshot"]
             assert telemetry["last_snapshot"]["useful_horizon"] <= telemetry["last_snapshot"]["depth_left"]
         assert state_summary["state_label"] == "|psi_*>"
         assert state_summary["state_preparation_label"] == "U(theta_*^adapt; O_*)|phi_0>"
@@ -5478,6 +5884,40 @@ class TestHHPhase3Continuation:
                 phase3_backend_name="ibm_boston",
             )
 
+    @pytest.mark.parametrize("backend_cost_mode", ["proxy", "transpile_single_v1"])
+    def test_phase3_backend_cost_mode_rejects_nonfinite_weights(self, backend_cost_mode: str):
+        with pytest.raises(ValueError, match="phase3 backend cost weights must be finite and nonnegative"):
+            _run_hardcoded_adapt_vqe(
+                h_poly=self._hh_h(),
+                num_sites=2,
+                ordering="blocked",
+                problem="hh",
+                adapt_pool="paop_lf_std",
+                t=1.0,
+                u=2.0,
+                dv=0.0,
+                boundary="periodic",
+                omega0=1.0,
+                g_ep=0.5,
+                n_ph_max=1,
+                boson_encoding="binary",
+                max_depth=1,
+                eps_grad=1e-3,
+                eps_energy=1e-8,
+                maxiter=5,
+                seed=7,
+                allow_repeats=True,
+                finite_angle_fallback=False,
+                finite_angle=0.1,
+                finite_angle_min_improvement=1e-12,
+                adapt_reopt_policy="windowed",
+                adapt_window_size=1,
+                adapt_window_topk=0,
+                adapt_continuation_mode="phase3_v1",
+                phase3_backend_cost_mode=str(backend_cost_mode),
+                phase3_backend_w_depth=math.nan,
+            )
+
     def test_phase3_requires_positive_lambda_f_for_ratio_cheap_score(self):
         with pytest.raises(ValueError, match="phase3_v1 cheap ratio scoring requires phase1_lambda_F > 0"):
             _run_hardcoded_adapt_vqe(
@@ -5511,8 +5951,11 @@ class TestHHPhase3Continuation:
             )
 
     def test_phase3_backend_cost_mode_emits_backend_compile_summary(self, monkeypatch: pytest.MonkeyPatch):
+        created_configs = []
+
         class _StubBackendCompileOracle:
             def __init__(self, *, config, num_qubits, ref_state):
+                created_configs.append(config)
                 self.config = config
                 self.num_qubits = num_qubits
                 self.ref_state = ref_state
@@ -5651,10 +6094,13 @@ class TestHHPhase3Continuation:
             phase3_symmetry_mitigation_mode="verify_only",
             phase3_enable_rescue=False,
             phase3_lifetime_cost_mode="phase3_v1",
-            phase3_backend_cost_mode="transpile_single_v1",
-            phase3_backend_name="ibm_boston",
+            phase3_backend_cost_mode="auto",
         )
 
+        assert len(created_configs) == 1
+        assert created_configs[0].mode == "transpile_single_v1"
+        assert created_configs[0].requested_backend_name == "FakeMarrakesh"
+        assert payload["continuation"]["backend_compile_cost_summary"]["requested_backend_name"] == "FakeMarrakesh"
         assert payload["compile_cost_mode"] == "transpile_single_v1"
         assert payload["backend_compile_cost_summary"]["selected_backend"]["transpile_backend"] == "FakeNighthawk"
         assert payload["continuation"]["backend_compile_cost_summary"]["cache_summary"]["cache_entries"] == 3
@@ -6699,6 +7145,9 @@ class TestAdaptCLIParsingWindowed:
         assert args.adapt_window_topk == 0
         assert args.adapt_full_refit_every == 0
         assert args.adapt_final_full_refit == "true"
+        assert args.adapt_insertion_mode == "append_only"
+        assert args.adapt_rollback_mode == "parameter"
+        assert args.adapt_rollback_tolerance == 0.0
 
     def test_overrides(self, monkeypatch):
         monkeypatch.setattr(
@@ -6710,6 +7159,9 @@ class TestAdaptCLIParsingWindowed:
                 "--adapt-window-topk", "2",
                 "--adapt-full-refit-every", "4",
                 "--adapt-final-full-refit", "false",
+                "--adapt-insertion-mode", "adaptive",
+                "--adapt-rollback-mode", "structural",
+                "--adapt-rollback-tolerance", "1e-9",
             ],
         )
         args = _adapt_mod.parse_args()
@@ -6717,6 +7169,9 @@ class TestAdaptCLIParsingWindowed:
         assert args.adapt_window_topk == 2
         assert args.adapt_full_refit_every == 4
         assert args.adapt_final_full_refit == "false"
+        assert args.adapt_insertion_mode == "adaptive"
+        assert args.adapt_rollback_mode == "structural"
+        assert args.adapt_rollback_tolerance == pytest.approx(1e-9)
 
 
 class TestWindowedReoptValidation:
@@ -7485,6 +7940,112 @@ class TestHHBeamRuntimeFallbackRegression:
         assert payload["prune_summary"]["final_mode_enabled"] is True
         assert payload["prune_summary"]["permission_reason"] == "final_checkpoint"
         assert payload["history"][-1]["post_admission_prune"]["executed"] is False
+
+    def test_recoverability_prune_final_checkpoint_records_safe_ladder(self):
+        h_poly = build_hubbard_holstein_hamiltonian(
+            dims=2,
+            J=1.0,
+            U=0.5,
+            omega0=1.0,
+            g=0.2,
+            n_ph_max=1,
+            boson_encoding="binary",
+            repr_mode="JW",
+            indexing="blocked",
+            pbc=False,
+            include_zero_point=True,
+        )
+
+        payload, _psi = _run_hardcoded_adapt_vqe(
+            h_poly=h_poly,
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="full_meta",
+            t=1.0,
+            u=0.5,
+            dv=0.0,
+            boundary="open",
+            omega0=1.0,
+            g_ep=0.2,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=3,
+            eps_grad=5e-7,
+            eps_energy=1e-9,
+            maxiter=120,
+            seed=7,
+            adapt_inner_optimizer="POWELL",
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_state_backend="compiled",
+            adapt_reopt_policy="windowed",
+            adapt_window_size=8,
+            adapt_window_topk=8,
+            adapt_full_refit_every=0,
+            adapt_final_full_refit=False,
+            adapt_drop_floor=-1.0,
+            adapt_grad_floor=-1.0,
+            adapt_continuation_mode="phase3_v1",
+            phase1_prune_enabled=True,
+            phase1_prune_policy="recoverability_ladder_v1",
+            phase1_prune_mode="final",
+            phase1_prune_fraction=1.0,
+            phase1_prune_min_candidates=1,
+            phase1_prune_max_candidates=4,
+            phase1_prune_max_regression=0.0,
+            phase1_prune_retained_gain_ratio=0.0,
+            phase1_prune_protect_steps=0,
+            phase1_prune_stale_age=0,
+            phase1_prune_stagnation_threshold=0.0,
+            phase1_prune_small_theta_abs=0.0,
+            phase1_prune_small_theta_relative=0.0,
+            phase1_prune_amplitude_witness_required=False,
+            phase1_shortlist_size=16,
+            phase1_probe_max_positions=16,
+            phase1_trough_margin_ratio=1.0,
+            phase2_shortlist_fraction=1.0,
+            phase2_shortlist_size=16,
+            phase2_enable_batching=False,
+            phase2_batch_target_size=4,
+            phase2_batch_size_cap=8,
+            phase2_batch_near_degenerate_ratio=0.98,
+            phase2_lambda_H=1e-6,
+            phase2_rho=0.25,
+            phase2_gamma_N=1.0,
+            phase3_runtime_split_mode="off",
+            phase3_lifetime_cost_mode="phase3_v1",
+            phase3_symmetry_mitigation_mode="verify_only",
+            phase3_enable_rescue=False,
+            phase3_backend_cost_mode="proxy",
+            adapt_beam_live_branches=1,
+            adapt_beam_children_per_parent=1,
+            adapt_beam_terminated_keep=1,
+        )
+
+        prune = payload["prune_summary"]
+        assert prune["prune_policy"] == "recoverability_ladder_v1"
+        assert prune["recoverability_ladder_active"] is True
+        assert prune["recoverability_rung_policy"] == "final_local_then_full_refit_v1"
+        assert prune["permission_reason"] == "final_checkpoint"
+        assert int(prune["candidate_count"]) > 0
+        assert prune["recoverability_ladder_rows"]
+        assert all(
+            row["acceptance_source"] == "remove_refit_energy_safety"
+            and row["surrogate_used_for_acceptance"] is False
+            for row in prune["recoverability_ladder_rows"]
+        )
+        accepted = [row for row in prune["recoverability_ladder_rows"] if row["accepted"]]
+        assert len(accepted) == int(prune["accepted_count"])
+        if accepted:
+            assert accepted[0]["regression"] <= accepted[0]["regression_threshold"] + 1e-12
+            assert prune["selected_label"] == accepted[0]["candidate_label"]
+            assert prune["trial"]["accepted"] is True
+            assert prune["trial"]["rollback_reason"] is None
+        else:
+            assert float(prune["energy_after_prune"]) == pytest.approx(float(prune["energy_before"]))
 
     def test_both_prune_mode_records_live_and_final_surface_metadata(self):
         h_poly = build_hubbard_holstein_hamiltonian(

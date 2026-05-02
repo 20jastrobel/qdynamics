@@ -765,6 +765,32 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         ),
     )
     p.add_argument(
+        "--adapt-selected-logical-source-json",
+        type=Path,
+        default=None,
+        help=(
+            "Optional selected-logical library/artifact JSON used by the opt-in problem-generic "
+            "historical selected pool filter. Ignored when --adapt-selected-logical-mode=off."
+        ),
+    )
+    p.add_argument(
+        "--adapt-selected-logical-mode",
+        choices=["off", "filter_with_full_fallback", "family_closure_with_full_fallback"],
+        default="off",
+        help=(
+            "Opt-in selected-logical pool route. off preserves the full base pool; "
+            "filter_with_full_fallback keeps only matching selected historical logical generators, "
+            "family_closure_with_full_fallback keeps all operators in matched historical families, "
+            "falling back to the full base pool on missing/incompatible/no-match sources."
+        ),
+    )
+    p.add_argument(
+        "--adapt-selected-logical-transfer-mode",
+        choices=["exact_match_v1", "boundary_v1"],
+        default="exact_match_v1",
+        help="Transfer rule used for selected-logical template/support-offset matches.",
+    )
+    p.add_argument(
         "--adapt-continuation-mode",
         choices=["legacy", "phase1_v1", "phase2_v1", "phase3_v1"],
         default=None,
@@ -782,6 +808,16 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         help=(
             "Energy convergence threshold. Acts as a terminating guard for legacy runs; "
             "in staged phase1_v1/phase2_v1/phase3_v1 runs it is telemetry-only."
+        ),
+    )
+    p.add_argument(
+        "--adapt-benchmark-target-abs-delta-e",
+        type=float,
+        default=None,
+        help=(
+            "Benchmark-only exact-reference stop target for offline Optuna/resource studies. "
+            "When positive, ADAPT stops once |E_ADAPT - E_exact| is at or below this value. "
+            "Do not use this as a QPU-faithful production controller input."
         ),
     )
     p.add_argument(
@@ -824,6 +860,31 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         choices=["true", "false"],
         default="true",
         help="Run a final full-prefix refit after ADAPT loop when using 'windowed' policy.",
+    )
+    p.add_argument(
+        "--adapt-insertion-mode",
+        choices=["append_only", "adaptive", "always"],
+        default="append_only",
+        help=(
+            "Logical-coordinate insertion policy for staged ADAPT. "
+            "'append_only' preserves existing append semantics; 'adaptive' probes insertion positions on "
+            "stage-controller plateau/flat/repeated-family triggers; 'always' scores the bounded insertion surface every depth."
+        ),
+    )
+    p.add_argument(
+        "--adapt-rollback-mode",
+        choices=["off", "parameter", "structural"],
+        default="parameter",
+        help=(
+            "Non-improvement rollback guard after depth reoptimization. "
+            "'parameter' preserves existing behavior; 'structural' rejects the admitted coordinate/batch on regression."
+        ),
+    )
+    p.add_argument(
+        "--adapt-rollback-tolerance",
+        type=float,
+        default=0.0,
+        help="Allowed positive energy regression before rollback is triggered.",
     )
     p.add_argument(
         "--adapt-beam-live-branches",
@@ -875,6 +936,15 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.add_argument("--phase1-prune-enabled", dest="phase1_prune_enabled", action="store_true")
     p.add_argument("--phase1-no-prune", dest="phase1_prune_enabled", action="store_false")
     p.add_argument(
+        "--phase1-prune-policy",
+        choices=["legacy_small_angle_v1", "recoverability_ladder_v1"],
+        default="legacy_small_angle_v1",
+        help=(
+            "Static ADAPT prune policy. recoverability_ladder_v1 broadens candidate "
+            "nomination/ranking but final deletion still requires remove-refit safety."
+        ),
+    )
+    p.add_argument(
         "--phase1-prune-mode",
         choices=["live", "final", "both"],
         default="live",
@@ -896,6 +966,24 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.add_argument("--phase1-prune-checkpoint-period", type=int, default=3)
     p.add_argument("--phase1-prune-maturity-threshold", type=float, default=0.5)
     p.add_argument("--phase1-prune-snr-threshold", type=float, default=1.0)
+    p.set_defaults(phase1_prune_amplitude_witness_required=True)
+    p.add_argument(
+        "--phase1-prune-amplitude-witness-required",
+        dest="phase1_prune_amplitude_witness_required",
+        action="store_true",
+        help="Require amplitude-collapse witness before mature prune acceptance.",
+    )
+    p.add_argument(
+        "--phase1-prune-amplitude-witness-optional",
+        dest="phase1_prune_amplitude_witness_required",
+        action="store_false",
+        help="Record amplitude witness diagnostics but do not gate prune acceptance.",
+    )
+    p.add_argument("--phase1-prune-collapse-peak-abs-min", type=float, default=None)
+    p.add_argument("--phase1-prune-collapse-current-abs-max", type=float, default=None)
+    p.add_argument("--phase1-prune-collapse-ratio", type=float, default=0.25)
+    p.add_argument("--phase1-prune-collapse-min-abs-drop", type=float, default=None)
+    p.add_argument("--phase1-prune-collapse-min-observations", type=int, default=3)
     p.add_argument(
         "--phase2-shortlist-fraction",
         type=float,
@@ -908,6 +996,34 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=12,
         help="Maximum phase-2 shortlist size after cheap screening.",
     )
+    p.add_argument("--phase1-maturity-cap-min", type=int, default=None)
+    p.add_argument("--phase1-maturity-cap-max", type=int, default=None)
+    p.add_argument("--phase2-maturity-cap-min", type=int, default=None)
+    p.add_argument("--phase2-maturity-cap-max", type=int, default=None)
+    p.add_argument("--phase3-maturity-cap-min", type=int, default=None)
+    p.add_argument("--phase3-maturity-cap-max", type=int, default=None)
+    p.add_argument("--phase-maturity-shot-min", type=int, default=1)
+    p.add_argument("--phase-maturity-shot-max", type=int, default=1)
+    p.add_argument("--phase1-maturity-shot-cap", type=int, default=0)
+    p.add_argument("--phase2-maturity-shot-cap", type=int, default=0)
+    p.add_argument("--phase3-maturity-shot-cap", type=int, default=0)
+    p.set_defaults(phase_live_hysteresis_enabled=True)
+    p.add_argument(
+        "--phase-live-hysteresis-enabled",
+        dest="phase_live_hysteresis_enabled",
+        action="store_true",
+    )
+    p.add_argument(
+        "--phase-live-hysteresis-disabled",
+        dest="phase_live_hysteresis_enabled",
+        action="store_false",
+    )
+    p.add_argument("--phase2-null-nrem-high-threshold", type=float, default=0.0)
+    p.add_argument("--phase2-live-nrem-low-threshold", type=float, default=0.25)
+    p.add_argument("--phase3-null-nrem-high-threshold", type=float, default=0.5)
+    p.add_argument("--phase3-live-nrem-low-threshold", type=float, default=1.0)
+    p.add_argument("--phase2-hysteresis-steps", type=int, default=2)
+    p.add_argument("--phase3-hysteresis-steps", type=int, default=2)
     p.add_argument(
         "--phase2-lambda-H",
         type=float,
@@ -1060,6 +1176,21 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.set_defaults(phase2_enable_batching=True)
     p.add_argument("--phase2-enable-batching", dest="phase2_enable_batching", action="store_true")
     p.add_argument("--phase2-no-batching", dest="phase2_enable_batching", action="store_false")
+    p.add_argument(
+        "--phase2-batch-selection-mode",
+        choices=[
+            "reduced_plane",
+            "tetris_disjoint_benchmark",
+            "overlap_orthogonal_benchmark",
+            "ceo_commuting_benchmark",
+        ],
+        default="reduced_plane",
+        help=(
+            "Phase-2 batch admission selector. Defaults to reduced-plane; "
+            "tetris_disjoint_benchmark, overlap_orthogonal_benchmark, and "
+            "ceo_commuting_benchmark are opt-in benchmark-only hard-filter selectors."
+        ),
+    )
     p.add_argument(
         "--phase2-batch-target-size",
         type=int,
@@ -1216,6 +1347,27 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         ),
     )
     p.add_argument(
+        "--phase3-novelty-ablation-mode",
+        choices=["off", "no_phase2", "no_phase3", "all"],
+        default="off",
+        help=(
+            "Ablation-only novelty bypass. 'off' preserves canonical scoring; "
+            "'no_phase2' removes the raw tangent-overlap novelty screen; "
+            "'no_phase3' removes reduced-window novelty from full_v2 scoring; "
+            "'all' removes both while preserving telemetry fields."
+        ),
+    )
+    p.add_argument(
+        "--phase3-window-relaxation-mode",
+        choices=["reduced", "no_relaxation"],
+        default="reduced",
+        help=(
+            "Ablation-only selector switch. 'reduced' preserves canonical inherited-window "
+            "Phase-3 scoring; 'no_relaxation' keeps Phase-3 active but evaluates the selector "
+            "from raw candidate geometry instead of inherited-window relaxation."
+        ),
+    )
+    p.add_argument(
         "--phase3-shadow-legacy-geometry-mode",
         choices=["off", "proxy_reduced", "exact_reduced"],
         default="off",
@@ -1232,15 +1384,19 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     )
     p.add_argument(
         "--phase3-backend-cost-mode",
-        choices=["proxy", "transpile_single_v1", "transpile_shortlist_v1"],
-        default="proxy",
-        help="Keep ADAPT logical but replace the Phase 3 compile-burden proxy with transpilation-derived burden against one backend or a fixed backend shortlist.",
+        choices=["auto", "proxy", "transpile_single_v1", "transpile_shortlist_v1"],
+        default="auto",
+        help=(
+            "Compile-cost mode for HH Phase-3 controller scoring. "
+            "auto resolves to transpile_single_v1 on FakeMarrakesh for HH phase3_v1 runs; "
+            "proxy remains available when explicitly requested."
+        ),
     )
     p.add_argument(
         "--phase3-backend-name",
         type=str,
-        default=None,
-        help="Target backend name for --phase3-backend-cost-mode transpile_single_v1 (for example ibm_boston or ibm_miami).",
+        default="FakeMarrakesh",
+        help="Target backend name for --phase3-backend-cost-mode transpile_single_v1; defaults to FakeMarrakesh for the QPU-facing HH controller route.",
     )
     p.add_argument(
         "--phase3-backend-shortlist",
@@ -1260,6 +1416,9 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=1,
         help="Qiskit transpiler optimization level used by the backend-conditioned transpilation oracle.",
     )
+    p.add_argument("--phase3-backend-w-2q", type=float, default=1.0, help="Weight on marginal compiled two-qubit count in the backend-aware selector cost.")
+    p.add_argument("--phase3-backend-w-depth", type=float, default=0.1, help="Weight on marginal compiled serial depth in the backend-aware selector cost.")
+    p.add_argument("--phase3-backend-w-size", type=float, default=0.01, help="Weight on marginal compiled circuit size in the backend-aware selector cost.")
     p.add_argument(
         "--phase3-selector-debug-topk",
         type=int,
@@ -1872,6 +2031,11 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "max_depth": int(args.adapt_max_depth),
         "eps_grad": float(args.adapt_eps_grad),
         "eps_energy": float(args.adapt_eps_energy),
+        "benchmark_target_abs_delta_e": (
+            None
+            if args.adapt_benchmark_target_abs_delta_e is None
+            else float(args.adapt_benchmark_target_abs_delta_e)
+        ),
         "maxiter": int(args.adapt_maxiter),
         "seed": int(args.adapt_seed),
         "adapt_inner_optimizer": str(args.adapt_inner_optimizer),
@@ -1895,6 +2059,9 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "adapt_window_topk": int(args.adapt_window_topk),
         "adapt_full_refit_every": int(args.adapt_full_refit_every),
         "adapt_final_full_refit": bool(str(args.adapt_final_full_refit).strip().lower() == "true"),
+        "adapt_insertion_mode": str(args.adapt_insertion_mode),
+        "adapt_rollback_mode": str(args.adapt_rollback_mode),
+        "adapt_rollback_tolerance": float(args.adapt_rollback_tolerance),
         "adapt_continuation_mode": str(cli_adapt_continuation_mode),
         "adapt_beam_live_branches": int(args.adapt_beam_live_branches),
         "adapt_beam_children_per_parent": int(args.adapt_beam_children_per_parent)
@@ -1946,6 +2113,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase1_plateau_patience": int(args.phase1_plateau_patience),
         "phase1_trough_margin_ratio": float(args.phase1_trough_margin_ratio),
         "phase1_prune_enabled": bool(args.phase1_prune_enabled),
+        "phase1_prune_policy": str(args.phase1_prune_policy),
         "phase1_prune_mode": str(args.phase1_prune_mode),
         "phase1_prune_fraction": float(args.phase1_prune_fraction),
         "phase1_prune_min_candidates": int(args.phase1_prune_min_candidates),
@@ -1963,8 +2131,38 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase1_prune_checkpoint_period": int(args.phase1_prune_checkpoint_period),
         "phase1_prune_maturity_threshold": float(args.phase1_prune_maturity_threshold),
         "phase1_prune_snr_threshold": float(args.phase1_prune_snr_threshold),
+        "phase1_prune_amplitude_witness_required": bool(args.phase1_prune_amplitude_witness_required),
+        "phase1_prune_collapse_peak_abs_min": (
+            None if args.phase1_prune_collapse_peak_abs_min is None else float(args.phase1_prune_collapse_peak_abs_min)
+        ),
+        "phase1_prune_collapse_current_abs_max": (
+            None if args.phase1_prune_collapse_current_abs_max is None else float(args.phase1_prune_collapse_current_abs_max)
+        ),
+        "phase1_prune_collapse_ratio": float(args.phase1_prune_collapse_ratio),
+        "phase1_prune_collapse_min_abs_drop": (
+            None if args.phase1_prune_collapse_min_abs_drop is None else float(args.phase1_prune_collapse_min_abs_drop)
+        ),
+        "phase1_prune_collapse_min_observations": int(args.phase1_prune_collapse_min_observations),
         "phase2_shortlist_fraction": float(args.phase2_shortlist_fraction),
         "phase2_shortlist_size": int(args.phase2_shortlist_size),
+        "phase1_maturity_cap_min": None if args.phase1_maturity_cap_min is None else int(args.phase1_maturity_cap_min),
+        "phase1_maturity_cap_max": None if args.phase1_maturity_cap_max is None else int(args.phase1_maturity_cap_max),
+        "phase2_maturity_cap_min": None if args.phase2_maturity_cap_min is None else int(args.phase2_maturity_cap_min),
+        "phase2_maturity_cap_max": None if args.phase2_maturity_cap_max is None else int(args.phase2_maturity_cap_max),
+        "phase3_maturity_cap_min": None if args.phase3_maturity_cap_min is None else int(args.phase3_maturity_cap_min),
+        "phase3_maturity_cap_max": None if args.phase3_maturity_cap_max is None else int(args.phase3_maturity_cap_max),
+        "phase_maturity_shot_min": int(args.phase_maturity_shot_min),
+        "phase_maturity_shot_max": int(args.phase_maturity_shot_max),
+        "phase1_maturity_shot_cap": int(args.phase1_maturity_shot_cap),
+        "phase2_maturity_shot_cap": int(args.phase2_maturity_shot_cap),
+        "phase3_maturity_shot_cap": int(args.phase3_maturity_shot_cap),
+        "phase_live_hysteresis_enabled": bool(args.phase_live_hysteresis_enabled),
+        "phase2_null_nrem_high_threshold": float(args.phase2_null_nrem_high_threshold),
+        "phase2_live_nrem_low_threshold": float(args.phase2_live_nrem_low_threshold),
+        "phase3_null_nrem_high_threshold": float(args.phase3_null_nrem_high_threshold),
+        "phase3_live_nrem_low_threshold": float(args.phase3_live_nrem_low_threshold),
+        "phase2_hysteresis_steps": int(args.phase2_hysteresis_steps),
+        "phase3_hysteresis_steps": int(args.phase3_hysteresis_steps),
         "phase2_lambda_H": float(args.phase2_lambda_H),
         "phase2_rho": float(args.phase2_rho),
         "phase2_gamma_N": float(args.phase2_gamma_N),
@@ -2016,6 +2214,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase3_tie_beam_max_late_coordinate": float(args.phase3_tie_beam_max_late_coordinate),
         "phase3_tie_beam_min_depth_left": int(args.phase3_tie_beam_min_depth_left),
         "phase2_enable_batching": bool(args.phase2_enable_batching),
+        "phase2_batch_selection_mode": str(args.phase2_batch_selection_mode),
         "phase2_batch_target_size": int(args.phase2_batch_target_size),
         "phase2_batch_size_cap": int(args.phase2_batch_size_cap),
         "phase2_batch_near_degenerate_ratio": float(args.phase2_batch_near_degenerate_ratio),
@@ -2035,6 +2234,11 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "adapt_pool_label_filter_json": Path(args.adapt_pool_label_filter_json)
                 if args.adapt_pool_label_filter_json is not None
                 else None,
+        "adapt_selected_logical_source_json": Path(args.adapt_selected_logical_source_json)
+                if args.adapt_selected_logical_source_json is not None
+                else None,
+        "adapt_selected_logical_mode": str(args.adapt_selected_logical_mode),
+        "adapt_selected_logical_transfer_mode": str(args.adapt_selected_logical_transfer_mode),
         "phase3_motif_source_json": Path(args.phase3_motif_source_json) if args.phase3_motif_source_json is not None else None,
         "phase3_symmetry_mitigation_mode": str(args.phase3_symmetry_mitigation_mode),
         "phase3_enable_rescue": bool(args.phase3_enable_rescue),
@@ -2043,6 +2247,8 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase3_runtime_split_selection_mode": str(args.phase3_runtime_split_selection_mode),
         "phase3_runtime_split_max_subset_size": int(args.phase3_runtime_split_max_subset_size),
         "phase3_selector_geometry_mode": str(args.phase3_selector_geometry_mode),
+        "phase3_novelty_ablation_mode": str(args.phase3_novelty_ablation_mode),
+        "phase3_window_relaxation_mode": str(args.phase3_window_relaxation_mode),
         "phase3_shadow_legacy_geometry_mode": str(args.phase3_shadow_legacy_geometry_mode),
         "phase3_shadow_legacy_max_depth": int(args.phase3_shadow_legacy_max_depth),
         "phase3_parent_collapse_debug_max_depth": int(args.phase3_parent_collapse_debug_max_depth),
@@ -2053,6 +2259,9 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
                 else [str(tok).strip() for tok in str(args.phase3_backend_shortlist).split(",") if str(tok).strip() != ""],
         "phase3_backend_transpile_seed": int(args.phase3_backend_transpile_seed),
         "phase3_backend_optimization_level": int(args.phase3_backend_optimization_level),
+        "phase3_backend_w_2q": float(args.phase3_backend_w_2q),
+        "phase3_backend_w_depth": float(args.phase3_backend_w_depth),
+        "phase3_backend_w_size": float(args.phase3_backend_w_size),
         "phase3_selector_debug_topk": int(args.phase3_selector_debug_topk),
         "phase3_selector_debug_max_depth": int(args.phase3_selector_debug_max_depth),
         "phase3_oracle_gradient_config": phase3_oracle_gradient_config,

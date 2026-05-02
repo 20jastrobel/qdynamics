@@ -296,70 +296,160 @@ For inherited refit windows, use the maturity-shrinking retention law \[
 \] so that the retained old-coordinate fraction is largest early and
 contracts as useful runway is exhausted.
 
-For measurement effort, use the Phase-1 baseline schedule \[
-N_{\mathrm{shot},1}(t):=
-\left\lceil
-N_{\mathrm{shot}}^{\min}
-+
-\bigl(N_{\mathrm{shot}}^{\max}-N_{\mathrm{shot}}^{\min}\bigr)
-\Bigl(
-\alpha_{\mathrm{front}}\,u_{\mathrm{front}}(t)
-+
-\alpha_{\mathrm{util}}\,(1-R_t)
-\Bigr)
-\right\rceil,
-\] with \(N_{\mathrm{shot}}^{\min}\le N_{\mathrm{shot}}^{\max}\),
-\(\alpha_{\mathrm{front}},\alpha_{\mathrm{util}}\ge 0\), and
-\(\alpha_{\mathrm{front}}+\alpha_{\mathrm{util}}=1\). Thus Phase 1
-increases shot count when the frontier flattens and when useful runway
-is being exhausted.
+The controller doctrine is monotone in scaffold maturity: as
+\(R_t\downarrow\) and \(g_t\uparrow\), shot count, prune pressure, and
+shortlist pressure increase, while inherited refit breadth, shortlist
+breadth, and live phase depth decrease. Phase live/dead decisions are
+driven by the runway telemetry \(\widehat N_{\mathrm{rem}}(t)\), not by
+raw chronological time. Set \(\Gamma_1^{\mathrm{live}}(t):=1\). For
+\(p\in\{2,3\}\), use hysteretic switches \[
+\Gamma_p^{\mathrm{live}}(t^+)
+:=
+\begin{cases}
+0,
+&
+\widehat N_{\mathrm{rem}}^{\mathrm{high}}(t)\le \nu_p^-
+\text{ for }h_p\text{ consecutive controller steps},
+\\[1mm]
+1,
+&
+\widehat N_{\mathrm{rem}}^{\mathrm{low}}(t)>\nu_p^+,
+\\[1mm]
+\Gamma_p^{\mathrm{live}}(t^-),
+&
+\text{otherwise},
+\end{cases}
+\qquad
+0\le \nu_2^-\le \nu_2^+<\nu_3^-\le \nu_3^+.
+\] Then enforce
+\(\Gamma_3^{\mathrm{live}}(t)\leftarrow\Gamma_2^{\mathrm{live}}(t)\Gamma_3^{\mathrm{live}}(t)\),
+so Phase 3 cannot remain live after Phase 2 is nulled. The terminal live
+selector phase is \[
+k_\star(t):=1+\Gamma_2^{\mathrm{live}}(t)+
+\Gamma_2^{\mathrm{live}}(t)\Gamma_3^{\mathrm{live}}(t),
+\qquad
+r_t^\star\in\arg\max_{r\in\mathcal R_{k_\star}(t)}S_{k_\star}(r;t).
+\] Thus early scaffold construction may use the full Phase-1 \(\to\)
+Phase-2 \(\to\) Phase-3 chain; when useful runway is nearly exhausted,
+Phase 3 is nulled first, then Phase 2 is nulled, leaving the cheaper
+greedy Phase-1 selector.
 
-For \(k\in\{2,3\}\), once the phase-\(k\) uncertainty summary
-\(u_{\sigma,k}(t)\) is available, use \[
-N_{\mathrm{shot},k}(t):=
+For measurement effort, use \(g_t\) as the canonical maturity-controlled
+scheduled-shot baseline. For \(k\in\{1,2,3\}\), define \[
+N_{\mathrm{shot},k}^{g}(t)
+:=
 \left\lceil
-N_{\mathrm{shot}}^{\min}
+N_{\mathrm{shot},k}^{\min}
 +
-\bigl(N_{\mathrm{shot}}^{\max}-N_{\mathrm{shot}}^{\min}\bigr)
-\Bigl(
-\alpha_{\mathrm{front}}\,u_{\mathrm{front}}(t)
-+
-\alpha_{\mathrm{util}}\,(1-R_t)
-+
-\alpha_{\sigma}\,u_{\sigma,k}(t)
-\Bigr)
+\bigl(N_{\mathrm{shot},k}^{\max}-N_{\mathrm{shot},k}^{\min}\bigr)g_t
 \right\rceil,
 \qquad
+N_{\mathrm{shot},k}^{\min}\le N_{\mathrm{shot},k}^{\max}.
+\] Frontier flattening and phase-geometric uncertainty are allowed only
+as clipped uplifts on the remaining shot headroom. For Phase 1 set \[
+h_1(t)
+:=
+\operatorname{clip}_{[0,1]}
+\!\left(
+\beta_{\mathrm{front},1}u_{\mathrm{front}}(t)
+\right),
+\] while for \(k\in\{2,3\}\), once the phase-\(k\) uncertainty summary
+\(u_{\sigma,k}(t)\) is available, set \[
+h_k(t)
+:=
+\operatorname{clip}_{[0,1]}
+\!\left(
+\beta_{\mathrm{front},k}u_{\mathrm{front}}(t)
++
+\beta_{\sigma,k}u_{\sigma,k}(t)
+\right),
+\qquad
 k\in\{2,3\},
-\] with
-\(\alpha_{\mathrm{front}},\alpha_{\mathrm{util}},\alpha_{\sigma}\ge 0\)
-and
-\(\alpha_{\mathrm{front}}+\alpha_{\mathrm{util}}+\alpha_{\sigma}=1\).\footnote{A one-weight simplification is the special case $\alpha_{\mathrm{front}}=\alpha_{\mathrm{util}}=\frac{1-\alpha_{\sigma}}{2}$.}
-Thus Phase 2 and Phase 3 inherit the same controller baseline and then
-increase shot count further when geometric uncertainty rises.
+\] with nonnegative uplift weights \(\beta_{\mathrm{front},k}\) and
+\(\beta_{\sigma,k}\). The bounded scheduled-shot fraction is \[
+\Phi_k(t):=g_t+(1-g_t)h_k(t),
+\qquad
+0\le \Phi_k(t)\le 1,
+\] and the scheduled shot law is \[
+N_{\mathrm{shot},k}^{\mathrm{sched}}(t):=
+\left\lceil
+N_{\mathrm{shot},k}^{\min}
++
+\bigl(N_{\mathrm{shot},k}^{\max}-N_{\mathrm{shot},k}^{\min}\bigr)\Phi_k(t)
+\right\rceil,
+\qquad
+k\in\{1,2,3\}.
+\] Thus
+\(h_k(t)=0\Rightarrow N_{\mathrm{shot},k}^{\mathrm{sched}}(t)=N_{\mathrm{shot},k}^{g}(t)\),
+\(g_t\le \Phi_k(t)\le 1\), and, holding telemetry fixed, \[
+\frac{\partial \Phi_k}{\partial g_t}=1-h_k(t)\ge 0.
+\] Therefore \(N_{\mathrm{shot},k}^{g}(t)\) is the doctrinal maturity
+floor, while \(u_{\mathrm{front}}(t)\) and \(u_{\sigma,k}(t)\) can only
+increase shots above that floor when the selector frontier is flat or
+the phase geometry is uncertain. This invariant does not require
+irreversible wall-clock monotonicity: if telemetry collapses,
+\(N_{\mathrm{shot},k}^{\mathrm{sched}}(t)\) may fall from a
+telemetry-inflated value back toward the maturity floor, but it remains
+bounded below by \(N_{\mathrm{shot},k}^{g}(t)\).
 
-For phase thresholds, use the live monotone law \[
-\tau_k(t):=\tau_k^{\min}+(\tau_k^{\max}-\tau_k^{\min})e_t,
+The actually deployed phase-\(k\) shot count is the live, capped maximum
+of this scheduled law and an empirical SNR floor: \[
+N_{\mathrm{shot},k}^{\mathrm{snr}}(t)
+:=
+\left\lceil
+\frac{\kappa_k^2\,\widehat\sigma_{t,k}^{\,2}}
+{\max\{\widehat\delta_{t,k}^{\,2},\delta_{\mathrm{floor},k}^{\,2}\}}
+\right\rceil,
+\qquad
+N_{\mathrm{shot},k}^{\mathrm{eff}}(t)
+:=
+\Gamma_k^{\mathrm{live}}(t)
+\min\!\left\{
+N_{\mathrm{shot},k}^{\mathrm{cap}},
+\max\!\left[
+N_{\mathrm{shot},k}^{\mathrm{sched}}(t),
+N_{\mathrm{shot},k}^{\mathrm{snr}}(t)
+\right]
+\right\}.
+\] Here \(\widehat\delta_{t,k}\) is the useful decision-scale signal,
+\(\widehat\sigma_{t,k}\) is its estimator spread, \(\kappa_k\) is the
+target SNR, and \(\delta_{\mathrm{floor},k}>0\) prevents pathological
+shot explosion when the phase has no resolvable useful gain. If
+\(\widehat\delta_{t,k}\) falls below the useful floor, the controller
+reads this as no resolvable gain at that phase, not as permission to
+spend unbounded shots. The total live measurement burden is \[
+N_{\mathrm{tot}}^{\mathrm{eff}}(t)
+:=
+N_{\mathrm{shot},1}^{\mathrm{eff}}(t)
++
+\Gamma_2^{\mathrm{live}}(t)N_{\mathrm{shot},2}^{\mathrm{eff}}(t)
++
+\Gamma_2^{\mathrm{live}}(t)\Gamma_3^{\mathrm{live}}(t)N_{\mathrm{shot},3}^{\mathrm{eff}}(t).
+\] For phase shortlist thresholds, use the late-stricter monotone law \[
+\tau_k^{\mathrm{short}}(t):=\tau_k^{\min}+(\tau_k^{\max}-\tau_k^{\min})g_t,
 \qquad
 \tau_k^{\min}\le \tau_k^{\max},
 \qquad
 k\in\{1,2,3\},
-\] so that shortlist admission is stricter early and more permissive
-later.
+\] so that shortlist admission pressure increases as the scaffold
+matures.
 
-For phase shortlist caps, use the live bounded law \[
-N_k(t):=
+For phase shortlist breadth, use the live bounded law \[
+B_k^{\mathrm{short}}(t):=
 \left\lceil
-N_k^{\min}+(\,N_k^{\max}-N_k^{\min}\,)g_t
+B_k^{\min}+(B_k^{\max}-B_k^{\min})e_t
 \right\rceil,
 \qquad
-N_k^{\min}\le N_k^{\max},
+B_k^{\min}\le B_k^{\max},
 \qquad
 k\in\{1,2,3\}.
-\] Thus \(N_k(t)\) and \(\tau_k(t)\) are both live shortlist-control
-quantities: \(N_k(t)\) ensures budget constraints are met, whereas
-\(\tau_k(t)\) helps ensure logical admissibility constraints proceed
-with time.
+\] Thus \(R_t\approx1\) early gives low shortlist thresholds and broad
+candidate breadth, while \(R_t\approx0\) late gives high shortlist
+thresholds and narrow candidate breadth. The invariant is
+\(R_t\downarrow\Rightarrow g_t\uparrow\),
+\(N_{\mathrm{shot},k}^{\mathrm{sched}}\uparrow\),
+\(\tau_k^{\mathrm{short}}\uparrow\), \(B_k^{\mathrm{short}}\downarrow\),
+and \(k_\star\downarrow\).
 
 \hypertarget{phase-local-cost-and-structural-burden-definitions}{%
 \subsubsection{11.2.4 Phase-local cost and structural burden
@@ -882,6 +972,153 @@ usual single-record admission. If \(|B_t^\star|>1\), the controller
 inserts the batch on the current branch in the canonical batch order and
 performs the common-window refit on \(W_{B_t^\star}(t)\).
 
+\hypertarget{planned-size-aware-hamiltonian-agnostic-phase-3-policy-optimization}{%
+\subsubsection{11.4.5 Planned size-aware Hamiltonian-agnostic Phase-3
+policy
+optimization}\label{planned-size-aware-hamiltonian-agnostic-phase-3-policy-optimization}}
+
+The planned policy-optimization layer treats the Phase-3 selector above
+as a controlled decision system, not as a Hamiltonian-label lookup
+table. Let \(h\in\mathfrak H\) denote a Hamiltonian instance, \(L\) its
+size, \(\mathcal G_h(L)\) the resolved candidate-generator pool, and
+\(\xi_h\) a transferable descriptor vector containing scale-normalized
+couplings, graph/locality summaries, sector data, term-family counts,
+and operator-family features. For a fixed pair \((h,L)\), the instance
+oracle policy is \[
+\phi^\star_{h,L}
+\in
+\arg\min_{\phi\in\Phi_L} J_{h,L}(\phi),
+\qquad
+J_{h,L}(\phi):=
+\mathbb E_{\omega\sim\Omega_{h,L}}\!\left[\ell_{h,L,\omega}(\phi)\right]
++\lambda_{\mathrm{fail}}\,\mathbb P_{\omega}\!\left(F_{h,L,\omega}(\phi)\right),
+\] where \(\omega\) ranges over seeds, shot/noise draws, and admissible
+initialization choices; \(\ell\) is the terminal cost such as final
+energy error plus normalized measurement and compile burden; and \(F\)
+is a run failure event such as nonconvergence, invalid scaffold growth,
+or violation of a hard controller contract. This oracle is an analysis
+object: it is allowed to specialize to the held pair \((h,L)\), so it
+gives the best per-instance policy one could hope to match.
+
+For heavily bosonic benchmark families, the small-system training suite
+should not use a single-excitation oscillator cutoff as the only
+evidence surface. Let \(n_{b}^{\max}\) denote the local boson or phonon
+cutoff. The default bosonic stress lane uses \(n_{b}^{\max}=2\) for the
+pure boson-chain and spin-boson families, while retaining cheaper
+\(n_{b}^{\max}=1\) lanes where they are intentionally used as smoke
+tests or HH-specific historical baselines. This prevents the outer
+policy from fitting selector weights to an artificially two-level
+oscillator and exposes whether shortlisting, shot-cost penalties,
+insertion, beam, and rollback still behave when each bosonic site has
+three local Fock levels.
+
+The same suite should include the closed-shell molecular route as an
+electronic anchor, even though its Hamiltonian construction uses a
+molecular-integral JSON rather than a lattice-coupling tuple. It samples
+the same Phase-3 policy vector \(\phi\) and therefore tests whether the
+learned shortlist, cost, beam, insertion, and rollback weights transfer
+beyond lattice-generated operator families.
+
+The deployable target is instead a single Hamiltonian-agnostic,
+size-aware map \[
+\phi_{\mathrm{agn}}:\ (L,\xi_h)\longmapsto
+\Bigl(\tau_k,\eta_k,N_k,B_{\max},\rho_B,\lambda_H,\beta_{\mathrm{motif}},\beta_{\mathrm{dup}},\text{family priors/quotas}\Bigr)_{k=1}^{3},
+\] which emits Phase-1/2/3 thresholds, shortlist budgets, batch caps,
+trust radii, regularizers, and bounded feature weights before the online
+Phase-3 rerank is evaluated. Its population objective should prefer good
+average behavior while protecting the worst practical cases: \[
+\begin{aligned}
+\mathcal J_{\mathrm{agn}}(\phi_{\mathrm{agn}})
+&:=
+\mathbb E_{(h,L)\sim\mathcal D}\left[
+\mathbb E_{\omega}\,\ell_{h,L,\omega}\!\left(\phi_{\mathrm{agn}}(L,\xi_h)\right)
+\right] \\
+&\quad+
+\lambda_{\mathrm{cvar}}\,
+\operatorname{CVaR}_{\alpha}\!\left(
+\ell_{h,L,\omega}\!\left(\phi_{\mathrm{agn}}(L,\xi_h)\right)
+\right)
++\lambda_{\mathrm{rob}}\,
+\sup_{(h,L)\in\mathcal U}\left[
+J_{h,L}\!\left(\phi_{\mathrm{agn}}(L,\xi_h)\right)-J^{\mathrm{base}}_{h,L}
+\right]_{+} \\
+&\quad+
+\lambda_{\mathrm{fail}}\,
+\mathbb P_{(h,L),\omega}\!\left(
+F_{h,L,\omega}\!\left(\phi_{\mathrm{agn}}(L,\xi_h)\right)
+\right).
+\end{aligned}
+\] The first term optimizes mean performance; the CVaR term penalizes
+the high-loss tail; the robust term prevents a small adversarial or
+withheld family \(\mathcal U\) from being sacrificed; and the failure
+term keeps apparently cheap policies from winning by producing brittle
+or invalid runs.
+
+The natural measure of success is the oracle gap \[
+\Delta_{\mathrm{oracle}}(h,L;\phi_{\mathrm{agn}})
+:=
+J_{h,L}\!\left(\phi_{\mathrm{agn}}(L,\xi_h)\right)
+-
+J_{h,L}(\phi^\star_{h,L})
+\ge 0,
+\] reported both as a mean over \(\mathcal D\) and as a tail statistic
+over withheld Hamiltonians and larger sizes. A small gap means the
+agnostic policy has learned size and family regularities rather than
+memorizing a particular Hamiltonian.
+
+Shortlist and pool budgets should scale explicitly with both size and
+available generator count. A compact family of caps is \[
+N_k(L,|\mathcal G_h(L)|;\zeta_k)
+:=
+\min\!\left\{
+|\mathcal G_h(L)|,
+\left\lceil a_k L^{p_k}\bigl[\log(1+|\mathcal G_h(L)|)\bigr]^{q_k}\right\rceil
+\right\},
+\qquad k\in\{1,2,3\},
+\] with learned or scheduled \(\zeta_k=(a_k,p_k,q_k)\), constrained so
+that \(N_3\le N_2\le N_1\) after rounding. Thus larger systems may
+receive larger absolute candidate budgets, while the fraction of the
+full pool inspected can still shrink when \(|\mathcal G_h(L)|\) grows
+faster than the useful front.
+
+These shortlists are intended to be active control surfaces, not
+disabled compatibility knobs. In the repo implementation, the outer
+Optuna layer should therefore tune \(N_1,N_2\), the Phase-2 shortlist
+fraction, the insertion-position probe cap \(M_{\mathrm{probe}}\), and
+the cost weights that trade energy proxy against compile and measurement
+burden. The goal is to reduce shot and compile cost without collapsing
+expressivity; broad-pool expressivity is preserved by scaling the
+budgets with \((L,|\mathcal G_h(L)|)\) and by retaining beam, insertion,
+rollback, batch, and prune alternatives at the controller level.
+
+Operator-family controls enter only as transferable priors and quotas.
+For example, if \(f(r)\) is the abstract family of record \(r\), one may
+use \[
+S^{\mathrm{agn}}_3(r;t)
+:=
+S_3(r;t)
++\beta_{\mathrm{fam}}\log \pi_{f(r)}(L,\xi_h)
+-\beta_{\mathrm{quota}}\,[n_{f(r)}(t)-q_{f(r)}(L,\xi_h)]_{+},
+\] where \(\pi_f\) and \(q_f\) are smooth family-level preferences
+produced by \(\phi_{\mathrm{agn}}\), and \(n_f(t)\) is the current count
+admitted from family \(f\). These terms may say that displacement-like,
+hopping-like, squeeze-like, or Hubbard-like families tend to deserve
+more or less budget in a size/coupling regime. They must not become
+exact label masks such as
+\(\mathbf 1\{m\in\mathcal M^{\mathrm{best}}_{h,L}\}\), because such
+masks would encode the answer for one Hamiltonian instead of a
+transferable policy.
+
+The final validation should freeze \(\phi_{\mathrm{agn}}\) after
+training or tuning on smaller and mixed-family surfaces, then evaluate
+it on held-out \(L=4\) and larger Hamiltonians. The report should
+compare mean loss, CVaR loss, failure rate, budget use
+\(N_k(L,|\mathcal G|)\), and oracle gap against the per-\((h,L)\) oracle
+\(\phi^\star_{h,L}\), a size-blind baseline, and any label-specific
+baseline. Passing this validation means the policy scales through
+\(L=4+\) by using size-aware and family-transferable structure, not by
+recognizing exact operator labels from the training set.
+
 \hypertarget{post-m_p-application-entails-windowed-refitting}{%
 \subsection{\texorpdfstring{11.5 Post \(m_p\) Application Entails
 Windowed-Refitting}{11.5 Post m\_p Application Entails Windowed-Refitting}}\label{post-m_p-application-entails-windowed-refitting}}
@@ -947,24 +1184,26 @@ the activity functional \(a_j^{(m)}\) is the same maturity-facing
 bookkeeping later summarized by the eligible set \(\mathcal M_t\).
 
 Concomitantly, as scaffold maturity increases, the controller shot laws
-\(N_{\mathrm{shot},1}(t)\) and \(N_{\mathrm{shot},k}(t)\) should also
-increase so as to preserve the decision-level signal-to-noise ratio on
-the active block. Formally, if \(\delta_t\) denotes a typical useful
-signal scale among the unfrozen directions and \(\sigma_t\) the
-corresponding estimator spread, then one chooses the phase-appropriate
-shot law so that
-\(\mathrm{SNR}_t\sim \frac{\delta_t\sqrt{N_{\mathrm{shot},1}(t)}}{\sigma_t}\ge \kappa\)
-in Phase 1 and
-\(\mathrm{SNR}_{t,k}\sim \frac{\delta_{t,k}\sqrt{N_{\mathrm{shot},k}(t)}}{\sigma_{t,k}}\ge \kappa\)
-for \(k\in\{2,3\}\) in later phases. Hence the control law is: as
-scaffold maturity grows, shrink the reoptimized subspace by freezing
-archaic or stagnant directions while increasing shots on the surviving
-active directions to maintain resolvable updates.
+\(N_{\mathrm{shot},k}^{\mathrm{eff}}(t)\) should preserve decision-level
+signal-to-noise ratio on the active block while respecting the live
+phase mask. Formally, if \(\delta_{t,k}\) denotes a typical useful
+signal scale among the phase-\(k\) unfrozen directions and
+\(\sigma_{t,k}\) the corresponding estimator spread, then the capped
+schedule-plus-SNR law above targets \[
+\mathrm{SNR}_{t,k}\sim
+\frac{\delta_{t,k}\sqrt{N_{\mathrm{shot},k}^{\mathrm{eff}}(t)}}{\sigma_{t,k}}
+\ge \kappa_k
+\] for every live phase \(k\), while a nulled phase has
+\(N_{\mathrm{shot},k}^{\mathrm{eff}}(t)=0\). Hence the control law is:
+as scaffold maturity grows, shrink the reoptimized subspace by freezing
+archaic or stagnant directions, increase shots on the surviving live
+active directions, and eventually null expensive geometric phases when
+the runway forecast says the scaffold is mature enough.
 
-\hypertarget{branch-local-mature-scaffold-pruning-permissibility-frozen-ablation-ranking-and-exact-rollback}{%
-\subsubsection{11.5.1 Branch-local mature-scaffold pruning:
-permissibility, frozen-ablation ranking, and exact
-rollback}\label{branch-local-mature-scaffold-pruning-permissibility-frozen-ablation-ranking-and-exact-rollback}}
+\hypertarget{branch-local-adapt-prune-recoverability-ladder-nomination-refit-and-rollback}{%
+\subsubsection{11.5.1 Branch-local ADAPT prune-recoverability ladder:
+nomination, refit, and
+rollback}\label{branch-local-adapt-prune-recoverability-ladder-nomination-refit-and-rollback}}
 
 All quantities in this subsection are branch-local. On a single active
 branch we suppress the branch label. Let
@@ -976,36 +1215,103 @@ same branch has completed. The admitted-step gain is
 \(\Delta_{\mathrm{adm}}(t):=E_t^- - E_t^+\).
 
 Each committed coordinate of \(\mathcal O_t^+\) carries the metadata
-\((m_j,\iota_j,r_j,\kappa_j,c_j)\): generator label \(m_j\),
-branch-local admission step \(\iota_j\), admission record \(r_j\),
-stored selector burden \(\kappa_j:=K_3(r_j;\iota_j)\), and
-prune-cooldown counter \(c_j(t)\in\{0,1,\dots,c_{\mathrm{cool}}\}\),
-transported with that coordinate under later scaffold edits. Here
-\(t_{\mathrm{first}}(m_j)\) denotes the first time the generator \(m_j\)
-was ever seen in the run.
+\((m_j,\iota_j,r_j,\mathfrak c_j,\kappa_j,c_j,a_j^{\mathrm{launch}},\{a_j(q)\}_{q\le t})\):
+generator label \(m_j\), branch-local admission step \(\iota_j\),
+admission record \(r_j\), generator-family or motif class
+\(\mathfrak c_j:=\mathfrak c(G_j)\), stored selector burden
+\(\kappa_j:=K_3(r_j;\iota_j)\), prune-cooldown counter
+\(c_j(t)\in\{0,1,\dots,c_{\mathrm{cool}}\}\), optional launch amplitude
+\(a_j^{\mathrm{launch}}\), and the transported normalized amplitude
+history for that coordinate. Here \(t_{\mathrm{first}}(m_j)\) denotes
+the first time the generator \(m_j\) was ever seen in the run, and \[
+a_j(q):=
+\frac{\left|\operatorname{wrap}_{\mathfrak c_j}\theta_j(q)\right|}
+{s_{\mathfrak c_j}+\varepsilon_s}
+\] uses the principal-angle wrap for periodic rotation coordinates and
+the identity for nonperiodic coordinates.
 
-Use the maturity-increasing prune-pressure law
-\(\lambda_{\mathrm{prune}}(t):=\lambda_{\mathrm{prune}}^{\min}+(\lambda_{\mathrm{prune}}^{\max}-\lambda_{\mathrm{prune}}^{\min})g_t\),
-with
-\(0\le \lambda_{\mathrm{prune}}^{\min}\le \lambda_{\mathrm{prune}}^{\max}\).
-Let the baseline gain-resolution scale be
-\(\Delta_{\mathrm{scr}}(t):=\max\!\bigl(\tau_{\mathrm{use},t},\operatorname{EWMA}_{\mathrm{recent}}(\Delta_{\mathrm{adm}}),\Delta_{\mathrm{num}}\bigr)\),
-use the noise-aware screening scale
-\(\Delta_{\mathrm{scr}}^{\mathrm{noise}}(t):=\bigl(1+u_{\sigma,3}(t)\bigr)\Delta_{\mathrm{scr}}(t)\),
-and define the admitted-gain signal-to-noise ratio by
-\(\mathrm{SNR}_{\mathrm{adm}}(t):=\Delta_{\mathrm{adm}}(t)\big/\bigl(\Delta_{\mathrm{scr}}^{\mathrm{noise}}(t)+\varepsilon\bigr)\).
-A prune pass may open only after an accepted admission and its ordinary
-local refit have already committed. Let
+The corrected static-ADAPT prune doctrine is a prune-recoverability
+ladder. The target object is not whether coordinate \(j\) is small; it
+is whether the scaffold with \(j\) deleted can recover the same
+variational energy after the surviving coordinates compensate: \[
+\boxed{
+\delta E_j^\star(t)
+:=
+\inf_{\xi\in\Theta_{\mathcal O_{t,-j}^+}}
+E(\mathcal O_{t,-j}^+,\xi)
+-
+E(\mathcal O_t^+,\theta_t^+).
+}
+\] The old inactive-coordinate implication is only one sufficient case,
+\[
+|\theta_j|\approx0
+\Longrightarrow
+\delta E_j^\star(t)\approx0,
+\] but the empirically important class is broader: \[
+\delta E_j^\star(t)\approx0
+\not\Longrightarrow
+|\theta_j|\approx0.
+\] Thus ADAPT prune pressure must increase opportunity, candidate
+breadth, and remove-refit breadth; it must not weaken final safety. The
+ladder is asymmetric with the time-dynamics law: \[
+\begin{aligned}
+\text{time dynamics:}\qquad
+&\text{Schur is a live cached McLachlan geometric object},\\
+\text{static ADAPT:}\qquad
+&\text{Schur is a local quadratic idealization of recoverability}.
+\end{aligned}
+\] Use the maturity-increasing pressure law \[
+\lambda_{\mathrm{prune}}(t)
+:=
+\lambda_{\mathrm{prune}}^{\min}
++(\lambda_{\mathrm{prune}}^{\max}-\lambda_{\mathrm{prune}}^{\min})g_t,
+\qquad
+0\le \lambda_{\mathrm{prune}}^{\min}\le \lambda_{\mathrm{prune}}^{\max}.
+\] Let \[
+\Delta_{\mathrm{scr}}(t)
+:=
+\max\!\bigl(
+\tau_{\mathrm{use},t},
+\operatorname{EWMA}_{\mathrm{recent}}(\Delta_{\mathrm{adm}}),
+\Delta_{\mathrm{num}}
+\bigr),
+\qquad
+\Delta_{\mathrm{scr}}^{\mathrm{noise}}(t)
+:=
+\bigl(1+u_{\sigma,3}(t)\bigr)\Delta_{\mathrm{scr}}(t),
+\] and \[
+\mathrm{SNR}_{\mathrm{adm}}(t)
+:=
+\frac{\Delta_{\mathrm{adm}}(t)}
+{\Delta_{\mathrm{scr}}^{\mathrm{noise}}(t)+\varepsilon}.
+\] Prune may open after an accepted admission, but that is no longer the
+only admissible cadence. It is also natural after a no-admit plateau, at
+scheduled compression checkpoints, and at the terminal scaffold. Let
 \(\mathcal T_{\mathrm{chk}}\subseteq\mathbb N\) be the scheduled
-checkpoint set, define
-\(C_t^{\mathrm{perm}}:=\bigl(u_{\mathrm{sat}}(t)\ge \tau_{\mathrm{med}}\bigr)\wedge\Bigl(\mathrm{SNR}_{\mathrm{adm}}(t)\le \kappa_{\mathrm{pr}}\ \vee\ t\in\mathcal T_{\mathrm{chk}}\Bigr)\),
-and
-\(\Gamma_{\mathrm{prune}}^{\mathrm{perm}}(t):=\mathbf 1[\text{accepted admission at }t]\mathbf 1[\text{post-admission local refit completed}]\mathbf 1[|\mathcal O_t^+|\ge 2]\mathbf 1[C_t^{\mathrm{perm}}]\).
-Thus pruning is a maturity-controlled maintenance action that opens only
-when the scaffold is already in the mature regime and the admitted gain
-is no longer cleanly resolved above the noise-aware screening floor, or
-when a maturity-gated checkpoint explicitly requests a simplification
-test.
+checkpoint set, let \(\operatorname{Plateau}_t\) mean that no useful
+admission has survived the current controller patience window, and let
+\(\operatorname{StableRefit}_t\) mean that the latest local refit
+completed without optimizer or numerical failure. The prune permission
+gate is \[
+\begin{aligned}
+\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)
+&:=
+\mathbf 1[|\mathcal O_t^+|\ge 2]\,
+\mathbf 1[\operatorname{StableRefit}_t]\,
+\mathbf 1[u_{\mathrm{sat}}(t)\ge\tau_{\mathrm{med}}]\\
+&\quad\times
+\mathbf 1[
+\text{accepted admission at }t
+\ \vee\
+\operatorname{Plateau}_t
+\ \vee\
+t\in\mathcal T_{\mathrm{chk}}
+\ \vee\
+t=t_{\mathrm{terminal}}
+].
+\end{aligned}
+\] Thus prune is a compression lane for mature scaffolds and plateaued
+scaffolds, not merely a cleanup after a weak latest admission.
 
 Newly admitted coordinates are protected for \(\ell_{\mathrm{protect}}\)
 admitted steps via
@@ -1013,122 +1319,462 @@ admitted steps via
 Let \(s_j^{\mathrm{stag}}(t)\) denote the branch-local \(t\)-indexed
 lift of the earlier coordinate stagnation indicator \(s_j^{(m)}\), with
 larger values meaning less recent parameter motion and therefore greater
-local stagnation. The mature prune-eligible set is \[
+local stagnation, and let \(\operatorname{age}_{j,t}:=t-\iota_j\). The
+mature prune-eligible set is \[
 \mathcal M_t
 :=
 \Bigl\{
 j:\ 
-t-t_{\mathrm{first}}(m_j)\ge A_{\mathrm{stale}},
-\ 
-s_j^{\mathrm{stag}}(t)\ge s_{\mathrm{stale}},
+\operatorname{age}_{j,t}\ge a_{\min},
 \ 
 j\notin\mathcal P_{\mathrm{protect}}(t),
 \ 
 c_j(t)=0
 \Bigr\}.
-\] Hence prune eligibility is branch-local and conservative: old by
-first-seen age, stale by recent inactivity, not recently admitted, and
-not under temporary cooldown.
+\] Hence prune eligibility is branch-local and conservative: old enough,
+not recently admitted, and not under temporary cooldown. Staleness
+affects cheap nomination through \(R_j^{\mathrm{cheap}}\), not hard
+eligibility.
 
-Small angle is used only as a cheap nomination device. If
-\(\mathcal M_t\neq\varnothing\), set
-\(\theta_{\mathrm{small}}(t):=\max\!\bigl(\theta_{\mathrm{abs}},c_\theta\,\operatorname{median}_{j\in\mathcal M_t}|\operatorname{wrap}(\theta_j(t))|\bigr)\)
-and
-\(\mathcal J_{\angle}(t):=\{\,j\in\mathcal M_t:|\operatorname{wrap}(\theta_j(t))|\le \theta_{\mathrm{small}}(t)\,\}\);
-let \(\mathcal P_{\mathrm{probe}}(t)\subseteq\mathcal J_{\angle}(t)\) be
-the set of the \(\min\{K_p,|\mathcal J_{\angle}(t)|\}\) smallest values
-of \(|\operatorname{wrap}(\theta_j(t))|\) over
-\(j\in\mathcal J_{\angle}(t)\). If \(\mathcal M_t=\varnothing\), set
-\(\mathcal P_{\mathrm{probe}}(t)=\varnothing\). Thus old/stale and
-small-angle coordinates are nominated cheaply, but neither condition is
-itself an admissible proof of redundancy.
-
-For each \(j\in\mathcal P_{\mathrm{probe}}(t)\), let
-\(\mathcal O_{t,-j}^+\) denote the scaffold obtained from
-\(\mathcal O_t^+\) by deleting coordinate \(j\), and let
-\((\theta_t^+)_{-j}\) be \(\theta_t^+\) with the same entry removed. The
-frozen-ablation energy and immediate regression are
-\(E_{-j}^{\mathrm{frz}}:=E(\mathcal O_{t,-j}^+,(\theta_t^+)_{-j})\) and
-\(L_j^{\mathrm{frz}}(t):=E_{-j}^{\mathrm{frz}}-E_t^+\). Use the cheap
-prune score \[
-P_j^{\mathrm{pr}}(t)
+Cheap nomination is a recoverability prior, not a deletion decision.
+Define late-window activity, motion, and stationarity summaries \[
+\widetilde A_j(t)
 :=
-\frac{[L_j^{\mathrm{frz}}(t)]_+}{1+\kappa_j},
+\frac{A_j^{\mathrm{late}}(t)}{A_{\mathrm{ref}}+\varepsilon_A},
 \qquad
-j\in\mathcal P_{\mathrm{probe}}(t),
-\] and, when \(\mathcal P_{\mathrm{probe}}(t)\neq\varnothing\), choose
-\[
-j_t^\star
+\widetilde V_j(t)
 :=
-\arg\min_{j\in\mathcal P_{\mathrm{probe}}(t)}
-P_j^{\mathrm{pr}}(t).
-\] Thus the cheap ranking reuses the same \(K\)-style burden logic
-already used for admission: low retained frozen-ablation utility
-relative to stored selector burden means good prune-test priority, so
-smaller \(P_j^{\mathrm{pr}}(t)\) is better.
-
-Before the authoritative trial, store the exact rollback snapshot
-\(\Xi_t^{\mathrm{pr}}:=(\mathcal O_t^+,\theta_t^+,E_t^+,\{c_i(t)\}_i,\text{current local optimizer state})\).
-Only one generator is tested per prune pass. If
-\(\Gamma_{\mathrm{prune}}^{\mathrm{perm}}(t)=0\) or
-\(\mathcal P_{\mathrm{probe}}(t)=\varnothing\), no prune trial is
-launched and the committed branch state remains
-\((\mathcal O_t^+,\theta_t^+,E_t^+)\).
-
-For the authoritative trial on \(j_t^\star\), let
-\(n_t^+:=|\mathcal O_t^+|\),
-\(\omega_{\mathrm{eff}}^{(-j)}:=\max\{1,\min(\omega_{\mathrm{pr}},n_t^+-1)\}\),
-\(\ell_j:=\max\!\left\{1,\min\!\left(j-\left\lfloor\frac{\omega_{\mathrm{eff}}^{(-j)}-1}{2}\right\rfloor,\ n_t^+-\omega_{\mathrm{eff}}^{(-j)}\right)\right\}\),
-\(W_{\mathrm{loc}}(j):=\{\ell_j,\dots,\ell_j+\omega_{\mathrm{eff}}^{(-j)}-1\}\),
-\(C_{\mathrm{old}}^{(-j)}:=\{1,\dots,n_t^+-1\}\setminus W_{\mathrm{loc}}(j)\),
-and
-\(n_{\mathrm{old}}^{\mathrm{pr}}(t,j):=\left\lceil \rho_W(t)\,|C_{\mathrm{old}}^{(-j)}| \right\rceil\).
-Let \(W_{\mathrm{age}}^{(-j)}(t)\) be the set of the
-\(n_{\mathrm{old}}^{\mathrm{pr}}(t,j)\) oldest surviving coordinates in
-\(C_{\mathrm{old}}^{(-j)}\) under the stored admission-order values
-\(\iota_i\). The prune-refit window is \[
-W_{\mathrm{pr}}(j;t)
+\frac{V_j^{\mathrm{late}}(t)}{V_{\mathrm{ref}}+\varepsilon_V},
+\qquad
+\widetilde G_j(t)
 :=
-W_{\mathrm{loc}}(j)\cup W_{\mathrm{age}}^{(-j)}(t).
-\] Hence the prune refit window contracts automatically as maturity
-increases, because \(\rho_W(t)\) decreases as useful runway is
-exhausted.
-
-The authoritative post-ablation refit is \[
-\theta_t^{(-j)}
+\frac{|g_j^{\mathrm{late}}(t)|}{G_{\mathrm{ref}}+\varepsilon_G},
+\] where \(A_j^{\mathrm{late}}\) is an EWMA or windowed mean of
+\(|\theta_j|\), \(V_j^{\mathrm{late}}\) is a windowed parameter-motion
+scale, and \(g_j^{\mathrm{late}}\) is a cached gradient or stationarity
+signal. Compensability is measured from historical coordinate co-motion
+and, when available, tangent overlap: \[
+\boxed{
+C_j^{\mathrm{comp}}(t)
 :=
-\arg\min_{\widetilde\theta\in\Theta_{\mathcal O_{t,-j}^+}}
+\max_{i\ne j}
 \left\{
-E(\mathcal O_{t,-j}^+,\widetilde\theta):
-\widetilde\theta_i=((\theta_t^+)_{-j})_i
-\ \forall i\notin W_{\mathrm{pr}}(j;t)
+|\operatorname{corr}_W(\theta_j,\theta_i)|,\,
+|\operatorname{corr}_W(g_j,g_i)|,\,
+|\operatorname{corr}_W(\Delta\theta_j,\Delta\theta_i)|
 \right\},
-\] with corresponding post-refit energy
-\(E_t^{(-j)}:=E(\mathcal O_{t,-j}^+,\theta_t^{(-j)})\). This
-ablation-plus-local-refit result is the authoritative prune test. No
-extra geometric score is required at this stage.
+}
+\] and, if tangent data are already cached, \[
+\boxed{
+C_j^{\mathrm{tan}}(t)
+:=
+\max_{i\ne j}
+\frac{
+\left|\operatorname{Re}\langle\bar T_j,\bar T_i\rangle\right|
+}{
+\|\bar T_j\|_2\,\|\bar T_i\|_2+\varepsilon_T
+}.
+}
+\] The cheap recoverability-prior score is \[
+\boxed{
+R_j^{\mathrm{cheap}}(t)
+:=
+w_A\widetilde A_j
++
+w_V\widetilde V_j
++
+w_G\widetilde G_j
+-
+w_C C_j^{\mathrm{comp}}
+-
+w_T C_j^{\mathrm{tan}}
+-
+w_{\kappa}\widetilde\kappa_j
+-
+w_{\mathrm{age}}z_j^{\mathrm{age}}
+-
+w_{\mathrm{stale}}z_j^{\mathrm{stale}}.
+}
+\] Here \(\widetilde\kappa_j\), \(z_j^{\mathrm{age}}\), and
+\(z_j^{\mathrm{stale}}\) are normalized selector-burden, age, and
+stagnation features. Low \(R_j^{\mathrm{cheap}}\) means ``try deleting
+this,'' not ``delete this.'' Small angle and amplitude collapse are
+therefore just components of local activity evidence; they are not hard
+gates.
 
-Define the retained admitted-step gain after removing \(j\) by
-\(\Delta_{\mathrm{keep}}^{(-j)}(t):=E_t^- - E_t^{(-j)}\). Accept the
-prune of \(j_t^\star\) iff
-\(E_t^{(-j_t^\star)}\le E_t^+ + \Delta_{\mathrm{safe}}\) and
-\(\Delta_{\mathrm{keep}}^{(-j_t^\star)}(t)\ge \eta_{\mathrm{ret}}\Delta_{\mathrm{adm}}(t)\).
-Thus the final accept rule is recoverability-based: the reduced scaffold
-may be kept only when the ablation-plus-refit energy regression is
-numerically small and the pruned scaffold still retains a controlled
-fraction of the gain produced by the last admitted payload. The burden
-term \(\kappa_j\) is used only for cheap ranking; the final accept rule
-remains energy-based and conservative.
+Prune pressure controls nomination cadence and ranking, not final
+safety. Let \[
+Q_{\mathrm{pr}}(t):=
+\left\lceil
+Q_{\mathrm{pr}}^{\min}+
+(Q_{\mathrm{pr}}^{\max}-Q_{\mathrm{pr}}^{\min})g_t
+\right\rceil.
+\] The initial nomination set is \[
+\boxed{
+\mathcal P_t^{(0)}
+:=
+\operatorname{Bottom}_{Q_{\mathrm{pr}}(t)}
+\left(
+R_j^{\mathrm{cheap}}(t);
+j\in\mathcal M_t
+\right).
+}
+\] Thus a non-small but highly compensable coordinate can reach the
+trial layer.
 
-If the prune is accepted, commit
-\((\mathcal O_{t,-j_t^\star}^+,\theta_t^{(-j_t^\star)},E_t^{(-j_t^\star)})\)
+The ideal local quadratic Schur model remains the target geometry, not
+the default measured object. Near a locally refit point, \[
+E(\theta+\delta\theta)
+\approx
+E(\theta)+g^\top\delta\theta+\frac12\delta\theta^\top H\delta\theta,
+\qquad
+g\approx0.
+\] For a deleted block \(B\) and compensator set \(C=[n]\setminus B\),
+deletion imposes \(\delta\theta_B=-\theta_B\), and the local compensated
+quadratic cost is \[
+\boxed{
+\widehat{\delta E}_{B,\mathrm{Schur}}
+:=
+\frac12\theta_B^\top
+\left(
+H_{BB}
+-
+H_{BC}(H_{CC}+\lambda I)^+H_{CB}
+\right)
+\theta_B.
+}
+\] For one coordinate, \[
+\boxed{
+\widehat{\delta E}_{j,\mathrm{Schur}}
+:=
+\frac12\theta_j^2
+\left(
+H_{jj}
+-
+H_{jC}(H_{CC}+\lambda I)^+H_{Cj}
+\right).
+}
+\] If a cheap Hessian surrogate \(\widetilde H_t\) already exists, it
+may define a Schur surrogate ladder over the same nested windows used
+below: \[
+\boxed{
+\widehat{\delta E}_{j,\mathrm{Schur}}^{(m)}(t)
+:=
+\frac12\theta_{t,j}^2
+\left[
+\widetilde H_{jj}
+-
+\widetilde H_{jW_j^{(m)}}
+\left(
+\widetilde H_{W_j^{(m)}W_j^{(m)}}+\lambda I
+\right)^+
+\widetilde H_{W_j^{(m)}j}
+\right].
+}
+\] For positive semidefinite \(\widetilde H_t+\lambda I\), \[
+\widehat{\delta E}_{j,\mathrm{Schur}}^{(0)}
+\ge
+\widehat{\delta E}_{j,\mathrm{Schur}}^{(1)}
+\ge
+\cdots
+\ge
+\widehat{\delta E}_{j,\mathrm{Schur}}^{(M)}.
+\] This is optional simulation or quasi-Newton evidence. The default
+static-ADAPT trial is the remove-refit ladder below.
+
+When the live implementation does maintain such a surrogate, its
+authority is strictly ranking, compensator-window selection, and shot
+allocation. It is not the deletion certificate. The true static prune
+objective remains \[
+\boxed{
+\delta E_B^\star(t)
+:=
+\min_{\xi\in\Theta_{\mathcal O_t^{(-B)}}}
+E(\mathcal O_t^{(-B)},\xi)
+-
+E(\mathcal O_t,\theta_t^+).
+}
+\] A quasi-Newton surrogate may estimate the compensated deletion cost
+\[
+\boxed{
+\widetilde q_B^{(m)}(t)
+:=
+\frac12\theta_B^\top
+\left[
+\widetilde H_{BB}
+-
+\widetilde H_{BW_B^{(m)}}
+\left(
+\widetilde H_{W_B^{(m)}W_B^{(m)}}+\lambda I
+\right)^+
+\widetilde H_{W_B^{(m)}B}
+\right]
+\theta_B,
+}
+\] over nested compensator windows \[
+\varnothing=W_B^{(0)}\subset W_B^{(1)}\subset\cdots\subset W_B^{(M)}
+\subseteq [n]\setminus B.
+\] For positive semidefinite \(\widetilde H_t\), the sequence should be
+monotone nonincreasing as the compensator window grows. Nonmonotonicity
+is a health failure of the surrogate--noise, indefiniteness, staleness,
+or bad scaling--and may downgrade the surrogate to weak ranking evidence
+only.
+
+A concrete surrogate cache should use damped, metric-scaled quasi-Newton
+updates. With \[
+s_\ell:=\theta_{\ell+1}-\theta_\ell,
+\qquad
+y_\ell:=g_{\ell+1}-g_\ell,
+\] accept a raw secant pair only when \[
+s_\ell^\top y_\ell
+\ge
+\eta_{\mathrm{curv}}\|s_\ell\|\,\|y_\ell\|.
+\] Otherwise use Powell damping \[
+\widetilde y_\ell
+:=
+\beta_\ell y_\ell+(1-\beta_\ell)\widetilde H_\ell s_\ell
+\] or skip the update. The BFGS update is then \[
+\widetilde H_{\ell+1}
+=
+\widetilde H_\ell
+-
+\frac{\widetilde H_\ell s_\ell s_\ell^\top\widetilde H_\ell}
+{s_\ell^\top\widetilde H_\ell s_\ell+\varepsilon}
++
+\frac{\widetilde y_\ell\widetilde y_\ell^\top}
+{s_\ell^\top\widetilde y_\ell+\varepsilon},
+\] followed by symmetrization, positive-semidefinite projection, and
+ridge: \[
+\widetilde H_t
+\leftarrow
+\Pi_{\succeq0}\!\left(\frac{\widetilde H_t+\widetilde H_t^\top}{2}\right)
++
+\lambda_H I.
+\] Because ansatz coordinates are not canonical, the safer cache is
+maintained in metric coordinates \[
+M_t:=\Re(\bar T_t^\dagger\bar T_t)+\epsilon_M I,\qquad
+M_t=L_t^\top L_t,\qquad
+z=L_t(\theta-\theta_t),
+\] then mapped back by \[
+\widetilde H_\theta=L_t^\top\widetilde H_z L_t.
+\] After append or prune, the cache must be embedded or reset with
+scaffold identity metadata; new coordinates begin with diagonal
+curvature until enough accepted secant evidence exists.
+
+Thus the static-ADAPT controller chain is \[
+\boxed{
+\text{cheap/stale/activity screen}
+\to
+\text{surrogate Schur ranking}
+\to
+\text{surrogate-selected remove-refit window}
+\to
+\text{shot-controlled energy confirmation}
+\to
+\text{commit or rollback}.
+}
+\] The final confidence-controlled accept rule remains \[
+\boxed{
+\widehat{\delta E}_B^{(m,N)}
++
+z_\alpha\widehat\sigma_B^{(m,N)}
+\le
+\Delta_{\mathrm{pr}}^{\mathrm{tol}}(t).
+}
+\] The surrogate may increase prune pressure intelligently; it may not
+replace remove-refit energy safety.
+
+For each \(j\in\mathcal P_t^{(0)}\), let \(\mathcal O_{t,-j}^+\) denote
+the scaffold obtained from \(\mathcal O_t^+\) by deleting coordinate
+\(j\), and let \((\theta_t^+)_{-j}\) be \(\theta_t^+\) with the same
+entry removed. Use nested compensating refit windows \[
+\varnothing
+=
+W_j^{(0)}
+\subset
+W_j^{(1)}
+\subset
+\cdots
+\subset
+W_j^{(M)}
+\subseteq
+\{1,\dots,n_t^+-1\}.
+\] The exact remove-refit ladder is \[
+\boxed{
+\delta E_j^{(m)}(t)
+:=
+\min_{\xi\in\Theta_{\mathcal O_{t,-j}^+}}
+\left\{
+E(\mathcal O_{t,-j}^+,\xi):
+\xi_i=((\theta_t^+)_{-j})_i
+\ \forall i\notin W_j^{(m)}
+\right\}
+-
+E(\mathcal O_t^+,\theta_t^+).
+}
+\] The first rung is frozen ablation, \[
+\delta E_j^{(0)}(t)
+=
+E(\mathcal O_{t,-j}^+,(\theta_t^+)_{-j})
+-
+E(\mathcal O_t^+,\theta_t^+),
+\] and, assuming comparable optimization at each rung, \[
+\boxed{
+\delta E_j^{(0)}(t)
+\ge
+\delta E_j^{(1)}(t)
+\ge
+\cdots
+\ge
+\delta E_j^{(M)}(t)
+\ge
+\delta E_j^\star(t).
+}
+\] This is the static analogue of a Schur ladder without pretending that
+a full Hessian was measured.
+
+Append and prune use separate refit breadth schedules. Append may shrink
+its inherited old-coordinate fraction with maturity, while prune
+broadens compensating windows with maturity: \[
+\rho_W^{\mathrm{app}}(t)\downarrow,
+\qquad
+\rho_W^{\mathrm{pr}}(t)\uparrow.
+\] A practical construction is \[
+W_j^{(m)}
+:=
+W_{\mathrm{loc}}^{(m)}(j)
+\cup
+W_{\mathrm{corr}}^{(m)}(j;t)
+\cup
+W_{\mathrm{age}}^{(m,-j)}(t),
+\] where later rungs retain larger local, correlated, and old-coordinate
+compensator sets. Scheduled terminal or heavy-compression passes may use
+\(W_j^{(M)}=\{1,\dots,n_t^+-1\}\).
+
+In a shot-estimated route, rung \(m\) with shot budget \(N\) uses the
+paired remove-refit estimator \[
+\widehat\theta_{-j}^{(m,N)}
+:=
+\arg\min_{\xi\in\Theta_{\mathcal O_{t,-j}^+}}
+\left\{
+\widehat E_N(\mathcal O_{t,-j}^+,\xi):
+\xi_i=((\theta_t^+)_{-j})_i
+\ \forall i\notin W_j^{(m)}
+\right\},
+\] and \[
+\boxed{
+\widehat{\delta E}_{j}^{(m,N)}
+:=
+\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)})
+-
+\widehat E_N(\mathcal O_t^+,\theta_t^+).
+}
+\] Use paired Pauli-group measurement, shared random seeds, or
+common-shot bookkeeping where possible, so that the variance of the
+difference is estimated directly: \[
+\widehat\sigma_{j}^{2}(m,N)
+:=
+\widehat{\operatorname{Var}}
+\left[
+\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)})
+-
+\widehat E_N(\mathcal O_t^+,\theta_t^+)
+\right].
+\] Define the upper and lower confidence bounds \[
+U_j^{(m,N)}
+:=
+\widehat{\delta E}_{j}^{(m,N)}
++
+z_\alpha\widehat\sigma_j(m,N),
+\qquad
+L_j^{(m,N)}
+:=
+\widehat{\delta E}_{j}^{(m,N)}
+-
+z_\alpha\widehat\sigma_j(m,N).
+\] The recovery tolerance is absolute, shot-aware, and scale-aware, not
+automatically tied to the last admitted gain: \[
+\boxed{
+\Delta_{\mathrm{pr}}^{\mathrm{tol}}(t)
+:=
+\max\!\left(
+\Delta_{\mathrm{num}},
+c_{\mathrm{shot}}\sigma_E(t),
+c_{\mathrm{scr}}\Delta_{\mathrm{scr}}(t),
+\Delta_{\mathrm{chem}},
+c_{\mathrm{rel}}|E_t^+-E_{\mathrm{target}}|
+\right)
+}
+\] dropping unavailable terms from the maximum. Define \[
+\Gamma_{\mathrm{ret}}(j,t;m,N)
+:=
+\mathbf 1[\Delta_{\mathrm{adm}}(t)<\Delta_{\mathrm{ret,on}}]
+\vee
+\mathbf 1\!\left[
+E_t^-
+-
+\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)})
+\ge
+\eta_{\mathrm{ret}}\Delta_{\mathrm{adm}}(t)
++
+z_\alpha\widehat\sigma_j(m,N)
+\right].
+\] The rung decision is the trichotomy \[
+\boxed{
+\mathsf D_j^{(m,N)}
+:=
+\begin{cases}
+\mathrm{accept},
+&
+U_j^{(m,N)}
+\le
+\Delta_{\mathrm{pr}}^{\mathrm{tol}}(t)
+\ \wedge\
+\Gamma_{\mathrm{ret}}(j,t;m,N)=1,
+\\[1mm]
+\mathrm{reject},
+&
+m=M,\ N=N_{\mathrm{hi}},\
+L_j^{(m,N)}
+>
+\Delta_{\mathrm{pr}}^{\mathrm{tol}}(t),
+\\[1mm]
+\mathrm{escalate},
+&
+\text{otherwise.}
+\end{cases}
+}
+\] Escalation may increase \(N\), move from \(W_j^{(m)}\) to
+\(W_j^{(m+1)}\), or defer to a scheduled compression pass. The final
+prune rule is \[
+\operatorname{Prune}_j(t)=1
+\Longleftrightarrow
+\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)=1
+\ \wedge\
+j\in\mathcal M_t
+\ \wedge\
+\exists(m,N):
+j\in\mathcal P_t^{(0)}
+\ \wedge\
+\mathsf D_j^{(m,N)}=\mathrm{accept}.
+\] The cheap score, amplitude history, compensability, tangent overlap,
+and optional Schur surrogate are nomination and escalation guides only.
+They raise compression pressure by deciding what to try next, not by
+weakening the recovery requirement.
+
+Before remove-refit trials, store the exact rollback snapshot
+\(\Xi_t^{\mathrm{pr}}:=(\mathcal O_t^+,\theta_t^+,E_t^+,\{c_i(t)\}_i,\text{current local optimizer state})\).
+If \(\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)=0\) or
+\(\mathcal P_t^{(0)}=\varnothing\), no prune trial is launched and the
+committed branch state remains \((\mathcal O_t^+,\theta_t^+,E_t^+)\).
+Otherwise test candidates in nomination order up to the configured probe
+cap. If a prune is accepted, commit
+\((\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)},\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)}))\)
 as the new branch state and delete the metadata carried by coordinate
-\(j_t^\star\). If the prune is rejected, restore the branch state
-exactly to \(\Xi_t^{\mathrm{pr}}\), set
-\(c_{j_t^\star}(t)\leftarrow c_{\mathrm{cool}}\), and launch no second
-prune trial at the same selector step. On later admitted steps the
-cooldown counter decrements by one until it reaches zero. Hence prune
-failure never invalidates the already committed admission, and rollback
+\(j\). If it is rejected, restore the branch state exactly to
+\(\Xi_t^{\mathrm{pr}}\), set \(c_j(t)\leftarrow c_{\mathrm{cool}}\), and
+continue according to the configured candidate budget. Hence prune
+failure never invalidates an already committed admission, and rollback
 is exact.
 
 \hypertarget{beam-adapt-over-scaffold-alternatives-branch-state-pruning-and-effective-selector}{%
@@ -1332,6 +1978,18 @@ the admitted branch-local Phase-3 selector burden
 \(K_3(r;\mathfrak b)\). If \(\mathcal A_b=\varnothing\), then
 \(\mathcal Q(b)=\{\mathrm{stop}\}\) and the branch contributes only a
 terminal child.
+
+Implementation-facing rollback law: before materializing \(r=(m,p)\),
+store the branch snapshot
+\(\Xi_b=(\mathcal O_b,\theta_b,E_b,\mathcal H_b,S_b^{\mathrm{cum}},K_b^{\mathrm{cum}},\text{optimizer memory})\).
+If the post-refit energy violates \(E_{b'}>E_b+\epsilon_{\mathrm{rb}}\),
+the parameter rollback mode restores only the zero-lifted pre-refit
+parameters on the enlarged scaffold, while the structural rollback mode
+rejects the admission and restores \(\Xi_b\) exactly. Thus insertion,
+beam branching, batching, and pruning remain problem-generic, while
+Optuna may tune the insertion trigger, rollback mode, and
+\(\epsilon_{\mathrm{rb}}\) as controller-policy parameters rather than
+Hamiltonian-specific exceptions.
 
 \textbf{(iii) Classify, deduplicate, and prune the scaffold children.}
 The frontier and terminal descendants of branch \(b\) are
@@ -2201,7 +2859,7 @@ v/\|v\|_{\mathsf M_k},&\|v\|_{\mathsf M_k}>\varepsilon_v,\\
 \varnothing,&\text{otherwise},
 \end{cases}\\[1mm]
 \mathcal P_k^{\mathrm{stay}}
-&\subseteq\{\widehat v_k^{\mathrm{McL}},\widehat v_{k,\mathrm{drv}}^{\mathrm{cur}},\widehat v_{k,\mathrm{drv}}^{\mathrm{next}},\widehat v_{k,\beta}^{\mathrm{blend}},\widehat v_k^{\mathrm{sec}}\},\\[1mm]
+&\subseteq\{\widehat v_k^{\mathrm{McL}},\widehat v_{k,\mathrm{drv}}^{\mathrm{cur}},\widehat v_{k,\mathrm{drv}}^{\mathrm{next}},\widehat v_{k,\beta}^{\mathrm{blend}}\},\\[1mm]
 \chi_k^{\mathrm{dir}}
 &:=\frac{1+c_k^{\mathrm{dir}}}{2},
 \qquad
@@ -2228,319 +2886,99 @@ the joint direction, rate, and structural-miss confidence of the current
 same-scaffold regime: it increases when the accepted motion remains
 directionally coherent and changes slowly, and it decreases when the
 expressivity miss is large. The proposal family
-\(\mathcal P_k^{\mathrm{stay}}\) diagnoses curvature, drive response,
-and predicted secant behavior.
+\(\mathcal P_k^{\mathrm{stay}}\) diagnoses curvature and drive response.
+Archived secant proposals are not part of the canonical stay family; see
+Appendix 17A-S.
 
-\hypertarget{a.7-predicted-conditional-secant-and-recursive-local-projective-forecast}{%
-\subsection{17A.7 Predicted-conditional secant and recursive
-local-projective
-forecast}\label{a.7-predicted-conditional-secant-and-recursive-local-projective-forecast}}
+\hypertarget{a.7-canonical-append-admission-law-without-secant-forecast}{%
+\subsection{17A.7 Canonical append admission law without secant
+forecast}\label{a.7-canonical-append-admission-law-without-secant-forecast}}
 
-\[
-\begin{aligned}
-\theta_{k+1\mid k}^{\mathrm{pred}}
-&:=\operatorname{Step}_{\iota_k^{\mathrm{pol}}}(\theta_k,t_k,\Delta\tau_k,\sigma_k;\mathcal O_k),
-\qquad
-|\psi_{k+1\mid k}^{\mathrm{pred}}\rangle
-:=U(\theta_{k+1\mid k}^{\mathrm{pred}};\mathcal O_k)|\psi_{\mathrm{ref}}\rangle,\\[1mm]
-|\widetilde\psi_{k+1\mid k}^{\mathrm{pred}}\rangle
-&:=\exp\!\bigl(-i\arg\langle\psi_k,\psi_{k+1\mid k}^{\mathrm{pred}}\rangle\bigr)
-|\psi_{k+1\mid k}^{\mathrm{pred}}\rangle,\\[1mm]
-\delta_k^{\mathrm{sec}}
-&:=Q_{\psi_k}\bigl(|\widetilde\psi_{k+1\mid k}^{\mathrm{pred}}\rangle-|\psi_k\rangle\bigr),\\[1mm]
-\xi_k^{\mathrm{sec}}
-&:=\Re\!\bigl(\bar T_k^{\dagger}\delta_k^{\mathrm{sec}}\bigr),
-\qquad
-v_k^{\mathrm{sec}}
-:=\frac{1}{\Delta\tau_k}K_{k,\tau,\varepsilon}^{\oplus}\xi_k^{\mathrm{sec}},\\[1mm]
-v_k^{\mathrm{sec}}
-&\leftarrow
-\min\!\left\{1,\frac{R_k}{\|v_k^{\mathrm{sec}}\|_{\mathsf M_k}}\right\}v_k^{\mathrm{sec}},
-\qquad
-\widehat v_k^{\mathrm{sec}}
-:=\begin{cases}
-v_k^{\mathrm{sec}}/\|v_k^{\mathrm{sec}}\|_{\mathsf M_k},&\|v_k^{\mathrm{sec}}\|_{\mathsf M_k}>\varepsilon_v,\\
-\varnothing,&\text{otherwise},
-\end{cases}\\[1mm]
-\zeta_k^{\mathrm{int},r}
-&:=\zeta^{\mathrm{int}}(\mathcal O_k^{+}(r),\theta_k\oplus_r0,t_k,\Delta\tau_k,\sigma_k),
-\qquad
-\iota_k^{\mathrm{pol},r}:=\Pi_{\mathrm{int}}(\zeta_k^{\mathrm{int},r}),\\[1mm]
-(\mathcal O_k^{(u)},\theta_{k\mid k}^{(u)},\iota_u)
-&:=\begin{cases}
-(\mathcal O_k,\theta_k,\iota_k^{\mathrm{pol}}),
-&u=(\mathrm{stay},\iota_k^{\mathrm{pol}}),\\[1mm]
-(\mathcal O_k^{+}(r),\theta_k\oplus_r0,\iota_k^{\mathrm{pol},r}),
-&u=(\mathrm{append},r),
-\end{cases}\\[1mm]
-|\psi_{k+q\mid k}^{(u)}\rangle
-&:=U(\theta_{k+q\mid k}^{(u)};\mathcal O_k^{(u)})|\psi_{\mathrm{ref}}\rangle,
-\qquad
-q=0,\dots,N_k^{\mathrm{hor}}+1,\\[1mm]
-T_{k+q\mid k}^{(u)}
-&:=\left[\partial_{\vartheta_\mu}U(\theta_{k+q\mid k}^{(u)};\mathcal O_k^{(u)})|\psi_{\mathrm{ref}}\rangle\right]_\mu,\\[1mm]
-\bar T_{k+q\mid k}^{(u)}
-&:=Q_{\psi_{k+q\mid k}^{(u)}}\,T_{k+q\mid k}^{(u)},
-\qquad
-\bar b_{k+q\mid k}^{(u)}
-:=Q_{\psi_{k+q\mid k}^{(u)}}\bigl(-iH_{k+q}^{\sharp}|\psi_{k+q\mid k}^{(u)}\rangle\bigr),\\[1mm]
-G_{k+q\mid k}^{(u)}
-&:=\Re\!\bigl((\bar T_{k+q\mid k}^{(u)})^{\dagger}\bar T_{k+q\mid k}^{(u)}\bigr),
-\qquad
-f_{k+q\mid k}^{(u)}
-:=\Re\!\bigl((\bar T_{k+q\mid k}^{(u)})^{\dagger}\bar b_{k+q\mid k}^{(u)}\bigr),\\[1mm]
-K_{k+q\mid k}^{(u)}
-&:=G_{k+q\mid k}^{(u)}+\Lambda_{k+q\mid k}^{(u)},
-\qquad
-\dot\theta_{k+q\mid k}^{(u)}
-:=(K_{k+q\mid k}^{(u)})_{\tau,\varepsilon}^{\oplus}f_{k+q\mid k}^{(u)},\\[1mm]
-\zeta_{k+q\mid k}^{\mathrm{int},(u)}
-&:=\zeta^{\mathrm{int}}(\mathcal O_k^{(u)},\theta_{k+q\mid k}^{(u)},t_{k+q},\Delta\tau_{k+q},\sigma_{k+q}),\\[1mm]
-\iota_{k+q\mid k}^{(u)}
-&:=\Pi_{\mathrm{int}}\!\left(\zeta_{k+q\mid k}^{\mathrm{int},(u)}\right),\\[1mm]
-\theta_{k+q+1\mid k}^{(u)}
-&:=\operatorname{Step}_{\iota_{k+q\mid k}^{(u)}}\!\left(
-\theta_{k+q\mid k}^{(u)},t_{k+q},\Delta\tau_{k+q},\sigma_{k+q};\mathcal O_k^{(u)}
-\right).
-\end{aligned}
-\]
-
-The same-scaffold rollout starts from \((\mathcal O_k,\theta_k)\) and
-evolves by the scheduled one-step map. Append forecasts start from the
-zero-initialized appended scaffold; the new block acquires amplitude
-only through the first forecasted TDVP step, exactly as it would after a
-committed append. Any nonzero append seed is an ablation or trust-radius
-variant, not part of the canonical live action. Forecast rollouts
-recompute the same integrator policy recursively on predicted
-conditional states. The recursion uses \(q=0,\ldots,N_k^{\mathrm{hor}}\)
-for the step
-\(\theta_{k+q\mid k}^{(u)}\mapsto\theta_{k+q+1\mid k}^{(u)}\), while the
-score uses \(h=1,\ldots,N_k^{\mathrm{hor}}\) for forecasted checkpoints.
-The forecast quantities \(\pi_{k+q\mid k}^{\mathrm{col},(u)}\),
-\(\chi_{k+q\mid k}^{\mathrm{curv},(u)}\), and
-\(e_{k+q\mid k}^{\mathrm{Eul},(u)}\) are the same state-space
-columnarity, curvature, and embedded Euler checks from §17A.4 evaluated
-at the predicted state. The stay proposal family is a diagnostic and
-forecast-comparison device. The secant proposal is retained only as a
-secant of the controller's own predicted one-step rollout state,
-computed from the same one-step map the controller would use at this
-checkpoint.
-
-\hypertarget{a.8-live-checkpoint-forecast-score-and-admission-law}{%
-\subsection{17A.8 Live checkpoint forecast score and admission
-law}\label{a.8-live-checkpoint-forecast-score-and-admission-law}}
-
-Let \(N_k^{\mathrm{hor}}\) denote the forecast horizon length and
-\(W_k:=\sum_{h=1}^{N_k^{\mathrm{hor}}}\omega_h\). The live score remains
-oracle-free: it scores the self-predicted ansatz rollout by local
-projective miss, conditioning, Fubini--Study trust-region excess, and
-Ehrenfest consistency, with the benchmark reference path excluded from
-the checkpoint
-selector.\footnote{Safe implementation note: $\mathcal J_k^{\mathrm{live}}$ is a local, finite-horizon, self-predicted consistency score. It can prefer a rollout that is locally self-consistent yet globally wrong beyond the horizon, especially under rapidly varying drive, delayed append benefit, or poorly calibrated weights. The benchmark exact/reference path may be logged to diagnose this failure, but it must not re-enter the live selector as an oracle target.}
+The canonical QPU-facing checkpoint controller admits append using
+current-time local McLachlan diagnostics only. The append candidate has
+already passed the scout-confirm ladder of §17A.5; no self-predicted
+secant, finite-horizon rollout score, exact reference state, or
+benchmark path enters the route-defining admission predicate.
 
 \[
-\begin{aligned}
-W_k
-&:=\sum_{h=1}^{N_k^{\mathrm{hor}}}\omega_h,\\[1mm]
-\epsilon_{\mathrm{expr},k+h\mid k}^{2,(u)}
-&:=\operatorname{clip}\!\left(
-\|\bar b_{k+h\mid k}^{(u)}\|_2^2
--(f_{k+h\mid k}^{(u)})^{\top}(G_{k+h\mid k}^{(u)})_{\tau}^{\dagger}f_{k+h\mid k}^{(u)},
-0,
-\|\bar b_{k+h\mid k}^{(u)}\|_2^2
-\right),\\[1mm]
-\rho_{\mathrm{miss},k+h\mid k}^{(u)}
-&:=\rho_{\mathrm{expr},k+h\mid k}^{(u)}
-:=\operatorname{clip}\!\left(
-\frac{\epsilon_{\mathrm{expr},k+h\mid k}^{2,(u)}}{\|\bar b_{k+h\mid k}^{(u)}\|_2^2+\varepsilon},
-0,
-1
-\right),\\[1mm]
-\epsilon_{\mathrm{real},k+h\mid k}^{2,(u)}
-&:=\|\bar T_{k+h\mid k}^{(u)}\dot\theta_{k+h\mid k}^{(u)}-\bar b_{k+h\mid k}^{(u)}\|_2^2,\\[1mm]
-\rho_{\mathrm{real},k+h\mid k}^{(u)}
-&:=\operatorname{clip}\!\left(
-\frac{\epsilon_{\mathrm{real},k+h\mid k}^{2,(u)}}{\|\bar b_{k+h\mid k}^{(u)}\|_2^2+\varepsilon},\,0,\,\rho_{\max}
-\right),\\[1mm]
-\rho_{\mathrm{num},k+h\mid k}^{(u)}
-&:=\bigl[\rho_{\mathrm{real},k+h\mid k}^{(u)}-\rho_{\mathrm{expr},k+h\mid k}^{(u)}\bigr]_+,\\[1mm]
-\kappa_{\mathrm{eff},k+h\mid k}^{(u)}
-&:=\kappa_{\mathrm{eff}}\!\left(K_{k+h\mid k}^{(u)}\right),\\[1mm]
-\end{aligned}
+\operatorname{Admit}_k(r)=1
+\iff
+\operatorname{HighMiss}_k=1
+\wedge
+\rho_{r,k}^{\mathrm{gain}}\ge\tau_{\mathrm{gain}}
+\wedge
+S_{r,k}^{\mathrm{conf}}\ge\tau_{\mathrm{conf}}.
 \]
 
-\[
-\begin{aligned}
-\theta_{h,i}^{(u)}
-&:=\theta_{k+h\mid k}^{(u)}+\Delta\tau_{k+h}\sum_{j<i}a_{ij}v_{h,j}^{(u)},
-\qquad
-t_{h,i}:=t_{k+h}+c_i\Delta\tau_{k+h},\\[1mm]
-v_{h,i}^{(u)}
-&:=F_{\mathcal O_k^{(u)}}(\theta_{h,i}^{(u)},t_{h,i}),
-\qquad
-|\psi_{h,i}^{(u)}\rangle:=U(\theta_{h,i}^{(u)};\mathcal O_k^{(u)})|\psi_{\mathrm{ref}}\rangle,\\[1mm]
-d_{k+h\mid k}^{\mathrm{FS}}(u)
-&:=\begin{cases}
-d_{k+h\mid k}^{\mathrm{FS,Euler}}(u),&\iota_{k+h\mid k}^{(u)}=\mathrm{Euler},\\[1mm]
-d_{k+h\mid k}^{\mathrm{FS,RK4}}(u),&\iota_{k+h\mid k}^{(u)}=\mathrm{RK4},
-\end{cases}\\[1mm]
-d_{k+h\mid k}^{\mathrm{FS,Euler}}(u)
-&:=\Delta\tau_{k+h}
-\sqrt{(\dot\theta_{k+h\mid k}^{(u)})^{\top}G_{k+h\mid k}^{(u)}\dot\theta_{k+h\mid k}^{(u)}},\\[1mm]
-d_{k+h\mid k}^{\mathrm{FS,RK4}}(u)
-&:=\Delta\tau_{k+h}\sum_{i=1}^{4}b_i
-\sqrt{(v_{h,i}^{(u)})^{\top}G_{\mathcal O_k^{(u)}}(\theta_{h,i}^{(u)})\,v_{h,i}^{(u)}},
-\qquad
-b=\left(\frac16,\frac13,\frac13,\frac16\right),\\[1mm]
-R_{k+h}^{\mathrm{FS}}
-&:=\text{local Fubini--Study trust-region radius},\\[1mm]
-P_{\mathrm{disp},k+h}^{(u)}
-&:=\left[
-\frac{d_{k+h\mid k}^{\mathrm{FS}}(u)-R_{k+h}^{\mathrm{FS}}}
-{R_{k+h}^{\mathrm{FS}}+\varepsilon}
-\right]_+^2,\\[1mm]
-\end{aligned}
-\]
+Here \(\operatorname{HighMiss}_k\) is the current structural
+expressivity trigger, \(\rho_{r,k}^{\mathrm{gain}}\) is the normalized
+local append gain, and \(S_{r,k}^{\mathrm{conf}}\) is the confirmation
+score produced by the staged Schur/authoritative recomputation pipeline.
+Thus append is controlled by present local residual geometry and
+confirmed structural gain, not by a forecasted trajectory comparison.
 
-\[
-\begin{aligned}
-\hat N&:=\hat n_0+\hat n_1,
-\qquad
-\hat d:=\hat n_0-\hat n_1,
-\qquad
-\mathcal A_{\mathrm{Eh}}:=\{\hat N,\hat d,\hat D\},\\[1mm]
-A[\phi]&:=\langle\phi|A|\phi\rangle,\quad A\in\mathcal A_{\mathrm{Eh}},\quad \partial_tA=0,\\[1mm]
-\Delta A_{k+h\mid k}^{\mathrm{path}}(u)
-&:=A[\psi_{k+h+1\mid k}^{(u)}]-A[\psi_{k+h\mid k}^{(u)}],\\[1mm]
-\Delta A_{k+h\mid k}^{\mathrm{Eh}}(u)
-&:=\begin{cases}
-\Delta\tau_{k+h}\operatorname{Re}\!\left(
-i\langle\psi_{k+h\mid k}^{(u)}|[H_{k+h}^{\sharp},A]|\psi_{k+h\mid k}^{(u)}\rangle
-\right),
-&\iota_{k+h\mid k}^{(u)}=\mathrm{Euler},\\[1mm]
-\Delta\tau_{k+h}\displaystyle\sum_{i=1}^{4}b_i
-\operatorname{Re}\!\left(
-i\langle\psi_{h,i}^{(u)}|[H(t_{h,i}),A]|\psi_{h,i}^{(u)}\rangle
-\right),
-&\iota_{k+h\mid k}^{(u)}=\mathrm{RK4},
-\end{cases}\\[1mm]
-s_{A,k}^{\mathrm{loc}}
-&:=\max\!\left\{\varepsilon_A^{\mathrm{floor}},
-\operatorname{median}_{u,h}\left|\frac{\Delta A_{k+h\mid k}^{\mathrm{path}}(u)}{\Delta\tau_{k+h}}\right|,
-\operatorname{median}_{u,h}\left|\frac{\Delta A_{k+h\mid k}^{\mathrm{Eh}}(u)}{\Delta\tau_{k+h}}\right|\right\},\\[1mm]
-R_{k+h}^{A}(u)
-&:=\frac{|\Delta A_{k+h\mid k}^{\mathrm{path}}(u)-\Delta A_{k+h\mid k}^{\mathrm{Eh}}(u)|}{\Delta\tau_{k+h}(s_{A,k}^{\mathrm{loc}}+\varepsilon)},\\[1mm]
-\end{aligned}
-\]
+\hypertarget{a.8-retired-secant-forecast-slot}{%
+\subsection{17A.8 Retired secant-forecast
+slot}\label{a.8-retired-secant-forecast-slot}}
 
-\[
-\begin{aligned}
-E_{k+h\mid k}^{(u),0}
-&:=\langle\psi_{k+h\mid k}^{(u)}|H(t_{k+h})|\psi_{k+h\mid k}^{(u)}\rangle,\\[1mm]
-\Delta E_{k+h\mid k}^{\mathrm{path}}(u)
-&:=E_{k+h+1\mid k}^{(u),0}-E_{k+h\mid k}^{(u),0},\\[1mm]
-\Delta E_{k+h\mid k}^{\mathrm{drv}}(u)
-&:=\begin{cases}
-\Delta\tau_{k+h}\operatorname{Re}\!\left\langle\partial_tH(t_{k+h}+\sigma_{k+h}\Delta\tau_{k+h})\right\rangle_{\psi_{k+h\mid k}^{(u)}},
-&\iota_{k+h\mid k}^{(u)}=\mathrm{Euler},\\[1mm]
-\Delta\tau_{k+h}\displaystyle\sum_{i=1}^{4}b_i
-\operatorname{Re}\!\left\langle\psi_{h,i}^{(u)}\middle|\partial_tH(t_{h,i})\middle|\psi_{h,i}^{(u)}\right\rangle,
-&\iota_{k+h\mid k}^{(u)}=\mathrm{RK4},
-\end{cases}\\[1mm]
-\partial_tH(t)
-&\approx\frac{H(t+\Delta\tau_{k+h})-H(t)}{\Delta\tau_{k+h}}\quad\text{when no analytic drive derivative is available},\\[1mm]
-s_{E,k}^{\mathrm{loc}}
-&:=\max\!\left\{\varepsilon_E^{\mathrm{floor}},
-\operatorname{median}_{u,h}\left|\frac{\Delta E_{k+h\mid k}^{\mathrm{path}}(u)}{\Delta\tau_{k+h}}\right|,
-\operatorname{median}_{u,h}\left|\frac{\Delta E_{k+h\mid k}^{\mathrm{drv}}(u)}{\Delta\tau_{k+h}}\right|\right\},\\[1mm]
-R_{k+h}^{E}(u)
-&:=\frac{|\Delta E_{k+h\mid k}^{\mathrm{path}}(u)-\Delta E_{k+h\mid k}^{\mathrm{drv}}(u)|}{\Delta\tau_{k+h}(s_{E,k}^{\mathrm{loc}}+\varepsilon)},\\[1mm]
-\end{aligned}
-\]
+The former predicted-conditional secant and live forecast score are not
+part of the canonical 17A route. They are retained only as the archived
+diagnostic/oracle-facing construction in Appendix 17A-S. Euler and RK4
+remain the committed propagators: Euler uses the local McLachlan
+velocity, and RK4 uses staged local McLachlan velocities. The archived
+secant construction instead builds a chord-like finite-difference
+proposal and a forecast score, so it must not set append admission,
+route identity, or QPU-facing defaults.
 
-\[
-\begin{aligned}
-g_k^{\mathrm{imm}}(u)
-&:=\begin{cases}
-0,&u\in\mathcal U_k^{\mathrm{stay}},\\[1mm]
-\rho_{r,k}^{\mathrm{gain}},&u=(\mathrm{append},r),
-\end{cases}\\[1mm]
-\mathcal J_k^{\mathrm{live}}(u)
-&:=-\lambda_{\mathrm{gain}}\,g_k^{\mathrm{imm}}(u)
-+\frac{1}{W_k}\sum_{h=1}^{N_k^{\mathrm{hor}}}\omega_h\,\mathcal L_{k+h\mid k}(u),\\[1mm]
-\mathcal L_{k+h\mid k}(u)
-&:=\lambda_{\mathrm{miss}}\,\rho_{\mathrm{miss},k+h\mid k}^{(u)}
-+\lambda_{\mathrm{num}}\,\rho_{\mathrm{num},k+h\mid k}^{(u)}\\
-&\quad+\lambda_{\mathrm{cond}}\log\!\bigl(1+\kappa_{\mathrm{eff},k+h\mid k}^{(u)}\bigr)
-+\lambda_{\mathrm{disp}}\,P_{\mathrm{disp},k+h}^{(u)}\\
-&\quad+\sum_{A\in\mathcal A_{\mathrm{Eh}}}\lambda_A R_{k+h}^{A}(u)
-+\lambda_E R_{k+h}^{E}(u),\\[1mm]
-u_{k,\mathrm{stay}}^{\star}
-&:=(\mathrm{stay},\iota_k^{\mathrm{pol}}),\\[1mm]
-u_{k,\mathrm{app}}^{\star}
-&:=\begin{cases}
-\displaystyle \arg\min_{u\in\mathcal U_k^{\mathrm{app}}}\mathcal J_k^{\mathrm{live}}(u),&\mathcal U_k^{\mathrm{app}}\neq\varnothing,\\[2mm]
-\varnothing,&\mathcal U_k^{\mathrm{app}}=\varnothing,
-\end{cases}\\[1mm]
-\mathcal J_k^{\mathrm{gap}}
-&:=\begin{cases}
-\mathcal J_k^{\mathrm{live}}(u_{k,\mathrm{stay}}^{\star})-\mathcal J_k^{\mathrm{live}}(u_{k,\mathrm{app}}^{\star}),&u_{k,\mathrm{app}}^{\star}\neq\varnothing,\\[1mm]
--\infty,&u_{k,\mathrm{app}}^{\star}=\varnothing,
-\end{cases}\\[1mm]
-\operatorname{Admit}_k(u_{k,\mathrm{app}}^{\star})=1
-&\iff
-u_{k,\mathrm{app}}^{\star}=(\mathrm{append},r_k^\star)\\
-&\quad\wedge\ \operatorname{HighMiss}_k=1
-\wedge\ \rho_{r_k^{\star},k}^{\mathrm{gain}}\ge\tau_{\mathrm{gain}}\\
-&\quad\wedge\ S_{r_k^{\star},k}^{\mathrm{conf}}\ge\tau_{\mathrm{conf}}
-\wedge\ \mathcal J_k^{\mathrm{gap}}\ge\delta_{\mathrm{live}}.
-\end{aligned}
-\]
+\hypertarget{a.9-compression-prune-law-with-projection-shadow-verification-and-rollback}{%
+\subsection{17A.9 Compression-prune law with projection, shadow
+verification, and
+rollback}\label{a.9-compression-prune-law-with-projection-shadow-verification-and-rollback}}
 
-The RK4 displacement uses the same stage velocities and stage metrics as
-the RK4 step. The checkpoint comparator therefore uses self-predicted
-stay and append rollouts together with the current local Schur-gain
-gate. The scored forecast miss is the expressivity miss; the realized
-forecast miss and \(\rho_{\mathrm{num}}\) penalize trajectories whose
-tangent plane is expressive but whose damped implementation velocity
-does not realize that expressivity. When
-\(\|\bar b_{k+h\mid k}^{(u)}\|_2^2\) falls below a stationary-drift
-floor, the normalized miss ratio is treated as unreliable; the
-controller uses absolute residual size as a diagnostic and suppresses
-structural adaptation unless miss growth persists over the forecast
-horizon. The displacement term is a Fubini--Study trust-region excess
-penalty, not a reward for slow motion: physical ray speed is penalized
-only after it exceeds \(R_{k+h}^{\mathrm{FS}}\). For the \(L=2\) HH
-controller, the Ehrenfest channel uses the independent observable basis
-\((N,d,D)\) rather than double-counting the density-difference mode
-through both \((n_0,n_1)\) and \(\rho\). The Ehrenfest identity used
-above is
-\(d\langle A\rangle/dt=i\langle[H,A]\rangle+\langle\partial_tA\rangle\),
-specialized to the listed time-independent observables, and the
-diagnostic quadrature follows the integrator order. In finite precision
-the Ehrenfest and drive-energy right-hand sides are evaluated by taking
-real parts. The energy channel compares the variational path's
-endpoint-Hamiltonian energy change against
-\(d\langle H(t)\rangle/dt=\langle\partial_tH(t)\rangle\) for exact
-Schrödinger evolution under a time-dependent Hamiltonian. For
-time-independent Hamiltonians, exact Schrödinger evolution conserves
-energy; along the regularized projected path, nonzero energy drift is
-interpreted as a composite diagnostic of projection error, numerical
-time-discretization error, and regularization-induced damping. In
-benchmark mode, this drift should decrease under scaffold enrichment,
-timestep refinement, and damping reduction.
+The prune law is a compression controller, not a hard test that one
+block has zero physical content. A block may carry nonzero coordinates
+and still be redundant after the surviving coordinates move. Therefore
+prune pressure is increased by opening more opportunities, testing more
+mature candidates, using broader compensating projections, and verifying
+a short shadow horizon. The final acceptance threshold remains
+recoverability and observable safety. Here \(b\) is a persistent logical
+block identifier, \(I_{b,k}\) is the runtime coordinate set owned by
+block \(b\) at checkpoint \(k\), and \(I_{b,k}^{c}\) is its complement.
+Append and prune act on blocks, while the McLachlan arrays act on
+flattened coordinates.
 
-\hypertarget{a.9-local-prune-law-with-protection-cached-nomination-and-rollback}{%
-\subsection{17A.9 Local prune law with protection, cached nomination,
-and
-rollback}\label{a.9-local-prune-law-with-protection-cached-nomination-and-rollback}}
-
-The prune law acts only in the calm low-miss regime and only on mature
-scaffold blocks. Here \(b\) is a persistent logical block identifier,
-\(I_{b,k}\) is the runtime coordinate set owned by block \(b\) at
-checkpoint \(k\), and \(I_{b,k}^{c}\) is its complement. Append and
-prune act on blocks, while the McLachlan arrays act on flattened
-coordinates.
+This time-dynamics prune law deliberately does \textbf{not} import the
+static-ADAPT quasi-Newton Hessian surrogate as its controller object.
+The live local object is the McLachlan normal geometry already measured
+or simulated through the controller interface: \[
+K_k:=G_k+\Lambda_k,\qquad f_k:=\Re(\bar T_k^\dagger\bar b_k).
+\] For a block \(B\) and a nested compensator window \[
+\varnothing=W_B^{(0)}\subset W_B^{(1)}\subset\cdots\subset W_B^{(M)}
+\subseteq I_{B,k}^c,
+\] the live Schur prune-loss ladder is \[
+\boxed{
+L_{B,k}^{(m)}
+:=
+\frac{
+f_k^\top K_{k,\tau}^{\dagger}f_k
+-
+f_{W_B^{(m)},k}^{\top}
+\left(K_{W_B^{(m)}W_B^{(m)},k}+\lambda I\right)^{+}
+f_{W_B^{(m)},k}
+}{
+\|\bar b_k\|_2^2+\varepsilon
+}.
+}
+\] If the retained windows are nested and the same ridge/support
+convention is used, \(L_{B,k}^{(m)}\) should decrease as the compensator
+window grows. The implementation must record the loss semantics
+explicitly; legacy raw-amplitude or proxy losses are not interchangeable
+with this McLachlan-Schur quantity. This ladder ranks and screens prune
+attempts, but hard deletion still requires projected reduced-state
+initialization, differential miss safety, persistence, and the short
+observable shadow certificate below. Exact target/reference trajectories
+may be plotted or logged for diagnostics, but they are not inputs to
+this controller ladder or to the shadow accept decision.
 
 \[
 \begin{aligned}
@@ -2578,37 +3016,61 @@ m_{b,k}^{\mathrm{fit}}
 +
 (1-\alpha_{\mathrm{pr}})
 \bigl(1-\operatorname{clip}(m_{b,k}^{\mathrm{fit}},0,1)\bigr),\\[1mm]
-\Gamma_k^{\mathrm{prune,perm}}
-&:=\mathbf 1[\rho_{\mathrm{miss},k}\le\tau_{\mathrm{prune}}^{\mathrm{miss}}]\,
+\mathfrak C_k^{\mathrm{calm}}
+&:=
+\mathbf 1[\rho_{\mathrm{miss},k}\le\tau_{\mathrm{prune}}^{\mathrm{miss}}]\,
 \mathbf 1[c_k^{\mathrm{dir}}\ge\tau_{\mathrm{calm}}^{\cos}]\,
-\mathbf 1[\eta_k^{\mathrm{rate}}\le\tau_{\mathrm{calm}}^{\mathrm{rate}}]\,
-\mathbf 1[B_k\ge 2],\\[1mm]
-b\in\mathcal D_k^{\mathrm{pr}}
-&\Longleftrightarrow
-b\notin\mathcal P_{\mathrm{protect}}(k)
-\;\wedge\;
-\operatorname{cooldown}_{b,k}=0
-\;\wedge\;
-\sigma_{b,k}^{\mathrm{stag}}\ge\tau_{\mathrm{stale}}
-\;\wedge\;
-\Gamma_k^{\mathrm{prune,perm}}=1,\\[1mm]
-\mathcal D_k^{\mathrm{pr}}=\varnothing
-&\Longrightarrow \operatorname{Admit}_k^{\mathrm{prune}}=0,\\[1mm]
+\mathbf 1[\eta_k^{\mathrm{rate}}\le\tau_{\mathrm{calm}}^{\mathrm{rate}}],\\[1mm]
 G_{k,-b}
 &:=G_k[I_{b,k}^{c},I_{b,k}^{c}],
 \qquad
 f_{k,-b}:=f_k[I_{b,k}^{c}],\\[1mm]
 L_{b,k}^{\mathrm{cache}}
-&:=\frac{\bigl[f_k^{\top}G_{k,\tau}^{\dagger}f_k-f_{k,-b}^{\top}(G_{k,-b})_{\tau}^{\dagger}f_{k,-b}\bigr]_{+}}{\langle\psi_k|(H_k^{\sharp}-E_{\psi_k,k}^{\sharp})^2|\psi_k\rangle+\varepsilon},\\[1mm]
-b_k^{\star}
-&:=\begin{cases}
-\displaystyle\arg\min_{b\in\mathcal D_k^{\mathrm{pr}}}L_{b,k}^{\mathrm{cache}},&\mathcal D_k^{\mathrm{pr}}\neq\varnothing,\\[2mm]
-\varnothing,&\mathcal D_k^{\mathrm{pr}}=\varnothing,
-\end{cases}\\[1mm]
+&:=\frac{\bigl[f_k^{\top}G_{k,\tau}^{\dagger}f_k-f_{k,-b}^{\top}(G_{k,-b})_{\tau}^{\dagger}f_{k,-b}\bigr]_{+}}{\langle\psi_k|(H_k^{\sharp}-E_{\psi_k,k}^{\sharp})^2|\psi_k\rangle+\varepsilon}.
+\end{aligned}
+\]
+
+The cached loss \(L_{b,k}^{\mathrm{cache}}\), the block norm, and the
+stagnation score are nomination and trust-region quantities. They do not
+by themselves certify deletion. The committed reduced state must be
+produced by a reduced-manifold projection, because the raw coordinate
+projection \(\Pi_{-b}\theta_k\) is generally discontinuous in state,
+velocity, and observables when \(\theta_{I_{b,k}}\neq0\). Let \(Y_k\) be
+the tracked observable bundle used by the route, for example energy,
+occupations/density, doublon, staggered density, and local miss
+summaries. In strict QPU-facing routes, every component of \(Y_k\) used
+here is an observable estimate of the prepared incumbent or candidate
+state; exact/reference trajectories may appear only in diagnostic
+exact-assisted routes. Define \[
+\begin{aligned}
+\mathcal P_{-b}(\theta_k)
+&:=
+\arg\min_{\xi\in\Theta_{\mathcal O_k^{(-b)}}}
+\Bigl[
+d_{\mathrm{FS}}^2\!\left(
+\psi(\xi;\mathcal O_k^{(-b)}),
+\psi(\theta_k;\mathcal O_k)
+\right)\\
+&\qquad\qquad
++\lambda_v
+\left\|
+\bar T_{\mathcal O_k^{(-b)}}(\xi)F_{\mathcal O_k^{(-b)}}(\xi,t_k)
+-
+\bar T_{\mathcal O_k}(\theta_k)F_{\mathcal O_k}(\theta_k,t_k)
+\right\|_2^2\\
+&\qquad\qquad
++\lambda_Y
+\left\|
+Y_{\mathcal O_k^{(-b)}}(\xi)-Y_k
+\right\|_{\Sigma_Y^{-1}}^2
+\Bigr],\\[1mm]
+\theta_k^{(-b)}
+&:=\mathcal P_{-b}(\theta_k),\qquad
 |\psi_k^{(-b)}\rangle
 &:=U(\theta_k^{(-b)};\mathcal O_k^{(-b)})|\psi_{\mathrm{ref}}\rangle,
 \qquad
-\Theta_{b,k}^{\mathrm{blk}}:=\|\theta_{k,I_{b,k}}\|_2,\\[1mm]
+\Theta_{b,k}^{\mathrm{blk}}:=\|\theta_{k,I_{b,k}}\|_2,\qquad
+\|x\|_{\Sigma^{-1}}:=\sqrt{x^\top\Sigma^{-1}x},\\[1mm]
 \Delta_{\mathrm{ray},b,k}^{\mathrm{pr}}
 &:=\arccos\!\left(\operatorname{clip}\!\left(\left|
 \langle\psi_k^{(-b)}|\psi_k\rangle
@@ -2631,39 +3093,167 @@ f_k^{(-b)}
 \rho_{\mathrm{expr},k}^{(-b)}
 &:=\operatorname{clip}\!\left(\frac{\epsilon_{\mathrm{expr},k}^{2,(-b)}}{\|\bar b_k^{(-b)}\|_2^2+\varepsilon},\,0,\,1\right),
 \qquad
-\Delta\rho_{b,k}^{\mathrm{pr}}:=\rho_{\mathrm{expr},k}^{(-b)}-\rho_{\mathrm{expr},k},\\[1mm]
-\Delta\tau_{\mathrm{pr}}
-&:=\eta_{\mathrm{pr}}(\tau_{k+1}-\tau_k),\\[1mm]
-\bar r_{\mathcal O}(\theta,t)
-&:=\bar T_{\mathcal O}(\theta)F_{\mathcal O}(\theta,t)-\bar b_{\mathcal O}(\theta,t),\\[1mm]
-\Delta J_{b,k}^{\mathrm{pr}}
-&:=\int_{\tau_k}^{\tau_k+\Delta\tau_{\mathrm{pr}}}
-\Bigl(
-\|\bar r_{\mathcal O_k^{(-b)}}(\theta^{(-b)}(\tau),t_0+\tau)\|^2-\|\bar r_{\mathcal O_k}(\theta(\tau),t_0+\tau)\|^2
-\Bigr)\,d\tau,\\[1mm]
-\operatorname{accept}_{\mathrm{prune}}(b)
-&\Longleftrightarrow
-L_{b,k}^{\mathrm{cache}}\le\tau_{\mathrm{loss}}^{\mathrm{pr}}
-\;\wedge\;
-\Theta_{b,k}^{\mathrm{blk}}\le\tau_{\theta}^{\mathrm{pr}}
-\;\wedge\;
-\Delta_{\mathrm{ray},b,k}^{\mathrm{pr}}\le\tau_{\mathrm{ray}}^{\mathrm{pr}}
-\;\wedge\;
-\Delta\rho_{b,k}^{\mathrm{pr}}\le\tau_{\rho}^{\mathrm{pr}}
-\;\wedge\;
-\Delta J_{b,k}^{\mathrm{pr}}\le\Delta_{\mathrm{safe}}^{\mathrm{seg}}.
+\Delta\rho_{b,k}^{\mathrm{pr}}:=\rho_{\mathrm{expr},k}^{(-b)}-\rho_{\mathrm{expr},k}.
 \end{aligned}
 \]
 
-Thus the prune controller protects recent blocks and nominates old
-blocks by cached local loss, but the authoritative deletion test
-recomputes the deleted-state geometry before comparing expressivity
-miss. The rollback probe integrates the current and reduced scaffolds
-with the declared verification step map, using the same live right-hand
-side \(F_{\mathcal O}\). If the test fails, the scaffold rolls back and
-block \(b_k^{\star}\) enters cooldown. If
-\(\mathcal D_k^{\mathrm{pr}}=\varnothing\), the prune lane falls back to
-stay.
+The permissibility gate is candidate-specific. A low-miss calm regime is
+the cheap ordinary path, but high-miss episodes may still prune a block
+when the block is differentially irrelevant to the miss: \[
+\begin{aligned}
+\Gamma_k^{\mathrm{prune,perm,new}}(b)
+&:=
+\mathbf 1[B_k\ge2]\,
+\mathbf 1[b\notin\mathcal P_{\mathrm{protect}}(k)]\,
+\mathbf 1[\operatorname{cooldown}_{b,k}=0]\,
+\mathbf 1[\operatorname{NeedsSolveRepair}_k=0]\,
+\mathbf 1[\sigma_{b,k}^{\mathrm{stag}}\ge\tau_{\mathrm{stale}}]\\
+&\quad\times
+\mathbf 1\!\left[
+\mathfrak C_k^{\mathrm{calm}}=1
+\ \vee\
+\left(
+L_{b,k}^{\mathrm{cache}}\le\tau_{\mathrm{loss}}^{\mathrm{pr}}
+\ \wedge\
+\Delta\rho_{b,k}^{\mathrm{pr}}\le\tau_{\rho}^{\mathrm{pr}}
+\right)
+\right].
+\end{aligned}
+\] This differential alternative is the formal pre-append compression
+route: under high miss, test an old block only if projected deletion
+shows the block is not the source of the current missing tangent
+direction. After a committed compression, recompute the miss before
+admitting another append.
+
+Pressure expands the tested candidate set rather than lowering the
+accept threshold. With maturity pressure \(g_k\), \[
+\begin{aligned}
+Q_{\mathrm{pr},k}
+&:=
+\left\lceil
+Q_{\mathrm{pr}}^{\min}
++(Q_{\mathrm{pr}}^{\max}-Q_{\mathrm{pr}}^{\min})g_k
+\right\rceil,\\[1mm]
+\lambda_{\mathrm{pr}}^{\mathrm{td}}(k)
+&:=
+\lambda_{\mathrm{pr}}^{\min}
++(\lambda_{\mathrm{pr}}^{\max}-\lambda_{\mathrm{pr}}^{\min})g_k,\\[1mm]
+P_{b,k}^{\mathrm{pr,td}}
+&:=
+L_{b,k}^{\mathrm{cache}}
++w_{\rho}[\Delta\rho_{b,k}^{\mathrm{pr}}]_+
++w_{\mathrm{ray}}\Delta_{\mathrm{ray},b,k}^{\mathrm{pr}}
+-\lambda_{\mathrm{pr}}^{\mathrm{td}}(k)
+\left(
+w_{\mathrm{stag}}\sigma_{b,k}^{\mathrm{stag}}
++w_{\mathrm{age}}z_{\mathrm{age},b,k}
+\right),\\[1mm]
+\mathcal D_k^{\mathrm{pr}}
+&:=
+\operatorname{Top}^{\min}_{Q_{\mathrm{pr},k}}
+\left(
+P_{b,k}^{\mathrm{pr,td}};
+\Gamma_k^{\mathrm{prune,perm,new}}(b)=1
+\right).
+\end{aligned}
+\] The block norm \(\Theta_{b,k}^{\mathrm{blk}}\) may rank numerical
+trust or trigger a wider projection solve, but it is not a hard
+mathematical proof of nonredundancy.
+
+For each \(b\in\mathcal D_k^{\mathrm{pr}}\), run a shadow-prune branch
+over \(H_{\mathrm{pr}}\) checkpoints from the incumbent state and from
+the projected reduced state, using the same integrator policy and the
+same sampled Hamiltonian schedule. Let \(Y_{k+h}^{\mathrm{inc}}\) and
+\(Y_{k+h}^{(-b)}\) denote the tracked observable bundles along these two
+branches, and let \(\Delta Y_{k+h}:=Y_{k+h}-Y_{k+h-1}\). Define \[
+\begin{aligned}
+\mathcal J_{b,k}^{\mathrm{shadow}}
+&:=
+\max_{1\le h\le H_{\mathrm{pr}}}
+\left\|
+Y_{k+h}^{(-b)}-Y_{k+h}^{\mathrm{inc}}
+\right\|_{\Sigma_Y^{-1}}\\
+&\quad+
+\lambda_{\Delta Y}
+\max_{1\le h\le H_{\mathrm{pr}}}
+\left\|
+\Delta Y_{k+h}^{(-b)}-\Delta Y_{k+h}^{\mathrm{inc}}
+\right\|_{\Sigma_{\Delta Y}^{-1}}\\
+&\quad+
+\lambda_\rho
+\max_{1\le h\le H_{\mathrm{pr}}}
+\left[
+\rho_{\mathrm{expr},k+h}^{(-b)}
+-
+\rho_{\mathrm{expr},k+h}^{\mathrm{inc}}
+\right]_+,\\[1mm]
+\mathfrak C_{b,k}^{\mathrm{shadow}}
+&:=
+\mathbf 1[
+\mathcal J_{b,k}^{\mathrm{shadow}}
+\le
+\tau_{\mathrm{shadow}}^{\mathrm{pr}}
+].
+\end{aligned}
+\] In an exact-assisted diagnostic route only, the incumbent comparison
+may be replaced by the reference-relative guard
+\(\mathcal J_{b,k}^{\mathrm{shadow,ref}}\le\mathcal J_{\mathrm{stay},k}^{\mathrm{ref}}+\tau_{\mathrm{pr}}\).
+This diagnostic reference guard is forbidden as a strict QPU-facing
+controller input.
+
+Do not commit a hard deletion at the first checkpoint where it barely
+passes. Mark a block dormant-prunable and require persistence: \[
+\begin{aligned}
+\operatorname{Dormant}_{b,k}
+&:=\mathbf 1[
+L_{b,k}^{\mathrm{cache}}\le\tau_{\mathrm{loss}}^{\mathrm{pr}}
+]\,
+\mathbf 1[
+\Delta_{\mathrm{ray},b,k}^{\mathrm{pr}}\le\tau_{\mathrm{ray}}^{\mathrm{pr}}
+]\,
+\mathbf 1[
+\Delta\rho_{b,k}^{\mathrm{pr}}\le\tau_{\rho}^{\mathrm{pr}}
+]\,
+\mathfrak C_{b,k}^{\mathrm{shadow}},\\[1mm]
+\operatorname{Persist}_{b,k}^{\mathrm{pr}}
+&:=
+\mathbf 1\!\left[
+\sum_{q=k-q_{\mathrm{pers}}+1}^{k}
+\operatorname{Dormant}_{b,q}
+\ge q_{\mathrm{req}}
+\right],\\[1mm]
+\operatorname{accept}_{\mathrm{prune}}(b)
+&\Longleftrightarrow
+\Gamma_k^{\mathrm{prune,perm,new}}(b)=1
+\;\wedge\;
+\operatorname{Dormant}_{b,k}=1
+\;\wedge\;
+\operatorname{Persist}_{b,k}^{\mathrm{pr}}=1,\\[1mm]
+\operatorname{PruneReady}_k
+&:=\mathbf 1[
+\exists b\in\mathcal D_k^{\mathrm{pr}}:
+\operatorname{accept}_{\mathrm{prune}}(b)=1
+],\\[1mm]
+b_k^{\star}
+&:=\begin{cases}
+\displaystyle\arg\min_{\substack{b\in\mathcal D_k^{\mathrm{pr}}\\ \operatorname{accept}_{\mathrm{prune}}(b)=1}}
+P_{b,k}^{\mathrm{pr,td}},&\operatorname{PruneReady}_k=1,\\[2mm]
+\varnothing,&\operatorname{PruneReady}_k=0.
+\end{cases}
+\end{aligned}
+\]
+
+Equivalently, an implementation may use a homotopy deletion variable
+\(s_b\in[0,1]\), replace the block factor by
+\(e^{-is_b(\tau)\theta_bG_b}\), project/refit the surviving coordinates
+while \(s_b\downarrow0\), and commit only when \(s_b=0\), the
+persistence condition holds, and the shadow observable score remains
+safe. This is the canonical smooth-prune principle: prune a little after
+possibility, not at the first barely feasible raw deletion. If a test
+fails, the scaffold rolls back exactly and block \(b\) enters cooldown.
+If \(\mathcal D_k^{\mathrm{pr}}=\varnothing\) or
+\(\operatorname{PruneReady}_k=0\), the prune lane falls back to the next
+admissible lane.
 
 \hypertarget{a.10-canonical-hybrid-event-map}{%
 \subsection{17A.10 Canonical hybrid event
@@ -2690,7 +3280,7 @@ v_i
 \mathsf S_{\mathrm{append}(r)}(\mathcal O_k,\theta_k)
 &:=(\mathcal O_k^{+}(r),\theta_k\oplus_r0),\\[1mm]
 \mathsf S_{\mathrm{prune}(b)}(\mathcal O_k,\theta_k)
-&:=(\mathcal O_k^{(-b)},\Pi_{-b}\theta_k).
+&:=(\mathcal O_k^{(-b)},\mathcal P_{-b}(\theta_k)).
 \end{aligned}
 \]
 
@@ -2704,21 +3294,27 @@ v_i
 \;\vee\;
 \rho_{\mathrm{num},k}>\tau_{\mathrm{num}}
 \right],\\[1mm]
-\operatorname{NeedsRepair}_k
+\operatorname{NeedsNoAdmitResolution}_k
 &:=\operatorname{HighMiss}_k\,
 \mathbf 1\!\left[
 \mathcal U_k^{\mathrm{app}}=\varnothing
 \;\vee\;
-u_{k,\mathrm{app}}^\star=\varnothing
+\nu_{k,\mathrm{app}}^\star=\varnothing
 \;\vee\;
 \operatorname{Admit}_k(u_{k,\mathrm{app}}^\star)=0
 \right],\\[1mm]
+\pi_k^{\mathrm{HNA}}
+&\in\left\{
+\mathrm{bounded\_stay\_advance},\,\mathrm{repair\_stop},\,\mathrm{repair\_retry}
+\right\},\qquad
+\pi_{\mathrm{default}}^{\mathrm{HNA}}=\mathrm{bounded\_stay\_advance},\\[1mm]
 \operatorname{lane}_k
 &:=\begin{cases}
 \mathrm{repair}_{\mathrm{solve}},&\operatorname{NeedsSolveRepair}_k=1,\\[1mm]
+\mathrm{prune},&\operatorname{PruneReady}_k=1,\\[1mm]
 \mathrm{append},&\operatorname{HighMiss}_k=1\ \wedge\ \mathcal U_k^{\mathrm{app}}\neq\varnothing\ \wedge\ \operatorname{Admit}_k(u_{k,\mathrm{app}}^\star)=1,\\[1mm]
-\mathrm{repair}_{\mathrm{miss}},&\operatorname{NeedsRepair}_k=1,\\[1mm]
-\mathrm{prune},&\rho_{\mathrm{miss},k}\le\tau_{\mathrm{prune}}^{\mathrm{miss}}\ \wedge\ \Gamma_k^{\mathrm{prune,perm}}=1\ \wedge\ \mathcal D_k^{\mathrm{pr}}\neq\varnothing,\\[1mm]
+\mathrm{bounded}_{\mathrm{stay}},&\operatorname{NeedsNoAdmitResolution}_k=1\ \wedge\ \pi_k^{\mathrm{HNA}}=\mathrm{bounded\_stay\_advance},\\[1mm]
+\mathrm{repair}_{\mathrm{miss}},&\operatorname{NeedsNoAdmitResolution}_k=1\ \wedge\ \pi_k^{\mathrm{HNA}}\in\{\mathrm{repair\_stop},\mathrm{repair\_retry}\},\\[1mm]
 \mathrm{stay},&\text{otherwise,}
 \end{cases}.
 \end{aligned}
@@ -2747,6 +3343,7 @@ N_k^{\mathrm{conf}}\uparrow,\,
 \nu_k^{\star}
 &:=\begin{cases}
 \mathrm{append}(r_k^\star),&\operatorname{lane}_k=\mathrm{append},\ \operatorname{Admit}_k(u_{k,\mathrm{app}}^\star)=1,\\[1mm]
+\mathrm{stay}_{\mathrm{soft}}(u_{k,\mathrm{stay}}^\star),&\operatorname{lane}_k=\mathrm{bounded}_{\mathrm{stay}},\\[1mm]
 \mathrm{repair}_{\mathrm{solve}}(\mathfrak r_k^{\mathrm{solve}}),&\operatorname{lane}_k=\mathrm{repair}_{\mathrm{solve}},\\[1mm]
 \mathrm{repair}_{\mathrm{miss}}(\mathfrak r_k^{\mathrm{miss}}),&\operatorname{lane}_k=\mathrm{repair}_{\mathrm{miss}},\\[1mm]
 \mathrm{prune}(b_k^\star),&\operatorname{lane}_k=\mathrm{prune},\ b_k^\star\neq\varnothing,\ \operatorname{accept}_{\mathrm{prune}}(b_k^\star)=1,\\[1mm]
@@ -2796,13 +3393,22 @@ If \(\operatorname{NeedsSolveRepair}_k=1\), the controller repairs the
 linear solve before any structural stay, append, or prune event; RK4 is
 not treated as a cure for an unsupported or badly conditioned McLachlan
 inverse. If \(\operatorname{HighMiss}_k=1\) but no append action is
-admitted, stay is not treated as physically safe by default. A
-solve-repair or miss-repair event leaves \((\mathcal O_k,\theta_k,t_k)\)
-unchanged, updates the selected controller knob, and recomputes the same
-physical checkpoint before advancing. Append rejection under high miss
-therefore means the controller failed to repair a detected tangent-plane
-inadequacy, not that same-scaffold propagation has become
-reliable.\footnote{Safe implementation note: the repair sets are finite escalation ladders, not free choices. For solve repair, first classify the trigger. If the solve is unsupported, accept a zero or near-zero step only when the sampled drift is below the stationary floor; otherwise emit $\operatorname{flag}_{\mathrm{unsupported}}$. If $\kappa_{\mathrm{eff},k}$ is too large, try $\Lambda_k\uparrow$, then $\tau_{\mathrm{pinv}}\uparrow$, then $\Delta\tau_k\downarrow$. If $\rho_{\mathrm{num},k}$ is too large while $\kappa_{\mathrm{eff},k}$ is acceptable, the failure is over-damping or cutoff-induced under-realization; do not repair it by adding scaffold blocks. Reduce unnecessary damping or cutoff if safe, otherwise shrink $\Delta\tau_k$ or flag unsupported. For miss repair, first enlarge append scout/confirm resources and retry append admission; if no append is admitted after the finite budget, shrink $\Delta\tau_k$ only as damage control and then emit $\operatorname{flag}_{\mathrm{underresolved}}$. A failed repair never falls through to ordinary stay, and repeated repair must stop rather than loop forever.}
+admitted, the production implementation uses the explicit policy
+parameter \(\pi_k^{\mathrm{HNA}}\). The default policy is
+\texttt{bounded\_stay\_advance}: it does \textbf{not} relax append
+thresholds and does \textbf{not} classify the event as repair; instead
+it emits loud underresolved-fallback telemetry, preserves the strict
+no-admit reason, and advances one physical \texttt{state\_sample} on the
+current scaffold. Explicit \texttt{repair\_stop} remains the strict
+terminal diagnostic mode, and explicit \texttt{repair\_retry} remains a
+no-advance experimental retry/rescue ladder. A solve-repair or
+miss-repair event leaves \((\mathcal O_k,\theta_k,t_k)\) unchanged,
+updates the selected controller knob, and recomputes the same physical
+checkpoint before advancing. Append rejection under high miss under
+\texttt{repair\_stop}/\texttt{repair\_retry} therefore means the
+controller failed to repair a detected tangent-plane inadequacy, not
+that same-scaffold propagation has become
+reliable.\footnote{Safe implementation note: the repair sets are finite escalation ladders, not free choices. For solve repair, first classify the trigger. If the solve is unsupported, accept a zero or near-zero step only when the sampled drift is below the stationary floor; otherwise emit $\operatorname{flag}_{\mathrm{unsupported}}$. If $\kappa_{\mathrm{eff},k}$ is too large, try $\Lambda_k\uparrow$, then $\tau_{\mathrm{pinv}}\uparrow$, then $\Delta\tau_k\downarrow$. If $\rho_{\mathrm{num},k}$ is too large while $\kappa_{\mathrm{eff},k}$ is acceptable, the failure is over-damping or cutoff-induced under-realization; do not repair it by adding scaffold blocks. Reduce unnecessary damping or cutoff if safe, otherwise shrink $\Delta\tau_k$ or flag unsupported. For explicit miss repair, first enlarge append scout/confirm resources and retry append admission; if no append is admitted after the finite budget, shrink $\Delta\tau_k$ only as damage control and then emit $\operatorname{flag}_{\mathrm{underresolved}}$. A failed explicit repair never falls through to ordinary stay, and repeated repair must stop rather than loop forever. The default $\texttt{bounded\_stay\_advance}$ branch is deliberately separate: it is a bounded physical advance with warning telemetry, not a repair event and not evidence that the scaffold is safe.}
 
 In implementation-loop form, \[
 (\mathcal O_k,\theta_k)
@@ -2814,12 +3420,19 @@ In implementation-loop form, \[
 (\mathcal O_{k+1},\theta_{k+1}).
 \] For \(\nu_k^\star\in\mathcal V_k^{\mathrm{repair}}\), the final
 integration arrow is suppressed and the same checkpoint is retried after
-the knob update. Thus the controller propagates by moving-state
-regularized projective McLachlan dynamics, repairs unsupported or
-numerically damped solves before propagation, measures local
-expressivity miss at checkpoints, opens append only when the current
-scaffold is locally inadequate, admits append only when local Schur gain
-and live forecast both win, and allows prune only in the calm low-miss
-regime through the local deletion test.
+the knob update. For \(\nu_k^\star=\mathrm{stay}_{\mathrm{soft}}\) under
+\texttt{bounded\_stay\_advance}, the integration arrow is not
+suppressed: the row is physical, carries
+\texttt{high\_miss\_no\_admit\_soft\_fallback=true}, and records the
+no-admit cause separately from the fallback resolution. Thus the
+controller propagates by moving-state regularized projective McLachlan
+dynamics, repairs unsupported or numerically damped solves before
+propagation, measures local expressivity miss at checkpoints, opens
+append only when the current scaffold is locally inadequate, admits
+append only when local Schur gain and confirmation score both win,
+treats default high-miss/no-admit fallback as an underresolved physical
+advance rather than repair, and allows prune through projected
+compression only when differential expressivity, persistence, and
+shadow-observable safety all pass.
 
 \end{document}

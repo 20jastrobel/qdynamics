@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Mapping, MutableMapping, Sequence
 
 import numpy as np
@@ -8,18 +9,47 @@ from src.quantum.compiled_polynomial import (
     apply_compiled_polynomial,
     compile_polynomial_action,
 )
+from src.quantum.hubbard_latex_python_pairs import (
+    SPIN_DN,
+    SPIN_UP,
+    jw_number_operator,
+    mode_index,
+)
 from src.quantum.operator_pools.boson_chains import make_boson_chain_observables
 from src.quantum.operator_pools.spin_boson import make_spin_boson_observables
+from src.quantum.pauli_polynomial_class import PauliPolynomial
+
+from pipelines.time_dynamics.realtime_hamiltonian_adapters import (
+    BOSON_CHAIN_FAMILIES,
+    SPINFUL_LATTICE_FAMILIES,
+    SPINLESS_LATTICE_FAMILIES,
+    adapter_for_resolved_problem,
+)
+
+_BOSON_CHAIN_FAMILIES = BOSON_CHAIN_FAMILIES
+_SPINFUL_LATTICE_OBSERVABLE_FAMILIES = SPINFUL_LATTICE_FAMILIES
+_SPINLESS_LATTICE_OBSERVABLE_FAMILIES = SPINLESS_LATTICE_FAMILIES
 
 
-_BOSON_CHAIN_FAMILIES = {"bose_hubbard", "harmonic_kerr_chain"}
-_SPINFUL_LATTICE_OBSERVABLE_FAMILIES = {
-    "hubbard",
-    "ionic_hubbard",
-    "extended_hubbard",
-    "ttprime_hubbard",
-}
-_SPINLESS_LATTICE_OBSERVABLE_FAMILIES = {"spinless_tv"}
+@dataclass(frozen=True)
+class ObservableMeasurementDefinition:
+    """A measurement-compatible observable needed to rebuild a snapshot field."""
+
+    name: str
+    kind: str
+    poly: Any
+
+
+@dataclass(frozen=True)
+class ObservableMeasurementBundle:
+    """Family-generic observable definitions plus reconstruction labels."""
+
+    observable_family: str
+    definitions: tuple[ObservableMeasurementDefinition, ...]
+    site_occupations_label: str | None
+    site_occupations_component_labels: tuple[str, ...]
+    up_component_names: tuple[str, ...]
+    dn_component_names: tuple[str, ...]
 
 
 def observable_family_key(resolved_problem: Any | None) -> str:
@@ -34,6 +64,21 @@ def observable_family_key(resolved_problem: Any | None) -> str:
     return "hh" if family_key in {None, ""} else str(family_key)
 
 
+def _raw_family_key(resolved_problem: Any | None) -> str:
+    if resolved_problem is None:
+        return "hh"
+    family_key = getattr(resolved_problem, "family_key", None)
+    if family_key not in {None, ""}:
+        return str(family_key)
+    family = observable_family_key(resolved_problem)
+    if family in (_SPINFUL_LATTICE_OBSERVABLE_FAMILIES | _SPINLESS_LATTICE_OBSERVABLE_FAMILIES):
+        raise ValueError(
+            "Spinful/spinless observable measurements require resolved_problem.family_key; "
+            f"runtime metric alias {family!r} is not sufficient."
+        )
+    return str(family)
+
+
 def _spin_orbital_bit_index(site: int, spin: int, num_sites: int, ordering: str) -> int:
     ord_norm = str(ordering).strip().lower()
     if ord_norm == "blocked":
@@ -41,6 +86,466 @@ def _spin_orbital_bit_index(site: int, spin: int, num_sites: int, ordering: str)
     if ord_norm == "interleaved":
         return (2 * int(site)) + int(spin)
     raise ValueError(f"Unsupported ordering {ordering!r}")
+
+
+def _resolved_num_qubits(
+    resolved_problem: Any | None,
+    *,
+    num_qubits: int | None,
+    default: int,
+) -> int:
+    if num_qubits is not None:
+        return int(num_qubits)
+    layout = None if resolved_problem is None else getattr(resolved_problem, "layout", None)
+    total_qubits = None if layout is None else getattr(layout, "total_qubits", None)
+    if total_qubits not in {None, ""}:
+        return int(total_qubits)
+    return int(default)
+
+
+def _positive_num_sites(num_sites: int) -> int:
+    n_sites = int(num_sites)
+    if n_sites <= 0:
+        raise ValueError(f"num_sites must be positive; got {num_sites!r}.")
+    return int(n_sites)
+
+
+def _validate_request_num_sites(
+    resolved_problem: Any | None,
+    *,
+    num_sites: int,
+    family: str,
+) -> None:
+    request = None if resolved_problem is None else getattr(resolved_problem, "request", None)
+    request_num_sites = None if request is None else getattr(request, "num_sites", None)
+    if request_num_sites in {None, ""}:
+        return
+    if int(request_num_sites) != int(num_sites):
+        raise ValueError(
+            f"Observable measurement num_sites mismatch for {family}: "
+            f"argument={int(num_sites)} request={int(request_num_sites)}."
+        )
+
+
+def _reduce_poly(poly: Any) -> Any:
+    try:
+        poly._reduce()
+    except Exception:
+        pass
+    return poly
+
+
+def _estimate_mean(estimates: Mapping[str, Any], name: str) -> float:
+    rec = estimates.get(str(name), None)
+    value = rec.get("mean", None) if isinstance(rec, Mapping) else rec
+    if value is None:
+        raise KeyError(f"Missing observable estimate {name!r}.")
+    value_f = float(value)
+    if not np.isfinite(value_f):
+        raise ValueError(f"Observable estimate {name!r} is not finite: {value!r}.")
+    return float(value_f)
+
+
+def _emitter_labels_from_component_labels(labels: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for raw in tuple(labels)[:2]:
+        label = str(raw)
+        out.append(label[2:] if label.startswith("n_") else label)
+    while len(out) < 2:
+        out.append("g" if len(out) == 0 else "e")
+    return out
+
+
+def _site_component_labels(num_sites: int) -> tuple[str, ...]:
+    return tuple(f"n_{site}" for site in range(int(num_sites)))
+
+
+def _spinful_measurement_bundle(
+    *,
+    family: str,
+    resolved_problem: Any | None,
+    num_sites: int,
+    ordering: str,
+    num_qubits: int | None,
+) -> ObservableMeasurementBundle:
+    n_sites = _positive_num_sites(num_sites)
+    nq = _resolved_num_qubits(
+        resolved_problem,
+        num_qubits=num_qubits,
+        default=2 * int(n_sites),
+    )
+    if int(2 * n_sites) > int(nq):
+        raise ValueError(
+            f"Spinful observable register unavailable: 2*L={2 * n_sites} > nq={nq}."
+        )
+
+    definitions: list[ObservableMeasurementDefinition] = []
+    doublon_total = PauliPolynomial("JW", [])
+    up_names: list[str] = []
+    dn_names: list[str] = []
+    for site in range(int(n_sites)):
+        up_mode = mode_index(
+            int(site),
+            SPIN_UP,
+            indexing=str(ordering),
+            n_sites=int(n_sites),
+        )
+        dn_mode = mode_index(
+            int(site),
+            SPIN_DN,
+            indexing=str(ordering),
+            n_sites=int(n_sites),
+        )
+        n_up = _reduce_poly(jw_number_operator("JW", int(nq), int(up_mode)))
+        n_dn = _reduce_poly(jw_number_operator("JW", int(nq), int(dn_mode)))
+        doublon_total = doublon_total + (n_up * n_dn)
+        up_name = f"n_up_site_{site}"
+        dn_name = f"n_dn_site_{site}"
+        up_names.append(up_name)
+        dn_names.append(dn_name)
+        definitions.append(
+            ObservableMeasurementDefinition(
+                name=up_name,
+                kind="site_occupation_up",
+                poly=n_up,
+            )
+        )
+        definitions.append(
+            ObservableMeasurementDefinition(
+                name=dn_name,
+                kind="site_occupation_dn",
+                poly=n_dn,
+            )
+        )
+    definitions.append(
+        ObservableMeasurementDefinition(
+            name="doublon",
+            kind="doublon_total",
+            poly=_reduce_poly(doublon_total),
+        )
+    )
+    return ObservableMeasurementBundle(
+        observable_family=str(family),
+        definitions=tuple(definitions),
+        site_occupations_label="fermion_site_occupations",
+        site_occupations_component_labels=_site_component_labels(n_sites),
+        up_component_names=tuple(up_names),
+        dn_component_names=tuple(dn_names),
+    )
+
+
+def _spinless_measurement_bundle(
+    *,
+    family: str,
+    resolved_problem: Any | None,
+    num_sites: int,
+    num_qubits: int | None,
+) -> ObservableMeasurementBundle:
+    n_sites = _positive_num_sites(num_sites)
+    nq = _resolved_num_qubits(
+        resolved_problem,
+        num_qubits=num_qubits,
+        default=int(n_sites),
+    )
+    if int(n_sites) > int(nq):
+        raise ValueError(
+            f"Spinless observable register unavailable: L={n_sites} > nq={nq}."
+        )
+    definitions = tuple(
+        ObservableMeasurementDefinition(
+            name=f"n_site_{site}",
+            kind="site_occupation",
+            poly=_reduce_poly(jw_number_operator("JW", int(nq), int(site))),
+        )
+        for site in range(int(n_sites))
+    )
+    return ObservableMeasurementBundle(
+        observable_family=str(family),
+        definitions=definitions,
+        site_occupations_label="spinless_site_occupations",
+        site_occupations_component_labels=_site_component_labels(n_sites),
+        up_component_names=(),
+        dn_component_names=(),
+    )
+
+
+def _boson_chain_measurement_bundle(
+    *,
+    family: str,
+    resolved_problem: Any,
+) -> ObservableMeasurementBundle:
+    request = getattr(resolved_problem, "request")
+    n_sites = _positive_num_sites(int(request.num_sites))
+    observables = make_boson_chain_observables(
+        num_sites=int(n_sites),
+        n_ph_max=int(request.n_ph_max),
+        boson_encoding=str(request.boson_encoding),
+    )
+    definitions = tuple(
+        ObservableMeasurementDefinition(
+            name=f"n_site_{site}",
+            kind="site_occupation",
+            poly=_reduce_poly(observables[f"n_site_{site}"]),
+        )
+        for site in range(int(n_sites))
+    )
+    return ObservableMeasurementBundle(
+        observable_family=str(family),
+        definitions=definitions,
+        site_occupations_label="boson_site_occupations",
+        site_occupations_component_labels=_site_component_labels(n_sites),
+        up_component_names=(),
+        dn_component_names=(),
+    )
+
+
+def _spin_boson_measurement_bundle(
+    *,
+    resolved_problem: Any,
+) -> ObservableMeasurementBundle:
+    request = getattr(resolved_problem, "request")
+    runtime_data = getattr(resolved_problem, "runtime_data", None)
+    mode_labels = (
+        list(runtime_data.get("emitter_mode_labels", ("g", "e")))
+        if isinstance(runtime_data, Mapping)
+        else ["g", "e"]
+    )
+    emitter_mode_labels = [str(x) for x in mode_labels[:2]]
+    while len(emitter_mode_labels) < 2:
+        emitter_mode_labels.append("g" if len(emitter_mode_labels) == 0 else "e")
+    component_labels = tuple(
+        [
+            (label if label.startswith("n_") else f"n_{label}")
+            for label in emitter_mode_labels[:2]
+        ]
+        + ["n_b"]
+    )
+    observables = make_spin_boson_observables(
+        n_ph_max=int(request.n_ph_max),
+        boson_encoding=str(request.boson_encoding),
+        ordering=str(request.ordering),
+    )
+    definitions = tuple(
+        ObservableMeasurementDefinition(
+            name=name,
+            kind=kind,
+            poly=_reduce_poly(observables[name]),
+        )
+        for name, kind in (
+            ("n_g", "emitter_ground_occupation"),
+            ("n_e", "emitter_excited_occupation"),
+            ("n_b", "boson_number"),
+            ("spin_x", "spin_x"),
+        )
+    )
+    return ObservableMeasurementBundle(
+        observable_family="spin_boson",
+        definitions=definitions,
+        site_occupations_label="emitter_and_boson_occupations",
+        site_occupations_component_labels=component_labels,
+        up_component_names=(),
+        dn_component_names=(),
+    )
+
+
+def observable_measurement_bundle_for_problem(
+    *,
+    resolved_problem: Any | None,
+    num_sites: int,
+    ordering: str = "blocked",
+    num_qubits: int | None = None,
+) -> ObservableMeasurementBundle:
+    """Build family-generic observables sufficient to reconstruct snapshots.
+
+    The returned Pauli-polynomial definitions are measurement-compatible: they
+    are ordinary observables of the prepared circuit state.  No exact target or
+    future state data is referenced here.
+    """
+
+    adapter = adapter_for_resolved_problem(resolved_problem, default_family="hh")
+    family = _raw_family_key(resolved_problem)
+    observable_kind = str(adapter.observable_kind)
+    if observable_kind == "spin_boson":
+        if resolved_problem is None:
+            raise ValueError("spin_boson observable measurements require a resolved_problem.")
+        _validate_request_num_sites(resolved_problem, num_sites=int(num_sites), family=str(family))
+        return _spin_boson_measurement_bundle(resolved_problem=resolved_problem)
+    if observable_kind == "boson_chain":
+        if resolved_problem is None:
+            raise ValueError("Boson-chain observable measurements require a resolved_problem.")
+        _validate_request_num_sites(resolved_problem, num_sites=int(num_sites), family=str(family))
+        return _boson_chain_measurement_bundle(
+            family=str(family),
+            resolved_problem=resolved_problem,
+        )
+    if observable_kind == "spinless_lattice":
+        return _spinless_measurement_bundle(
+            family=str(family),
+            resolved_problem=resolved_problem,
+            num_sites=int(num_sites),
+            num_qubits=num_qubits,
+        )
+    if observable_kind in {"hh_spinful_boson", "spinful_lattice"}:
+        return _spinful_measurement_bundle(
+            family=str(family),
+            resolved_problem=resolved_problem,
+            num_sites=int(num_sites),
+            ordering=str(ordering),
+            num_qubits=num_qubits,
+        )
+    raise ValueError(f"Unsupported observable measurement family {family!r}.")
+
+
+def measured_snapshot_from_estimates(
+    bundle: ObservableMeasurementBundle,
+    estimates: Mapping[str, Any],
+    *,
+    resolved_problem: Any | None,
+    num_sites: int,
+    requested_primary_density_mode: str,
+) -> dict[str, Any]:
+    """Reconstruct the observable snapshot represented by measured means."""
+
+    family = str(bundle.observable_family)
+    n_sites = _positive_num_sites(num_sites)
+    if family == "spin_boson" or family in _BOSON_CHAIN_FAMILIES:
+        _validate_request_num_sites(
+            resolved_problem,
+            num_sites=int(n_sites),
+            family=str(family),
+        )
+    if family == "spin_boson":
+        n_g = _estimate_mean(estimates, "n_g")
+        n_e = _estimate_mean(estimates, "n_e")
+        n_b = _estimate_mean(estimates, "n_b")
+        spin_x = _estimate_mean(estimates, "spin_x")
+        emitter_mode_labels = _emitter_labels_from_component_labels(
+            bundle.site_occupations_component_labels
+        )
+        snapshot: dict[str, Any] = {
+            "observable_family": "spin_boson",
+            "n_up_site": [],
+            "n_dn_site": [],
+            "site_occupations": [float(n_g), float(n_e), float(n_b)],
+            "site_occupations_label": bundle.site_occupations_label,
+            "site_occupations_component_labels": [
+                str(x) for x in bundle.site_occupations_component_labels
+            ],
+            "doublon": float("nan"),
+            "staggered": float("nan"),
+            "emitter_mode_labels": [str(x) for x in emitter_mode_labels],
+            "emitter_ground_occupation": float(n_g),
+            "emitter_excited_occupation": float(n_e),
+            "boson_number": float(n_b),
+            "emitter_imbalance": float(n_e - n_g),
+            "spin_x": float(spin_x),
+        }
+        snapshot["primary_density"] = float(
+            primary_density_value_from_snapshot(
+                snapshot,
+                resolved_problem=resolved_problem,
+                num_sites=int(n_sites),
+                requested_mode=str(requested_primary_density_mode),
+            )
+        )
+        return snapshot
+
+    if family in _SPINLESS_LATTICE_OBSERVABLE_FAMILIES:
+        site_occupations = [
+            _estimate_mean(estimates, f"n_site_{site}") for site in range(int(n_sites))
+        ]
+        staggered = float(_staggered_density(site_occupations))
+        snapshot = {
+            "observable_family": family,
+            "n_up_site": [],
+            "n_dn_site": [],
+            "site_occupations": [float(x) for x in site_occupations],
+            "site_occupations_label": bundle.site_occupations_label,
+            "site_occupations_component_labels": [
+                str(x) for x in bundle.site_occupations_component_labels
+            ],
+            "doublon": float("nan"),
+            "staggered": float(staggered),
+            "spinless_particle_number": float(np.sum(site_occupations)),
+            "spinless_staggered_density": float(staggered),
+        }
+        snapshot["primary_density"] = float(
+            primary_density_value_from_snapshot(
+                snapshot,
+                resolved_problem=resolved_problem,
+                num_sites=int(n_sites),
+                requested_mode=str(requested_primary_density_mode),
+            )
+        )
+        return snapshot
+
+    if family in _BOSON_CHAIN_FAMILIES:
+        site_occupations = [
+            _estimate_mean(estimates, f"n_site_{site}") for site in range(int(n_sites))
+        ]
+        snapshot = {
+            "observable_family": family,
+            "n_up_site": [],
+            "n_dn_site": [],
+            "site_occupations": [float(x) for x in site_occupations],
+            "site_occupations_label": bundle.site_occupations_label,
+            "site_occupations_component_labels": [
+                str(x) for x in bundle.site_occupations_component_labels
+            ],
+            "doublon": float("nan"),
+            "staggered": float(_staggered_density(site_occupations)),
+            "boson_number_total": float(np.sum(site_occupations)),
+            "site0_occupation": float(site_occupations[0]) if site_occupations else float("nan"),
+        }
+        snapshot["primary_density"] = float(
+            primary_density_value_from_snapshot(
+                snapshot,
+                resolved_problem=resolved_problem,
+                num_sites=int(n_sites),
+                requested_mode=str(requested_primary_density_mode),
+            )
+        )
+        return snapshot
+
+    if family == "hh" or family in _SPINFUL_LATTICE_OBSERVABLE_FAMILIES:
+        up_names = tuple(bundle.up_component_names) or tuple(
+            f"n_up_site_{site}" for site in range(int(n_sites))
+        )
+        dn_names = tuple(bundle.dn_component_names) or tuple(
+            f"n_dn_site_{site}" for site in range(int(n_sites))
+        )
+        if len(up_names) != int(n_sites) or len(dn_names) != int(n_sites):
+            raise ValueError(
+                "Spinful observable bundle component count does not match num_sites."
+            )
+        n_up = [_estimate_mean(estimates, name) for name in up_names]
+        n_dn = [_estimate_mean(estimates, name) for name in dn_names]
+        site_occupations = [float(u + d) for u, d in zip(n_up, n_dn)]
+        snapshot = {
+            "observable_family": family,
+            "n_up_site": [float(x) for x in n_up],
+            "n_dn_site": [float(x) for x in n_dn],
+            "site_occupations": [float(x) for x in site_occupations],
+            "site_occupations_up": [float(x) for x in n_up],
+            "site_occupations_dn": [float(x) for x in n_dn],
+            "site_occupations_label": bundle.site_occupations_label,
+            "site_occupations_component_labels": [
+                str(x) for x in bundle.site_occupations_component_labels
+            ],
+            "doublon": float(_estimate_mean(estimates, "doublon")),
+            "staggered": float(_staggered_density(site_occupations)),
+        }
+        snapshot["primary_density"] = float(
+            primary_density_value_from_snapshot(
+                snapshot,
+                resolved_problem=resolved_problem,
+                num_sites=int(n_sites),
+                requested_mode=str(requested_primary_density_mode),
+            )
+        )
+        return snapshot
+
+    raise ValueError(f"Unsupported observable measurement family {family!r}.")
 
 
 def hh_observable_snapshot(
@@ -388,19 +893,12 @@ def primary_density_value_from_snapshot(
     return float(snapshot.get("staggered", float("nan")))
 
 
-def summary_fields_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    family = str(row.get("observable_family", "hh"))
-    out: dict[str, Any] = {"final_observable_family": family}
-    if family != "spin_boson":
-        return out
-    for src_key, dst_key in (
-        ("emitter_mode_labels", "emitter_mode_labels"),
-        ("emitter_ground_occupation", "final_emitter_ground_occupation"),
-        ("emitter_excited_occupation", "final_emitter_excited_occupation"),
-        ("boson_number", "final_boson_number"),
-        ("emitter_imbalance", "final_emitter_imbalance"),
-        ("spin_x", "final_spin_x"),
-    ):
+def _copy_summary_fields(
+    row: Mapping[str, Any],
+    out: dict[str, Any],
+    pairs: Sequence[tuple[str, str]],
+) -> None:
+    for src_key, dst_key in pairs:
         value = row.get(src_key, None)
         if value is None:
             continue
@@ -410,12 +908,55 @@ def summary_fields_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
             out[dst_key] = float(value)
         else:
             out[dst_key] = value
+
+
+def summary_fields_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    family = str(row.get("observable_family", "hh"))
+    out: dict[str, Any] = {"final_observable_family": family}
+    if family == "spin_boson":
+        _copy_summary_fields(
+            row,
+            out,
+            (
+                ("emitter_mode_labels", "emitter_mode_labels"),
+                ("emitter_ground_occupation", "final_emitter_ground_occupation"),
+                ("emitter_excited_occupation", "final_emitter_excited_occupation"),
+                ("boson_number", "final_boson_number"),
+                ("emitter_imbalance", "final_emitter_imbalance"),
+                ("spin_x", "final_spin_x"),
+            ),
+        )
+        return out
+    if family in _SPINLESS_LATTICE_OBSERVABLE_FAMILIES:
+        _copy_summary_fields(
+            row,
+            out,
+            (
+                ("spinless_particle_number", "final_spinless_particle_number"),
+                ("spinless_staggered_density", "final_spinless_staggered_density"),
+            ),
+        )
+        return out
+    if family in _BOSON_CHAIN_FAMILIES:
+        _copy_summary_fields(
+            row,
+            out,
+            (
+                ("boson_number_total", "final_boson_number_total"),
+                ("site0_occupation", "final_site0_occupation"),
+            ),
+        )
+        return out
     return out
 
 
 __all__ = [
+    "ObservableMeasurementBundle",
+    "ObservableMeasurementDefinition",
     "auto_primary_density_mode",
+    "measured_snapshot_from_estimates",
     "observable_family_key",
+    "observable_measurement_bundle_for_problem",
     "observable_snapshot_for_state",
     "primary_density_value_from_snapshot",
     "summary_fields_from_row",

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from pipelines.time_dynamics.hh_realtime_exact_audit import (
     run_controller_with_exact_audit,
 )
 from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
+    _attach_diagnostic_exact_reference,
     build_controller_config,
     build_drive_config,
     build_oracle_config,
@@ -30,19 +32,11 @@ from pipelines.time_dynamics.hh_realtime_compile_audit import (
     build_compile_audit_config_from_args,
     run_final_scaffold_compile_audit,
 )
+from pipelines.time_dynamics.realtime_route_policy import (
+    strict_qpu_faithful_requested,
+    validate_realtime_route_request,
+)
 from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
-
-
-_STATIC_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES = frozenset(
-    {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
-)
-_DRIVEN_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES = frozenset(
-    {"hubbard", "ionic_hubbard", "extended_hubbard"}
-)
-_STATIC_BENCHMARK_EXACT_SPINLESS_LATTICE_FAMILIES = frozenset({"spinless_tv"})
-_STATIC_BENCHMARK_EXACT_BOSON_CHAIN_FAMILIES = frozenset(
-    {"bose_hubbard", "harmonic_kerr_chain"}
-)
 
 
 @dataclass(frozen=True)
@@ -54,7 +48,7 @@ class RealtimeControllerSeed:
     drive_config: Any
     replay_context: ReplayScaffoldContext
     h_poly: Any
-    hmat: np.ndarray
+    hmat: np.ndarray | None
 
 
 def _resolved_family(runtime_input: Any) -> str:
@@ -65,6 +59,90 @@ def _resolved_family(runtime_input: Any) -> str:
     if pool_key not in {None, ""}:
         return str(pool_key)
     return str(runtime_input.resolved_problem.family_key)
+
+
+def _statevector_sha256(psi: Any) -> str:
+    arr = np.asarray(psi, dtype=np.complex128).reshape(-1)
+    payload = np.ascontiguousarray(
+        np.stack([arr.real, arr.imag], axis=1).astype("<f8", copy=False)
+    )
+    return hashlib.sha256(payload.tobytes()).hexdigest()
+
+
+def _strict_state_prep_contract_from_runtime_input(runtime_input: Any) -> dict[str, Any]:
+    """Describe the seed state-prep boundary used by strict realtime routes.
+
+    This is provenance only: it identifies the ansatz input state and prepared
+    ADAPT seed state that the controller may prepare/measure.  It is not an
+    ED target/reference trajectory and must not be used as exact decision data.
+    """
+
+    extensions = getattr(runtime_input, "extensions", {})
+    summary = (
+        extensions.get("generic_loader_summary", {})
+        if isinstance(extensions, dict)
+        else {}
+    )
+    if not isinstance(summary, dict):
+        summary = {}
+    ref_spec = getattr(getattr(runtime_input, "resolved_problem", None), "reference_state", None)
+    ref_allowlist = sorted(
+        {
+            str(item)
+            for item in (
+                getattr(ref_spec, "kind", None),
+                getattr(ref_spec, "source_label", None),
+            )
+            if item not in {None, ""}
+        }
+    )
+    ansatz_source = summary.get(
+        "ansatz_input_state_source",
+        getattr(ref_spec, "source_label", "unknown"),
+    )
+    ansatz_kind = summary.get(
+        "ansatz_input_state_handoff_state_kind",
+        getattr(ref_spec, "state_kind", "reference_state"),
+    )
+    ansatz_location = summary.get(
+        "ansatz_input_state_source_location",
+        summary.get("reference_state_source", "runtime_input.psi_ref"),
+    )
+    initial_source = summary.get(
+        "initial_state_payload_source",
+        summary.get("initial_state_source", "unknown"),
+    )
+    initial_kind = summary.get("initial_state_handoff_state_kind", "prepared_state")
+    initial_location = summary.get(
+        "initial_state_source_location",
+        summary.get("initial_state_source", "runtime_input.psi_initial"),
+    )
+    reconstruction_error = summary.get("prepared_state_reconstruction_error", None)
+    return {
+        "version": "strict_state_prep_v1",
+        "role": "prepared_seed_state_only",
+        "feeds_controller_decisions": "prepared_ansatz_observables_only",
+        "exact_target_or_reference_trajectory": False,
+        "ansatz_input_state": {
+            "role": "ansatz_input_state",
+            "source_location": str(ansatz_location),
+            "source": str(ansatz_source),
+            "source_allowlist": list(ref_allowlist),
+            "handoff_state_kind": str(ansatz_kind),
+            "state_sha256": _statevector_sha256(runtime_input.psi_ref),
+        },
+        "initial_state": {
+            "role": "prepared_ansatz_state",
+            "source_location": str(initial_location),
+            "source": str(initial_source),
+            "source_allowlist": ["adapt_vqe", "reconstructed_from_scaffold"],
+            "handoff_state_kind": str(initial_kind),
+            "state_sha256": _statevector_sha256(runtime_input.psi_initial),
+        },
+        "prepared_state_reconstruction_error": (
+            None if reconstruction_error is None else float(reconstruction_error)
+        ),
+    }
 
 
 "Built Math: replay_context := {psi_ref, selected_terms, candidate_pool}; controller(seed) := McLachlan(H, theta_0, psi_0)."
@@ -88,11 +166,13 @@ def _replay_context_from_runtime_input(
         "warning": runtime_input.extensions.get("generic_family_info", {}).get("warning", None),
     }
     pool_meta = dict(runtime_input.extensions.get("generic_pool_meta", {}))
+    state_prep_contract = _strict_state_prep_contract_from_runtime_input(runtime_input)
     pool_meta.update(
         {
             "candidate_pool_complete": bool(runtime_input.candidate_pool_source.candidate_pool_complete),
             "structure_locked": bool(runtime_input.structure_locked),
             "family_pool_origin": "runtime_input.candidate_pool_terms",
+            "strict_state_prep_contract": dict(state_prep_contract),
         }
     )
     append_family_info = None
@@ -229,209 +309,21 @@ def build_controller_seed_from_args(
     family_key = str(runtime_input.resolved_problem.family_key)
     drive_requested = bool(getattr(args, "enable_drive", False))
     resolved_cfg = build_controller_config(args) if cfg is None else cfg
-    effective_append_pool_family = str(
-        getattr(args, "append_pool_family", "match_replay")
+    primary_density_mode = str(
+        getattr(resolved_cfg, "exact_forecast_primary_density_target_mode", "auto")
     ).strip().lower()
-    if family_key != "hh":
-        reference_mode = str(resolved_cfg.reference_mode)
-        controller_mode = str(resolved_cfg.mode)
-        primary_density_mode = str(
-            getattr(resolved_cfg, "exact_forecast_primary_density_target_mode", "auto")
-        ).strip().lower()
-        append_pool_family = str(effective_append_pool_family)
-        if family_key == "spin_boson":
-            if drive_requested:
-                if int(runtime_input.resolved_problem.request.num_sites) != 1:
-                    raise ValueError(
-                        "Driven spin_boson neutral realtime currently requires num_sites == 1."
-                    )
-                if controller_mode not in {"off", "exact_v1"}:
-                    raise ValueError(
-                        "Driven spin_boson neutral realtime currently supports --checkpoint-controller-mode off or exact_v1."
-                    )
-                if controller_mode == "exact_v1" and reference_mode != "benchmark_exact":
-                    raise ValueError(
-                        "Driven spin_boson exact_v1 currently requires --checkpoint-controller-reference-mode benchmark_exact."
-                    )
-                if reference_mode not in {"off", "benchmark_exact"}:
-                    raise ValueError(
-                        "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off or benchmark_exact."
-                    )
-                if bool(getattr(args, "drive_include_identity", False)):
-                    raise ValueError(
-                        "Driven spin_boson neutral realtime currently does not support --drive-include-identity."
-                    )
-                if reference_mode == "benchmark_exact" and primary_density_mode != "auto":
-                    raise ValueError(
-                        "Driven spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                    )
-                if append_pool_family in {"", "match_replay"} and controller_mode == "exact_v1":
-                    effective_append_pool_family = "full_meta"
-                elif append_pool_family not in {"", "match_replay", "full_meta"}:
-                    raise ValueError(
-                        "spin_boson exact_v1 neutral realtime currently supports only "
-                        "the default/match_replay route, which promotes to full_meta, or "
-                        "--append-pool-family full_meta."
-                    )
-            elif reference_mode not in {"off", "benchmark_exact"}:
-                raise ValueError(
-                    "Milestone B spin_boson realtime support currently allows only reference modes off or benchmark_exact."
-                )
-            elif reference_mode == "benchmark_exact":
-                if controller_mode not in {"off", "exact_v1"}:
-                    raise ValueError(
-                        "Milestone B spin_boson benchmark_exact currently supports checkpoint controller modes off or exact_v1 only."
-                    )
-                if primary_density_mode != "auto":
-                    raise ValueError(
-                        "Milestone B spin_boson benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                    )
-        elif family_key == "hubbard":
-            if drive_requested:
-                if controller_mode != "exact_v1":
-                    raise ValueError(
-                        "Driven hubbard neutral realtime benchmark_exact currently requires "
-                        "--checkpoint-controller-mode exact_v1."
-                    )
-                if reference_mode != "benchmark_exact":
-                    raise ValueError(
-                        "Driven hubbard neutral realtime currently requires "
-                        "--checkpoint-controller-reference-mode benchmark_exact."
-                    )
-                if primary_density_mode != "auto":
-                    raise ValueError(
-                        "Driven hubbard benchmark_exact currently requires "
-                        "--checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                    )
-            elif controller_mode not in {"off", "exact_v1"}:
-                raise ValueError(
-                    "Static hubbard neutral realtime benchmark_exact currently supports "
-                    f"--checkpoint-controller-mode off or exact_v1 only; got {controller_mode!r}."
-                )
-            elif reference_mode != "benchmark_exact":
-                raise ValueError(
-                    "Static hubbard neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
-                )
-            elif primary_density_mode != "auto":
-                raise ValueError(
-                    "Static hubbard benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                )
-            if append_pool_family in {"", "match_replay"} and controller_mode == "exact_v1":
-                effective_append_pool_family = "full_meta"
-            elif append_pool_family not in {"", "match_replay", "full_meta"}:
-                raise ValueError(
-                    "hubbard exact_v1 neutral realtime currently supports only "
-                    "the default/match_replay route, which promotes to full_meta, or "
-                    "--append-pool-family full_meta."
-                )
-        elif family_key in _STATIC_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES:
-            family_label = str(family_key)
-            if drive_requested:
-                if family_key == "ttprime_hubbard":
-                    raise ValueError(
-                        "Driven ttprime_hubbard neutral realtime is explicitly deferred: "
-                        "the static seed/scaffold baseline is not validated for this slice."
-                    )
-                if family_key not in _DRIVEN_BENCHMARK_EXACT_SPINFUL_LATTICE_FAMILIES:
-                    raise ValueError(
-                        f"Driven {family_label} neutral realtime is not enabled in this slice."
-                    )
-                if controller_mode != "exact_v1":
-                    raise ValueError(
-                        f"Driven {family_label} neutral realtime benchmark_exact currently requires "
-                        "--checkpoint-controller-mode exact_v1."
-                    )
-                if reference_mode != "benchmark_exact":
-                    raise ValueError(
-                        f"Driven {family_label} neutral realtime currently requires "
-                        "--checkpoint-controller-reference-mode benchmark_exact."
-                    )
-                if primary_density_mode != "auto":
-                    raise ValueError(
-                        f"Driven {family_label} benchmark_exact currently requires "
-                        "--checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                    )
-            elif controller_mode not in {"off", "exact_v1"}:
-                raise ValueError(
-                    f"Static {family_label} neutral realtime benchmark_exact currently supports "
-                    f"--checkpoint-controller-mode off or exact_v1 only; got {controller_mode!r}."
-                )
-            elif reference_mode != "benchmark_exact":
-                raise ValueError(
-                    f"Static {family_label} neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
-                )
-            elif primary_density_mode != "auto":
-                raise ValueError(
-                    f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                )
-            if append_pool_family in {"", "match_replay"} and controller_mode == "exact_v1":
-                effective_append_pool_family = "full_meta"
-            elif append_pool_family not in {"", "match_replay", "full_meta"}:
-                raise ValueError(
-                    f"{family_label} exact_v1 neutral realtime currently supports only "
-                    "the default/match_replay route, which promotes to full_meta, or "
-                    "--append-pool-family full_meta."
-                )
-        elif family_key in _STATIC_BENCHMARK_EXACT_SPINLESS_LATTICE_FAMILIES:
-            family_label = str(family_key)
-            if drive_requested:
-                raise ValueError(
-                    f"Static {family_label} neutral realtime benchmark_exact currently does not support --enable-drive."
-                )
-            if controller_mode not in {"off", "exact_v1"}:
-                raise ValueError(
-                    f"Static {family_label} neutral realtime benchmark_exact currently supports "
-                    f"--checkpoint-controller-mode off or exact_v1 only; got {controller_mode!r}."
-                )
-            if reference_mode != "benchmark_exact":
-                raise ValueError(
-                    f"Static {family_label} neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
-                )
-            if primary_density_mode != "auto":
-                raise ValueError(
-                    f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                )
-            if append_pool_family in {"", "match_replay"} and controller_mode == "exact_v1":
-                effective_append_pool_family = "full_meta"
-            elif append_pool_family not in {"", "match_replay", "full_meta"}:
-                raise ValueError(
-                    f"{family_label} exact_v1 neutral realtime currently supports only "
-                    "the default/match_replay route, which promotes to full_meta, or "
-                    "--append-pool-family full_meta."
-                )
-        elif family_key in _STATIC_BENCHMARK_EXACT_BOSON_CHAIN_FAMILIES:
-            family_label = str(family_key)
-            if drive_requested:
-                raise ValueError(
-                    f"Static {family_label} neutral realtime benchmark_exact currently does not support --enable-drive."
-                )
-            if controller_mode != "off":
-                raise ValueError(
-                    f"Static {family_label} neutral realtime benchmark_exact currently requires --checkpoint-controller-mode off."
-                )
-            if reference_mode != "benchmark_exact":
-                raise ValueError(
-                    f"Static {family_label} neutral realtime currently requires --checkpoint-controller-reference-mode benchmark_exact."
-                )
-            if primary_density_mode != "auto":
-                raise ValueError(
-                    f"Static {family_label} benchmark_exact currently requires --checkpoint-controller-exact-forecast-primary-density-target-mode auto."
-                )
-        else:
-            if drive_requested:
-                raise ValueError(
-                    "Driven neutral realtime currently supports only family 'spin_boson' "
-                    "and exact_v1 benchmark_exact spinful-lattice families "
-                    "'hubbard', 'ionic_hubbard', and 'extended_hubbard'; "
-                    f"got {family_key!r}."
-                )
-            raise ValueError(
-                "Neutral realtime entrypoint currently supports observable families 'hh' and 'spin_boson', "
-                "static benchmark_exact spinful-lattice families 'hubbard', 'ionic_hubbard', "
-                "'extended_hubbard', and 'ttprime_hubbard', "
-                "the static benchmark_exact spinless-lattice family 'spinless_tv', "
-                f"and static benchmark_exact boson-chain families 'bose_hubbard' and 'harmonic_kerr_chain'; got {family_key!r}."
-            )
+    route = validate_realtime_route_request(
+        family_key=family_key,
+        controller_mode=str(resolved_cfg.mode),
+        reference_mode=str(resolved_cfg.reference_mode),
+        drive_requested=drive_requested,
+        strict_qpu_faithful=strict_qpu_faithful_requested(args),
+        append_pool_family=getattr(args, "append_pool_family", "match_replay"),
+        num_sites=int(runtime_input.resolved_problem.request.num_sites),
+        drive_include_identity=bool(getattr(args, "drive_include_identity", False)),
+        primary_density_mode=str(primary_density_mode),
+    )
+    effective_append_pool_family = str(route.effective_append_pool_family)
     replay_context = _replay_context_from_runtime_input(
         runtime_input,
         append_pool_family=str(effective_append_pool_family),
@@ -444,7 +336,12 @@ def build_controller_seed_from_args(
     )
     oracle_config = build_oracle_config(args)
     h_poly = runtime_input.h_poly
-    hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
+    strict_qpu_faithful = strict_qpu_faithful_requested(args)
+    hmat = (
+        None
+        if strict_qpu_faithful
+        else np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
+    )
     loaded = SimpleNamespace(
         replay_context=replay_context,
         runtime_input=runtime_input,
@@ -469,6 +366,7 @@ def finalize_controller_bundle_from_seed(
     seed: RealtimeControllerSeed,
     exact_reference_cache: dict[str, object] | None = None,
 ) -> dict[str, Any]:
+    strict_qpu_faithful = strict_qpu_faithful_requested(args)
     controller = RealtimeCheckpointController(
         cfg=seed.cfg,
         replay_context=seed.replay_context,
@@ -485,10 +383,11 @@ def finalize_controller_bundle_from_seed(
         partial_payload_path=getattr(args, "partial_payload_json", None),
         exact_reference_cache=exact_reference_cache,
         resolved_problem=seed.runtime_input.resolved_problem,
+        strict_qpu_faithful=strict_qpu_faithful,
     )
     exact_helper = (
         None
-        if str(seed.cfg.reference_mode) != "benchmark_exact"
+        if strict_qpu_faithful or str(seed.cfg.reference_mode) != "benchmark_exact"
         else build_exact_audit_helper_for_controller(
             controller,
             exact_reference_cache=exact_reference_cache,
@@ -503,10 +402,15 @@ def finalize_controller_bundle_from_seed(
         "drive_config": resolved_drive_config,
         "controller": controller,
         "exact_helper": exact_helper,
+        "strict_qpu_faithful": strict_qpu_faithful,
+        "strict_qpu_hh": bool(
+            strict_qpu_faithful
+            and str(seed.runtime_input.resolved_problem.family_key) == "hh"
+        ),
     }
 
 
-"Built Math: bundle(args) := seed(args) + controller(seed); non-HH drive is narrowed to spin_boson plus exact_v1 benchmark spinful-lattice routes."
+"Built Math: bundle(args) := seed(args) + controller(seed); non-HH drive is narrowed to spin_boson plus exact_v1 benchmark lattice/boson-chain routes."
 def build_controller_bundle_from_args(
     args: argparse.Namespace,
     *,
@@ -541,6 +445,11 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
             ed_ground_exact_energy_source=ed_ground_exact_energy_source,
         )
     )
+    result, diagnostic_reference = _attach_diagnostic_exact_reference(
+        args=args,
+        controller=controller,
+        result=result,
+    )
     compile_audit_config = build_compile_audit_config_from_args(args)
     compile_audit = None
     if str(compile_audit_config.mode) != "off":
@@ -558,13 +467,60 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         compile_audit=compile_audit,
         ed_ground_exact_energy=ed_ground_exact_energy,
         ed_ground_exact_energy_source=ed_ground_exact_energy_source,
+        diagnostic_reference=diagnostic_reference,
+        problem_family=str(bundle["runtime_input"].resolved_problem.family_key),
     )
     payload["runtime_contract"] = {
         "problem_family": str(bundle["runtime_input"].resolved_problem.family_key),
+        "hamiltonian_capabilities": asdict(
+            bundle["runtime_input"].resolved_problem.capabilities
+        ),
         "structure_locked": bool(bundle["runtime_input"].structure_locked),
         "candidate_pool_complete": bool(bundle["runtime_input"].candidate_pool_source.candidate_pool_complete),
         "selected_term_count": int(len(tuple(bundle["runtime_input"].selected_terms))),
         "candidate_pool_term_count": int(len(tuple(bundle["runtime_input"].candidate_pool_terms))),
+        "controller_exact_input_mode": payload.get("summary", {}).get(
+            "controller_exact_input_mode",
+            payload.get("route_config", {}).get("controller_exact_input_mode", "off"),
+        ),
+        "diagnostic_exact_reference_mode": payload.get("summary", {}).get(
+            "diagnostic_exact_reference_mode",
+            payload.get("route_config", {}).get("diagnostic_exact_reference_mode", "off"),
+        ),
+        "decision_data_flow": payload.get("summary", {}).get(
+            "decision_data_flow",
+            payload.get("route_config", {}).get("decision_data_flow", "unknown"),
+        ),
+        "uses_reference_for_decision": bool(
+            payload.get("summary", {}).get(
+                "uses_reference_for_decision",
+                payload.get("route_config", {}).get("uses_reference_for_decision", False),
+            )
+        ),
+        "uses_future_exact_forecast_for_decision": bool(
+            payload.get("summary", {}).get(
+                "uses_future_exact_forecast_for_decision",
+                payload.get("route_config", {}).get(
+                    "uses_future_exact_forecast_for_decision", False
+                ),
+            )
+        ),
+        "uses_statevector_as_ideal_observable_estimator": bool(
+            payload.get("summary", {}).get(
+                "uses_statevector_as_ideal_observable_estimator",
+                payload.get("route_config", {}).get(
+                    "uses_statevector_as_ideal_observable_estimator", False
+                ),
+            )
+        ),
+        "strict_measurement_oracle_certified": bool(
+            payload.get("summary", {}).get(
+                "strict_measurement_oracle_certified",
+                payload.get("route_config", {}).get(
+                    "strict_measurement_oracle_certified", False
+                ),
+            )
+        ),
     }
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -574,6 +530,7 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
 def build_parser() -> argparse.ArgumentParser:
     parser = _build_hh_parser()
     parser.description = "Run generic realtime checkpoint controller from an ADAPT artifact."
+    parser.set_defaults(checkpoint_controller_mode="off")
     return parser
 
 

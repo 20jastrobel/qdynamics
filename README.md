@@ -30,14 +30,46 @@ Jordan-Wigner operator construction, binary or unary bosonic encoding, blocked o
 
 Standard repo workflow: first solve the **static / undriven** HH ground state, then optionally reuse that scaffold or state in the later **drive-enabled** time-dynamics stage. Do not assume drive is active during ground-state ADAPT unless a run explicitly includes drive flags.
 
-- Scientific cost-vs-energy oracle: `pipelines/static_adapt/adapt_pipeline_legacy_20260322.py` on the frozen fullhorse-style `full_meta + phase3_v1 + POWELL` strong-coupling route. In the current checkout this still reproduces `|\Delta E|=5.6178234645e-05` at `81` transpiled two-qubit gates, and it is the regression anchor we keep to detect scaffold-selection drift.
+Documentation default for HH ADAPT accuracy: artifact `|\Delta E|` values are same-cutoff ADAPT-convergence diagnostics unless labeled otherwise. For physical accuracy prose, compare the `n_ph_max=1` variational energy to the higher-cutoff exact HH sector with `n_ph_max=3` at the canonical L=2 point. The best raw winner has `E_ADAPT=0.1587240823603705`, `E_exact(n_ph_max=1)=0.158667904125724`, and `E_exact(n_ph_max=3)=0.158439453796385`, so docs should headline `|E_ADAPT - E_exact(n_ph_max=3)|=2.8462856399e-04` while retaining same-cutoff `|\Delta E|=5.6178234645e-05` as the internal-convergence number.
+
+- Scientific cost-vs-energy oracle: `pipelines/static_adapt/adapt_pipeline_legacy_20260322.py` on the frozen fullhorse-style `full_meta + phase3_v1 + POWELL` strong-coupling route. In the current checkout this still reproduces same-cutoff `|\Delta E|=5.6178234645e-05` at `81` transpiled two-qubit gates; under the documentation-default `n_ph_max=3` external benchmark its physical error is `2.8462856399e-04`. It is the regression anchor we keep to detect scaffold-selection drift.
 - Best current-route comparable line: the motif-guided current route from `artifacts/agent_runs/20260409_hh_l2_current_motif_from_legacy81_v1/`, which reaches `|\Delta E|=5.7102691670e-05` at `168` transpiled two-qubit gates.
 - Best current fullhorse-style line: `artifacts/agent_runs/20260410_hh_l2_current_fullhorse_recovery_v1/cases/fullhorse_spliton_norepeats_motif/`, which reaches `|\Delta E|=5.7102730821e-05` at `193` transpiled two-qubit gates.
 - Best current diagnostic native recovery line: `artifacts/agent_runs/20260409_hh_l2_children_repeat_bridge_diag_v1/cases/d10_children_off_repeats_off_hist/`, which reaches `|\Delta E|=5.6178241861e-05` at `160` transpiled two-qubit gates.
-- Public / deployment anchor: direct `pipelines/static_adapt/adapt_pipeline.py` on the validated `pareto_lean + phase3_v1 + SPSA` raw-HF-start route. This is the current rerunnable real-QPU-facing anchor described at the top of `MATH/Math.md`, with `|\Delta E|=1.0822209459e-04` at `218` transpiled two-qubit gates.
+- Public / deployment anchor: direct `pipelines/static_adapt/adapt_pipeline.py` on the validated `pareto_lean + phase3_v1 + SPSA` raw-HF-start route. This is the current rerunnable real-QPU-facing anchor described at the top of `MATH/Math.md`, with same-cutoff `|\Delta E|=1.0822209459e-04` at `218` transpiled two-qubit gates; docs should also report the external `n_ph_max=3` comparison when discussing physical truncation accuracy.
 - Realtime / time-dynamics anchor: `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact`, implementing the `MATH/Math.md` Chapter 17A projective McLachlan hybrid checkpoint controller. Drive is opt-in via `--enable-drive`; no flag is static/no-drive. Default high-miss/no-admit resolution is `bounded_stay_advance`, which advances a physical `state_sample` with warning telemetry without relaxing append thresholds.
 - Archival driven calibration: `secant_lead*` results are historical evidence only; do not use them as route identity, defaults, or agent route selectors.
 - Control pathways: keep Suzuki, fixed-scaffold, fixed-manifold, and sweep pathways as controls and baselines for adaptive McLachlan, not as the headline route.
+
+### QPU-faithful realtime dynamics contract
+
+The promoted QPU-compatible realtime path is the strict `oracle_v1` McLachlan
+controller route. Its decisions may use measurement-compatible observables of
+the prepared ansatz/circuit state, including ideal/infinite-shot local
+observable estimates used as a fast development shortcut. In that role,
+statevector simulation is only an ideal observable estimator for the prepared
+circuit/scaffold state, not an ED target state or exact evolved reference.
+
+Do not present a route as QPU-faithful if append/prune admission, stay/advance
+selection, integrator policy, candidate scoring, or strict Optuna feedback uses
+ED target-state information, exact target trajectories, benchmark-exact future
+errors, `state_at(...)`, `exact_step_forecast`, `decision_backend=exact`, or
+`exact_v1` action-selection logic. Exact references are still expected for
+benchmarking, reports, and controller-minus-exact plots; they are diagnostic
+outputs, not controller inputs.
+
+Before generalizing realtime dynamics to a new Hamiltonian family, add boundary
+tests using `strict_qpu_faithful_decision_contract(...)` or an explicitly
+equivalent helper so exact target/reference data cannot silently feed decisions.
+`--checkpoint-controller-reference-mode off` is the historical controller
+exact-input guard; it does not mean exact benchmarking is omitted. Diagnostic
+exact overlays are controlled separately by `--diagnostic-exact-reference-mode`.
+Prefer `controller_exact_input_mode` in artifacts and prose. New realtime
+artifacts also expose `decision_data_flow`, `uses_reference_for_decision`,
+`uses_future_exact_forecast_for_decision`,
+`uses_statevector_as_ideal_observable_estimator`, and
+`strict_measurement_oracle_certified` so local prepared-state geometry is not
+confused with exact-reference-assisted control.
 
 For the exact artifact paths and current cost-vs-energy ranking, use the front page of `MATH/Math.md` and `run_guide.md` Section `0c. Useful runs (current L=2 cost-vs-energy state)`.
 
@@ -321,7 +353,7 @@ python pipelines/hardcoded/adapt_pipeline.py \
 
 Omitting `--adapt-continuation-mode` on the direct CLI now means `phase3_v1`. Pass `legacy`, `phase1_v1`, or `phase2_v1` explicitly only when reproducing older behavior.
 
-Runtime note: ADAPT execution now applies one variational parameter per active Pauli term inside each selected generator. Exported JSON therefore distinguishes logical scaffold size (`ansatz_depth`, `logical_*`) from runtime rotation count (`num_parameters`, `optimal_point`).
+Runtime note: ADAPT execution now applies one variational parameter per active Pauli term inside each selected generator. Exported JSON therefore distinguishes logical scaffold size (`ansatz_depth`, `logical_*`) from runtime rotation count (`num_parameters`, `optimal_point`). Existing ADAPT JSON `exact_gs_energy` / `abs_delta_e` fields are same-working-cutoff values; docs and reports should add an explicit external higher-cutoff exact comparison, defaulting to `n_ph_max=3` for canonical L=2 HH, when making physical-accuracy claims.
 
 Cross-check suite (exact benchmark; auto-scaled by L/problem defaults):
 

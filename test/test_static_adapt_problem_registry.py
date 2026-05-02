@@ -13,6 +13,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from pipelines.static_adapt.builders import problem_registry, problem_setup
+from pipelines.static_adapt.builders.pool_resolution import resolve_pool_plan
+from src.quantum.compiled_polynomial import (
+    adapt_commutator_grad_from_hpsi,
+    apply_compiled_polynomial,
+    compile_polynomial_action,
+)
 from src.quantum.chemistry.molecular_hamiltonian import (
     build_restricted_closed_shell_molecular_hamiltonian,
 )
@@ -106,6 +112,7 @@ def test_available_adapt_pool_keys_include_current_hubbard_and_hh_pools() -> Non
         "uccsd_otimes_paop_lf_std_seq2p",
         "uccsd_otimes_paop_lf2_std_seq2p",
         "uccsd_otimes_paop_bond_disp_std_seq2p",
+        "sq_lf_std",
         "paop",
         "paop_min",
         "paop_std",
@@ -440,8 +447,44 @@ def test_resolve_bose_hubbard_problem_context_matches_builder_and_defaults() -> 
     assert resolved.default_controller_profile == "phase3_v1"
     assert resolved.default_continuation_mode == "phase3_v1"
     assert resolved.default_pool_key == "full_meta"
-    assert resolved.reference_state.kind == "boson_vacuum"
+    assert resolved.reference_state.kind == "bose_hubbard_one_boson_fock"
     assert resolved.exact_target.kind == "exact_ground_energy_boson_only"
+
+
+def test_bose_hubbard_reference_has_nonzero_phase3_full_meta_gradient() -> None:
+    request = problem_registry.ProblemRequest(
+        problem_key="bose_hubbard",
+        num_sites=2,
+        t=1.0,
+        u=4.0,
+        dv=0.25,
+        omega0=1.0,
+        g_ep=0.0,
+        n_ph_max=3,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    resolved = problem_registry.resolve_problem_context(request)
+    pool_resolution = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="phase3_v1",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=1e-12,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+    )
+    psi = resolved.reference_state.build_state()
+    h_compiled = compile_polynomial_action(resolved.hamiltonian)
+    hpsi = apply_compiled_polynomial(psi, h_compiled)
+    max_grad = 0.0
+    for term in pool_resolution.pool:
+        apsi = apply_compiled_polynomial(psi, compile_polynomial_action(term.polynomial))
+        max_grad = max(max_grad, abs(float(adapt_commutator_grad_from_hpsi(hpsi, apsi))))
+    assert max_grad > 1e-8
 
 
 def test_resolve_harmonic_kerr_chain_problem_context_matches_builder_and_defaults() -> None:

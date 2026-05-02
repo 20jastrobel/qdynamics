@@ -184,7 +184,7 @@ def _select_time_key(rows: Sequence[Mapping[str, Any]], requested: str) -> str:
 def _extract_numeric_series(rows: Sequence[Mapping[str, Any]], key: str) -> np.ndarray | None:
     values: list[float] = []
     for row in rows:
-        if key not in row:
+        if key not in row or row.get(key) is None:
             return None
         values.append(float(row[key]))
     return np.asarray(values, dtype=float)
@@ -1267,12 +1267,12 @@ def _build_spectrum_figure(
     compile_backend = _manifest_value(manifest.get("compile_backend"))
     compile_line = f"2Q={compiled_2q} | depth={compiled_depth} | backend={compile_backend}"
     input_name = Path(str(metadata.get("input_json", "input.json"))).name
-    fig.suptitle(
+    title_text = (
         f"HH time-dynamics spectra | {input_name} | "
         f"{metadata.get('window', 'unknown')} window, {metadata.get('detrend', 'unknown')} detrend | "
-        f"{metadata.get('analysis_status', 'ok')} | {compile_line}",
-        fontsize=12,
+        f"{metadata.get('analysis_status', 'ok')} | {compile_line}"
     )
+    title_top = _set_wrapped_suptitle(fig, title_text, fontsize=11)
     fig.text(
         0.01,
         0.006,
@@ -1283,8 +1283,32 @@ def _build_spectrum_figure(
         fontsize=8,
         color="#444444",
     )
-    fig.tight_layout(rect=(0.0, 0.025, 1.0, 0.965))
+    fig.tight_layout(rect=(0.0, 0.025, 1.0, title_top))
     return fig
+
+
+def _set_wrapped_suptitle(
+    fig: plt.Figure,
+    title: str,
+    *,
+    fontsize: float = 11,
+    width: int = 108,
+) -> float:
+    """Render a long figure title without clipping and return a safe layout top.
+
+    The spectra page title includes run filenames/tags that can be much wider than the
+    page. Insert line breaks instead of truncating so the report content stays intact.
+    """
+
+    wrapped_lines = textwrap.wrap(
+        str(title),
+        width=width,
+        break_long_words=True,
+        break_on_hyphens=False,
+    ) or [str(title)]
+    wrapped_title = "\n".join(wrapped_lines)
+    fig.suptitle(wrapped_title, fontsize=fontsize, y=0.992)
+    return max(0.80, 0.955 - 0.035 * (len(wrapped_lines) - 1))
 
 
 def _manifest_value(value: Any) -> str:

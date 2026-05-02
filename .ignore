@@ -1,0 +1,35 @@
+# Generated run outputs and fetched artifacts
+artifacts/
+raw_outputs/
+raw_outputs
+output/
+tmp/
+logs/
+plots/
+
+# Prompt export scratch files
+prompt-exports/*
+!prompt-exports/AGENTS.md
+
+# CHTC transient staged inputs / oracle summaries
+chtc/**/input/seed_artifacts/
+chtc/**/input/global_oracle_summaries/
+chtc/**/input/recovery_oracle_summaries/
+
+# Local environments / dependency caches
+.venv/
+.deps/
+
+# Common heavy generated files
+*.out
+*.err
+*.sif
+*.qpy
+*.npy
+*.npz
+*.pkl
+*.pickle
+*.db
+*.sqlite
+htmlcov/
+.coverage

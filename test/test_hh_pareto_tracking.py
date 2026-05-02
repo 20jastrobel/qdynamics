@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import sys
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -12,6 +14,11 @@ from pipelines.hardcoded.hh_pareto_tracking import (
     compute_pareto_frontier,
     extract_staged_hh_pareto_rows,
     write_pareto_tracking,
+)
+from pipelines.static_adapt.selector_measurement_proxy import (
+    ControllerMeasurementWorkAccumulator,
+    history_controller_measurement_work_stats,
+    history_selector_measurement_stats,
 )
 
 
@@ -124,6 +131,97 @@ def test_extract_staged_hh_pareto_rows_accumulates_measurement_and_gate_cost() -
 
     assert replay.stage_kind == "conventional_replay"
     assert bool(replay.pareto_eligible) is False
+
+
+def test_extract_staged_hh_pareto_rows_prefers_native_controller_measurement_work() -> None:
+    rows = extract_staged_hh_pareto_rows(
+        run_tag="hh_run",
+        physics=_physics(),
+        warm_payload={"energy": -1.0, "exact_filtered_energy": -1.1},
+        adapt_payload={
+            "continuation_mode": "phase3_v1",
+            "pool_type": "paop_full",
+            "exact_gs_energy": -1.1,
+            "optimal_point": [0.1],
+            "history": [
+                {
+                    "depth": 1,
+                    "depth_cumulative": 1,
+                    "batch_size": 1,
+                    "energy_after_opt": -1.05,
+                    "delta_abs_current": 0.05,
+                    "delta_abs_drop_from_prev": 0.05,
+                    "measurement_cache_stats": {"groups_new": 99, "shots_new": 9900.0, "reuse_count_cost": 99.0},
+                    "selector_measurement_cache_stats": {
+                        "source": "native_admitted_selector_pre_commit_v1",
+                        "groups_new": 2,
+                        "shots_new": 20.0,
+                        "reuse_count_cost": 2.0,
+                    },
+                    "controller_measurement_work_proxy": {
+                        "schema": "controller_measurement_work_proxy_v1",
+                        "source_kind": "native_controller_work",
+                        "groups_new": 5,
+                        "total_groups_new": 5,
+                        "shots_new": 50.0,
+                        "total_shots_new": 50.0,
+                        "reuse_count_cost": 5.0,
+                        "records_evaluated": 7,
+                    },
+                    "compile_cost_proxy": {"gate_proxy_total": 4.0, "cx_proxy_total": 2.0, "sq_proxy_total": 4.0},
+                }
+            ],
+        },
+        replay_payload={"vqe": {"energy": -1.09, "abs_delta_e": 0.01}, "exact": {"E_exact_sector": -1.1}},
+        recorded_utc="2026-03-20T12:00:00Z",
+    )
+
+    adapt_1 = rows[1]
+    assert adapt_1.measurement_groups_cumulative == 5
+    assert adapt_1.measurement_shots_cumulative == pytest.approx(50.0)
+    assert adapt_1.selector_shot_proxy_legacy_fallback_used is False
+    assert adapt_1.controller_shot_proxy_legacy_fallback_used is False
+
+
+
+def test_controller_measurement_work_accumulator_is_shot_depth_and_cache_aware() -> None:
+    acc = ControllerMeasurementWorkAccumulator(nominal_shots_per_group=2)
+
+    first = acc.record_event(
+        phase="phase1",
+        event_kind="probe",
+        group_keys=["ze", "zz"],
+        nominal_shots_per_group=2,
+        records_evaluated=2,
+    )
+    second = acc.record_event(
+        phase="phase2",
+        event_kind="rerank",
+        group_keys=["ze"],
+        nominal_shots_per_group=5,
+        records_evaluated=1,
+    )
+
+    assert first["groups_total"] == 1  # `zz` covers `ze` under QWC basis compression.
+    assert first["shots_new"] == pytest.approx(2.0)
+    assert second["groups_topup"] == 1
+    assert second["shots_new"] == pytest.approx(3.0)
+    summary = acc.summary(include_events=False)
+    assert summary["total_shots_new"] == pytest.approx(5.0)
+    assert summary["records_evaluated"] == pytest.approx(3.0)
+
+def test_selector_measurement_stats_falls_back_when_native_payload_is_malformed() -> None:
+    stats = history_selector_measurement_stats(
+        {
+            "selector_measurement_cache_stats": {},
+            "measurement_cache_stats": {"groups_new": 3, "shots_new": 30.0, "reuse_count_cost": 3.0},
+        }
+    )
+
+    assert stats is not None
+    assert stats["source_kind"] == "legacy_history"
+    assert stats["groups_new"] == 3
+    assert stats["shots_new"] == pytest.approx(30.0)
 
 
 def test_compute_pareto_frontier_filters_dominated_rows() -> None:

@@ -548,18 +548,6 @@ def build_fixed_scaffold_context_from_payload(
         append_pool_meta = dict(pool_meta)
         append_pool_meta["append_pool_source"] = "fixed_scaffold_replay_terms"
         append_family_terms_count = int(len(append_pool))
-    elif append_resolved == "full_meta" and int(cfg.n_ph_max) >= 2:
-        append_pool = []
-        append_pool_meta = {
-            "family": str(append_resolved),
-            "candidate_pool_complete": False,
-            "append_pool_source": "explicit_family_incomplete",
-            "replay_family": "fixed_scaffold_locked",
-            "append_family": str(append_resolved),
-            "incomplete_reason": "full_meta_append_pool_incomplete_for_n_ph_max_ge_2",
-            "dedup_total": 0,
-        }
-        append_family_terms_count = 0
     else:
         append_pool, append_pool_meta = _build_pool_for_family(
             cfg,

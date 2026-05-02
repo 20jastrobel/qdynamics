@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ACTION="${1:-upload-only}"
+REMOTE_HOST="${CHTC_HOST:-jsstrobel@ap2001.chtc.wisc.edu}"
+REMOTE_BASE="${CHTC_REMOTE_BASE:-Holstein_phase3_optuna_chtc}"
+LOCAL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SSH_CONTROL_PATH="${CHTC_SSH_CONTROL_PATH:-/tmp/chtc-%C}"
+SSH_OPTS=(-o ControlMaster=auto -o ControlPersist=10m -o "ControlPath=$SSH_CONTROL_PATH")
+RSYNC_SSH="ssh -o ControlMaster=auto -o ControlPersist=10m -o ControlPath=$SSH_CONTROL_PATH"
+
+echo "Uploading CHTC bundle: $LOCAL_ROOT -> $REMOTE_HOST:$REMOTE_BASE"
+ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "mkdir -p '$REMOTE_BASE/logs' '$REMOTE_BASE/raw_outputs' '$REMOTE_BASE/artifacts/agent_runs/20260425_phase3_historical_best_ledger_v1'"
+rsync -az -e "$RSYNC_SSH" \
+  --exclude '.git' \
+  --exclude '.pytest_cache' \
+  --exclude '__pycache__' \
+  --exclude '*.pyc' \
+  --exclude '.venv' \
+  --exclude 'src/quantum/chemistry/conda-env' \
+  --exclude 'artifacts' \
+  --exclude 'output' \
+  --exclude 'tmp' \
+  --exclude 'plots' \
+  --exclude 'prompt-exports' \
+  --exclude 'raw_outputs' \
+  --exclude 'logs' \
+  --exclude 'chtc/phase3_optuna/image.sif' \
+  "$LOCAL_ROOT/" "$REMOTE_HOST:$REMOTE_BASE/"
+if [[ -f "$LOCAL_ROOT/artifacts/agent_runs/20260425_phase3_historical_best_ledger_v1/historical_best_ledger.json" ]]; then
+  rsync -az -e "$RSYNC_SSH" \
+    "$LOCAL_ROOT/artifacts/agent_runs/20260425_phase3_historical_best_ledger_v1/historical_best_ledger.json" \
+    "$REMOTE_HOST:$REMOTE_BASE/artifacts/agent_runs/20260425_phase3_historical_best_ledger_v1/historical_best_ledger.json"
+fi
+case "$ACTION" in
+  upload-only)
+    echo "Upload complete."
+    ;;
+  image-build)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && condor_submit chtc/phase3_optuna/submit_image_build.sub"
+    ;;
+  smoke)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_smoke.sub"
+    ;;
+  full)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_full.sub"
+    ;;
+  recovery-v4)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_recovery_fullmeta_spsa_costlex_v4.sub"
+    ;;
+  *)
+    echo "usage: $0 {upload-only|image-build|smoke|full|recovery-v4}" >&2
+    exit 2
+    ;;
+esac

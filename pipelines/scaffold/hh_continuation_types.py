@@ -31,6 +31,23 @@ class PhaseControllerSnapshot:
     phase_shots: dict[str, int] = field(default_factory=dict)
     phase_uncertainty: dict[str, float] = field(default_factory=dict)
     snapshot_version: str = "phase123_controller_v1"
+    depth_runway_ratio: float = 0.0
+    n_rem_low: float = 0.0
+    n_rem_high: float = 0.0
+    confidence_ratio: float = 1.0
+    phase_live: dict[str, bool] = field(default_factory=dict)
+    terminal_phase: int = 3
+    phase_null_reasons: dict[str, str] = field(default_factory=dict)
+    phase_null_streaks: dict[str, int] = field(default_factory=dict)
+    phase_caps_scheduled: dict[str, int] = field(default_factory=dict)
+    phase_shots_maturity_floor: dict[str, int] = field(default_factory=dict)
+    phase_shots_scheduled: dict[str, int] = field(default_factory=dict)
+    phase_shots_snr: dict[str, int] = field(default_factory=dict)
+    phase_shots_effective: dict[str, int] = field(default_factory=dict)
+    phase_shot_uplift: dict[str, float] = field(default_factory=dict)
+    phase_shot_fraction: dict[str, float] = field(default_factory=dict)
+    phase_signal: dict[str, float] = field(default_factory=dict)
+    phase_signal_floor: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -45,6 +62,10 @@ class ScaffoldCoordinateMetadata:
     cumulative_abs_motion: float = 0.0
     recent_abs_motion: float = 0.0
     stagnation_score: float = 0.0
+    current_abs_theta: float = 0.0
+    previous_abs_theta: float = 0.0
+    peak_abs_theta: float = 0.0
+    amplitude_observation_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -59,6 +80,9 @@ class MaturePruneTrial:
     retained_gain: float | None
     accepted: bool
     rollback_reason: str | None = None
+    amplitude_witness_ok: bool = False
+    amplitude_witness_reason: str | None = None
+    amplitude_witness: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -254,6 +278,13 @@ class PruneDecision:
     regression_threshold: float | None = None
     retained_gain: float | None = None
     retained_gain_threshold: float | None = None
+    amplitude_witness_ok: bool = True
+    amplitude_witness_reason: str | None = None
+    amplitude_current_abs: float | None = None
+    amplitude_peak_abs: float | None = None
+    amplitude_drop_abs: float | None = None
+    amplitude_collapse_ratio: float | None = None
+    amplitude_observation_count: int | None = None
 
 
 @dataclass(frozen=True)

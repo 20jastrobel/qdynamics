@@ -1,0 +1,5 @@
+td_hubbard_A0p2_t8_exact_v1
+td_spinless_tv_A0p6_t8_exact_v1
+td_spin_boson_A0p6_t8_exact_v1
+td_bose_hubbard_A0p2_t8_exact_v1
+td_hubbard_strict_static_t8_qpu_faithful

@@ -414,3 +414,21 @@ def test_checkpoint_controller_prune_mode_accepts_exact_local_v1() -> None:
     assert float(args.checkpoint_controller_prune_safe_miss_increase_tol) == 0.02
     assert float(args.checkpoint_controller_prune_state_jump_l2_tol) == 0.1
     assert float(args.checkpoint_controller_prune_theta_block_tol) == 0.05
+
+
+def test_checkpoint_controller_prune_mode_accepts_schur_projected_shadow_v1() -> None:
+    args = parse_args(
+        [
+            "--L", "2", "--skip-pdf",
+            "--checkpoint-controller-prune-mode", "schur_projected_shadow_v1",
+            "--checkpoint-controller-prune-differential-miss-tol", "0.02",
+            "--checkpoint-controller-prune-projection-rounds", "2",
+            "--checkpoint-controller-prune-persistence-window", "3",
+            "--checkpoint-controller-prune-persistence-required", "2",
+        ]
+    )
+    assert str(args.checkpoint_controller_prune_mode) == "schur_projected_shadow_v1"
+    assert float(args.checkpoint_controller_prune_differential_miss_tol) == 0.02
+    assert int(args.checkpoint_controller_prune_projection_rounds) == 2
+    assert int(args.checkpoint_controller_prune_persistence_window) == 3
+    assert int(args.checkpoint_controller_prune_persistence_required) == 2

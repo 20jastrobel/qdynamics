@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import pipelines.hardcoded.hh_continuation_scoring as scoring_mod
 from pipelines.hardcoded.hh_continuation_scoring import (
     CompatibilityPenaltyOracle,
     FullScoreConfig,
@@ -20,11 +21,15 @@ from pipelines.hardcoded.hh_continuation_scoring import (
     SimpleScoreConfig,
     build_full_candidate_features,
     build_candidate_features,
+    ceo_commuting_batch_select,
     compatibility_penalty,
     full_v2_score,
     lifetime_weight_components,
+    overlap_orthogonal_batch_select,
     phase_shortlist_records,
     reduced_plane_batch_select,
+    select_phase2_batch_records,
+    tetris_disjoint_batch_select,
     measurement_group_keys_for_term,
     raw_f_metric_from_state,
     remaining_evaluations_proxy,
@@ -292,10 +297,13 @@ def test_measurement_cache_reuse_accounting() -> None:
     cache = MeasurementCacheAudit(nominal_shots_per_group=10)
     first = cache.estimate(["a", "b"])
     assert first.groups_new == 2
+    assert first.shots_new == pytest.approx(20.0)
     cache.commit(["a", "b"])
     second = cache.estimate(["a", "b", "c"])
     assert second.groups_reused == 2
     assert second.groups_new == 1
+    assert second.shots_reused == pytest.approx(20.0)
+    assert second.shots_new == pytest.approx(10.0)
     summary = cache.summary()
     assert str(summary["plan_version"]) == "phase1_qwc_basis_cover_reuse"
 
@@ -895,6 +903,365 @@ def test_reduced_plane_batch_select_rejects_rank_deficient_addon() -> None:
     assert float(summary.get("joint_gain", 0.0)) > 0.0
 
 
+def _tetris_record(
+    *,
+    candidate_label: str,
+    pauli_label: str,
+    full_v2_score: float,
+    phase2_raw_score: float | None = None,
+    candidate_pool_index: int = 0,
+    position_id: int = 0,
+) -> dict[str, object]:
+    term = type(
+        "_DummyAnsatzTerm",
+        (),
+        {
+            "label": candidate_label,
+            "polynomial": PauliPolynomial(
+                "JW",
+                [PauliTerm(len(str(pauli_label)), ps=str(pauli_label), pc=1.0)],
+            ),
+        },
+    )()
+    return {
+        "candidate_label": candidate_label,
+        "candidate_term": term,
+        "full_v2_score": float(full_v2_score),
+        "phase2_raw_score": float(full_v2_score if phase2_raw_score is None else phase2_raw_score),
+        "candidate_pool_index": int(candidate_pool_index),
+        "position_id": int(position_id),
+    }
+
+
+def test_tetris_disjoint_batch_select_keeps_disjoint_shell_pair() -> None:
+    cfg = FullScoreConfig(
+        batch_target_size=2,
+        batch_size_cap=2,
+        batch_near_degenerate_ratio=0.9,
+    )
+    rec_a = _tetris_record(
+        candidate_label="a_x0",
+        pauli_label="xe",
+        full_v2_score=1.0,
+        candidate_pool_index=0,
+    )
+    rec_b = _tetris_record(
+        candidate_label="b_y1",
+        pauli_label="ey",
+        full_v2_score=0.95,
+        candidate_pool_index=1,
+    )
+
+    selected, summary = tetris_disjoint_batch_select(
+        [rec_b, rec_a],
+        cfg=cfg,
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert [rec["candidate_label"] for rec in selected] == ["a_x0", "b_y1"]
+    assert summary["selection_mode"] == "tetris_disjoint_benchmark"
+    assert summary["selected"] is True
+    assert summary["selected_count"] == 2
+    assert summary["rejected_overlap_count"] == 0
+    assert summary["selected_support_sets"] == [[0], [1]]
+    assert float(summary["joint_gain"]) == pytest.approx(1.95)
+    assert all(float(rec["compatibility_penalty"]["total"]) == 0.0 for rec in selected)
+
+
+def test_tetris_disjoint_batch_select_rejects_overlapping_supports() -> None:
+    cfg = FullScoreConfig(
+        batch_target_size=2,
+        batch_size_cap=2,
+        batch_near_degenerate_ratio=0.9,
+    )
+    rec_a = _tetris_record(
+        candidate_label="a_x0",
+        pauli_label="xe",
+        full_v2_score=1.0,
+        candidate_pool_index=0,
+    )
+    rec_b = _tetris_record(
+        candidate_label="b_z0",
+        pauli_label="ze",
+        full_v2_score=0.99,
+        candidate_pool_index=1,
+    )
+
+    selected, summary = tetris_disjoint_batch_select(
+        [rec_a, rec_b],
+        cfg=cfg,
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert [rec["candidate_label"] for rec in selected] == ["a_x0"]
+    assert summary["selected"] is False
+    assert summary["reason"] == "singleton_shell"
+    assert summary["selected_count"] == 1
+    assert summary["rejected_overlap_count"] == 1
+    assert summary["selected_support_sets"] == [[0]]
+    assert float(summary["additivity_defect"]) == 0.0
+
+
+def test_overlap_orthogonal_batch_select_keeps_low_overlap_shell_pair() -> None:
+    cfg = FullScoreConfig(
+        batch_target_size=2,
+        batch_size_cap=2,
+        batch_near_degenerate_ratio=0.9,
+    )
+    rec_a = _tetris_record(
+        candidate_label="a_x0",
+        pauli_label="xe",
+        full_v2_score=1.0,
+        candidate_pool_index=0,
+    )
+    rec_b = _tetris_record(
+        candidate_label="b_y1",
+        pauli_label="ey",
+        full_v2_score=0.95,
+        candidate_pool_index=1,
+    )
+
+    selected, summary = overlap_orthogonal_batch_select(
+        [rec_b, rec_a],
+        cfg=cfg,
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert [rec["candidate_label"] for rec in selected] == ["a_x0", "b_y1"]
+    assert summary["selection_mode"] == "overlap_orthogonal_benchmark"
+    assert summary["selected"] is True
+    assert summary["selected_count"] == 2
+    assert summary["rejected_overlap_count"] == 0
+    assert summary["rejected_invalid_feature_count"] == 0
+    assert float(summary["overlap_threshold"]) == pytest.approx(0.15)
+    assert float(summary["max_pairwise_overlap"]) == pytest.approx(0.0)
+    assert float(summary["joint_gain"]) == pytest.approx(1.95)
+    assert all(float(rec["compatibility_penalty"]["total"]) == 0.0 for rec in selected)
+
+
+def test_overlap_orthogonal_batch_select_rejects_high_overlap_follow_on() -> None:
+    cfg = FullScoreConfig(
+        batch_target_size=2,
+        batch_size_cap=2,
+        batch_near_degenerate_ratio=0.9,
+    )
+    rec_a = _tetris_record(
+        candidate_label="a_x0",
+        pauli_label="xe",
+        full_v2_score=1.0,
+        candidate_pool_index=0,
+    )
+    rec_b = _tetris_record(
+        candidate_label="b_x0_duplicate",
+        pauli_label="xe",
+        full_v2_score=0.99,
+        candidate_pool_index=1,
+    )
+
+    selected, summary = overlap_orthogonal_batch_select(
+        [rec_a, rec_b],
+        cfg=cfg,
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert [rec["candidate_label"] for rec in selected] == ["a_x0"]
+    assert summary["selected"] is False
+    assert summary["reason"] == "singleton_shell"
+    assert summary["selected_count"] == 1
+    assert summary["rejected_overlap_count"] == 1
+    assert summary["rejected_invalid_feature_count"] == 0
+    assert float(summary["additivity_defect"]) == 0.0
+
+
+def test_ceo_commuting_batch_select_keeps_pairwise_commuting_shell_pair() -> None:
+    cfg = FullScoreConfig(
+        batch_target_size=2,
+        batch_size_cap=2,
+        batch_near_degenerate_ratio=0.9,
+    )
+    rec_a = _tetris_record(
+        candidate_label="a_xx",
+        pauli_label="xx",
+        full_v2_score=1.0,
+        candidate_pool_index=0,
+    )
+    rec_b = _tetris_record(
+        candidate_label="b_yy",
+        pauli_label="yy",
+        full_v2_score=0.95,
+        candidate_pool_index=1,
+    )
+
+    selected, summary = ceo_commuting_batch_select(
+        [rec_b, rec_a],
+        cfg=cfg,
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert [rec["candidate_label"] for rec in selected] == ["a_xx", "b_yy"]
+    assert summary["selection_mode"] == "ceo_commuting_benchmark"
+    assert summary["selected"] is True
+    assert summary["selected_count"] == 2
+    assert summary["rejected_noncommuting_count"] == 0
+    assert summary["rejected_invalid_pauli_count"] == 0
+    assert float(summary["joint_gain"]) == pytest.approx(1.95)
+    assert all(float(rec["compatibility_penalty"]["total"]) == 0.0 for rec in selected)
+
+
+def test_ceo_commuting_batch_select_rejects_noncommuting_follow_on() -> None:
+    cfg = FullScoreConfig(
+        batch_target_size=2,
+        batch_size_cap=2,
+        batch_near_degenerate_ratio=0.9,
+    )
+    rec_a = _tetris_record(
+        candidate_label="a_x0",
+        pauli_label="xe",
+        full_v2_score=1.0,
+        candidate_pool_index=0,
+    )
+    rec_b = _tetris_record(
+        candidate_label="b_z0",
+        pauli_label="ze",
+        full_v2_score=0.99,
+        candidate_pool_index=1,
+    )
+
+    selected, summary = ceo_commuting_batch_select(
+        [rec_a, rec_b],
+        cfg=cfg,
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert [rec["candidate_label"] for rec in selected] == ["a_x0"]
+    assert summary["selected"] is False
+    assert summary["reason"] == "singleton_shell"
+    assert summary["selected_count"] == 1
+    assert summary["rejected_noncommuting_count"] == 1
+    assert summary["rejected_invalid_pauli_count"] == 0
+    assert float(summary["additivity_defect"]) == 0.0
+
+
+def test_select_phase2_batch_records_routes_ceo_commuting_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    records = [
+        _tetris_record(
+            candidate_label="a_x0",
+            pauli_label="xe",
+            full_v2_score=1.0,
+            candidate_pool_index=0,
+        )
+    ]
+    calls: dict[str, object] = {}
+
+    def _fake_ceo_batch_select(ranked_records, **kwargs):  # noqa: ANN001, ANN003 - test shim
+        calls["records"] = list(ranked_records)
+        calls["kwargs"] = dict(kwargs)
+        return [dict(ranked_records[0])], {"selection_mode": "ceo_commuting_benchmark", "reason": "delegated"}
+
+    monkeypatch.setattr(scoring_mod, "ceo_commuting_batch_select", _fake_ceo_batch_select)
+
+    selected, summary = select_phase2_batch_records(
+        records,
+        cfg=FullScoreConfig(batch_selection_mode="ceo_commuting_benchmark"),
+        selected_ops=[],
+        theta=np.zeros(0, dtype=float),
+        psi_ref=np.zeros(1, dtype=complex),
+        psi_state=np.zeros(1, dtype=complex),
+        h_compiled=object(),
+        novelty_oracle=object(),
+        curvature_oracle=object(),
+        compiled_cache={},
+        pauli_action_cache={},
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert selected[0]["candidate_label"] == "a_x0"
+    assert summary["selection_mode"] == "ceo_commuting_benchmark"
+    assert summary["reason"] == "delegated"
+    assert calls["records"] == records
+    assert calls["kwargs"]["tie_break_score_key"] == "phase2_raw_score"
+
+
+def test_select_phase2_batch_records_routes_overlap_orthogonal_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    records = [
+        _tetris_record(
+            candidate_label="a_x0",
+            pauli_label="xe",
+            full_v2_score=1.0,
+            candidate_pool_index=0,
+        )
+    ]
+    calls: dict[str, object] = {}
+
+    def _fake_overlap_batch_select(ranked_records, **kwargs):  # noqa: ANN001, ANN003 - test shim
+        calls["records"] = list(ranked_records)
+        calls["kwargs"] = dict(kwargs)
+        return [dict(ranked_records[0])], {"selection_mode": "overlap_orthogonal_benchmark", "reason": "delegated"}
+
+    monkeypatch.setattr(scoring_mod, "overlap_orthogonal_batch_select", _fake_overlap_batch_select)
+
+    selected, summary = select_phase2_batch_records(
+        records,
+        cfg=FullScoreConfig(batch_selection_mode="overlap_orthogonal_benchmark"),
+        selected_ops=[],
+        theta=np.zeros(0, dtype=float),
+        psi_ref=np.zeros(1, dtype=complex),
+        psi_state=np.zeros(1, dtype=complex),
+        h_compiled=object(),
+        novelty_oracle=object(),
+        curvature_oracle=object(),
+        compiled_cache={},
+        pauli_action_cache={},
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert selected[0]["candidate_label"] == "a_x0"
+    assert summary["selection_mode"] == "overlap_orthogonal_benchmark"
+    assert summary["reason"] == "delegated"
+    assert calls["records"] == records
+    assert calls["kwargs"]["tie_break_score_key"] == "phase2_raw_score"
+
+
+def test_select_phase2_batch_records_default_delegates_to_reduced_plane(monkeypatch: pytest.MonkeyPatch) -> None:
+    records = [
+        _tetris_record(
+            candidate_label="a_x0",
+            pauli_label="xe",
+            full_v2_score=1.0,
+            candidate_pool_index=0,
+        )
+    ]
+    calls: dict[str, object] = {}
+
+    def _fake_reduced_plane_batch_select(ranked_records, **kwargs):  # noqa: ANN001, ANN003 - test shim
+        calls["records"] = list(ranked_records)
+        calls["kwargs"] = dict(kwargs)
+        return [dict(ranked_records[0])], {"reason": "delegated"}
+
+    monkeypatch.setattr(scoring_mod, "reduced_plane_batch_select", _fake_reduced_plane_batch_select)
+
+    selected, summary = select_phase2_batch_records(
+        records,
+        cfg=FullScoreConfig(),
+        selected_ops=[],
+        theta=np.zeros(0, dtype=float),
+        psi_ref=np.zeros(1, dtype=complex),
+        psi_state=np.zeros(1, dtype=complex),
+        h_compiled=object(),
+        novelty_oracle=object(),
+        curvature_oracle=object(),
+        compiled_cache={},
+        pauli_action_cache={},
+        tie_break_score_key="phase2_raw_score",
+    )
+
+    assert selected[0]["candidate_label"] == "a_x0"
+    assert summary["selection_mode"] == "reduced_plane"
+    assert summary["reason"] == "delegated"
+    assert calls["records"] == records
+    assert calls["kwargs"]["tie_break_score_key"] == "phase2_raw_score"
+
+
 def test_phase1_compile_cost_oracle_penalizes_heavier_pauli_structure() -> None:
     oracle = Phase1CompileCostOracle()
     light_term = type(
@@ -1351,3 +1718,95 @@ def test_build_candidate_features_carries_generator_and_symmetry_metadata() -> N
     assert feat.symmetry_mode == "phase3_shared_spec"
     assert feat.symmetry_mitigation_mode == "verify_only"
     assert feat.remaining_evaluations_proxy == pytest.approx(4.0)
+
+
+def test_signed_backend_compile_cost_rewards_cancellation_in_simple_score() -> None:
+    cfg = SimpleScoreConfig(lambda_compile=1.0, lambda_measure=0.0, lambda_leak=0.0, burden_floor=0.25)
+    meas = MeasurementCacheAudit()
+    cost = CompileCostEstimate(
+        new_pauli_actions=1.0,
+        new_rotation_steps=1.0,
+        position_shift_span=0.0,
+        refit_active_count=1.0,
+        proxy_total=3.0,
+        source_mode="backend_transpile_v1",
+        penalty_total=-0.5,
+        depth_surrogate=-0.5,
+        compile_gate_open=True,
+        raw_delta_compiled_count_2q=-1.0,
+        raw_delta_compiled_depth=-2.0,
+        raw_delta_compiled_size=-3.0,
+        delta_compiled_count_2q=0.0,
+        delta_compiled_depth=0.0,
+        delta_compiled_size=0.0,
+    )
+    feat = build_candidate_features(
+        stage_name="core",
+        candidate_label="cancel",
+        candidate_family="core",
+        candidate_pool_index=0,
+        position_id=0,
+        append_position=0,
+        positions_considered=[0],
+        gradient_signed=1.0,
+        metric_proxy=1.0,
+        sigma_hat=0.0,
+        refit_window_indices=[0],
+        compile_cost=cost,
+        measurement_stats=meas.estimate(["x"]),
+        leakage_penalty=0.0,
+        stage_gate_open=True,
+        leakage_gate_open=True,
+        trough_probe_triggered=False,
+        trough_detected=False,
+        cfg=cfg,
+    )
+    assert feat.compile_cost_total == pytest.approx(-0.5)
+    assert float(feat.simple_score or 0.0) == pytest.approx(2.0)
+
+
+def test_signed_backend_compile_cost_is_floored_not_singular_in_full_score() -> None:
+    cfg = FullScoreConfig(wD=1.0, wG=0.0, wC=0.0, wP=0.0, wc=0.0, lifetime_weight=0.0, burden_floor=0.25)
+    meas = MeasurementCacheAudit()
+
+    def _feat(label: str, depth_cost: float):
+        cost = CompileCostEstimate(
+            new_pauli_actions=1.0,
+            new_rotation_steps=1.0,
+            position_shift_span=0.0,
+            refit_active_count=1.0,
+            proxy_total=1.0,
+            source_mode="backend_transpile_v1",
+            penalty_total=depth_cost,
+            depth_surrogate=depth_cost,
+            compile_gate_open=True,
+        )
+        return build_candidate_features(
+            stage_name="core",
+            candidate_label=label,
+            candidate_family="core",
+            candidate_pool_index=0,
+            position_id=0,
+            append_position=0,
+            positions_considered=[0],
+            gradient_signed=0.5,
+            metric_proxy=1.0,
+            sigma_hat=0.0,
+            refit_window_indices=[0],
+            compile_cost=cost,
+            measurement_stats=meas.estimate(["x"]),
+            leakage_penalty=0.0,
+            stage_gate_open=True,
+            leakage_gate_open=True,
+            trough_probe_triggered=False,
+            trough_detected=False,
+            cfg=SimpleScoreConfig(),
+            cheap_score_cfg=cfg,
+        )
+
+    cancel = _feat("cancel", -10.0)
+    costly = _feat("costly", 1.0)
+    cancel_score, _ = full_v2_score(cancel, cfg)
+    costly_score, _ = full_v2_score(costly, cfg)
+    assert cancel_score > costly_score
+    assert cancel_score < float("inf")

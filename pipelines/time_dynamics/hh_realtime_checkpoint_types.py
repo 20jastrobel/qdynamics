@@ -195,8 +195,18 @@ def _finite_float_or_none(value: Any) -> float | None:
     return numeric if np.isfinite(numeric) else None
 
 
+STABLE_EARLY_STOP_PREFIX = "progress_observables_stable:"
+
+
+def is_successful_stable_early_stop_reason(reason: Any) -> bool:
+    text = "" if reason is None else str(reason).strip()
+    if text.lower() in {"", "none", "null"}:
+        return False
+    return bool(text.startswith(STABLE_EARLY_STOP_PREFIX))
+
+
 """
-Built Math: full_horizon_gate = reached(t_final) ∧ reached(N_expected) ∧ no_early_stop.
+Built Math: full_horizon_gate = reached(t_final) ∧ reached(N_expected) ∨ accepted_stable_early_stop.
 """
 def full_horizon_completion_fields(
     rows: Sequence[Mapping[str, Any]],
@@ -204,6 +214,7 @@ def full_horizon_completion_fields(
     expected_t_final: float,
     expected_row_count: int,
     early_stop_reason: Any = None,
+    stable_early_stop_accepted: bool = False,
     final_time_tol: float = 1.0e-9,
 ) -> dict[str, Any]:
     """Return explicit full-horizon completion gate fields for result summaries/rankings."""
@@ -218,19 +229,36 @@ def full_horizon_completion_fields(
         final_time is not None and final_time >= expected_final - float(final_time_tol)
     )
     reached_expected_rows = bool(observed_count >= expected_count)
-    if early_reason not in {None, ""}:
+    stable_early_stop = bool(
+        bool(stable_early_stop_accepted)
+        and
+        early_reason not in {None, ""}
+        and bool(physical_rows)
+        and is_successful_stable_early_stop_reason(early_reason)
+    )
+    if stable_early_stop:
+        gate_reason = f"stable_early_stop:{early_reason}"
+        completion_kind = "stable_early_stop"
+    elif early_reason not in {None, ""}:
         gate_reason = f"early_stop:{early_reason}"
+        completion_kind = "failed"
     elif not physical_rows:
         gate_reason = "no_physical_rows"
+        completion_kind = "failed"
     elif not reached_final_time:
         gate_reason = "final_time_short"
+        completion_kind = "failed"
     elif not reached_expected_rows:
         gate_reason = "row_count_short"
+        completion_kind = "failed"
     else:
         gate_reason = "passed"
-    passed = bool(str(gate_reason) == "passed")
+        completion_kind = "completed"
+    passed = bool(str(gate_reason) == "passed" or stable_early_stop)
     return {
         "full_horizon_gate_passed": bool(passed),
+        "full_horizon_completion_kind": str(completion_kind),
+        "full_horizon_successful_early_stop": bool(stable_early_stop),
         "full_horizon_gate_reason": str(gate_reason),
         "full_horizon_expected_t_final": float(expected_final),
         "full_horizon_final_time": (None if final_time is None else float(final_time)),
@@ -317,6 +345,9 @@ class RealtimeCheckpointConfig:
     progress_early_stop_site_error_mean_max: float | None = None
     progress_early_stop_primary_density_error_mean_max: float | None = None
     progress_early_stop_energy_error_mean_max: float | None = None
+    progress_early_stop_site_span_max: float | None = None
+    progress_early_stop_primary_density_span_max: float | None = None
+    progress_early_stop_energy_span_max: float | None = None
     exact_forecast_guardrail_mode: str = "off"
     exact_forecast_fidelity_loss_tol: float = 0.0
     exact_forecast_abs_energy_error_increase_tol: float = 0.0
@@ -330,11 +361,16 @@ class RealtimeCheckpointConfig:
     miss_abs_threshold: float = 0.0
     miss_persistence_window: int = 1
     miss_persistence_count: int = 1
-    integrator_policy: str = "euler"
+    integrator_policy: str = "auto_euler_rk4"
     integrator_columnarity_threshold: float = 0.80
     integrator_curvature_threshold: float = 0.10
     integrator_euler_fs_error_threshold: float = 1.0e-3
     integrator_condition_max: float = 1.0e10
+    integrator_euler_min_time_fraction: float = 0.35
+    integrator_euler_observable_window: int = 16
+    integrator_euler_site_span_max: float | None = None
+    integrator_euler_primary_density_span_max: float | None = None
+    integrator_euler_energy_span_max: float | None = None
     gain_ratio_threshold: float = 0.02
     append_margin_abs: float = 1e-6
     append_no_harm_guard_enabled: bool = True
@@ -351,6 +387,7 @@ class RealtimeCheckpointConfig:
     shortlist_size: int = 4
     shortlist_fraction: float = 0.15
     active_window_size: int = 3
+    measurement_active_window_size: int = 0
     max_probe_positions: int = 4
     regularization_lambda: float = 1e-8
     candidate_regularization_lambda: float = 1e-8
@@ -386,6 +423,30 @@ class RealtimeCheckpointConfig:
     prune_max_candidates: int = 2
     prune_cooldown_steps: int = 2
     prune_safe_miss_increase_tol: float = 0.01
+    prune_no_harm_guard_enabled: bool = True
+    prune_no_harm_score_increase_tol: float = 0.0
+    prune_no_harm_step_residual_ratio_increase_tol: float = 1.0e-6
+    prune_schur_ladder_mode: str = "nested_runtime_v1"
+    prune_schur_ladder_local_radius: int = 1
+    prune_schur_monotonicity_tol: float = 1.0e-9
+    prune_loss_norm_epsilon: float = 1.0e-14
+    prune_differential_miss_tol: float = 1.0e-2
+    prune_high_miss_differential_enabled: bool = True
+    prune_projection_mode: str = "state_tangent_ls_v1"
+    prune_projection_rounds: int = 2
+    prune_projection_max_active_runtime: int = 64
+    prune_projection_trust_radius: float = 5.0e-2
+    prune_projection_state_weight: float = 1.0
+    prune_projection_observable_weight: float = 0.25
+    prune_projection_regularization: float = 1.0e-8
+    prune_ray_distance_tol: float = 5.0e-2
+    prune_shadow_enabled: bool = True
+    prune_shadow_horizon_steps: int = 2
+    prune_shadow_score_tol: float = 1.0e-2
+    prune_shadow_score_increase_tol: float = 0.0
+    prune_shadow_scale_floor: float = 1.0e-6
+    prune_persistence_window: int = 1
+    prune_persistence_required: int = 1
     prune_state_jump_l2_tol: float = 0.05
     prune_theta_block_tol: float = 0.05
     prune_appended_origin_bias_enabled: bool = True
@@ -574,6 +635,19 @@ class CheckpointLedgerEntry:
     prune_cached_loss_selected: float | None = None
     prune_stagnation_score_selected: float | None = None
     post_prune_state_jump_l2: float | None = None
+    prune_schur_raw_loss_selected: float | None = None
+    prune_schur_normalized_loss_selected: float | None = None
+    prune_schur_selected_rung: int | None = None
+    prune_schur_monotonicity_status_selected: str | None = None
+    prune_differential_miss_selected: float | None = None
+    prune_permit_path_selected: str | None = None
+    prune_projection_objective_selected: float | None = None
+    prune_projected_state_jump_l2_selected: float | None = None
+    prune_ray_distance_selected: float | None = None
+    prune_shadow_score_selected: float | None = None
+    prune_persistence_count_selected: int | None = None
+    prune_persistence_required_selected: int | None = None
+    prune_persistence_passed_selected: bool | None = None
     prune_origin_kind_selected: str | None = None
     prune_age_checkpoints_selected: int | None = None
     prune_appended_origin_bias_factor_selected: float | None = None
@@ -586,6 +660,13 @@ class CheckpointLedgerEntry:
     integrator_condition_number: float | None = None
     integrator_condition_pass: bool | None = None
     integrator_rho_miss_pass: bool | None = None
+    integrator_time_fraction: float | None = None
+    integrator_euler_min_time_fraction: float | None = None
+    integrator_euler_time_gate_pass: bool | None = None
+    integrator_euler_observable_gate_pass: bool | None = None
+    integrator_euler_site_span: float | None = None
+    integrator_euler_primary_density_span: float | None = None
+    integrator_euler_energy_span: float | None = None
     integrator_error: str | None = None
     proposed_action_kind: str | None = None
     proposed_candidate_label: str | None = None
@@ -612,6 +693,12 @@ class CheckpointLedgerEntry:
     requested_mode: str = "exact_v1"
     decision_backend: str = "exact"
     decision_noise_mode: str | None = None
+    controller_exact_input_mode: str = "benchmark_exact"
+    decision_data_flow: str = "unknown"
+    uses_reference_for_decision: bool = False
+    uses_future_exact_forecast_for_decision: bool = False
+    uses_statevector_as_ideal_observable_estimator: bool = False
+    strict_measurement_oracle_certified: bool = False
     oracle_decision_used: bool = False
     oracle_attempted: bool = False
     oracle_estimate_kind: str | None = None
@@ -840,14 +927,75 @@ def make_checkpoint_context(
     )
 
 
+def make_measurement_checkpoint_context(
+    *,
+    checkpoint_index: int,
+    time_start: float,
+    time_stop: float | None,
+    scaffold_labels: Sequence[str],
+    theta: np.ndarray | Sequence[float],
+    logical_count: int,
+    runtime_count: int,
+    resolved_family: str,
+    grouping_mode: str,
+    structure_locked: bool,
+) -> CheckpointContext:
+    """Build a checkpoint identity without materializing an exact statevector.
+
+    Strict QPU-faithful controller lanes must key measurements by scaffold and
+    parameters only; they intentionally do not call statevector preparation just
+    to populate identity fields.
+    """
+
+    scaffold_hash = hash_scaffold_labels(
+        scaffold_labels,
+        logical_count=int(logical_count),
+        runtime_count=int(runtime_count),
+    )
+    theta_hash = hash_theta_vector(theta)
+    state_hash = hash_measurement_state(
+        scaffold_labels=scaffold_labels,
+        logical_count=int(logical_count),
+        runtime_count=int(runtime_count),
+        theta=theta,
+    )
+    checkpoint_id = _hash_jsonable(
+        {
+            "checkpoint_index": int(checkpoint_index),
+            "time_start": float(time_start),
+            "time_stop": None if time_stop is None else float(time_stop),
+            "scaffold_hash": str(scaffold_hash),
+            "theta_hash": str(theta_hash),
+            "measurement_state_hash": str(state_hash),
+        }
+    )
+    return CheckpointContext(
+        checkpoint_index=int(checkpoint_index),
+        time_start=float(time_start),
+        time_stop=(None if time_stop is None else float(time_stop)),
+        checkpoint_id=str(checkpoint_id),
+        scaffold_hash=str(scaffold_hash),
+        theta_hash=str(theta_hash),
+        state_hash=str(state_hash),
+        resolved_family=str(resolved_family),
+        grouping_mode=str(grouping_mode),
+        branch_id=0,
+        structure_locked=bool(structure_locked),
+    )
+
+
 def normalize_realtime_controller_mode(raw: str | None) -> str:
     text = "off" if raw is None else str(raw).strip().lower()
     aliases = {
         "live_v1": "exact_v1",
         "oracle_live_v1": "oracle_v1",
+        "ideal_observable_v1": "observable_v1",
+        "statevector_observable_v1": "observable_v1",
+        "cheap_statevector_v1": "observable_v1",
+        "qpu_faithful_statevector_v1": "observable_v1",
     }
     normalized = aliases.get(text, text)
-    if normalized not in {"off", "exact_v1", "oracle_v1"}:
+    if normalized not in {"off", "exact_v1", "oracle_v1", "observable_v1"}:
         raise ValueError(f"Unsupported realtime checkpoint controller mode {raw!r}.")
     return str(normalized)
 
@@ -863,6 +1011,359 @@ def normalize_reference_mode(raw: str | None) -> str:
     if normalized not in {"off", "benchmark_exact"}:
         raise ValueError(f"Unsupported realtime checkpoint controller reference mode {raw!r}.")
     return str(normalized)
+
+
+DECISION_DATA_FLOW_CONTROLLER_DISABLED = "controller_disabled"
+DECISION_DATA_FLOW_EXACT_ASSISTED = "exact_assisted_controller"
+DECISION_DATA_FLOW_IDEAL_OBSERVABLE = "ideal_observable_estimator"
+DECISION_DATA_FLOW_LOCAL_PREPARED_STATE = "local_prepared_state_geometry"
+DECISION_DATA_FLOW_MEASUREMENT_ORACLE = "measurement_oracle"
+DECISION_DATA_FLOW_MIXED = "mixed"
+DECISION_DATA_FLOW_UNKNOWN = "unknown"
+
+
+def decision_data_flow_fields(
+    *,
+    controller_mode: str | None,
+    controller_exact_input_mode: str | None,
+    decision_backend: str | None,
+    decision_noise_mode: str | None,
+    strict_qpu_faithful: bool = False,
+    uses_reference_for_decision: bool = False,
+    uses_future_exact_forecast_for_decision: bool = False,
+) -> dict[str, Any]:
+    """Return additive decision-data-flow telemetry for one decision row.
+
+    ``local_prepared_state_geometry`` means current prepared scaffold/candidate
+    state geometry, not an ED target state or exact future/reference trajectory.
+    """
+
+    mode = "" if controller_mode is None else str(controller_mode).strip().lower()
+    exact_input_mode = normalize_reference_mode(controller_exact_input_mode)
+    backend = "" if decision_backend is None else str(decision_backend).strip().lower()
+    noise = "" if decision_noise_mode is None else str(decision_noise_mode).strip().lower()
+    uses_reference = bool(uses_reference_for_decision)
+    uses_future = bool(uses_future_exact_forecast_for_decision)
+
+    if uses_reference or uses_future:
+        flow = DECISION_DATA_FLOW_EXACT_ASSISTED
+        uses_statevector = False
+    elif mode == "off" or backend == "off":
+        flow = DECISION_DATA_FLOW_CONTROLLER_DISABLED
+        uses_statevector = False
+    elif backend == "ideal_observable":
+        flow = DECISION_DATA_FLOW_IDEAL_OBSERVABLE
+        uses_statevector = True
+    elif backend == "oracle":
+        if noise == "ideal":
+            flow = DECISION_DATA_FLOW_IDEAL_OBSERVABLE
+            uses_statevector = True
+        else:
+            flow = DECISION_DATA_FLOW_MEASUREMENT_ORACLE
+            uses_statevector = False
+    elif backend == "exact":
+        flow = DECISION_DATA_FLOW_LOCAL_PREPARED_STATE
+        uses_statevector = True
+    elif "," in backend or backend == "mixed":
+        flow = DECISION_DATA_FLOW_MIXED
+        uses_statevector = False
+    else:
+        flow = DECISION_DATA_FLOW_UNKNOWN
+        uses_statevector = False
+
+    strict_certified = bool(
+        strict_qpu_faithful
+        and exact_input_mode == "off"
+        and not uses_reference
+        and not uses_future
+        and backend in {"oracle", "ideal_observable"}
+        and flow
+        in {
+            DECISION_DATA_FLOW_IDEAL_OBSERVABLE,
+            DECISION_DATA_FLOW_MEASUREMENT_ORACLE,
+        }
+    )
+    return {
+        "controller_exact_input_mode": str(exact_input_mode),
+        "decision_data_flow": str(flow),
+        "uses_reference_for_decision": bool(uses_reference),
+        "uses_future_exact_forecast_for_decision": bool(uses_future),
+        "uses_statevector_as_ideal_observable_estimator": bool(uses_statevector),
+        "strict_measurement_oracle_certified": bool(strict_certified),
+    }
+
+
+def _strict_contract_meaningful(value: Any) -> bool:
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        return value.strip().lower() not in {"", "none", "null", "off", "false"}
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        try:
+            return bool(np.isfinite(float(value)) and abs(float(value)) > 0.0)
+        except Exception:
+            return True
+    if isinstance(value, Mapping):
+        return any(_strict_contract_meaningful(item) for item in value.values())
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return any(_strict_contract_meaningful(item) for item in value)
+    return bool(value)
+
+
+def _strict_contract_string(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _strict_contract_histogram(values: Sequence[Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for value in values:
+        if value in {None, ""}:
+            continue
+        key = str(value)
+        counts[key] = int(counts.get(key, 0)) + 1
+    return dict(sorted(counts.items()))
+
+
+def strict_qpu_faithful_decision_contract(
+    *,
+    summary: Mapping[str, Any] | None = None,
+    reference: Mapping[str, Any] | None = None,
+    decision_rows: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Audit the decision-path purity contract for strict QPU-faithful routes.
+
+    This helper intentionally audits only controller decision telemetry. Exact/ED
+    observables and overlays may be attached later for diagnostics/reporting, but
+    exact backends, benchmark references, exact audit helpers, or exact forecast
+    data must never appear in the strict controller decision path.
+    """
+
+    summary_map = summary if isinstance(summary, Mapping) else {}
+    reference_map = reference if isinstance(reference, Mapping) else {}
+    rows = [dict(row) for row in decision_rows if isinstance(row, Mapping)]
+    violations: list[str] = []
+
+    def _violate(reason: str) -> None:
+        if reason not in violations:
+            violations.append(str(reason))
+
+    summary_reference_mode = _strict_contract_string(summary_map.get("reference_mode", "off")).lower()
+    reference_reference_mode = _strict_contract_string(reference_map.get("reference_mode", "off")).lower()
+    summary_controller_exact_input_mode = _strict_contract_string(
+        summary_map.get(
+            "controller_exact_input_mode",
+            summary_map.get("controller_reference_mode", summary_reference_mode or "off"),
+        )
+    ).lower()
+    reference_controller_exact_input_mode = _strict_contract_string(
+        reference_map.get(
+            "controller_exact_input_mode",
+            reference_map.get("controller_reference_mode", reference_reference_mode or "off"),
+        )
+    ).lower()
+    reference_mode = (
+        "benchmark_exact"
+        if "benchmark_exact" in {summary_reference_mode, reference_reference_mode}
+        else (summary_reference_mode or reference_reference_mode or "off")
+    )
+    summary_reference_enabled = bool(summary_map.get("reference_enabled", False))
+    reference_reference_enabled = bool(reference_map.get("reference_enabled", False))
+    reference_enabled = bool(summary_reference_enabled or reference_reference_enabled)
+    if summary_reference_enabled:
+        _violate("summary.reference_enabled=true")
+    if reference_reference_enabled:
+        _violate("reference.reference_enabled=true")
+    if summary_reference_mode == "benchmark_exact":
+        _violate("summary.reference_mode=benchmark_exact")
+    if reference_reference_mode == "benchmark_exact":
+        _violate("reference.reference_mode=benchmark_exact")
+    if summary_controller_exact_input_mode == "benchmark_exact":
+        _violate("summary.controller_exact_input_mode=benchmark_exact")
+    if reference_controller_exact_input_mode == "benchmark_exact":
+        _violate("reference.controller_exact_input_mode=benchmark_exact")
+    summary_uses_reference = bool(summary_map.get("uses_reference_for_decision", False))
+    reference_uses_reference = bool(reference_map.get("uses_reference_for_decision", False))
+    summary_uses_future_forecast = bool(
+        summary_map.get("uses_future_exact_forecast_for_decision", False)
+    )
+    reference_uses_future_forecast = bool(
+        reference_map.get("uses_future_exact_forecast_for_decision", False)
+    )
+    if summary_uses_reference:
+        _violate("summary.uses_reference_for_decision=true")
+    if reference_uses_reference:
+        _violate("reference.uses_reference_for_decision=true")
+    if summary_uses_future_forecast:
+        _violate("summary.uses_future_exact_forecast_for_decision=true")
+    if reference_uses_future_forecast:
+        _violate("reference.uses_future_exact_forecast_for_decision=true")
+
+    try:
+        summary_exact_decisions = int(summary_map.get("exact_decision_checkpoints", 0) or 0)
+    except Exception:
+        summary_exact_decisions = 0
+        _violate("summary.exact_decision_checkpoints=non_integer")
+    if summary_exact_decisions > 0:
+        _violate(f"summary.exact_decision_checkpoints={summary_exact_decisions}")
+
+    for key, value in summary_map.items():
+        key_text = str(key)
+        if key_text in {
+            "exact_audit_helper_active",
+            "exact_audit_active",
+            "exact_audit_enabled",
+            "exact_step_forecast_active",
+            "state_at_active",
+        } and _strict_contract_meaningful(value):
+            _violate(f"summary.{key_text}=active")
+        if key_text.startswith("exact_forecast_") and _strict_contract_meaningful(value):
+            _violate(f"summary.{key_text}=present")
+
+    row_backends: list[str] = []
+    row_noise_modes: list[str] = []
+    row_data_flows: list[str] = []
+    row_exact_decisions = 0
+    row_oracle_decisions = 0
+    row_ideal_observable_decisions = 0
+    row_uses_reference = False
+    row_uses_future_forecast = False
+    row_uses_statevector_estimator = False
+    row_strict_certified_values: list[bool] = []
+    forbidden_key_tokens = (
+        "exact_audit",
+        "exact_step_forecast",
+        "state_at",
+    )
+    forbidden_exact_prefixes = (
+        "exact_forecast_",
+        "exact_v1_selection",
+    )
+    forbidden_reason_keys = {
+        "decision_override_reason",
+        "repair_rescue_reason",
+        "forecast_veto_reason",
+        "strict_no_admit_reason",
+    }
+
+    def _audit_value(*, row_index: int, path: str, key: str, value: Any) -> None:
+        key_text = str(key)
+        key_lower = key_text.lower()
+        if key_lower == "exact_reference_used_for_veto" and bool(value):
+            _violate(f"row[{row_index}].{path}=true")
+        if key_lower == "exact_reference_logging" and _strict_contract_meaningful(value):
+            _violate(f"row[{row_index}].{path}=present")
+        if any(token in key_lower for token in forbidden_key_tokens) and _strict_contract_meaningful(value):
+            _violate(f"row[{row_index}].{path}=present")
+        if key_lower.startswith(forbidden_exact_prefixes) and _strict_contract_meaningful(value):
+            _violate(f"row[{row_index}].{path}=present")
+        if key_text in forbidden_reason_keys:
+            text = _strict_contract_string(value).lower()
+            if text.startswith("exact_forecast_") or text.startswith("exact_v1_"):
+                _violate(f"row[{row_index}].{path}={value}")
+        if key_lower == "forecast_mode" and "exact" in _strict_contract_string(value).lower():
+            _violate(f"row[{row_index}].{path}={value}")
+        if isinstance(value, Mapping):
+            for child_key, child_value in value.items():
+                _audit_value(
+                    row_index=row_index,
+                    path=f"{path}.{child_key}",
+                    key=str(child_key),
+                    value=child_value,
+                )
+
+    for idx, row in enumerate(rows):
+        backend_raw = row.get("decision_backend", None)
+        backend = _strict_contract_string(backend_raw).lower()
+        if backend == "exact":
+            row_exact_decisions += 1
+        if backend == "oracle":
+            row_oracle_decisions += 1
+        if backend == "ideal_observable":
+            row_ideal_observable_decisions += 1
+        if backend:
+            row_backends.append(backend)
+            if backend not in {"oracle", "ideal_observable"}:
+                _violate(f"row[{idx}].decision_backend={backend}")
+        else:
+            _violate(f"row[{idx}].decision_backend=missing")
+        noise_mode = _strict_contract_string(row.get("decision_noise_mode", None)).lower()
+        if noise_mode:
+            row_noise_modes.append(noise_mode)
+        if bool(row.get("reference_enabled", False)):
+            _violate(f"row[{idx}].reference_enabled=true")
+        if _strict_contract_string(row.get("reference_mode", "off")).lower() == "benchmark_exact":
+            _violate(f"row[{idx}].reference_mode=benchmark_exact")
+        controller_exact_input_mode = _strict_contract_string(
+            row.get(
+                "controller_exact_input_mode",
+                row.get("controller_reference_mode", row.get("reference_mode", "off")),
+            )
+        ).lower()
+        if controller_exact_input_mode == "benchmark_exact":
+            _violate(f"row[{idx}].controller_exact_input_mode=benchmark_exact")
+        data_flow = _strict_contract_string(row.get("decision_data_flow", "")).lower()
+        if data_flow:
+            row_data_flows.append(data_flow)
+            if data_flow == DECISION_DATA_FLOW_EXACT_ASSISTED:
+                _violate(f"row[{idx}].decision_data_flow={data_flow}")
+        if bool(row.get("uses_reference_for_decision", False)):
+            row_uses_reference = True
+            _violate(f"row[{idx}].uses_reference_for_decision=true")
+        if bool(row.get("uses_future_exact_forecast_for_decision", False)):
+            row_uses_future_forecast = True
+            _violate(f"row[{idx}].uses_future_exact_forecast_for_decision=true")
+        if bool(row.get("uses_statevector_as_ideal_observable_estimator", False)):
+            row_uses_statevector_estimator = True
+        if "strict_measurement_oracle_certified" in row:
+            row_strict_certified_values.append(
+                bool(row.get("strict_measurement_oracle_certified", False))
+            )
+        for key, value in row.items():
+            _audit_value(row_index=idx, path=str(key), key=str(key), value=value)
+
+    exact_decisions = max(int(summary_exact_decisions), int(row_exact_decisions))
+    if row_exact_decisions > 0:
+        _violate(f"rows.exact_decision_checkpoints={row_exact_decisions}")
+
+    return {
+        "passed": not violations,
+        "violations": list(violations),
+        "violation_count": int(len(violations)),
+        "exact_decision_checkpoints": int(exact_decisions),
+        "oracle_decision_checkpoints": int(
+            max(int(summary_map.get("oracle_decision_checkpoints", 0) or 0), int(row_oracle_decisions))
+        ),
+        "ideal_observable_decision_checkpoints": int(
+            max(
+                int(summary_map.get("ideal_observable_decision_checkpoints", 0) or 0),
+                int(row_ideal_observable_decisions),
+            )
+        ),
+        "decision_backend_counts": _strict_contract_histogram(row_backends),
+        "decision_noise_mode_counts": _strict_contract_histogram(row_noise_modes),
+        "decision_data_flow_counts": _strict_contract_histogram(row_data_flows),
+        "uses_reference_for_decision": bool(
+            summary_uses_reference or reference_uses_reference or row_uses_reference
+        ),
+        "uses_future_exact_forecast_for_decision": bool(
+            summary_uses_future_forecast
+            or reference_uses_future_forecast
+            or row_uses_future_forecast
+        ),
+        "uses_statevector_as_ideal_observable_estimator": bool(
+            summary_map.get("uses_statevector_as_ideal_observable_estimator", False)
+            or row_uses_statevector_estimator
+        ),
+        "strict_measurement_oracle_certified": bool(
+            not violations
+            and (
+                not row_strict_certified_values
+                or all(bool(value) for value in row_strict_certified_values)
+            )
+        ),
+        "reference_mode": reference_mode or "off",
+        "reference_enabled": bool(reference_enabled),
+    }
 
 
 def validate_scaffold_acceptance(payload: Mapping[str, Any] | None) -> ScaffoldAcceptanceResult:
@@ -910,6 +1411,13 @@ __all__ = [
     "CandidateProbeSummary",
     "CheckpointContext",
     "CheckpointLedgerEntry",
+    "DECISION_DATA_FLOW_CONTROLLER_DISABLED",
+    "DECISION_DATA_FLOW_EXACT_ASSISTED",
+    "DECISION_DATA_FLOW_IDEAL_OBSERVABLE",
+    "DECISION_DATA_FLOW_LOCAL_PREPARED_STATE",
+    "DECISION_DATA_FLOW_MEASUREMENT_ORACLE",
+    "DECISION_DATA_FLOW_MIXED",
+    "DECISION_DATA_FLOW_UNKNOWN",
     "DerivedGeometryKey",
     "GeometryValueKey",
     "OracleValueKey",
@@ -922,12 +1430,14 @@ __all__ = [
     "HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING",
     "MeasurementTierConfig",
     "RealtimeCheckpointConfig",
+    "decision_data_flow_fields",
     "full_horizon_completion_fields",
     "high_miss_no_admit_diagnostic_counts",
     "high_miss_no_admit_soft_fallback_counts",
     "normalize_high_miss_no_admit_policy",
     "normalize_reference_mode",
     "normalize_realtime_controller_mode",
+    "strict_qpu_faithful_decision_contract",
     "ScaffoldAcceptanceResult",
     "TemporalPriorKey",
     "TemporalPriorRecord",
@@ -940,5 +1450,6 @@ __all__ = [
     "hash_statevector",
     "hash_theta_vector",
     "make_checkpoint_context",
+    "make_measurement_checkpoint_context",
     "validate_scaffold_acceptance",
 ]

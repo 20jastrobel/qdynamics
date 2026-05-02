@@ -311,6 +311,185 @@ def test_resolve_hh_phase3_default_pool_plan_contains_core_and_residual() -> Non
     assert not any(label.startswith("ham_block::") for label in core_labels)
 
 
+def test_selected_logical_filter_can_reduce_generic_full_meta_pool_by_label(tmp_path: Path) -> None:
+    resolved = _resolved_hubbard_context()
+    base_filters = resolve_requested_pool_filters(
+        problem_key="hubbard",
+        num_sites=2,
+        n_ph_max=1,
+        adapt_pool="full_meta",
+        adapt_pool_class_filter_json=None,
+        adapt_pool_label_filter_json=None,
+    )
+    base_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=base_filters,
+    )
+    keep_label = str(base_plan.pool[0].label)
+    source_path = tmp_path / "selected_logical.json"
+    source_path.write_text(json.dumps({"adapt_vqe": {"operators": [keep_label]}}), encoding="utf-8")
+
+    filtered_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hubbard",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="full_meta",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+            adapt_selected_logical_source_json=source_path,
+            adapt_selected_logical_mode="filter_with_full_fallback",
+            adapt_selected_logical_transfer_mode="exact_match_v1",
+        ),
+    )
+
+    assert [str(op.label) for op in filtered_plan.pool] == [keep_label]
+    assert filtered_plan.selected_logical_filter_meta is not None
+    assert filtered_plan.selected_logical_filter_meta["applied"] is True
+    assert filtered_plan.selected_logical_filter_meta["match_method_counts"] == {"exact_label": 1}
+
+
+def test_selected_logical_family_closure_keeps_operator_family(tmp_path: Path) -> None:
+    resolved = _resolved_hubbard_context()
+    base_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hubbard",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="full_meta",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    source_path = tmp_path / "selected_logical_family.json"
+    source_path.write_text(
+        json.dumps(
+            {
+                "schema": "selected_logical_library_v1",
+                "records": [
+                    {
+                        "candidate_label": "uccsd_sing(alpha:0->1)",
+                        "operator_label": "uccsd_sing(alpha:0->1)",
+                        "family_id": "uccsd",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    filtered_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hubbard",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="full_meta",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+            adapt_selected_logical_source_json=source_path,
+            adapt_selected_logical_mode="family_closure_with_full_fallback",
+            adapt_selected_logical_transfer_mode="exact_match_v1",
+        ),
+    )
+
+    labels = [str(op.label) for op in filtered_plan.pool]
+    assert labels == [
+        "uccsd_sing(alpha:0->1)",
+        "uccsd_sing(beta:2->3)",
+        "uccsd_dbl(ab:0,2->1,3)",
+    ]
+    assert len(labels) < len(base_plan.pool)
+    assert filtered_plan.selected_logical_filter_meta is not None
+    assert filtered_plan.selected_logical_filter_meta["closure_mode"] == "operator_family_v1"
+    assert filtered_plan.selected_logical_filter_meta["operator_family_ids"] == ["uccsd"]
+    assert filtered_plan.selected_logical_filter_meta["match_method_counts"] == {
+        "operator_family_closure": 2,
+        "operator_family_closure_from_exact": 1,
+    }
+
+
+def test_selected_logical_filter_falls_back_to_full_pool_on_no_match(tmp_path: Path) -> None:
+    resolved = _resolved_hubbard_context()
+    source_path = tmp_path / "selected_logical.json"
+    source_path.write_text(json.dumps({"adapt_vqe": {"operators": ["not_in_this_pool"]}}), encoding="utf-8")
+
+    base_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hubbard",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="full_meta",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    fallback_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hubbard",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="full_meta",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+            adapt_selected_logical_source_json=source_path,
+            adapt_selected_logical_mode="filter_with_full_fallback",
+            adapt_selected_logical_transfer_mode="exact_match_v1",
+        ),
+    )
+
+    assert len(fallback_plan.pool) == len(base_plan.pool)
+    assert fallback_plan.selected_logical_filter_meta is not None
+    assert fallback_plan.selected_logical_filter_meta["fallback_to_full_pool"] is True
+    assert fallback_plan.selected_logical_filter_meta["fallback_reason"] == "no_matches"
+
+
 def test_resolve_hh_legacy_default_pool_plan_matches_current_default() -> None:
     resolved = _resolved_hh_context()
     plan = resolve_pool_plan(
@@ -342,6 +521,105 @@ def test_resolve_hh_legacy_default_pool_plan_matches_current_default() -> None:
     labels = [str(term.label) for term in plan.pool]
     assert any(label.startswith("ham_block::") for label in labels)
     assert any(label.startswith("hh_fermionic_reusable::") for label in labels)
+
+
+def test_resolve_hh_legacy_uccsd_otimes_paop_lf_std_pool_plan_resolves() -> None:
+    resolved = _resolved_hh_context()
+    plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        adapt_pool="uccsd_otimes_paop_lf_std",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hh",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="uccsd_otimes_paop_lf_std",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert plan.pool_key == "uccsd_otimes_paop_lf_std"
+    assert plan.method_name == "hardcoded_adapt_vqe_uccsd_otimes_paop_lf_std"
+    assert len(plan.pool) > 0
+    assert plan.phase1_depth0_full_meta_override is False
+    assert plan.phase1_core_limit == 0
+    assert plan.phase1_residual_indices == set()
+    assert set(plan.pool_stage_family) == {"uccsd_otimes_paop_lf_std"}
+    assert set(plan.pool_family_ids) == {"uccsd_otimes_paop_lf_std"}
+    assert all(str(term.label).startswith("uccsd_otimes_paop::") for term in plan.pool)
+    assert len(plan.pool_symmetry_specs) == len(plan.pool)
+    assert len(plan.pool_generator_registry) > 0
+
+
+def test_resolve_hh_legacy_sq_lf_std_pool_plan_resolves_distinct_from_paop_lf_std() -> None:
+    resolved = _resolved_hh_context()
+    common_kwargs = dict(
+        resolved_problem=resolved,
+        continuation_mode="legacy",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+    )
+    sq_plan = resolve_pool_plan(
+        **common_kwargs,
+        adapt_pool="sq_lf_std",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hh",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="sq_lf_std",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    paop_plan = resolve_pool_plan(
+        **common_kwargs,
+        adapt_pool="paop_lf_std",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="hh",
+            num_sites=2,
+            n_ph_max=1,
+            adapt_pool="paop_lf_std",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+
+    assert sq_plan.pool_key == "sq_lf_std"
+    assert sq_plan.method_name == "hardcoded_adapt_vqe_sq_lf_std"
+    assert len(sq_plan.pool) > 0
+    assert sq_plan.phase1_depth0_full_meta_override is False
+    assert sq_plan.phase1_core_limit == 0
+    assert sq_plan.phase1_residual_indices == set()
+    assert set(sq_plan.pool_stage_family) == {"sq_lf_std"}
+    assert set(sq_plan.pool_family_ids) == {"sq_lf_std"}
+    sq_labels = {str(term.label) for term in sq_plan.pool}
+    paop_labels = {str(term.label) for term in paop_plan.pool}
+    assert all(label.startswith("sq_lf_std:") for label in sq_labels)
+    assert sq_plan.method_name != paop_plan.method_name
+    assert set(sq_plan.pool_family_ids) != set(paop_plan.pool_family_ids)
+    assert sq_labels != paop_labels
+
+    def _identity_set(plan):  # noqa: ANN001 - compact local test helper
+        out = set()
+        for op in plan.pool:
+            pieces = []
+            for term in op.polynomial.return_polynomial():
+                coeff = complex(term.p_coeff)
+                pieces.append((str(term.pw2strng()), round(float(coeff.real), 12), round(float(coeff.imag), 12)))
+            out.add(tuple(sorted(pieces)))
+        return out
+
+    assert _identity_set(sq_plan) != _identity_set(paop_plan)
+    assert len(sq_plan.pool_symmetry_specs) == len(sq_plan.pool)
+    assert len(sq_plan.pool_generator_registry) > 0
 
 
 def test_resolve_spin_boson_phase3_full_meta_plan_seeds_full_pool() -> None:

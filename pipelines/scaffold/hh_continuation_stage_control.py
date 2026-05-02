@@ -55,6 +55,30 @@ class StageControllerConfig:
     shot_max: int = 1
     runway_power_early: float = 1.0
     runway_power_late: float = 1.0
+    phase_live_hysteresis_enabled: bool = True
+    phase2_null_nrem_high_threshold: float = 0.0
+    phase2_live_nrem_low_threshold: float = 0.25
+    phase3_null_nrem_high_threshold: float = 0.5
+    phase3_live_nrem_low_threshold: float = 1.0
+    phase2_hysteresis_steps: int = 2
+    phase3_hysteresis_steps: int = 2
+    runway_envelope_delta_h: float = 0.0
+    runway_envelope_delta_m: float = 0.0
+    runway_envelope_delta_s: float = 0.0
+    shot_cap_phase1: int = 0
+    shot_cap_phase2: int = 0
+    shot_cap_phase3: int = 0
+    shot_frontier_uplift_phase1: float = 0.0
+    shot_frontier_uplift_phase2: float = 0.0
+    shot_frontier_uplift_phase3: float = 0.0
+    shot_sigma_uplift_phase2: float = 0.0
+    shot_sigma_uplift_phase3: float = 0.0
+    shot_snr_kappa_phase1: float = 0.0
+    shot_snr_kappa_phase2: float = 0.0
+    shot_snr_kappa_phase3: float = 0.0
+    shot_delta_floor_phase1: float = 1e-12
+    shot_delta_floor_phase2: float = 1e-12
+    shot_delta_floor_phase3: float = 1e-12
 
 
 @dataclass(frozen=True)
@@ -168,23 +192,52 @@ def should_probe_positions(
 class StageController:
     def __init__(self, cfg: StageControllerConfig) -> None:
         self.cfg = cfg
+        self._validate_phase_hysteresis()
         self._stage = "core"
         self._admission_deltas: list[float] = []
         self._last_snapshot: PhaseControllerSnapshot | None = None
+        self._phase_live: dict[str, bool] = {"phase1": True, "phase2": True, "phase3": True}
+        self._phase_null_streaks: dict[str, int] = {"phase2": 0, "phase3": 0}
+        self._phase_null_reasons: dict[str, str] = {
+            "phase1": "always_live",
+            "phase2": "live",
+            "phase3": "live",
+        }
+
+    def _validate_phase_hysteresis(self) -> None:
+        if not bool(self.cfg.phase_live_hysteresis_enabled):
+            return
+        values = (
+            float(self.cfg.phase2_null_nrem_high_threshold),
+            float(self.cfg.phase2_live_nrem_low_threshold),
+            float(self.cfg.phase3_null_nrem_high_threshold),
+            float(self.cfg.phase3_live_nrem_low_threshold),
+        )
+        if not (0.0 <= values[0] <= values[1] < values[2] <= values[3]):
+            raise ValueError(
+                "Phase-live hysteresis thresholds must satisfy "
+                "0 <= phase2_null <= phase2_live < phase3_null <= phase3_live."
+            )
 
     def clone(self) -> "StageController":
         cloned = StageController(self.cfg)
         cloned._stage = str(self._stage)
         cloned._admission_deltas = [float(x) for x in self._admission_deltas]
         cloned._last_snapshot = self._last_snapshot
+        cloned._phase_live = {str(k): bool(v) for k, v in self._phase_live.items()}
+        cloned._phase_null_streaks = {str(k): int(v) for k, v in self._phase_null_streaks.items()}
+        cloned._phase_null_reasons = {str(k): str(v) for k, v in self._phase_null_reasons.items()}
         return cloned
 
-    def snapshot(self) -> dict[str, str | StageControllerConfig]:
+    def snapshot(self) -> dict[str, object]:
         return {
             "cfg": self.cfg,
             "stage": str(self._stage),
             "admission_deltas": [float(x) for x in self._admission_deltas],
             "last_snapshot": self._last_snapshot,
+            "phase_live": {str(k): bool(v) for k, v in self._phase_live.items()},
+            "phase_null_streaks": {str(k): int(v) for k, v in self._phase_null_streaks.items()},
+            "phase_null_reasons": {str(k): str(v) for k, v in self._phase_null_reasons.items()},
         }
 
     @classmethod
@@ -197,6 +250,19 @@ class StageController:
         out._admission_deltas = [float(x) for x in snapshot.get("admission_deltas", [])]
         last_snapshot = snapshot.get("last_snapshot")
         out._last_snapshot = last_snapshot if isinstance(last_snapshot, PhaseControllerSnapshot) else None
+        phase_live = snapshot.get("phase_live", {})
+        if isinstance(phase_live, dict):
+            out._phase_live.update({str(k): bool(v) for k, v in phase_live.items()})
+        phase_null_streaks = snapshot.get("phase_null_streaks", {})
+        if isinstance(phase_null_streaks, dict):
+            out._phase_null_streaks.update({str(k): int(v) for k, v in phase_null_streaks.items()})
+        phase_null_reasons = snapshot.get("phase_null_reasons", {})
+        if isinstance(phase_null_reasons, dict):
+            out._phase_null_reasons.update({str(k): str(v) for k, v in phase_null_reasons.items()})
+        out._phase_live["phase1"] = True
+        out._phase_live["phase3"] = bool(out._phase_live.get("phase2", True)) and bool(
+            out._phase_live.get("phase3", True)
+        )
         return out
 
     @property
@@ -326,6 +392,16 @@ class StageController:
         n_rem_hat = float(max(0.0, min(float(depth_left_val), float(n_rem_hat))))
         useful_horizon = float(min(float(depth_left_val), float(n_rem_hat)))
         runway_fraction = _clip01(float(n_rem_hat) / float(max(float(depth_left_val), float(model.eps))))
+        confidence_delta = float(
+            max(0.0, float(self.cfg.runway_envelope_delta_h))
+            + max(0.0, float(self.cfg.runway_envelope_delta_m)) * float(frontier_val)
+            + max(0.0, float(self.cfg.runway_envelope_delta_s)) * float(u_stag)
+        )
+        n_rem_low = float(max(0.0, float(n_rem_hat) - float(confidence_delta)))
+        n_rem_high = float(min(float(depth_left_val), float(n_rem_hat) + float(confidence_delta)))
+        confidence_ratio = _clip01(
+            1.0 - float(confidence_delta) / float(max(float(depth_left_val), float(model.eps)))
+        )
         return {
             "u_stag": float(u_stag),
             "m_t": float(m_t),
@@ -334,18 +410,185 @@ class StageController:
             "gamma_t": float(gamma_t),
             "u_front": float(frontier_val),
             "n_rem_hat": float(n_rem_hat),
+            "n_rem_low": float(n_rem_low),
+            "n_rem_high": float(n_rem_high),
+            "confidence_ratio": float(confidence_ratio),
             "useful_horizon": float(useful_horizon),
             "runway_fraction": float(runway_fraction),
             "H_t": float(useful_horizon),
         }
 
+    def _phase_shot_cap(self, phase_name: str) -> int:
+        configured = {
+            "phase1": int(self.cfg.shot_cap_phase1),
+            "phase2": int(self.cfg.shot_cap_phase2),
+            "phase3": int(self.cfg.shot_cap_phase3),
+        }.get(str(phase_name), 0)
+        if configured > 0:
+            return int(configured)
+        return int(max(int(self.cfg.shot_min), int(self.cfg.shot_max), 1))
+
+    def _phase_shot_uplift(self, *, phase_name: str, u_front: float, phase_uncertainty: dict[str, float]) -> float:
+        frontier_weight = {
+            "phase1": float(self.cfg.shot_frontier_uplift_phase1),
+            "phase2": float(self.cfg.shot_frontier_uplift_phase2),
+            "phase3": float(self.cfg.shot_frontier_uplift_phase3),
+        }.get(str(phase_name), 0.0)
+        sigma_weight = {
+            "phase1": 0.0,
+            "phase2": float(self.cfg.shot_sigma_uplift_phase2),
+            "phase3": float(self.cfg.shot_sigma_uplift_phase3),
+        }.get(str(phase_name), 0.0)
+        return _clip01(
+            float(frontier_weight) * float(u_front)
+            + float(sigma_weight) * float(max(0.0, phase_uncertainty.get(str(phase_name), 0.0)))
+        )
+
+    def _phase_snr_shots(self, *, phase_name: str, signal: float, sigma: float) -> int:
+        kappa = {
+            "phase1": float(self.cfg.shot_snr_kappa_phase1),
+            "phase2": float(self.cfg.shot_snr_kappa_phase2),
+            "phase3": float(self.cfg.shot_snr_kappa_phase3),
+        }.get(str(phase_name), 0.0)
+        if kappa <= 0.0:
+            return 0
+        delta_floor = {
+            "phase1": float(self.cfg.shot_delta_floor_phase1),
+            "phase2": float(self.cfg.shot_delta_floor_phase2),
+            "phase3": float(self.cfg.shot_delta_floor_phase3),
+        }.get(str(phase_name), 1e-12)
+        denom = max(float(signal) * float(signal), float(delta_floor) * float(delta_floor), 1e-300)
+        return int(math.ceil(float(kappa) * float(kappa) * float(sigma) * float(sigma) / float(denom)))
+
+    def _phase_thresholds_caps_shots(
+        self,
+        *,
+        early: float,
+        late: float,
+        u_front: float,
+        phase_uncertainty: dict[str, float],
+        phase_live: dict[str, bool] | None = None,
+    ) -> dict[str, dict[str, float | int]]:
+        raw_live = phase_live if phase_live is not None else self._phase_live
+        phase2_live = bool(raw_live.get("phase2", True))
+        live = {
+            "phase1": True,
+            "phase2": phase2_live,
+            "phase3": bool(phase2_live) and bool(raw_live.get("phase3", True)),
+        }
+        thresholds = {
+            "phase1": float(self.cfg.tau_phase1_min + (self.cfg.tau_phase1_max - self.cfg.tau_phase1_min) * late),
+            "phase2": float(self.cfg.tau_phase2_min + (self.cfg.tau_phase2_max - self.cfg.tau_phase2_min) * late),
+            "phase3": float(self.cfg.tau_phase3_min + (self.cfg.tau_phase3_max - self.cfg.tau_phase3_min) * late),
+        }
+        cap_scheduled = {
+            "phase1": int(math.ceil(self.cfg.cap_phase1_min + (self.cfg.cap_phase1_max - self.cfg.cap_phase1_min) * early)),
+            "phase2": int(math.ceil(self.cfg.cap_phase2_min + (self.cfg.cap_phase2_max - self.cfg.cap_phase2_min) * early)),
+            "phase3": int(math.ceil(self.cfg.cap_phase3_min + (self.cfg.cap_phase3_max - self.cfg.cap_phase3_min) * early)),
+        }
+        cap_effective = {
+            phase: (int(max(0, cap_scheduled[phase])) if bool(live.get(phase, True)) else 0)
+            for phase in ("phase1", "phase2", "phase3")
+        }
+        maturity_floor: dict[str, int] = {}
+        scheduled: dict[str, int] = {}
+        snr: dict[str, int] = {}
+        effective: dict[str, int] = {}
+        uplift: dict[str, float] = {}
+        fraction: dict[str, float] = {}
+        signal: dict[str, float] = {}
+        signal_floor: dict[str, float] = {}
+        for phase in ("phase1", "phase2", "phase3"):
+            maturity_floor[phase] = int(
+                math.ceil(int(self.cfg.shot_min) + (int(self.cfg.shot_max) - int(self.cfg.shot_min)) * float(late))
+            )
+            uplift[phase] = self._phase_shot_uplift(
+                phase_name=phase,
+                u_front=float(u_front),
+                phase_uncertainty=phase_uncertainty,
+            )
+            fraction[phase] = _clip01(float(late) + (1.0 - float(late)) * float(uplift[phase]))
+            scheduled[phase] = int(
+                math.ceil(int(self.cfg.shot_min) + (int(self.cfg.shot_max) - int(self.cfg.shot_min)) * float(fraction[phase]))
+            )
+            sigma = float(max(0.0, phase_uncertainty.get(phase, 0.0)))
+            signal[phase] = float(max(0.0, 1.0 - float(uplift[phase])))
+            signal_floor[phase] = {
+                "phase1": float(self.cfg.shot_delta_floor_phase1),
+                "phase2": float(self.cfg.shot_delta_floor_phase2),
+                "phase3": float(self.cfg.shot_delta_floor_phase3),
+            }[phase]
+            snr[phase] = self._phase_snr_shots(phase_name=phase, signal=signal[phase], sigma=sigma)
+            effective[phase] = (
+                int(min(self._phase_shot_cap(phase), max(scheduled[phase], snr[phase])))
+                if bool(live.get(phase, True))
+                else 0
+            )
+        return {
+            "thresholds": thresholds,
+            "cap_scheduled": cap_scheduled,
+            "cap_effective": cap_effective,
+            "maturity_floor": maturity_floor,
+            "scheduled": scheduled,
+            "snr": snr,
+            "effective": effective,
+            "uplift": uplift,
+            "fraction": fraction,
+            "signal": signal,
+            "signal_floor": signal_floor,
+        }
+
+    def _terminal_phase(self) -> int:
+        phase2_live = bool(self._phase_live.get("phase2", True))
+        phase3_live = bool(self._phase_live.get("phase3", True)) and phase2_live
+        return int(1 + int(phase2_live) + int(phase3_live))
+
+    def _update_phase_live(self, *, n_rem_low: float, n_rem_high: float) -> None:
+        if not bool(self.cfg.phase_live_hysteresis_enabled):
+            self._phase_live = {"phase1": True, "phase2": True, "phase3": True}
+            self._phase_null_streaks = {"phase2": 0, "phase3": 0}
+            self._phase_null_reasons = {"phase1": "always_live", "phase2": "hysteresis_disabled", "phase3": "hysteresis_disabled"}
+            return
+        for phase in ("phase2", "phase3"):
+            null_threshold = (
+                float(self.cfg.phase2_null_nrem_high_threshold)
+                if phase == "phase2"
+                else float(self.cfg.phase3_null_nrem_high_threshold)
+            )
+            live_threshold = (
+                float(self.cfg.phase2_live_nrem_low_threshold)
+                if phase == "phase2"
+                else float(self.cfg.phase3_live_nrem_low_threshold)
+            )
+            patience = (
+                int(max(1, self.cfg.phase2_hysteresis_steps))
+                if phase == "phase2"
+                else int(max(1, self.cfg.phase3_hysteresis_steps))
+            )
+            if float(n_rem_low) > live_threshold:
+                self._phase_live[phase] = True
+                self._phase_null_streaks[phase] = 0
+                self._phase_null_reasons[phase] = "live_threshold"
+            elif float(n_rem_high) <= null_threshold:
+                self._phase_null_streaks[phase] = int(self._phase_null_streaks.get(phase, 0)) + 1
+                if int(self._phase_null_streaks[phase]) >= patience:
+                    self._phase_live[phase] = False
+                    self._phase_null_reasons[phase] = "null_hysteresis"
+                else:
+                    self._phase_null_reasons[phase] = "null_pending"
+            else:
+                self._phase_null_streaks[phase] = 0
+                self._phase_null_reasons[phase] = "hold"
+        self._phase_live["phase1"] = True
+        if not bool(self._phase_live.get("phase2", True)):
+            self._phase_live["phase3"] = False
+            self._phase_null_reasons["phase3"] = "phase2_dead"
+
     def pre_step_snapshot(self, *, depth_local: int, max_depth: int) -> PhaseControllerSnapshot:
         depth_now = max(0, int(depth_local))
         depth_cap = max(depth_now, int(max_depth))
         depth_left = max(0, depth_cap - depth_now)
-        runway_ratio = self._runway_ratio(depth_local=depth_now, max_depth=depth_cap)
-        early = float(runway_ratio ** float(max(self.cfg.runway_power_early, 1e-12)))
-        late = float((1.0 - runway_ratio) ** float(max(self.cfg.runway_power_late, 1e-12)))
+        depth_runway_ratio = self._runway_ratio(depth_local=depth_now, max_depth=depth_cap)
         runway = self._runway_telemetry(
             depth_left=int(depth_left),
             depth_cap=int(depth_cap),
@@ -354,6 +597,17 @@ class StageController:
                 if isinstance(self._last_snapshot, PhaseControllerSnapshot)
                 else 1.0
             ),
+        )
+        runway_ratio = float(runway["runway_fraction"])
+        early = float(runway_ratio ** float(max(self.cfg.runway_power_early, 1e-12)))
+        late = float((1.0 - runway_ratio) ** float(max(self.cfg.runway_power_late, 1e-12)))
+        phase_uncertainty = {"phase2": 0.0, "phase3": 0.0}
+        phase_laws = self._phase_thresholds_caps_shots(
+            early=float(early),
+            late=float(late),
+            u_front=float(runway["u_front"]),
+            phase_uncertainty=phase_uncertainty,
+            phase_live=self._phase_live,
         )
         snapshot = PhaseControllerSnapshot(
             step_index=int(len(self._admission_deltas)),
@@ -374,25 +628,31 @@ class StageController:
             gamma_t=float(runway["gamma_t"]),
             u_front=float(runway["u_front"]),
             n_rem_hat=float(runway["n_rem_hat"]),
+            n_rem_low=float(runway["n_rem_low"]),
+            n_rem_high=float(runway["n_rem_high"]),
+            confidence_ratio=float(runway["confidence_ratio"]),
             useful_horizon=float(runway["useful_horizon"]),
             runway_fraction=float(runway["runway_fraction"]),
             H_t=float(runway["H_t"]),
-            phase_thresholds={
-                "phase1": float(self.cfg.tau_phase1_min + (self.cfg.tau_phase1_max - self.cfg.tau_phase1_min) * early),
-                "phase2": float(self.cfg.tau_phase2_min + (self.cfg.tau_phase2_max - self.cfg.tau_phase2_min) * early),
-                "phase3": float(self.cfg.tau_phase3_min + (self.cfg.tau_phase3_max - self.cfg.tau_phase3_min) * early),
-            },
-            phase_caps={
-                "phase1": int(round(self.cfg.cap_phase1_min + (self.cfg.cap_phase1_max - self.cfg.cap_phase1_min) * late)),
-                "phase2": int(round(self.cfg.cap_phase2_min + (self.cfg.cap_phase2_max - self.cfg.cap_phase2_min) * late)),
-                "phase3": int(round(self.cfg.cap_phase3_min + (self.cfg.cap_phase3_max - self.cfg.cap_phase3_min) * late)),
-            },
-            phase_shots={
-                "phase1": int(round(self.cfg.shot_min + (self.cfg.shot_max - self.cfg.shot_min) * late)),
-                "phase2": int(round(self.cfg.shot_min + (self.cfg.shot_max - self.cfg.shot_min) * late)),
-                "phase3": int(round(self.cfg.shot_min + (self.cfg.shot_max - self.cfg.shot_min) * late)),
-            },
-            phase_uncertainty={"phase2": 0.0, "phase3": 0.0},
+            phase_thresholds=dict(phase_laws["thresholds"]),
+            phase_caps=dict(phase_laws["cap_effective"]),
+            phase_shots=dict(phase_laws["effective"]),
+            phase_uncertainty=phase_uncertainty,
+            snapshot_version="phase123_controller_maturity_v2",
+            depth_runway_ratio=float(depth_runway_ratio),
+            phase_live={str(k): bool(v) for k, v in self._phase_live.items()},
+            terminal_phase=self._terminal_phase(),
+            phase_null_reasons={str(k): str(v) for k, v in self._phase_null_reasons.items()},
+            phase_null_streaks={str(k): int(v) for k, v in self._phase_null_streaks.items()},
+            phase_caps_scheduled=dict(phase_laws["cap_scheduled"]),
+            phase_shots_maturity_floor=dict(phase_laws["maturity_floor"]),
+            phase_shots_scheduled=dict(phase_laws["scheduled"]),
+            phase_shots_snr=dict(phase_laws["snr"]),
+            phase_shots_effective=dict(phase_laws["effective"]),
+            phase_shot_uplift=dict(phase_laws["uplift"]),
+            phase_shot_fraction=dict(phase_laws["fraction"]),
+            phase_signal=dict(phase_laws["signal"]),
+            phase_signal_floor=dict(phase_laws["signal_floor"]),
         )
         self._last_snapshot = snapshot
         return snapshot
@@ -417,13 +677,31 @@ class StageController:
             depth_cap=int(max(int(pre_snapshot.depth_local) + int(pre_snapshot.depth_left), 1)),
             frontier_ratio=float(max(0.0, min(1.0, frontier_ratio))),
         )
+        self._update_phase_live(
+            n_rem_low=float(runway["n_rem_low"]),
+            n_rem_high=float(runway["n_rem_high"]),
+        )
+        runway_ratio = float(runway["runway_fraction"])
+        early = float(runway_ratio ** float(max(self.cfg.runway_power_early, 1e-12)))
+        late = float((1.0 - runway_ratio) ** float(max(self.cfg.runway_power_late, 1e-12)))
+        phase_uncertainty = {
+            "phase2": float(max(0.0, u_sigma_phase2 or 0.0)),
+            "phase3": float(max(0.0, u_sigma_phase3 or 0.0)),
+        }
+        phase_laws = self._phase_thresholds_caps_shots(
+            early=float(early),
+            late=float(late),
+            u_front=float(runway["u_front"]),
+            phase_uncertainty=phase_uncertainty,
+            phase_live=self._phase_live,
+        )
         snapshot = PhaseControllerSnapshot(
             step_index=int(pre_snapshot.step_index),
             depth_local=int(pre_snapshot.depth_local),
             depth_left=int(pre_snapshot.depth_left),
-            runway_ratio=float(pre_snapshot.runway_ratio),
-            early_coordinate=float(pre_snapshot.early_coordinate),
-            late_coordinate=float(pre_snapshot.late_coordinate),
+            runway_ratio=float(runway_ratio),
+            early_coordinate=float(early),
+            late_coordinate=float(late),
             frontier_ratio=float(max(0.0, min(1.0, frontier_ratio))),
             u_stag=float(runway["u_stag"]),
             m_t=float(runway["m_t"]),
@@ -432,16 +710,31 @@ class StageController:
             gamma_t=float(runway["gamma_t"]),
             u_front=float(runway["u_front"]),
             n_rem_hat=float(runway["n_rem_hat"]),
+            n_rem_low=float(runway["n_rem_low"]),
+            n_rem_high=float(runway["n_rem_high"]),
+            confidence_ratio=float(runway["confidence_ratio"]),
             useful_horizon=float(runway["useful_horizon"]),
             runway_fraction=float(runway["runway_fraction"]),
             H_t=float(runway["H_t"]),
-            phase_thresholds=dict(pre_snapshot.phase_thresholds),
-            phase_caps={k: max(1, int(v)) for k, v in pre_snapshot.phase_caps.items()},
-            phase_shots=dict(pre_snapshot.phase_shots),
-            phase_uncertainty={
-                "phase2": float(max(0.0, u_sigma_phase2 or 0.0)),
-                "phase3": float(max(0.0, u_sigma_phase3 or 0.0)),
-            },
+            phase_thresholds=dict(phase_laws["thresholds"]),
+            phase_caps=dict(phase_laws["cap_effective"]),
+            phase_shots=dict(phase_laws["effective"]),
+            phase_uncertainty=phase_uncertainty,
+            snapshot_version="phase123_controller_maturity_v2",
+            depth_runway_ratio=float(pre_snapshot.depth_runway_ratio),
+            phase_live={str(k): bool(v) for k, v in self._phase_live.items()},
+            terminal_phase=self._terminal_phase(),
+            phase_null_reasons={str(k): str(v) for k, v in self._phase_null_reasons.items()},
+            phase_null_streaks={str(k): int(v) for k, v in self._phase_null_streaks.items()},
+            phase_caps_scheduled=dict(phase_laws["cap_scheduled"]),
+            phase_shots_maturity_floor=dict(phase_laws["maturity_floor"]),
+            phase_shots_scheduled=dict(phase_laws["scheduled"]),
+            phase_shots_snr=dict(phase_laws["snr"]),
+            phase_shots_effective=dict(phase_laws["effective"]),
+            phase_shot_uplift=dict(phase_laws["uplift"]),
+            phase_shot_fraction=dict(phase_laws["fraction"]),
+            phase_signal=dict(phase_laws["signal"]),
+            phase_signal_floor=dict(phase_laws["signal_floor"]),
         )
         self._last_snapshot = snapshot
         return snapshot

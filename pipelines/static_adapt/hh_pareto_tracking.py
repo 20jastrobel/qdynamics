@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from pipelines.static_adapt.selector_measurement_proxy import history_controller_measurement_work_stats
+
 
 SCHEMA_VERSION = "hh_staged_pareto_v1"
 OBJECTIVE_AXES = (
@@ -57,6 +59,10 @@ class HHParetoRow:
     measurement_shots_cumulative: float | None = None
     measurement_reuse_cost_new: float | None = None
     measurement_reuse_cost_cumulative: float | None = None
+    selector_shot_proxy_source: str | None = None
+    selector_shot_proxy_legacy_fallback_used: bool | None = None
+    controller_shot_proxy_source: str | None = None
+    controller_shot_proxy_legacy_fallback_used: bool | None = None
     compile_gate_proxy_new: float | None = None
     compile_gate_proxy_cumulative: float | None = None
     compile_cx_proxy_new: float | None = None
@@ -208,7 +214,7 @@ def extract_staged_hh_pareto_rows(
 
     for row in history_rows:
         rec = _mapping_dict(row)
-        measurement_stats = _mapping_dict(rec.get("measurement_cache_stats"))
+        measurement_stats = history_controller_measurement_work_stats(rec) or {}
         compile_cost = _mapping_dict(rec.get("compile_cost_proxy"))
         batch_size = max(1, _to_int(rec.get("batch_size")) or 1)
         params_after_opt = _to_int(rec.get("num_parameters_after_opt"))
@@ -217,8 +223,8 @@ def extract_staged_hh_pareto_rows(
         else:
             params_cumulative += int(batch_size)
 
-        groups_new = _to_int(measurement_stats.get("groups_new")) or 0
-        shots_new = _to_float(measurement_stats.get("shots_new")) or 0.0
+        groups_new = _to_int(measurement_stats.get("total_groups_new", measurement_stats.get("groups_new"))) or 0
+        shots_new = _to_float(measurement_stats.get("total_shots_new", measurement_stats.get("shots_new"))) or 0.0
         reuse_new = _to_float(measurement_stats.get("reuse_count_cost")) or 0.0
         gate_new = _to_float(compile_cost.get("gate_proxy_total")) or 0.0
         cx_new = _to_float(compile_cost.get("cx_proxy_total")) or 0.0
@@ -262,6 +268,14 @@ def extract_staged_hh_pareto_rows(
                 measurement_shots_cumulative=float(shots_cumulative),
                 measurement_reuse_cost_new=float(reuse_new),
                 measurement_reuse_cost_cumulative=float(reuse_cumulative),
+                selector_shot_proxy_source=str(measurement_stats.get("controller_proxy_source", measurement_stats.get("source_kind", ""))),
+                selector_shot_proxy_legacy_fallback_used=bool(
+                    measurement_stats.get("controller_proxy_legacy_fallback_used", False)
+                ),
+                controller_shot_proxy_source=str(measurement_stats.get("controller_proxy_source", measurement_stats.get("source_kind", ""))),
+                controller_shot_proxy_legacy_fallback_used=bool(
+                    measurement_stats.get("controller_proxy_legacy_fallback_used", False)
+                ),
                 compile_gate_proxy_new=float(gate_new),
                 compile_gate_proxy_cumulative=float(gate_cumulative),
                 compile_cx_proxy_new=float(cx_new),

@@ -14,6 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import pipelines.hardcoded.hh_realtime_from_adapt_artifact as realtime_mod
+from pipelines.exact_bench.noise_oracle_runtime import OracleConfig
 from pipelines.hardcoded.hh_realtime_checkpoint_controller import RealtimeCheckpointController
 from pipelines.hardcoded.hh_realtime_checkpoint_types import RealtimeCheckpointConfig
 from pipelines.hardcoded.hh_realtime_from_adapt_artifact import (
@@ -89,6 +91,18 @@ def _minimal_cli_args(tmp_path: Path | None = None) -> list[str]:
     return ["--artifact-json", artifact, "--output-json", output]
 
 
+def _strict_oracle_config_for_test() -> OracleConfig:
+    return OracleConfig(
+        noise_mode="ideal",
+        shots=32,
+        oracle_repeats=1,
+        oracle_aggregate="mean",
+        allow_aer_fallback=False,
+        mitigation={"mode": "none"},
+        symmetry_mitigation={"mode": "off"},
+    )
+
+
 def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_path: Path) -> None:
     parser = build_parser()
     args = parser.parse_args(_minimal_cli_args(tmp_path))
@@ -114,12 +128,18 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert args.checkpoint_controller_integrator_curvature_threshold == pytest.approx(0.10)
     assert args.checkpoint_controller_integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
     assert args.checkpoint_controller_integrator_condition_max == pytest.approx(1.0e10)
+    assert args.checkpoint_controller_integrator_euler_min_time_fraction == pytest.approx(0.35)
+    assert args.checkpoint_controller_integrator_euler_observable_window == 16
+    assert args.checkpoint_controller_integrator_euler_site_span_max is None
+    assert args.checkpoint_controller_integrator_euler_primary_density_span_max is None
+    assert args.checkpoint_controller_integrator_euler_energy_span_max is None
     assert args.checkpoint_controller_prune_appended_origin_bias_enabled is True
     assert args.checkpoint_controller_prune_appended_origin_target_policy == "append_only"
     assert args.checkpoint_controller_prune_appended_origin_grace_steps == 1
     assert args.checkpoint_controller_prune_appended_origin_bias_scale == pytest.approx(0.10)
     assert args.checkpoint_controller_prune_appended_origin_bias_max_factor == pytest.approx(0.50)
     assert args.compile_audit_mode == "off"
+    assert args.diagnostic_exact_reference_mode == "benchmark_exact"
     assert args.compile_audit_backend_name == "FakeMarrakesh"
     assert args.compile_audit_seed_transpiler == 7
     assert args.compile_audit_optimization_level == 2
@@ -142,6 +162,11 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert cfg.integrator_curvature_threshold == pytest.approx(0.10)
     assert cfg.integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
     assert cfg.integrator_condition_max == pytest.approx(1.0e10)
+    assert cfg.integrator_euler_min_time_fraction == pytest.approx(0.35)
+    assert cfg.integrator_euler_observable_window == 16
+    assert cfg.integrator_euler_site_span_max is None
+    assert cfg.integrator_euler_primary_density_span_max is None
+    assert cfg.integrator_euler_energy_span_max is None
     assert cfg.prune_appended_origin_bias_enabled is True
     assert cfg.prune_appended_origin_target_policy == "append_only"
     assert cfg.prune_appended_origin_grace_steps == 1
@@ -192,6 +217,167 @@ def test_hh_realtime_from_adapt_artifact_accepts_candidate_pool_family_alias(tmp
         _minimal_cli_args(tmp_path) + ["--candidate-pool-family", "full_meta"]
     )
     assert args.append_pool_family == "full_meta"
+
+
+def test_hh_realtime_from_adapt_artifact_separates_controller_exact_inputs_from_diagnostics(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-exact-input-mode",
+            "off",
+            "--diagnostic-exact-reference-mode",
+            "benchmark_exact",
+        ]
+    )
+    cfg = build_controller_config(args)
+
+    assert cfg.reference_mode == "off"
+    assert args.diagnostic_exact_reference_mode == "benchmark_exact"
+
+
+def test_hh_realtime_from_adapt_artifact_posthoc_diagnostic_exact_does_not_enable_controller_reference(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-mode",
+            "exact_v1",
+            "--checkpoint-controller-reference-mode",
+            "off",
+            "--diagnostic-exact-reference-mode",
+            "benchmark_exact",
+        ]
+    )
+    replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="euler",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=replay_context.adapt_theta_runtime,
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    result = controller.run()
+
+    augmented, diagnostic_reference = realtime_mod._attach_diagnostic_exact_reference(
+        args=args,
+        controller=controller,
+        result=result,
+    )
+
+    assert augmented.summary["reference_mode"] == "off"
+    assert augmented.summary["reference_enabled"] is False
+    assert augmented.summary["controller_reference_mode"] == "off"
+    assert augmented.summary["controller_exact_input_mode"] == "off"
+    assert augmented.summary["uses_reference_for_decision"] is False
+    assert augmented.summary["uses_future_exact_forecast_for_decision"] is False
+    assert augmented.summary["diagnostic_exact_reference_enabled"] is True
+    assert diagnostic_reference is not None
+    assert diagnostic_reference["diagnostic_reference_mode"] == "benchmark_exact"
+    assert diagnostic_reference["feeds_controller_decisions"] is False
+    assert diagnostic_reference["uses_reference_for_decision"] is False
+    assert diagnostic_reference["uses_future_exact_forecast_for_decision"] is False
+    assert all(row.get("energy_total_exact") is not None for row in augmented.trajectory)
+    assert all(row.get("diagnostic_exact_reference_enabled") is True for row in augmented.trajectory)
+
+
+def test_hh_realtime_from_adapt_artifact_diagnostic_exact_does_not_change_strict_decision_trace(
+    tmp_path: Path,
+) -> None:
+    replay_context, h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _run_with_diagnostic_mode(mode: str):
+        args = build_parser().parse_args(
+            _minimal_cli_args(tmp_path)
+            + [
+                "--checkpoint-controller-mode",
+                "oracle_v1",
+                "--checkpoint-controller-strict-qpu-hh",
+                "--checkpoint-controller-exact-input-mode",
+                "off",
+                "--diagnostic-exact-reference-mode",
+                str(mode),
+            ]
+        )
+        controller = RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(
+                mode="oracle_v1",
+                reference_mode="off",
+                miss_threshold=2.0,
+                integrator_policy="euler",
+                append_no_harm_guard_enabled=False,
+            ),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=None,
+            psi_initial=psi_initial,
+            best_theta=replay_context.adapt_theta_runtime,
+            allow_repeats=False,
+            t_final=0.1,
+            num_times=2,
+            oracle_base_config=_strict_oracle_config_for_test(),
+            strict_qpu_hh=True,
+        )
+        result = controller.run()
+        return realtime_mod._attach_diagnostic_exact_reference(
+            args=args,
+            controller=controller,
+            result=result,
+        )[0]
+
+    off_result = _run_with_diagnostic_mode("off")
+    on_result = _run_with_diagnostic_mode("benchmark_exact")
+    decision_keys = (
+        "checkpoint_index",
+        "time",
+        "physical_time",
+        "decision_backend",
+        "decision_data_flow",
+        "uses_reference_for_decision",
+        "uses_future_exact_forecast_for_decision",
+        "uses_statevector_as_ideal_observable_estimator",
+        "strict_measurement_oracle_certified",
+        "action_kind",
+        "proposed_action_kind",
+        "candidate_label",
+        "proposed_candidate_label",
+        "integrator_used",
+        "advances_time",
+        "logical_block_count_after",
+        "runtime_parameter_count_after",
+    )
+
+    def _decision_trace(rows):
+        return [
+            {key: row.get(key) for key in decision_keys if key in row}
+            for row in rows
+        ]
+
+    assert off_result.summary["reference_mode"] == "off"
+    assert on_result.summary["reference_mode"] == "off"
+    assert off_result.summary["controller_exact_input_mode"] == "off"
+    assert on_result.summary["controller_exact_input_mode"] == "off"
+    assert off_result.summary["uses_reference_for_decision"] is False
+    assert on_result.summary["uses_reference_for_decision"] is False
+    assert off_result.summary["uses_future_exact_forecast_for_decision"] is False
+    assert on_result.summary["uses_future_exact_forecast_for_decision"] is False
+    assert off_result.summary["qpu_faithful_decisions_passed"] is True
+    assert on_result.summary["qpu_faithful_decisions_passed"] is True
+    assert _decision_trace(off_result.ledger) == _decision_trace(on_result.ledger)
+    assert _decision_trace(off_result.trajectory) == _decision_trace(on_result.trajectory)
+    assert on_result.summary["diagnostic_exact_reference_enabled"] is True
+    assert off_result.summary["diagnostic_exact_reference_enabled"] is False
 
 
 def test_hh_realtime_from_adapt_artifact_accepts_explicit_repair_retry(tmp_path: Path) -> None:
@@ -279,6 +465,8 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
             str(output_json),
             "--run-tag",
             "parity_test",
+            "--diagnostic-exact-reference-mode",
+            "off",
         ]
     )
 
@@ -327,6 +515,11 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
     assert payload["route_config"]["drive_enabled"] is False
     assert payload["route_config"]["enable_drive_requested"] is False
     assert payload["route_config"]["legacy_secant_lead_defaults_used"] is False
+    assert payload["route_config"]["controller_exact_input_mode"] == "off"
+    assert payload["route_config"]["diagnostic_exact_reference_mode"] == "off"
+    assert payload["route_config"]["decision_data_flow"] == payload["summary"]["decision_data_flow"]
+    assert payload["route_config"]["uses_reference_for_decision"] is False
+    assert payload["route_config"]["uses_future_exact_forecast_for_decision"] is False
     assert payload["controller_config"]["exact_forecast_include_tangent_secant_proposal"] is False
     assert payload["controller_config"]["exact_forecast_tangent_secant_trust_radius"] == pytest.approx(0.75)
     assert payload["controller_config"]["exact_forecast_tracking_horizon_weights"] == pytest.approx([2.0, 1.0])
@@ -336,9 +529,18 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
     assert payload["summary"]["exact_forecast_tangent_secant_signed_energy_lead_limit"] == pytest.approx(
         float(direct.summary["exact_forecast_tangent_secant_signed_energy_lead_limit"])
     )
+    expected_summary = dict(direct.summary)
+    expected_summary.update(
+        {
+            "controller_reference_mode": "off",
+            "controller_reference_enabled": False,
+            "diagnostic_exact_reference_mode": "off",
+            "diagnostic_exact_reference_enabled": False,
+        }
+    )
     assert_json_parity(
         payload["summary"],
-        dict(direct.summary),
+        expected_summary,
         approx_prefixes=((),),
     )
     assert_json_parity(
@@ -396,6 +598,8 @@ def test_hh_realtime_from_adapt_artifact_wires_progress_and_partial_payload_outp
             str(progress_json),
             "--partial-payload-json",
             str(partial_payload_json),
+            "--diagnostic-exact-reference-mode",
+            "off",
         ]
     )
     payload = json.loads(output_json.read_text(encoding="utf-8"))
@@ -407,13 +611,21 @@ def test_hh_realtime_from_adapt_artifact_wires_progress_and_partial_payload_outp
     assert payload["logging"]["partial_payload_json"] == str(partial_payload_json.resolve())
     assert progress["stage"] == "run_complete"
     assert progress["status"] == payload["summary"]["status"]
-    assert progress["summary"] == payload["summary"]
+    payload_summary_without_postrun_diagnostics = dict(payload["summary"])
+    for key in (
+        "controller_reference_mode",
+        "controller_reference_enabled",
+        "diagnostic_exact_reference_mode",
+        "diagnostic_exact_reference_enabled",
+    ):
+        payload_summary_without_postrun_diagnostics.pop(key, None)
+    assert progress["summary"] == payload_summary_without_postrun_diagnostics
     assert partial["stage"] == "run_complete"
     assert partial["status"] == payload["summary"]["status"]
     assert partial["mode"] == payload["summary"]["mode"]
     assert_json_parity(partial["trajectory"], payload["trajectory"], approx_prefixes=((),))
     assert_json_parity(partial["ledger"], payload["ledger"], approx_prefixes=((),))
-    assert partial["summary"] == payload["summary"]
+    assert partial["summary"] == payload_summary_without_postrun_diagnostics
     assert partial["reference"]["controller_state"]["logical_block_count"] == payload["summary"]["final_logical_block_count"]
     assert partial["reference"]["controller_state"]["runtime_parameter_count"] == payload["summary"]["final_runtime_parameter_count"]
     assert isinstance(partial["reference"]["controller_state"]["labels"], list)
@@ -583,6 +795,353 @@ def test_hh_realtime_from_adapt_artifact_oracle_v1_serializes_qpu_oracle_default
     assert oracle_cfg["mitigation"]["local_gate_twirling_scope"] == "2q_only"
     assert payload["oracle_capability"]["supported"] is True
     assert captured["oracle_base_config"].backend_name == "FakeMarrakesh"
+
+
+def test_hh_realtime_from_adapt_artifact_strict_parser_defaults_local_ideal(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-strict-qpu-hh",
+            "--checkpoint-controller-mode",
+            "oracle_v1",
+        ]
+    )
+
+    assert args.checkpoint_controller_strict_qpu_hh is True
+    cfg = build_controller_config(args)
+    oracle_cfg = realtime_mod.build_oracle_config(args)
+
+    assert cfg.mode == "oracle_v1"
+    assert cfg.reference_mode == "off"
+    assert cfg.integrator_policy == "auto_euler_rk4"
+    assert cfg.append_no_harm_guard_enabled is False
+    assert args.checkpoint_controller_measurement_active_window_size == 0
+    assert cfg.measurement_active_window_size == 0
+    assert cfg.exact_forecast_baseline_blend_weights == ()
+    assert cfg.exact_forecast_tracking_horizon_weights == ()
+    assert oracle_cfg is not None
+    assert oracle_cfg.noise_mode == "ideal"
+    assert oracle_cfg.backend_name is None
+    assert oracle_cfg.allow_aer_fallback is False
+    assert oracle_cfg.mitigation == {"mode": "none"}
+
+    shots_args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-strict-qpu-hh",
+            "--checkpoint-controller-mode",
+            "oracle_v1",
+            "--checkpoint-controller-noise-mode",
+            "shots",
+        ]
+    )
+    shots_oracle_cfg = realtime_mod.build_oracle_config(shots_args)
+    assert build_controller_config(
+        build_parser().parse_args(
+            _minimal_cli_args(tmp_path)
+            + [
+                "--checkpoint-controller-strict-qpu-hh",
+                "--checkpoint-controller-mode",
+                "oracle_v1",
+                "--checkpoint-controller-measurement-active-window-size",
+                "3",
+            ]
+        )
+    ).measurement_active_window_size == 3
+    assert shots_oracle_cfg is not None
+    assert shots_oracle_cfg.noise_mode == "shots"
+    assert shots_oracle_cfg.backend_name is None
+    assert shots_oracle_cfg.allow_aer_fallback is False
+
+
+def test_hh_realtime_from_adapt_artifact_strict_rejects_incompatible_route_knobs(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="mode observable_v1 or oracle_v1"):
+        build_controller_config(
+            build_parser().parse_args(
+                _minimal_cli_args(tmp_path) + ["--checkpoint-controller-strict-qpu-hh"]
+            )
+        )
+    with pytest.raises(ValueError, match="reference-mode off"):
+        build_controller_config(
+            build_parser().parse_args(
+                _minimal_cli_args(tmp_path)
+                + [
+                    "--checkpoint-controller-strict-qpu-hh",
+                    "--checkpoint-controller-mode",
+                    "oracle_v1",
+                    "--checkpoint-controller-reference-mode",
+                    "benchmark_exact",
+                ]
+            )
+        )
+    with pytest.raises(ValueError, match="noise_mode=ideal or shots"):
+        realtime_mod.build_oracle_config(
+            build_parser().parse_args(
+                _minimal_cli_args(tmp_path)
+                + [
+                    "--checkpoint-controller-strict-qpu-hh",
+                    "--checkpoint-controller-mode",
+                    "oracle_v1",
+                    "--checkpoint-controller-noise-mode",
+                    "runtime",
+                ]
+            )
+        )
+    with pytest.raises(ValueError, match="selection policy measured_gain_commit_veto"):
+        build_controller_config(
+            build_parser().parse_args(
+                _minimal_cli_args(tmp_path)
+                + [
+                    "--checkpoint-controller-strict-qpu-hh",
+                    "--checkpoint-controller-mode",
+                    "oracle_v1",
+                    "--checkpoint-controller-oracle-selection-policy",
+                    "measured_topk_oracle_energy",
+                ]
+            )
+        )
+
+
+def test_hh_realtime_from_adapt_artifact_strict_bundle_skips_exact_audit_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    captured: dict[str, object] = {}
+
+    class _StubController:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self._drive_config = kwargs.get("drive_config")
+
+    def _raise_exact(*args, **kwargs):  # pragma: no cover - should not run
+        raise AssertionError("strict route touched exact helper")
+
+    monkeypatch.setattr(realtime_mod, "load_run_context", _fake_load_run_context)
+    monkeypatch.setattr(realtime_mod, "RealtimeCheckpointController", _StubController)
+    monkeypatch.setattr(realtime_mod, "hamiltonian_matrix", _raise_exact)
+    monkeypatch.setattr(realtime_mod, "build_exact_audit_helper_for_controller", _raise_exact)
+    monkeypatch.setattr(realtime_mod, "run_controller_with_exact_audit", _raise_exact)
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-strict-qpu-hh",
+            "--checkpoint-controller-mode",
+            "oracle_v1",
+        ]
+    )
+
+    bundle = build_controller_bundle_from_args(args)
+
+    assert bundle["exact_helper"] is None
+    assert bundle["strict_qpu_faithful"] is True
+    assert bundle["strict_qpu_hh"] is True
+    assert captured["strict_qpu_faithful"] is True
+    assert captured.get("strict_qpu_hh") is None
+    assert captured["hmat"] is None
+    assert captured["oracle_base_config"].noise_mode == "ideal"
+    assert captured["oracle_base_config"].allow_aer_fallback is False
+
+
+def test_hh_realtime_from_adapt_artifact_strict_bundle_accepts_drive_without_exact_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    captured: dict[str, object] = {}
+
+    class _StubController:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self._drive_config = kwargs.get("drive_config")
+
+    def _raise_exact(*args, **kwargs):  # pragma: no cover - should not run
+        raise AssertionError("strict driven route touched exact helper")
+
+    monkeypatch.setattr(realtime_mod, "load_run_context", _fake_load_run_context)
+    monkeypatch.setattr(realtime_mod, "RealtimeCheckpointController", _StubController)
+    monkeypatch.setattr(realtime_mod, "hamiltonian_matrix", _raise_exact)
+    monkeypatch.setattr(realtime_mod, "build_exact_audit_helper_for_controller", _raise_exact)
+    monkeypatch.setattr(realtime_mod, "run_controller_with_exact_audit", _raise_exact)
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--enable-drive",
+            "--drive-A",
+            "0.55",
+            "--drive-omega",
+            "2.0",
+            "--drive-tbar",
+            "4.0",
+            "--drive-phi",
+            "0.0",
+            "--drive-pattern",
+            "staggered",
+            "--drive-time-sampling",
+            "midpoint",
+            "--drive-t0",
+            "4.0",
+            "--checkpoint-controller-strict-qpu-hh",
+            "--checkpoint-controller-mode",
+            "oracle_v1",
+        ]
+    )
+
+    bundle = build_controller_bundle_from_args(args)
+
+    assert bundle["exact_helper"] is None
+    assert bundle["strict_qpu_faithful"] is True
+    assert bundle["strict_qpu_hh"] is True
+    assert captured["strict_qpu_faithful"] is True
+    assert captured.get("strict_qpu_hh") is None
+    assert captured["hmat"] is None
+    assert captured["oracle_base_config"].noise_mode == "ideal"
+    drive_config = captured["drive_config"]
+    assert drive_config is not None
+    assert drive_config.drive_A == pytest.approx(0.55)
+    assert drive_config.drive_omega == pytest.approx(2.0)
+    assert drive_config.drive_tbar == pytest.approx(4.0)
+    assert drive_config.drive_pattern == "staggered"
+    assert drive_config.drive_time_sampling == "midpoint"
+    assert drive_config.drive_t0 == pytest.approx(4.0)
+    assert bundle["drive_config"] is drive_config
+
+
+def test_hh_realtime_from_adapt_artifact_strict_output_labeled_non_exact(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    class _StubController:
+        def __init__(self, **kwargs):
+            self.kwargs = dict(kwargs)
+            self._drive_config = kwargs.get("drive_config")
+
+        def run(self):
+            return SimpleNamespace(
+                summary={
+                    "mode": "oracle_v1",
+                    "status": "completed",
+                    "decision_path_kind": "strict_qpu_faithful_observable_v1",
+                    "strict_qpu_faithful": True,
+                    "strict_qpu_hh": True,
+                    "strict_fail_closed": False,
+                    "qpu_faithful_decisions_expected": True,
+                    "qpu_faithful_decisions_passed": True,
+                    "exact_decision_checkpoints": 0,
+                    "reference_enabled": False,
+                },
+                trajectory=[{"time": 0.0, "decision_backend": "oracle", "site_occupations": []}],
+                ledger=[{"time": 0.0, "decision_backend": "oracle"}],
+                reference={"reference_enabled": False},
+            )
+
+    def _raise_exact(*args, **kwargs):  # pragma: no cover - should not run
+        raise AssertionError("strict route used exact audit")
+
+    monkeypatch.setattr(realtime_mod, "load_run_context", _fake_load_run_context)
+    monkeypatch.setattr(realtime_mod, "RealtimeCheckpointController", _StubController)
+    monkeypatch.setattr(realtime_mod, "build_exact_audit_helper_for_controller", _raise_exact)
+    monkeypatch.setattr(realtime_mod, "run_controller_with_exact_audit", _raise_exact)
+    output_json = tmp_path / "strict.json"
+
+    realtime_mod.main(
+        [
+            "--artifact-json",
+            str(tmp_path / "artifact.json"),
+            "--output-json",
+            str(output_json),
+            "--checkpoint-controller-strict-qpu-hh",
+            "--checkpoint-controller-mode",
+            "oracle_v1",
+        ]
+    )
+    payload = json.loads(output_json.read_text(encoding="utf-8"))
+
+    assert payload["route_config"]["strict_qpu_faithful"] is True
+    assert payload["route_config"]["strict_qpu_hh"] is True
+    assert payload["summary"]["decision_path_kind"] == "strict_qpu_faithful_observable_v1"
+    assert payload["summary"]["exact_decision_checkpoints"] == 0
+    assert payload["summary"]["reference_enabled"] is False
+    assert payload["oracle_config"]["noise_mode"] == "ideal"
+
+
+def test_hh_realtime_from_adapt_artifact_exact_diagnostic_route_remains_non_strict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    replay_context, _h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+
+    def _fake_load_run_context(spec, *, tag: str, lock_fixed_manifold: bool):
+        del spec, tag, lock_fixed_manifold
+        return SimpleNamespace(
+            cfg=SimpleNamespace(L=2, ordering="blocked"),
+            replay_context=replay_context,
+            psi_initial=psi_initial,
+        )
+
+    captured: dict[str, object] = {}
+
+    class _StubController:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self._drive_config = kwargs.get("drive_config")
+
+    monkeypatch.setattr(realtime_mod, "load_run_context", _fake_load_run_context)
+    monkeypatch.setattr(realtime_mod, "RealtimeCheckpointController", _StubController)
+    monkeypatch.setattr(
+        realtime_mod,
+        "build_exact_audit_helper_for_controller",
+        lambda controller, exact_reference_cache=None: "exact-helper",
+    )
+    args = build_parser().parse_args(
+        _minimal_cli_args(tmp_path)
+        + [
+            "--checkpoint-controller-mode",
+            "exact_v1",
+            "--checkpoint-controller-reference-mode",
+            "benchmark_exact",
+        ]
+    )
+
+    bundle = build_controller_bundle_from_args(args)
+
+    assert bundle["exact_helper"] == "exact-helper"
+    assert bundle["strict_qpu_faithful"] is False
+    assert bundle["strict_qpu_hh"] is False
+    assert captured["strict_qpu_faithful"] is False
+    assert captured.get("strict_qpu_hh") is None
 
 
 def test_hh_realtime_from_adapt_artifact_parser_accepts_fidelity_first_guardrail_mode() -> None:

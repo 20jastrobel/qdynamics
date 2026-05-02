@@ -413,7 +413,7 @@ def test_build_replay_scaffold_context_explicit_full_meta_append_widens_pool(
     assert (ctx.append_pool_meta or {})["append_pool_source"] == "append_pool_family"
 
 
-def test_build_replay_scaffold_context_marks_full_meta_append_incomplete_for_nph2(
+def test_build_replay_scaffold_context_builds_full_meta_append_for_nph2(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -454,6 +454,7 @@ def test_build_replay_scaffold_context_marks_full_meta_append_incomplete_for_nph
     assert ctx.append_family_info is not None
     assert ctx.append_family_info["resolved"] == "full_meta"
     assert ctx.append_pool_meta is not None
-    assert bool(ctx.append_pool_meta["candidate_pool_complete"]) is False
-    assert ctx.append_pool_meta["incomplete_reason"] == "full_meta_append_pool_incomplete_for_n_ph_max_ge_2"
-    assert ctx.append_family_pool == ()
+    assert bool(ctx.append_pool_meta["candidate_pool_complete"]) is True
+    assert ctx.append_pool_meta["append_pool_source"] == "append_pool_family"
+    assert ctx.append_pool_meta["append_family"] == "full_meta"
+    assert len(ctx.append_family_pool or ()) == 1

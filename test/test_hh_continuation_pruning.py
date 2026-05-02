@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 import numpy as np
 
 from pipelines.hardcoded.hh_continuation_pruning import (
+    PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+    amplitude_collapse_witness,
     apply_pruning,
+    build_static_prune_surrogate_scores,
     cheap_prune_score,
+    initialize_static_prune_curvature_cache,
     post_prune_refit,
     rank_prune_candidates,
+    recoverability_prune_ladder,
+    static_prune_schur_surrogate_ladder,
+    update_static_prune_curvature_cache,
 )
 
 
@@ -65,12 +74,258 @@ def test_rank_prune_candidates_metadata_path_filters_and_prefers_small_angles() 
     assert idx == [0]
 
 
+def test_recoverability_policy_does_not_require_small_angle_or_stale_gate() -> None:
+    theta = np.array([0.4, 0.03, 0.5], dtype=float)
+    labels = ["compensable", "small", "other"]
+    idx = rank_prune_candidates(
+        theta=theta,
+        labels=labels,
+        marginal_proxy_benefit=[0.5, 0.2, 0.4],
+        max_candidates=2,
+        min_candidates=1,
+        fraction_candidates=0.5,
+        selector_burden=[0.0, 0.0, 0.0],
+        admission_steps=[1, 1, 1],
+        first_seen_steps=[9, 9, 9],
+        cooldown_remaining=[0, 0, 0],
+        stagnation_scores=[0.0, 0.9, 0.0],
+        current_step=10,
+        protect_steps=2,
+        stale_age=5,
+        stagnation_threshold=0.8,
+        small_theta_abs=0.05,
+        small_theta_relative=0.0,
+        policy=PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+        surrogate_scores={0: {"score": 1e-5}, 1: {"score": 1e-2}},
+    )
+    assert idx[0] == 0
+    assert 1 in idx
+
+
+def test_static_prune_curvature_cache_bfgs_update_is_psd_and_non_authoritative() -> None:
+    cache = initialize_static_prune_curvature_cache(labels=["a", "b"], ridge=1e-4)
+    cache, first = update_static_prune_curvature_cache(
+        cache,
+        labels=["a", "b"],
+        theta=np.array([0.0, 0.0]),
+        gradient=np.array([0.0, 0.0]),
+        ridge=1e-4,
+    )
+    assert first["reason"] == "seeded_initial_pair"
+    cache, diag = update_static_prune_curvature_cache(
+        cache,
+        labels=["a", "b"],
+        theta=np.array([0.2, -0.1]),
+        gradient=np.array([0.4, -0.2]),
+        ridge=1e-4,
+    )
+    assert diag["updated"] is True
+    assert cache.surrogate_authority == "rank_window_diag_only"
+    assert np.allclose(cache.hessian, cache.hessian.T)
+    assert np.min(np.linalg.eigvalsh(cache.hessian)) >= -1e-12
+
+
+def test_static_prune_curvature_cache_bad_secant_is_damped_or_skipped() -> None:
+    cache = initialize_static_prune_curvature_cache(labels=["a"], ridge=1e-3)
+    cache, _ = update_static_prune_curvature_cache(
+        cache,
+        labels=["a"],
+        theta=np.array([0.0]),
+        gradient=np.array([0.0]),
+    )
+    cache, diag = update_static_prune_curvature_cache(
+        cache,
+        labels=["a"],
+        theta=np.array([1.0]),
+        gradient=np.array([-1.0]),
+    )
+    assert diag["surrogate_authority"] == "rank_window_diag_only"
+    assert cache.health in {"healthy", "skipped_secant"}
+    assert np.min(np.linalg.eigvalsh(cache.hessian)) >= -1e-12
+
+
+def test_static_prune_schur_ladder_is_monotone_for_psd_hessian() -> None:
+    theta = np.array([0.3, 0.1, -0.2], dtype=float)
+    H = np.array(
+        [
+            [3.0, 0.6, 0.2],
+            [0.6, 2.0, 0.1],
+            [0.2, 0.1, 1.5],
+        ],
+        dtype=float,
+    )
+    ladder = static_prune_schur_surrogate_ladder(
+        theta=theta,
+        hessian=H,
+        block_indices=[0],
+        windows=[[], [1], [1, 2]],
+        ridge=1e-9,
+    )
+    vals = ladder["values"]
+    assert ladder["monotone"] is True
+    assert vals[0] >= vals[1] >= vals[2]
+    assert ladder["used_for_acceptance"] is False
+
+
+def test_static_prune_surrogate_scores_are_ranking_evidence_only() -> None:
+    theta = np.array([0.4, 0.1], dtype=float)
+    H = np.array([[2.0, 1.5], [1.5, 2.0]], dtype=float)
+    rows = build_static_prune_surrogate_scores(
+        theta=theta,
+        labels=["a", "b"],
+        hessian=H,
+        local_window_size=1,
+    )
+    assert set(rows) == {0, 1}
+    assert all(row["surrogate_authority"] == "rank_window_diag_only" for row in rows.values())
+    assert all(row["used_for_acceptance"] is False for row in rows.values())
+
+
+def test_recoverability_ladder_escalates_from_bad_local_to_safe_full_refit() -> None:
+    theta = np.array([0.2, 0.1, -0.1], dtype=float)
+    labels = ["drop", "a", "b"]
+    calls: list[str] = []
+
+    def _eval(idx_remove, theta_cur, labels_cur, active_indices, rung_kind):
+        calls.append(str(rung_kind))
+        theta_new = np.delete(theta_cur, idx_remove)
+        if str(rung_kind) == "local_refit":
+            return 1.10, theta_new
+        return 1.000000001, theta_new * 0.0
+
+    theta_out, labels_out, decisions, energy_out, rows = recoverability_prune_ladder(
+        theta=theta,
+        labels=labels,
+        candidate_indices=[0],
+        rung_windows_by_index={0: [("local_refit", [0]), ("full_refit", [0, 1])]},
+        eval_with_removal_window=_eval,
+        energy_before=1.0,
+        max_regression=1e-8,
+        retained_reference_energy=1.0,
+        admitted_gain=0.0,
+        retained_gain_ratio=0.5,
+        retained_gain_activation=1e-8,
+    )
+    assert calls == ["local_refit", "full_refit"]
+    assert labels_out == ["a", "b"]
+    assert energy_out == pytest.approx(1.000000001)
+    assert np.allclose(theta_out, [0.0, 0.0])
+    assert [d.accepted for d in decisions] == [False, True]
+    assert rows[0]["accepted"] is False
+    assert rows[1]["accepted"] is True
+    assert rows[1]["acceptance_source"] == "remove_refit_energy_safety"
+    assert rows[1]["surrogate_used_for_acceptance"] is False
+
+
+def test_recoverability_ladder_rejects_when_all_refit_rungs_regress() -> None:
+    theta = np.array([0.2, 0.1], dtype=float)
+    labels = ["drop", "keep"]
+
+    def _eval(idx_remove, theta_cur, labels_cur, active_indices, rung_kind):
+        return 1.2, np.delete(theta_cur, idx_remove)
+
+    theta_out, labels_out, decisions, energy_out, rows = recoverability_prune_ladder(
+        theta=theta,
+        labels=labels,
+        candidate_indices=[0],
+        rung_windows_by_index={0: [("local_refit", [0]), ("full_refit", [0])]},
+        eval_with_removal_window=_eval,
+        energy_before=1.0,
+        max_regression=1e-8,
+    )
+    assert np.allclose(theta_out, theta)
+    assert labels_out == labels
+    assert energy_out == pytest.approx(1.0)
+    assert len(decisions) == 2
+    assert all(not d.accepted for d in decisions)
+    assert all(row["surrogate_authority"] == "rank_window_diag_only" for row in rows)
+
+
+def test_recoverability_ladder_retained_gain_guard_bypasses_when_admitted_gain_tiny() -> None:
+    theta = np.array([0.2, 0.1], dtype=float)
+    labels = ["drop", "keep"]
+
+    def _eval(idx_remove, theta_cur, labels_cur, active_indices, rung_kind):
+        return 1.0, np.delete(theta_cur, idx_remove)
+
+    _theta_out, labels_out, decisions, _energy_out, rows = recoverability_prune_ladder(
+        theta=theta,
+        labels=labels,
+        candidate_indices=[0],
+        rung_windows_by_index={0: [("local_refit", [0])]},
+        eval_with_removal_window=_eval,
+        energy_before=1.0,
+        max_regression=1e-8,
+        retained_reference_energy=1.0,
+        admitted_gain=1e-12,
+        retained_gain_ratio=0.9,
+        retained_gain_activation=1e-8,
+    )
+    assert labels_out == ["keep"]
+    assert decisions[0].accepted is True
+    assert decisions[0].retained_gain_threshold is None
+    assert rows[0]["retained_guard_active"] is False
+
+
 def test_cheap_prune_score_divides_frozen_regression_by_selector_burden() -> None:
     assert cheap_prune_score(frozen_regression=0.3, selector_burden=2.0) == pytest.approx(0.1)
     assert cheap_prune_score(frozen_regression=-1.0, selector_burden=2.0) == pytest.approx(0.0)
 
 
-def test_apply_pruning_accepts_when_regression_small() -> None:
+def test_amplitude_collapse_witness_requires_nontrivial_peak_then_collapse() -> None:
+    ok = amplitude_collapse_witness(
+        current_abs_theta=2e-4,
+        peak_abs_theta=2e-2,
+        observation_count=3,
+        peak_abs_min=1e-3,
+        current_abs_max=1e-3,
+        collapse_ratio=0.25,
+        min_abs_drop=1e-3,
+        min_observations=2,
+    )
+    assert ok["ok"] is True
+    assert ok["reason"] == "accepted"
+    always_small = amplitude_collapse_witness(
+        current_abs_theta=1e-4,
+        peak_abs_theta=5e-4,
+        observation_count=4,
+        peak_abs_min=1e-3,
+        current_abs_max=1e-3,
+        collapse_ratio=0.25,
+        min_abs_drop=1e-3,
+        min_observations=2,
+    )
+    assert always_small["ok"] is False
+    assert always_small["reason"] == "amplitude_peak_too_small"
+    one_step_dip = amplitude_collapse_witness(
+        current_abs_theta=2e-4,
+        previous_abs_theta=2e-2,
+        peak_abs_theta=2e-2,
+        observation_count=3,
+        peak_abs_min=1e-3,
+        current_abs_max=1e-3,
+        collapse_ratio=0.25,
+        min_abs_drop=1e-3,
+        min_observations=3,
+    )
+    assert one_step_dip["ok"] is False
+    assert one_step_dip["reason"] == "amplitude_previous_not_collapsed"
+    wrapped_peak = amplitude_collapse_witness(
+        current_abs_theta=2e-4,
+        previous_abs_theta=2e-4,
+        peak_abs_theta=2.0 * math.pi + 5e-4,
+        observation_count=3,
+        peak_abs_min=1e-3,
+        current_abs_max=1e-3,
+        collapse_ratio=0.25,
+        min_abs_drop=1e-3,
+        min_observations=3,
+    )
+    assert wrapped_peak["ok"] is False
+    assert wrapped_peak["reason"] == "amplitude_peak_too_small"
+
+
+def test_apply_pruning_accepts_when_regression_small_and_amplitude_witness_passes() -> None:
     theta = np.array([0.2, 0.1, 0.05], dtype=float)
     labels = ["a", "b", "c"]
 
@@ -85,6 +340,13 @@ def test_apply_pruning_accepts_when_regression_small() -> None:
         eval_with_removal=_eval,
         energy_before=float(np.sum(theta**2)),
         max_regression=1e-3,
+        amplitude_witness_by_index={
+            2: amplitude_collapse_witness(
+                current_abs_theta=2e-4,
+                peak_abs_theta=2e-2,
+                observation_count=3,
+            )
+        },
     )
     assert len(theta_out) == 2
     assert labels_out == ["a", "b"]
@@ -114,6 +376,13 @@ def test_apply_pruning_rejects_when_retained_gain_fails() -> None:
         retained_reference_energy=1.00,
         admitted_gain=0.30,
         retained_gain_ratio=0.75,
+        amplitude_witness_by_index={
+            2: amplitude_collapse_witness(
+                current_abs_theta=2e-4,
+                peak_abs_theta=2e-2,
+                observation_count=3,
+            )
+        },
     )
     assert np.allclose(theta_out, theta)
     assert labels_out == labels
@@ -124,6 +393,86 @@ def test_apply_pruning_rejects_when_retained_gain_fails() -> None:
     assert decisions[0].retained_gain == pytest.approx(0.05)
     assert decisions[0].retained_gain_threshold == pytest.approx(0.225)
     assert energy_out == 0.80
+
+
+def test_apply_pruning_rejects_without_amplitude_witness_even_when_refit_safe() -> None:
+    theta = np.array([0.2, 0.1, 0.05], dtype=float)
+    labels = ["a", "b", "c"]
+
+    def _eval(idx_remove: int, theta_cur: np.ndarray) -> tuple[float, np.ndarray]:
+        theta_new = np.delete(theta_cur, idx_remove)
+        return float(np.sum(theta_new**2)), theta_new
+
+    theta_out, labels_out, decisions, energy_out = apply_pruning(
+        theta=theta,
+        labels=labels,
+        candidate_indices=[2],
+        eval_with_removal=_eval,
+        energy_before=float(np.sum(theta**2)),
+        max_regression=1e-3,
+    )
+    assert np.allclose(theta_out, theta)
+    assert labels_out == labels
+    assert decisions[0].accepted is False
+    assert decisions[0].reason == "amplitude_witness_missing"
+    assert decisions[0].safe_regression_ok is True
+    assert decisions[0].amplitude_witness_ok is False
+    assert energy_out == pytest.approx(float(np.sum(theta**2)))
+
+
+def test_apply_pruning_compatibility_flag_can_make_witness_diagnostic_only() -> None:
+    theta = np.array([0.2, 0.1, 0.05], dtype=float)
+    labels = ["a", "b", "c"]
+
+    def _eval(idx_remove: int, theta_cur: np.ndarray) -> tuple[float, np.ndarray]:
+        theta_new = np.delete(theta_cur, idx_remove)
+        return float(np.sum(theta_new**2)), theta_new
+
+    theta_out, labels_out, decisions, _energy_out = apply_pruning(
+        theta=theta,
+        labels=labels,
+        candidate_indices=[2],
+        eval_with_removal=_eval,
+        energy_before=float(np.sum(theta**2)),
+        max_regression=1e-3,
+        amplitude_witness_required=False,
+        amplitude_witness_by_index={2: {"ok": False, "reason": "diagnostic_failure"}},
+    )
+    assert len(theta_out) == 2
+    assert labels_out == ["a", "b"]
+    assert decisions[0].accepted is True
+    assert decisions[0].reason == "accepted"
+    assert decisions[0].amplitude_witness_ok is False
+
+
+def test_apply_pruning_rejects_always_small_coordinate_witness() -> None:
+    theta = np.array([0.2, 0.1, 0.0001], dtype=float)
+    labels = ["a", "b", "c"]
+
+    def _eval(idx_remove: int, theta_cur: np.ndarray) -> tuple[float, np.ndarray]:
+        theta_new = np.delete(theta_cur, idx_remove)
+        return float(np.sum(theta_new**2)), theta_new
+
+    theta_out, labels_out, decisions, _energy_out = apply_pruning(
+        theta=theta,
+        labels=labels,
+        candidate_indices=[2],
+        eval_with_removal=_eval,
+        energy_before=float(np.sum(theta**2)),
+        max_regression=1e-3,
+        amplitude_witness_by_index={
+            2: amplitude_collapse_witness(
+                current_abs_theta=1e-4,
+                peak_abs_theta=5e-4,
+                observation_count=4,
+            )
+        },
+    )
+    assert np.allclose(theta_out, theta)
+    assert labels_out == labels
+    assert decisions[0].accepted is False
+    assert decisions[0].reason == "amplitude_peak_too_small"
+    assert decisions[0].amplitude_witness_ok is False
 
 
 def test_post_prune_refit_returns_callback_result() -> None:

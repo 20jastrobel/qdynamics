@@ -1429,22 +1429,6 @@ def build_replay_scaffold_context(
             }
         )
         append_family_terms_count = int(family_terms_count)
-    elif append_resolved == "full_meta" and int(cfg.n_ph_max) >= 2:
-        # Full-meta replay at n_ph_max>=2 can be reconstructed sparsely from
-        # artifact labels, but the complete problem-local append pool is not
-        # currently materialized cheaply.  Mark it incomplete rather than
-        # silently treating the sparse replay subset as the append candidate pool.
-        append_pool = []
-        append_pool_meta = {
-            "family": str(append_resolved),
-            "candidate_pool_complete": False,
-            "append_pool_source": "explicit_family_incomplete",
-            "replay_family": str(family_resolved),
-            "append_family": str(append_resolved),
-            "incomplete_reason": "full_meta_append_pool_incomplete_for_n_ph_max_ge_2",
-            "dedup_total": 0,
-        }
-        append_family_terms_count = 0
     else:
         append_pool, append_pool_meta = _build_pool_for_family(
             cfg,

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from src.quantum.hubbard_latex_python_pairs import (
     bravais_nearest_neighbor_edges,
+    boson_operator,
     boson_qubits_per_site,
+    phonon_qubit_indices_for_site,
 )
 from src.quantum.pauli_polynomial_class import PauliPolynomial
 from src.quantum.pauli_words import PauliTerm
@@ -106,6 +109,13 @@ _HH_UCCSD_PAOP_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
 
 _UCCSD_SINGLE_LABEL_RE = re.compile(r"^uccsd_sing\((alpha|beta):(\d+)->(\d+)\)$")
 _UCCSD_DOUBLE_LABEL_RE = re.compile(r"^uccsd_dbl\((aa|bb|ab):(\d+),(\d+)->(\d+),(\d+)\)$")
+@dataclass(frozen=True)
+class _HHPhononMotif:
+    family: str
+    label: str
+    poly: PauliPolynomial
+    sites: tuple[int, ...]
+    bonds: tuple[tuple[int, int], ...] = ()
 
 _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES = frozenset(
     {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
@@ -1537,6 +1547,56 @@ def _build_paop_pool(
     return [AnsatzTerm(label=label, polynomial=poly) for label, poly in pool_specs]
 
 
+def _build_hh_sq_lf_pool(
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+    ordering: str,
+    boundary: str,
+    pool_key: str,
+    paop_r: int,
+    paop_split_paulis: bool,
+    paop_prune_eps: float,
+    paop_normalization: str,
+    num_particles: tuple[int, int],
+) -> tuple[list[AnsatzTerm], dict[str, Any]]:
+    pool_key_norm = str(pool_key).strip().lower()
+    if pool_key_norm != "sq_lf_std":
+        raise ValueError("HH SQ/LF primitive builder only supports pool_key='sq_lf_std'.")
+    if make_paop_pool is None:
+        raise RuntimeError(f"SQ/LF pool requested but HH operator-pool builder unavailable: {_PAOP_IMPORT_ERROR}")
+
+    del paop_r  # retained for the shared HH pool-builder call signature
+    pool_specs = make_paop_pool(
+        pool_key_norm,
+        num_sites=int(num_sites),
+        n_ph_max=int(n_ph_max),
+        boson_encoding=str(boson_encoding),
+        ordering=str(ordering),
+        boundary=str(boundary),
+        paop_r=0,
+        paop_split_paulis=bool(paop_split_paulis),
+        paop_prune_eps=float(paop_prune_eps),
+        paop_normalization=str(paop_normalization),
+        num_particles=tuple(num_particles),
+    )
+    pool_terms = [AnsatzTerm(label=label, polynomial=poly) for label, poly in pool_specs]
+    labels = [str(term.label) for term in pool_terms]
+    squeeze_count = sum(
+        1
+        for label in labels
+        if label.startswith("sq_lf_std:sq(") or label.startswith("sq_lf_std:dens_sq(")
+    )
+    meta = {
+        "family": "sq_lf_std",
+        "pool_key": pool_key_norm,
+        "label_prefix": "sq_lf_std:",
+        "operator_count": int(len(pool_terms)),
+        "squeeze_operator_count": int(squeeze_count),
+    }
+    return pool_terms, meta
+
+
 def _build_vlf_sq_pool(
     num_sites: int,
     n_ph_max: int,
@@ -1666,6 +1726,118 @@ def _motif_matches_excitation_support(
     return bool(motif_sites & support_set)
 
 
+def _normalize_phonon_motif_poly(poly: PauliPolynomial, mode: str) -> PauliPolynomial:
+    mode_key = str(mode).strip().lower()
+    if mode_key == "none":
+        return poly
+    terms = poly.return_polynomial()
+    if not terms:
+        return poly
+    if mode_key == "maxcoeff":
+        max_coeff = max(abs(complex(term.p_coeff)) for term in terms)
+        return poly if max_coeff <= 0.0 else (1.0 / max_coeff) * poly
+    if mode_key == "fro":
+        norm = sum(abs(complex(term.p_coeff)) ** 2 for term in terms) ** 0.5
+        return poly if norm <= 0.0 else (1.0 / norm) * poly
+    raise ValueError(f"Unknown PAOP normalization '{mode_key}'. Use none|fro|maxcoeff.")
+
+
+def _make_phonon_motifs_from_paop_pool(
+    motif_family: str,
+    *,
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+    ordering: str,
+    boundary: str,
+    prune_eps: float,
+    normalization: str,
+    num_particles: tuple[int, int],
+) -> list[_HHPhononMotif]:
+    del ordering, num_particles
+    family_key = str(motif_family).strip().lower()
+    if family_key not in {"paop_lf_std", "paop_lf2_std"}:
+        raise ValueError(f"PAOP motif adapter does not expose {family_key} motifs.")
+
+    n_sites = int(num_sites)
+    qpb = int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding)))
+    nq = int(2 * n_sites + n_sites * qpb)
+    repr_mode = "JW"
+
+    def p_i(site: int) -> PauliPolynomial:
+        qubits = phonon_qubit_indices_for_site(
+            int(site),
+            n_sites=n_sites,
+            qpb=qpb,
+            fermion_qubits=2 * n_sites,
+        )
+        b_op = boson_operator(
+            repr_mode,
+            nq,
+            qubits,
+            which="b",
+            n_ph_max=int(n_ph_max),
+            encoding=str(boson_encoding),
+        )
+        bdag_op = boson_operator(
+            repr_mode,
+            nq,
+            qubits,
+            which="bdag",
+            n_ph_max=int(n_ph_max),
+            encoding=str(boson_encoding),
+        )
+        return (1j * bdag_op) + (-1j * b_op)
+
+    def motif(label: str, poly: PauliPolynomial, sites: tuple[int, ...], bonds: tuple[tuple[int, int], ...] = ()) -> _HHPhononMotif | None:
+        cleaned = _clean_real_pool_polynomial(
+            _normalize_phonon_motif_poly(poly, str(normalization)),
+            float(prune_eps),
+        )
+        if not cleaned.return_polynomial():
+            return None
+        return _HHPhononMotif(
+            family=family_key,
+            label=str(label),
+            poly=cleaned,
+            sites=tuple(sorted({int(site) for site in sites})),
+            bonds=tuple(tuple(sorted((int(i), int(j)))) for i, j in bonds),
+        )
+
+    motifs: list[_HHPhononMotif] = []
+    p_cache = {int(site): p_i(int(site)) for site in range(n_sites)}
+    for site in range(n_sites):
+        item = motif(f"phonon_p(site={site})", p_cache[int(site)], (int(site),))
+        if item is not None:
+            motifs.append(item)
+
+    for edge in bravais_nearest_neighbor_edges(
+        n_sites,
+        pbc=(str(boundary).strip().lower() == "periodic"),
+    ):
+        i_site = int(edge[0])
+        j_site = int(edge[1])
+        delta_p = p_cache[i_site] + ((-1.0) * p_cache[j_site])
+        item = motif(
+            f"phonon_delta_p({i_site},{j_site})",
+            delta_p,
+            (i_site, j_site),
+            ((i_site, j_site),),
+        )
+        if item is not None:
+            motifs.append(item)
+        if family_key == "paop_lf2_std":
+            item2 = motif(
+                f"phonon_delta_p2({i_site},{j_site})",
+                delta_p * delta_p,
+                (i_site, j_site),
+                ((i_site, j_site),),
+            )
+            if item2 is not None:
+                motifs.append(item2)
+    return motifs
+
+
 def _build_hh_uccsd_paop_product_pool(
     num_sites: int,
     n_ph_max: int,
@@ -1678,9 +1850,12 @@ def _build_hh_uccsd_paop_product_pool(
     paop_prune_eps: float,
     paop_normalization: str,
     num_particles: tuple[int, int],
+    *,
+    allow_paop_pool_motif_adapter: bool = False,
 ) -> tuple[list[AnsatzTerm], dict[str, Any]]:
     del paop_r
-    if make_phonon_motifs is None:
+    motif_builder = make_phonon_motifs
+    if motif_builder is None and not bool(allow_paop_pool_motif_adapter):
         raise RuntimeError(f"PAOP product pool requested but HH operator-pool builder unavailable: {_PAOP_IMPORT_ERROR}")
 
     family_key_norm = str(family_key).strip().lower()
@@ -1703,15 +1878,28 @@ def _build_hh_uccsd_paop_product_pool(
         str(boundary),
         num_particles=tuple(num_particles),
     )
-    motifs = make_phonon_motifs(
-        motif_family,
-        num_sites=int(num_sites),
-        n_ph_max=int(n_ph_max),
-        boson_encoding=str(boson_encoding),
-        boundary=str(boundary),
-        prune_eps=float(paop_prune_eps),
-        normalization=str(paop_normalization),
-    )
+    if motif_builder is None:
+        motifs = _make_phonon_motifs_from_paop_pool(
+            motif_family,
+            num_sites=int(num_sites),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            ordering=str(ordering),
+            boundary=str(boundary),
+            prune_eps=float(paop_prune_eps),
+            normalization=str(paop_normalization),
+            num_particles=tuple(num_particles),
+        )
+    else:
+        motifs = motif_builder(
+            motif_family,
+            num_sites=int(num_sites),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            boundary=str(boundary),
+            prune_eps=float(paop_prune_eps),
+            normalization=str(paop_normalization),
+        )
     nearest_neighbor_bonds = {
         tuple(sorted((int(i), int(j))))
         for i, j in bravais_nearest_neighbor_edges(
@@ -1956,6 +2144,7 @@ __all__ = [
     "_build_hamiltonian_quadratures_pool",
     "_build_molecular_uccsd_pool",
     "_build_hh_termwise_augmented_pool",
+    "_build_hh_sq_lf_pool",
     "_build_hh_uccsd_fermion_lifted_pool",
     "_build_hh_uccsd_paop_product_pool",
     "_build_hva_pool",

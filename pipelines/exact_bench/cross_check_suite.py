@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import numpy as np
 
@@ -65,8 +65,6 @@ from src.quantum.vqe_latex_python_pairs import (
     AnsatzTerm,
     HardcodedUCCSDLayerwiseAnsatz,
     HubbardLayerwiseAnsatz,
-    HubbardHolsteinTermwiseAnsatz,
-    HubbardHolsteinLayerwiseAnsatz,
     apply_exp_pauli_polynomial,
     apply_pauli_string,
     basis_state,
@@ -78,6 +76,10 @@ from src.quantum.vqe_latex_python_pairs import (
     vqe_minimize,
 )
 from pipelines.exact_bench.benchmark_metrics_proxy import write_proxy_sidecars
+from pipelines.exact_bench.hh_conventional_vqe import (
+    default_hh_conventional_vqe_config,
+    run_hh_conventional_vqe_trial,
+)
 
 # ---------------------------------------------------------------------------
 # Structured-log helper
@@ -103,9 +105,9 @@ _HUBBARD_PARAMS: dict[int, dict[str, Any]] = {
 
 # Hubbard-Holstein minimum parameters per (L, n_ph_max)
 _HH_PARAMS: dict[tuple[int, int], dict[str, Any]] = {
-    (2, 1): {"trotter_steps": 64,  "reps": 2, "restarts": 3, "maxiter": 800,  "method": "COBYLA"},
-    (2, 2): {"trotter_steps": 128, "reps": 3, "restarts": 4, "maxiter": 1500, "method": "COBYLA"},
-    (3, 1): {"trotter_steps": 192, "reps": 2, "restarts": 4, "maxiter": 2400, "method": "COBYLA"},
+    (2, 1): {"trotter_steps": 64, **default_hh_conventional_vqe_config(2, 1)},
+    (2, 2): {"trotter_steps": 128, **default_hh_conventional_vqe_config(2, 2)},
+    (3, 1): {"trotter_steps": 192, **default_hh_conventional_vqe_config(3, 1)},
 }
 
 # ADAPT-VQE defaults per L
@@ -690,6 +692,24 @@ def _run_conventional_vqe_trial(
     )
 
 
+def _trial_result_from_hh_conventional_payload(payload: Mapping[str, Any]) -> TrialResult:
+    name = str(payload.get("display_name", payload.get("name", "HH-Conventional")))
+    exact_energy = float(payload.get("exact_energy", payload.get("exact_gs_energy")))
+    energy = float(payload["energy"])
+    return TrialResult(
+        name=name,
+        category="conventional_vqe",
+        ansatz_label=name,
+        energy=energy,
+        exact_energy=exact_energy,
+        delta_e=float(payload.get("delta_e", energy - exact_energy)),
+        num_params=int(payload.get("num_parameters", payload.get("num_params", 0))),
+        nfev=int(payload.get("nfev", 0)),
+        psi_vqe=np.asarray(payload["_psi_vqe"], dtype=complex).ravel(),
+        elapsed_s=float(payload.get("runtime_s", payload.get("elapsed_s", 0.0))),
+    )
+
+
 def _run_adapt_vqe_trial(
     *,
     name: str,
@@ -822,29 +842,32 @@ def run_cross_check(args: argparse.Namespace) -> dict[str, Any]:
     pbc_flag = (boundary == "periodic")
 
     if is_hh:
-        # Trial 1: HH Termwise
-        _ai_log("building_ansatz", name="HH-Termwise")
-        ans_tw = HubbardHolsteinTermwiseAnsatz(
-            dims=L, J=t_hop, U=U, omega0=omega0, g=g_ep,
-            n_ph_max=n_ph_max, boson_encoding=boson_enc,
-            reps=reps, repr_mode="JW", indexing=ordering, pbc=pbc_flag,
-        )
-        trials.append(_run_conventional_vqe_trial(
-            name="HH-Termwise", ansatz=ans_tw, h_poly=h_poly, psi_ref=psi_ref,
-            exact_energy=gs_energy, restarts=restarts, seed=seed, maxiter=maxiter, method=method,
-        ))
-
-        # Trial 2: HH Layerwise
-        _ai_log("building_ansatz", name="HH-Layerwise")
-        ans_lw = HubbardHolsteinLayerwiseAnsatz(
-            dims=L, J=t_hop, U=U, omega0=omega0, g=g_ep,
-            n_ph_max=n_ph_max, boson_encoding=boson_enc,
-            reps=reps, repr_mode="JW", indexing=ordering, pbc=pbc_flag,
-        )
-        trials.append(_run_conventional_vqe_trial(
-            name="HH-Layerwise", ansatz=ans_lw, h_poly=h_poly, psi_ref=psi_ref,
-            exact_energy=gs_energy, restarts=restarts, seed=seed, maxiter=maxiter, method=method,
-        ))
+        # Trials 1-2: existing HH fixed-ansatz conventional VQE paths.
+        for ansatz_kind in ("termwise", "layerwise"):
+            conventional_payload = run_hh_conventional_vqe_trial(
+                ansatz_kind=ansatz_kind,
+                h_poly=h_poly,
+                exact_gs=gs_energy,
+                num_sites=L,
+                t=t_hop,
+                u=U,
+                dv=dv,
+                omega0=omega0,
+                g_ep=g_ep,
+                n_ph_max=n_ph_max,
+                boson_encoding=boson_enc,
+                boundary=boundary,
+                ordering=ordering,
+                reps=reps,
+                optimizer=method,
+                maxiter=maxiter,
+                restarts=restarts,
+                seed=seed,
+                include_zero_point=True,
+                psi_ref=psi_ref,
+                ai_log=_ai_log,
+            )
+            trials.append(_trial_result_from_hh_conventional_payload(conventional_payload))
 
         # Trial 3: ADAPT(full_hamiltonian) for HH
         pool_fh = _build_adapt_pool_hh(h_poly, L, num_particles, ordering, "full_hamiltonian", n_ph_max, boson_enc)

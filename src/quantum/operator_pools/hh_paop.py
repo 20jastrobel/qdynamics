@@ -445,6 +445,148 @@ def _make_paop_core(
     return dedup
 
 
+def _make_sq_lf_std_pool(
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+    ordering: str,
+    boundary: str,
+    num_particles: tuple[int, int],
+    split_paulis: bool,
+    prune_eps: float,
+    normalization: str,
+) -> list[tuple[str, PauliPolynomial]]:
+    """Build the canonical compact SQ/LF HH pool.
+
+    The family follows the compact macro split documented in ``MATH/Math.md``:
+    local LF displacement envelopes ``ntilde_i P_i`` plus local squeeze envelopes
+    ``S_i`` and ``ntilde_i S_i``.  At the binary ``n_ph_max=1`` cutoff the exact
+    squeeze generators are zero, so the LF branch keeps the canonical benchmark
+    cases executable without aliasing the broader PAOP LF family.
+    """
+    n_sites = int(num_sites)
+    if n_sites <= 0:
+        return []
+
+    n_ph_max_i = int(n_ph_max)
+    boson_encoding_i = str(boson_encoding)
+    ordering_i = str(ordering)
+    nq = 2 * n_sites + n_sites * boson_qubits_per_site(n_ph_max_i, boson_encoding_i)
+    repr_mode = "JW"
+    id_poly = PauliPolynomial(repr_mode, [PauliTerm(nq, ps="e" * nq, pc=1.0)])
+    total_electrons = int(num_particles[0]) + int(num_particles[1]) if num_particles else 0
+    nbar = (float(total_electrons) / float(n_sites)) if total_electrons > 0 else 1.0
+    if nbar <= 0.0:
+        nbar = 1.0
+
+    number_cache: dict[int, PauliPolynomial] = {}
+    p_cache: dict[int, PauliPolynomial] = {}
+    squeeze_cache: dict[int, PauliPolynomial] = {}
+    pool: list[tuple[str, PauliPolynomial]] = []
+
+    def n_i(site: int) -> PauliPolynomial:
+        key = int(site)
+        if key not in number_cache:
+            up = mode_index(key, 0, indexing=ordering_i, n_sites=n_sites)
+            down = mode_index(key, 1, indexing=ordering_i, n_sites=n_sites)
+            number_cache[key] = jw_number_operator(repr_mode, nq, up) + jw_number_operator(repr_mode, nq, down)
+        return number_cache[key]
+
+    def p_i(site: int) -> PauliPolynomial:
+        key = int(site)
+        if key not in p_cache:
+            qubits = phonon_qubit_indices_for_site(
+                key,
+                n_sites=n_sites,
+                qpb=boson_qubits_per_site(n_ph_max_i, boson_encoding_i),
+                fermion_qubits=2 * n_sites,
+            )
+            b_op = boson_operator(
+                repr_mode,
+                nq,
+                qubits,
+                which="b",
+                n_ph_max=n_ph_max_i,
+                encoding=boson_encoding_i,
+            )
+            bdag_op = boson_operator(
+                repr_mode,
+                nq,
+                qubits,
+                which="bdag",
+                n_ph_max=n_ph_max_i,
+                encoding=boson_encoding_i,
+            )
+            p_cache[key] = (1j * bdag_op) + (-1j * b_op)
+        return p_cache[key]
+
+    def squeeze_i(site: int) -> PauliPolynomial:
+        key = int(site)
+        if key not in squeeze_cache:
+            qubits = phonon_qubit_indices_for_site(
+                key,
+                n_sites=n_sites,
+                qpb=boson_qubits_per_site(n_ph_max_i, boson_encoding_i),
+                fermion_qubits=2 * n_sites,
+            )
+            b_op = boson_operator(
+                repr_mode,
+                nq,
+                qubits,
+                which="b",
+                n_ph_max=n_ph_max_i,
+                encoding=boson_encoding_i,
+            )
+            bdag_op = boson_operator(
+                repr_mode,
+                nq,
+                qubits,
+                which="bdag",
+                n_ph_max=n_ph_max_i,
+                encoding=boson_encoding_i,
+            )
+            squeeze_cache[key] = (1j * (bdag_op * bdag_op)) + ((-1j) * (b_op * b_op))
+        return squeeze_cache[key]
+
+    def shifted_density(site: int) -> PauliPolynomial:
+        return n_i(site) + ((-nbar) * id_poly)
+
+    for site in range(n_sites):
+        _append_operator(
+            pool,
+            f"lf_disp(site={site})",
+            _normalize_poly(shifted_density(site) * p_i(site), normalization),
+            split_paulis=split_paulis,
+            prune_eps=prune_eps,
+        )
+    for site in range(n_sites):
+        _append_operator(
+            pool,
+            f"sq(site={site})",
+            _normalize_poly(squeeze_i(site), normalization),
+            split_paulis=split_paulis,
+            prune_eps=prune_eps,
+        )
+    for site in range(n_sites):
+        _append_operator(
+            pool,
+            f"dens_sq(site={site})",
+            _normalize_poly(shifted_density(site) * squeeze_i(site), normalization),
+            split_paulis=split_paulis,
+            prune_eps=prune_eps,
+        )
+
+    dedup: list[tuple[str, PauliPolynomial]] = []
+    seen: set[tuple[tuple[str, float], ...]] = set()
+    for label, poly in pool:
+        sig = _to_signature(poly)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        dedup.append((f"sq_lf_std:{label}", poly))
+    return dedup
+
+
 def make_pool(
     name: str,
     *,
@@ -470,6 +612,7 @@ def make_pool(
       - paop_lf_std
       - paop_lf2_std
       - paop_lf_full
+      - sq_lf_std (canonical compact SQ/LF family)
     """
     mode = str(name).strip().lower()
     if mode == "paop":
@@ -477,10 +620,23 @@ def make_pool(
     if mode == "paop_lf":
         mode = "paop_lf_std"
 
+    if mode == "sq_lf_std":
+        return _make_sq_lf_std_pool(
+            num_sites=int(num_sites),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+            ordering=str(ordering),
+            boundary=str(boundary),
+            num_particles=tuple(num_particles) if num_particles is not None else (),
+            split_paulis=bool(paop_split_paulis),
+            prune_eps=float(paop_prune_eps),
+            normalization=str(paop_normalization),
+        )
+
     if mode not in {"paop_min", "paop_std", "paop_full", "paop_lf_std", "paop_lf2_std", "paop_lf_full"}:
         raise ValueError(
             "PAOP pool name must be one of paop, paop_min, paop_std, paop_full, "
-            "paop_lf, paop_lf_std, paop_lf2_std, paop_lf_full."
+            "paop_lf, paop_lf_std, paop_lf2_std, paop_lf_full, sq_lf_std."
         )
 
     include_disp = True

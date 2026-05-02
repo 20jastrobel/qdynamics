@@ -18,6 +18,7 @@ from .primitive_pools import (
     _build_hamiltonian_blocks_pool,
     _build_hh_fermionic_reusable_pool,
     _build_hh_termwise_augmented_pool,
+    _build_hh_sq_lf_pool,
     _build_hh_uccsd_paop_product_pool,
     _build_hh_uccsd_fermion_lifted_pool,
     _build_hva_pool,
@@ -1117,6 +1118,27 @@ def build_hh_pool_by_key(
                 )
         return list(pool_full), "hardcoded_adapt_vqe_full_meta", full_meta_class_filter_meta, full_meta_label_filter_meta
 
+    if key == "sq_lf_std":
+        sq_pool, sq_meta = _build_hh_sq_lf_pool(
+            int(num_sites),
+            int(n_ph_max),
+            str(boson_encoding),
+            str(ordering),
+            str(boundary),
+            key,
+            int(paop_r),
+            bool(paop_split_paulis),
+            float(paop_prune_eps),
+            str(paop_normalization),
+            num_particles,
+        )
+        if callable(ai_log):
+            ai_log(
+                "hardcoded_adapt_sq_lf_pool_built",
+                **dict(sq_meta),
+            )
+        return list(sq_pool), "hardcoded_adapt_vqe_sq_lf_std", None, None
+
     if key in _HH_FULL_META_PRODUCT_KEYS:
         product_pool, product_meta = _build_hh_uccsd_paop_product_pool(
             int(num_sites),
@@ -1130,6 +1152,7 @@ def build_hh_pool_by_key(
             float(paop_prune_eps),
             str(paop_normalization),
             num_particles,
+            allow_paop_pool_motif_adapter=True,
         )
         if callable(ai_log):
             ai_log(
@@ -1372,7 +1395,7 @@ def build_hh_pool_by_key(
 
     raise ValueError(
         "For problem='hh', supported ADAPT pools are: "
-        "hva, full_meta, pareto_lean, pareto_lean_l2, pareto_lean_gate_pruned, uccsd_paop_lf_full, paop, paop_min, paop_std, paop_full, "
+        "hva, full_meta, pareto_lean, pareto_lean_l2, pareto_lean_gate_pruned, uccsd_paop_lf_full, sq_lf_std, paop, paop_min, paop_std, paop_full, "
         "paop_lf, paop_lf_std, paop_lf2_std, paop_lf_full, full_hamiltonian, hamiltonian_blocks"
     )
 

@@ -481,9 +481,9 @@ def add_staged_hh_base_args(p: argparse.ArgumentParser) -> argparse.ArgumentPars
     p.add_argument("--checkpoint-controller-confirm-compress-max-modes", type=int, default=8)
     p.add_argument(
         "--checkpoint-controller-prune-mode",
-        choices=["off", "exact_local_v1"],
+        choices=["off", "exact_local_v1", "schur_projected_shadow_v1"],
         default="off",
-        help="Optional manuscript-style prune lane using cached frozen-ablation ranking plus exact local accept/reject.",
+        help="Optional prune lane. exact_local_v1 is legacy/local; schur_projected_shadow_v1 follows the Math 17A recoverability path.",
     )
     p.add_argument("--checkpoint-controller-prune-miss-threshold", type=float, default=0.02)
     p.add_argument("--checkpoint-controller-prune-protection-steps", type=int, default=2)
@@ -496,6 +496,10 @@ def add_staged_hh_base_args(p: argparse.ArgumentParser) -> argparse.ArgumentPars
     p.add_argument("--checkpoint-controller-prune-safe-miss-increase-tol", type=float, default=0.01)
     p.add_argument("--checkpoint-controller-prune-state-jump-l2-tol", type=float, default=0.05)
     p.add_argument("--checkpoint-controller-prune-theta-block-tol", type=float, default=0.05)
+    p.add_argument("--checkpoint-controller-prune-differential-miss-tol", type=float, default=1.0e-2)
+    p.add_argument("--checkpoint-controller-prune-projection-rounds", type=int, default=2)
+    p.add_argument("--checkpoint-controller-prune-persistence-window", type=int, default=1)
+    p.add_argument("--checkpoint-controller-prune-persistence-required", type=int, default=1)
     p.add_argument("--checkpoint-controller-miss-threshold", type=float, default=0.05)
     p.add_argument("--checkpoint-controller-gain-ratio-threshold", type=float, default=0.02)
     p.add_argument("--checkpoint-controller-append-margin-abs", type=float, default=1e-6)

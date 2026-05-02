@@ -34,15 +34,19 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     OracleValueKey,
     RealtimeCheckpointConfig,
     dataclass_to_payload,
+    decision_data_flow_fields,
     full_horizon_completion_fields,
     hash_measurement_state,
     high_miss_no_admit_diagnostic_counts,
     high_miss_no_admit_soft_fallback_counts,
+    is_successful_stable_early_stop_reason,
     make_checkpoint_context,
+    make_measurement_checkpoint_context,
     normalize_high_miss_no_admit_policy,
     normalize_reference_mode,
     normalize_realtime_controller_mode,
     physical_trajectory_rows,
+    strict_qpu_faithful_decision_contract,
     trajectory_repair_counts,
 )
 from pipelines.time_dynamics.hh_realtime_measurement import (
@@ -52,9 +56,10 @@ from pipelines.time_dynamics.hh_realtime_measurement import (
     OracleCheckpointValueCache,
     TemporalMeasurementLedger,
     build_controller_oracle_tier_configs,
-    estimate_grouped_raw_mclachlan_incremental_block,
     controller_oracle_supports_raw_group_sampling,
+    estimate_grouped_raw_mclachlan_incremental_block,
     estimate_grouped_raw_mclachlan_geometry,
+    estimate_observable_specs,
     planning_group_keys_for_term,
     planning_stats_for_term,
     validate_controller_oracle_base_config,
@@ -62,6 +67,8 @@ from pipelines.time_dynamics.hh_realtime_measurement import (
 )
 from pipelines.time_dynamics.realtime_observables import (
     auto_primary_density_mode,
+    measured_snapshot_from_estimates,
+    observable_measurement_bundle_for_problem,
     observable_snapshot_for_state,
     primary_density_value_from_snapshot,
     summary_fields_from_row,
@@ -90,7 +97,20 @@ from pipelines.time_dynamics.realtime_drive_terms import (
     RealtimeDriveModel,
     resolve_realtime_drive_model,
 )
+from pipelines.time_dynamics.realtime_hamiltonian_adapters import (
+    DRIVEN_HAMILTONIAN_FLOW_FAMILIES as _DRIVEN_HAMILTONIAN_FLOW_FAMILIES,
+    HAMILTONIAN_FLOW_FAMILIES as _HAMILTONIAN_FLOW_FAMILIES,
+    SPINFUL_LATTICE_FAMILIES as _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES,
+    SPINFUL_LATTICE_FAMILIES as _DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES,
+    adapter_for_family_key,
+)
+from pipelines.time_dynamics.hh_fixed_manifold_observables import ObservableSpec
+from pipelines.exact_bench.noise_oracle_runtime import (
+    build_runtime_layout_circuit,
+    pauli_poly_to_sparse_pauli_op,
+)
 from src.quantum.hubbard_latex_python_pairs import build_hubbard_holstein_drive
+from src.quantum.qubitization_module import PauliTerm
 from src.quantum.vqe_latex_python_pairs import AnsatzTerm, PauliPolynomial, hamiltonian_matrix
 
 if TYPE_CHECKING:
@@ -139,12 +159,19 @@ def _resolve_drive_config_for_register(
     drive_config: ControllerDriveConfig | None,
     *,
     num_qubits: int,
+    family_key: str | None = None,
 ) -> ControllerDriveConfig | None:
     if drive_config is None or not bool(drive_config.enabled):
         return None
     requested_sites = int(drive_config.n_sites)
     if requested_sites <= 0:
         return None
+    family_norm = "" if family_key is None else str(family_key).strip().lower()
+    adapter = adapter_for_family_key(family_norm or "hh")
+    if adapter.observable_kind in {"spinless_lattice", "boson_chain"}:
+        if requested_sites <= int(num_qubits):
+            return drive_config
+        return replace(drive_config, n_sites=int(num_qubits))
     max_sites = int(num_qubits) // 2
     if 2 * requested_sites <= int(num_qubits):
         return drive_config
@@ -158,12 +185,8 @@ def _resolve_drive_config_for_register(
     return replace(drive_config, n_sites=int(max_sites))
 
 
-_STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES = frozenset(
-    {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}
-)
-_DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES = frozenset(
-    {"hubbard", "ionic_hubbard", "extended_hubbard"}
-)
+STRICT_QPU_FAITHFUL_DECISION_PATH_KIND = "strict_qpu_faithful_observable_v1"
+QPU_FAITHFUL_CONTROLLER_MODES = {"oracle_v1", "observable_v1"}
 
 
 def _controller_family_key(
@@ -174,6 +197,228 @@ def _controller_family_key(
     if resolved_problem is not None and getattr(resolved_problem, "family_key", None) not in {None, ""}:
         return str(getattr(resolved_problem, "family_key")).strip().lower()
     return "hh"
+
+
+def _validate_driven_controller_mode_for_adapter(
+    *,
+    family_key: str,
+    cfg: RealtimeCheckpointConfig,
+    strict_qpu_faithful: bool,
+) -> None:
+    adapter = adapter_for_family_key(str(family_key))
+    capabilities = adapter.capabilities
+    if not bool(capabilities.supports_driven_realtime):
+        raise ValueError(
+            f"Driven neutral realtime currently has no drive-term seam for family {family_key!r}."
+        )
+    if bool(strict_qpu_faithful):
+        if str(cfg.mode) not in QPU_FAITHFUL_CONTROLLER_MODES:
+            raise ValueError(
+                f"Driven {family_key} strict QPU-faithful realtime requires "
+                "--checkpoint-controller-mode observable_v1 or oracle_v1."
+            )
+        if str(cfg.reference_mode) != "off":
+            raise ValueError(
+                f"Driven {family_key} strict QPU-faithful realtime requires controller exact inputs off."
+            )
+        return
+    if bool(capabilities.supports_drive_mode_off):
+        if str(cfg.mode) not in {"off", "exact_v1"}:
+            raise ValueError(
+                f"Driven {family_key} neutral realtime currently supports --checkpoint-controller-mode off or exact_v1."
+            )
+        if str(cfg.mode) == "exact_v1" and str(cfg.reference_mode) != "benchmark_exact":
+            raise ValueError(
+                f"Driven {family_key} exact_v1 currently requires --checkpoint-controller-reference-mode benchmark_exact."
+            )
+        if str(cfg.reference_mode) not in {"off", "benchmark_exact"}:
+            raise ValueError(
+                f"Driven {family_key} neutral realtime currently requires --checkpoint-controller-reference-mode off or benchmark_exact."
+            )
+        return
+    if str(cfg.mode) != "exact_v1":
+        raise ValueError(
+            f"Driven {family_key} neutral realtime requires --checkpoint-controller-mode exact_v1."
+        )
+    if str(cfg.reference_mode) != "benchmark_exact":
+        raise ValueError(
+            f"Driven {family_key} neutral realtime requires --checkpoint-controller-reference-mode benchmark_exact."
+        )
+
+
+def _pauli_poly_from_real_coeff_map(
+    coeff_map: Mapping[str, complex],
+    *,
+    nq: int,
+    drop_abs_tol: float,
+    hermiticity_tol: float,
+    context: str,
+) -> PauliPolynomial:
+    poly = PauliPolynomial("JW")
+    for label, coeff in sorted(
+        ((str(key), complex(value)) for key, value in dict(coeff_map).items()),
+        key=lambda item: item[0],
+    ):
+        if abs(coeff) <= float(drop_abs_tol):
+            continue
+        if abs(coeff.imag) > float(hermiticity_tol):
+            raise ValueError(f"{context} produced non-Hermitian coefficient for {label}: {coeff}.")
+        poly.add_term(PauliTerm(int(nq), ps=str(label), pc=float(coeff.real)))
+    return poly
+
+
+def _is_computational_basis_statevector(
+    psi: np.ndarray | Sequence[complex],
+    *,
+    tol: float = 1.0e-10,
+) -> bool:
+    arr = np.asarray(psi, dtype=complex).reshape(-1)
+    if arr.size <= 0 or not np.all(np.isfinite(arr)):
+        return False
+    norm_sq = float(np.vdot(arr, arr).real)
+    if abs(norm_sq - 1.0) > float(tol):
+        return False
+    idx = int(np.argmax(np.abs(arr)))
+    max_amp = complex(arr[idx])
+    rest = np.array(arr, copy=True)
+    rest[idx] = 0.0
+    return bool(
+        abs(abs(max_amp) - 1.0) <= float(tol)
+        and float(np.vdot(rest, rest).real) <= float(tol) ** 2
+    )
+
+
+def _statevector_validation_errors(
+    psi: np.ndarray | Sequence[complex],
+    *,
+    label: str,
+    tol: float = 1.0e-10,
+) -> list[str]:
+    arr = np.asarray(psi, dtype=complex).reshape(-1)
+    errors: list[str] = []
+    if arr.size <= 0:
+        return [f"{label} is empty"]
+    if int(arr.size) & (int(arr.size) - 1):
+        errors.append(f"{label} dimension is not a power of two")
+    if not np.all(np.isfinite(arr)):
+        errors.append(f"{label} contains non-finite amplitudes")
+    norm_sq = float(np.vdot(arr, arr).real)
+    if abs(norm_sq - 1.0) > float(tol):
+        errors.append(f"{label} is not normalized")
+    return errors
+
+
+def _statevector_sha256(psi: np.ndarray | Sequence[complex]) -> str:
+    arr = np.asarray(psi, dtype=np.complex128).reshape(-1)
+    payload = np.ascontiguousarray(
+        np.stack([arr.real, arr.imag], axis=1).astype("<f8", copy=False)
+    )
+    return hashlib.sha256(payload.tobytes()).hexdigest()
+
+
+def _strict_state_prep_metadata_from_replay_context(
+    replay_context: Any,
+) -> dict[str, Any]:
+    for container_name in ("pool_meta", "append_pool_meta", "payload_in"):
+        container = getattr(replay_context, container_name, None)
+        if not isinstance(container, Mapping):
+            continue
+        for key in ("strict_state_prep_contract", "state_prep_contract"):
+            value = container.get(key, None)
+            if isinstance(value, Mapping):
+                return dict(value)
+    return {}
+
+
+def _strict_state_text_is_exact_target_like(value: Any) -> bool:
+    text = "" if value is None else str(value).strip().lower()
+    if text == "":
+        return False
+    if "exact" in text:
+        return True
+    if re.search(r"(^|[_:\-./])ed([_:\-./]|$)", text):
+        return True
+    if text.startswith("ed") and ("ground" in text or "state" in text):
+        return True
+    forbidden_phrases = (
+        "state_at",
+        "target_state",
+        "target_trajectory",
+        "reference_trajectory",
+        "benchmark_trajectory",
+    )
+    return any(phrase in text for phrase in forbidden_phrases)
+
+
+def _strict_state_source_allowlist(block: Mapping[str, Any]) -> set[str]:
+    raw = block.get("source_allowlist", ())
+    if raw is None:
+        values = ()
+    elif isinstance(raw, (str, bytes, bytearray)):
+        values = () if str(raw).strip() == "" else (raw,)
+    elif isinstance(raw, Sequence):
+        values = tuple(raw)
+    else:
+        values = ()
+    return {
+        str(item).strip().lower()
+        for item in values
+        if item not in {None, ""} and str(item).strip() != ""
+    }
+
+
+def _strict_state_prep_source_errors(
+    metadata: Mapping[str, Any],
+) -> list[str]:
+    errors: list[str] = []
+    ansatz = metadata.get("ansatz_input_state", {})
+    initial = metadata.get("initial_state", {})
+    if not isinstance(ansatz, Mapping):
+        ansatz = {}
+    if not isinstance(initial, Mapping):
+        initial = {}
+
+    ansatz_role = str(ansatz.get("role", "")).strip().lower()
+    initial_role = str(initial.get("role", "")).strip().lower()
+    if ansatz_role not in {"ansatz_input_state", "reference_state", "seed_ansatz_input_state"}:
+        errors.append("non-basis state prep requires ansatz_input_state role metadata")
+    if initial_role not in {"prepared_ansatz_state", "prepared_state", "reconstructed_prepared_state"}:
+        errors.append("non-basis state prep requires prepared initial_state role metadata")
+
+    ansatz_location = str(ansatz.get("source_location", "")).strip().lower()
+    if ansatz_location not in {
+        "payload.ansatz_input_state",
+        "resolved_problem.reference_state",
+        "runtime_input.psi_ref",
+    }:
+        errors.append("non-basis ansatz input state must come from the seed/artifact state-prep boundary")
+    initial_location = str(initial.get("source_location", "")).strip().lower()
+    if initial_location not in {
+        "payload.initial_state",
+        "runtime_loader.reconstructed_from_scaffold",
+        "runtime_input.psi_initial",
+    }:
+        errors.append("strict initial state must be the seed prepared ansatz/circuit state")
+
+    for prefix, block in (("ansatz_input_state", ansatz), ("initial_state", initial)):
+        source = str(block.get("source", "")).strip().lower()
+        source_allowlist = _strict_state_source_allowlist(block)
+        if not source_allowlist:
+            errors.append(f"strict_qpu_faithful state prep requires {prefix}.source_allowlist")
+        elif source not in source_allowlist:
+            errors.append(
+                f"strict_qpu_faithful state prep source {prefix}.source={block.get('source')!r} "
+                "is not allowlisted for the prepared seed boundary"
+            )
+        for field in ("source", "source_location", "handoff_state_kind"):
+            if _strict_state_text_is_exact_target_like(block.get(field, None)):
+                errors.append(
+                    f"strict_qpu_faithful forbids exact-target/reference state prep metadata "
+                    f"{prefix}.{field}={block.get(field)!r}"
+                )
+    if bool(metadata.get("exact_target_or_reference_trajectory", False)):
+        errors.append("strict_qpu_faithful state prep metadata marks exact target/reference trajectory")
+    return errors
 
 
 @dataclass(frozen=True)
@@ -515,7 +760,7 @@ class RealtimeCheckpointController:
         cfg: RealtimeCheckpointConfig,
         replay_context: ReplayScaffoldContext,
         h_poly: Any,
-        hmat: np.ndarray,
+        hmat: np.ndarray | None,
         psi_initial: np.ndarray,
         best_theta: Sequence[float],
         allow_repeats: bool,
@@ -529,6 +774,8 @@ class RealtimeCheckpointController:
         progress_every_s: float = 5.0,
         exact_reference_cache: MutableMapping[str, object] | None = None,
         resolved_problem: Any | None = None,
+        strict_qpu_faithful: bool = False,
+        strict_qpu_hh: bool | None = None,
     ) -> None:
         cfg = replace(
             cfg,
@@ -544,7 +791,24 @@ class RealtimeCheckpointController:
         validate_controller_tiers_mean_only(cfg.tiers)
         self.cfg = cfg
         self.h_poly = h_poly
-        self.hmat = np.asarray(hmat, dtype=complex)
+        self.resolved_problem = resolved_problem
+        self._family_key = _controller_family_key(
+            resolved_problem=resolved_problem,
+            replay_context=replay_context,
+        )
+        strict_requested = bool(strict_qpu_faithful) or bool(strict_qpu_hh)
+        self.strict_qpu_faithful = bool(strict_requested)
+        self.strict_qpu_hh = bool(self.strict_qpu_faithful and self._family_key == "hh")
+        if self.strict_qpu_faithful and hmat is not None:
+            raise ValueError(
+                "strict_qpu_faithful forbids dense hmat (legacy strict_qpu_hh forbids dense hmat)"
+            )
+        if hmat is None:
+            if not self.strict_qpu_faithful:
+                raise ValueError("hmat is required unless strict_qpu_faithful=True")
+            self.hmat = None
+        else:
+            self.hmat = np.asarray(hmat, dtype=complex)
         self.psi_initial = np.asarray(psi_initial, dtype=complex).reshape(-1)
         self._num_qubits = int(round(np.log2(int(self.psi_initial.size))))
         self.allow_repeats = bool(allow_repeats)
@@ -574,10 +838,6 @@ class RealtimeCheckpointController:
                 exact_steps_multiplier=int(drive_config.exact_steps_multiplier),
             )
         )
-        self._drive_config = _resolve_drive_config_for_register(
-            self._drive_config,
-            num_qubits=int(self._num_qubits),
-        )
         self._drive_coeff_provider_exyz = None
         self._drive_model: RealtimeDriveModel | None = None
         self._drive_profile: dict[str, Any] | None = None
@@ -585,73 +845,53 @@ class RealtimeCheckpointController:
         best_theta_arr = np.asarray(best_theta, dtype=float).reshape(-1)
         self._drive_aligned_density_active = False
         self._drive_aligned_density_label: str | None = None
-        self.resolved_problem = resolved_problem
-        self._family_key = _controller_family_key(
-            resolved_problem=resolved_problem,
-            replay_context=replay_context_local,
+        self._drive_config = _resolve_drive_config_for_register(
+            self._drive_config,
+            num_qubits=int(self._num_qubits),
+            family_key=str(self._family_key),
         )
-        if self._drive_config is not None and self._family_key == "spin_boson":
-            if str(cfg.mode) not in {"off", "exact_v1"}:
+        if self._drive_config is not None and self._family_key != "hh":
+            adapter = adapter_for_family_key(self._family_key)
+            if adapter.drive_operator_kind is None:
                 raise ValueError(
-                    "Driven spin_boson neutral realtime currently supports --checkpoint-controller-mode off or exact_v1."
+                    "Driven neutral realtime currently supports only Hamiltonian families "
+                    "whose adapter exposes a drive_operator_kind; "
+                    f"got {self._family_key!r}."
                 )
-            if str(cfg.mode) == "exact_v1" and str(cfg.reference_mode) != "benchmark_exact":
-                raise ValueError(
-                    "Driven spin_boson exact_v1 currently requires --checkpoint-controller-reference-mode benchmark_exact."
-                )
-            if str(cfg.reference_mode) not in {"off", "benchmark_exact"}:
-                raise ValueError(
-                    "Driven spin_boson neutral realtime currently requires --checkpoint-controller-reference-mode off or benchmark_exact."
-                )
-            if bool(self._drive_config.drive_include_identity):
-                raise ValueError(
-                    "Driven spin_boson neutral realtime currently does not support --drive-include-identity."
-                )
-            if (
-                self.resolved_problem is not None
-                and int(getattr(getattr(self.resolved_problem, "request", None), "num_sites", 0)) != 1
-            ):
-                raise ValueError(
-                    "Driven spin_boson neutral realtime currently requires num_sites == 1."
-                )
+            _validate_driven_controller_mode_for_adapter(
+                family_key=str(self._family_key),
+                cfg=cfg,
+                strict_qpu_faithful=bool(self.strict_qpu_faithful),
+            )
+            if self._family_key == "spin_boson":
+                if bool(self._drive_config.drive_include_identity):
+                    raise ValueError(
+                        "Driven spin_boson neutral realtime currently does not support --drive-include-identity."
+                    )
+                if (
+                    self.resolved_problem is not None
+                    and int(getattr(getattr(self.resolved_problem, "request", None), "num_sites", 0)) != 1
+                ):
+                    raise ValueError(
+                        "Driven spin_boson neutral realtime currently requires num_sites == 1."
+                    )
             self._drive_model = resolve_realtime_drive_model(
                 resolved_problem=self.resolved_problem,
                 drive_config=self._drive_config,
             )
             self._drive_profile = dict(self._drive_model.profile_payload)
-        elif (
-            self._drive_config is not None
-            and self._family_key in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
-        ):
-            if self._family_key == "ttprime_hubbard":
-                raise ValueError(
-                    "Driven ttprime_hubbard neutral realtime is explicitly deferred: "
-                    "the static seed/scaffold baseline is not validated for this slice."
-                )
-            if self._family_key not in _DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES:
-                raise ValueError(
-                    f"Driven neutral realtime has no spinful-lattice drive seam for {self._family_key!r}."
-                )
-            if str(cfg.mode) != "exact_v1":
-                raise ValueError(
-                    f"Driven {self._family_key} neutral realtime requires --checkpoint-controller-mode exact_v1."
-                )
-            if str(cfg.reference_mode) != "benchmark_exact":
-                raise ValueError(
-                    f"Driven {self._family_key} neutral realtime requires "
-                    "--checkpoint-controller-reference-mode benchmark_exact."
-                )
-        elif self._drive_config is not None and self._family_key not in {"hh", "spin_boson"}:
-            raise ValueError(
-                "Driven neutral realtime currently supports only HH, the narrow spin_boson seam, "
-                "and exact_v1 benchmark_exact spinful-lattice families "
-                "'hubbard', 'ionic_hubbard', and 'extended_hubbard'; "
-                f"got {self._family_key!r}."
-            )
+        drive_augments_replay_context = bool(
+            str(cfg.mode) == "exact_v1"
+            or str(cfg.mode) == "observable_v1"
+            or (str(cfg.mode) == "oracle_v1" and self._family_key == "hh")
+        )
         if (
             self._drive_config is not None
-            and self._drive_model is None
-            and str(cfg.mode) == "exact_v1"
+            and drive_augments_replay_context
+            and (
+                self._drive_model is None
+                or self._family_key in _DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
+            )
         ):
             (
                 replay_context_local,
@@ -732,9 +972,11 @@ class RealtimeCheckpointController:
         self._oracle_tier_configs: dict[str, Any] = {}
         self._oracle_qop = None
         self._oracle_instances: dict[str, Any] = {}
+        self._strict_state_prep_contract: dict[str, Any] = {}
         self._degraded_checkpoint_count = 0
         self._last_candidate_pool_diagnostics: dict[str, Any] = {}
         self._prune_blocker_reason_counts: dict[str, int] = {}
+        self._prune_persistence_history: dict[str, list[bool]] = {}
         self._temporal_ledger = TemporalMeasurementLedger()
         analytic_noise_std = float(getattr(cfg, "analytic_noise_std", 0.0))
         if (not np.isfinite(analytic_noise_std)) or analytic_noise_std < 0.0:
@@ -788,7 +1030,7 @@ class RealtimeCheckpointController:
         self._analytic_noise_prev_symmetric: np.ndarray | None = None
 
         mode = str(cfg.mode)
-        if mode not in {"off", "exact_v1", "oracle_v1"}:
+        if mode not in {"off", "exact_v1", "oracle_v1", "observable_v1"}:
             raise ValueError(f"Unsupported realtime checkpoint controller mode {mode!r}.")
         high_miss_policy = normalize_high_miss_no_admit_policy(
             getattr(cfg, "high_miss_no_admit_policy", None)
@@ -839,10 +1081,27 @@ class RealtimeCheckpointController:
             "integrator_curvature_threshold",
             "integrator_euler_fs_error_threshold",
             "integrator_condition_max",
+            "integrator_euler_min_time_fraction",
         ):
             raw_value = float(getattr(cfg, field_name))
             if (not np.isfinite(raw_value)) or raw_value < 0.0:
                 raise ValueError(f"{field_name} must be finite and nonnegative.")
+        if float(getattr(cfg, "integrator_euler_min_time_fraction")) > 1.0:
+            raise ValueError("integrator_euler_min_time_fraction must be <= 1.")
+        integrator_observable_window = int(getattr(cfg, "integrator_euler_observable_window", 16))
+        if integrator_observable_window <= 0:
+            raise ValueError("integrator_euler_observable_window must be >= 1.")
+        for field_name in (
+            "integrator_euler_site_span_max",
+            "integrator_euler_primary_density_span_max",
+            "integrator_euler_energy_span_max",
+        ):
+            raw_value = getattr(cfg, field_name, None)
+            if raw_value is None:
+                continue
+            raw_float = float(raw_value)
+            if (not np.isfinite(raw_float)) or raw_float < 0.0:
+                raise ValueError(f"{field_name} must be finite and nonnegative when set.")
         if self._analytic_noise_model not in {"iid_gaussian_legacy", "hybrid_qpu_proxy_v1"}:
             raise ValueError(
                 f"Unsupported analytic noise model {self._analytic_noise_model!r}."
@@ -889,7 +1148,7 @@ class RealtimeCheckpointController:
         if confirm_score_mode not in {"exact_gain_ratio", "compressed_whitened_v1"}:
             raise ValueError(f"Unsupported confirm score mode {confirm_score_mode!r}.")
         prune_mode = str(getattr(cfg, "prune_mode", "off"))
-        if prune_mode not in {"off", "exact_local_v1"}:
+        if prune_mode not in {"off", "exact_local_v1", "schur_projected_shadow_v1"}:
             raise ValueError(f"Unsupported prune mode {prune_mode!r}.")
         prune_appended_origin_target_policy = str(
             getattr(cfg, "prune_appended_origin_target_policy", "append_only")
@@ -913,6 +1172,19 @@ class RealtimeCheckpointController:
             "prune_stale_score_threshold",
             "prune_loss_threshold",
             "prune_safe_miss_increase_tol",
+            "prune_no_harm_score_increase_tol",
+            "prune_no_harm_step_residual_ratio_increase_tol",
+            "prune_schur_monotonicity_tol",
+            "prune_loss_norm_epsilon",
+            "prune_differential_miss_tol",
+            "prune_projection_trust_radius",
+            "prune_projection_state_weight",
+            "prune_projection_observable_weight",
+            "prune_projection_regularization",
+            "prune_ray_distance_tol",
+            "prune_shadow_score_tol",
+            "prune_shadow_score_increase_tol",
+            "prune_shadow_scale_floor",
             "prune_state_jump_l2_tol",
             "prune_theta_block_tol",
             "prune_appended_origin_bias_scale",
@@ -990,6 +1262,11 @@ class RealtimeCheckpointController:
             raise ValueError(
                 "exact_v1_d_shape_outside_turn_below_floor_probe_stall_threshold must be nonnegative."
             )
+        measurement_active_window_size = int(
+            getattr(cfg, "measurement_active_window_size", 0)
+        )
+        if measurement_active_window_size < 0:
+            raise ValueError("measurement_active_window_size must be nonnegative.")
         sign_lag_window_floor = getattr(
             cfg,
             "exact_v1_sign_lag_window_target_gain_floor",
@@ -1088,6 +1365,9 @@ class RealtimeCheckpointController:
             "progress_early_stop_site_error_mean_max",
             "progress_early_stop_primary_density_error_mean_max",
             "progress_early_stop_energy_error_mean_max",
+            "progress_early_stop_site_span_max",
+            "progress_early_stop_primary_density_span_max",
+            "progress_early_stop_energy_span_max",
         ):
             raw_value = getattr(cfg, field_name, None)
             if raw_value is None:
@@ -1104,6 +1384,12 @@ class RealtimeCheckpointController:
         for field_name in (
             "confirm_compress_min_modes",
             "confirm_compress_max_modes",
+            "prune_schur_ladder_local_radius",
+            "prune_projection_rounds",
+            "prune_projection_max_active_runtime",
+            "prune_shadow_horizon_steps",
+            "prune_persistence_window",
+            "prune_persistence_required",
             "prune_protection_steps",
             "prune_stagnation_window",
             "prune_max_candidates",
@@ -1113,9 +1399,17 @@ class RealtimeCheckpointController:
             raw_value = int(getattr(cfg, field_name))
             if raw_value < 0:
                 raise ValueError(f"{field_name} must be nonnegative; got {raw_value!r}.")
+        if int(cfg.prune_shadow_horizon_steps) < 1:
+            raise ValueError("prune_shadow_horizon_steps must be >= 1.")
+        if int(cfg.prune_projection_max_active_runtime) < 1:
+            raise ValueError("prune_projection_max_active_runtime must be >= 1.")
+        if int(cfg.prune_persistence_window) < 1:
+            raise ValueError("prune_persistence_window must be >= 1.")
+        if int(cfg.prune_persistence_required) < 1 or int(cfg.prune_persistence_required) > int(cfg.prune_persistence_window):
+            raise ValueError("prune_persistence_required must lie in [1, prune_persistence_window].")
         if int(cfg.confirm_compress_max_modes) > 0 and int(cfg.confirm_compress_min_modes) > int(cfg.confirm_compress_max_modes):
             raise ValueError("confirm_compress_min_modes must be <= confirm_compress_max_modes.")
-        if str(prune_mode) != "off" and float(cfg.prune_miss_threshold) > float(cfg.miss_threshold):
+        if str(prune_mode) == "exact_local_v1" and float(cfg.prune_miss_threshold) > float(cfg.miss_threshold):
             raise ValueError("prune_miss_threshold must be <= miss_threshold when prune_mode is active.")
         if mode in {"oracle_v1", "off"} and oracle_base_config is not None:
             validate_controller_oracle_base_config(oracle_base_config)
@@ -1129,6 +1423,8 @@ class RealtimeCheckpointController:
             self._oracle_qop = pauli_poly_to_sparse_pauli_op(h_poly)
         elif mode == "oracle_v1":
             raise ValueError("checkpoint controller oracle_v1 requires oracle_base_config.")
+
+        self._validate_strict_qpu_faithful_config()
 
         raw_append_pool_meta = getattr(self.replay_context, "append_pool_meta", None)
         append_pool_meta = dict(
@@ -1152,15 +1448,16 @@ class RealtimeCheckpointController:
                 f"Replay best_theta length mismatch: {self.current_theta.size} vs expected {self.current_layout.runtime_parameter_count}."
             )
         self._candidate_pool_terms()
-        psi_reconstructed = self.current_executor.prepare_state(
-            self.current_theta,
-            np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1),
+        state_prep_kind = str(
+            getattr(self, "_strict_state_prep_contract", {}).get("state_prep_kind", "")
         )
-        reconstruction_error = float(np.linalg.norm(psi_reconstructed - self.psi_initial))
-        if reconstruction_error > float(cfg.reconstruction_tol):
-            raise ValueError(
-                f"Replay reconstruction mismatch: ||psi_reconstructed - psi_initial||={reconstruction_error:.3e} > {cfg.reconstruction_tol:.3e}."
-            )
+        if bool(self.strict_qpu_hh) and state_prep_kind == "computational_basis_ansatz_input":
+            contract = dict(getattr(self, "_strict_state_prep_contract", {}))
+            contract["prepared_state_reconstruction_skipped"] = True
+            contract["prepared_state_reconstruction_skip_reason"] = "strict_qpu_hh_constructor_no_statevector_prepare"
+            self._strict_state_prep_contract = contract
+        else:
+            self._validate_prepared_state_reconstruction()
 
         for carrier in self.current_terms:
             self._planning_audit.commit(planning_group_keys_for_term(_carrier_to_term(carrier)))
@@ -1215,6 +1512,296 @@ class RealtimeCheckpointController:
 
     def _reference_enabled(self) -> bool:
         return False
+
+    @staticmethod
+    def _strict_config_mode(value: Any, *, default: str) -> str:
+        if isinstance(value, Mapping):
+            raw = value.get("mode", value.get("name", default))
+        else:
+            raw = default if value in {None, ""} else value
+        text = str(raw).strip().lower()
+        return str(default) if text == "" else text
+
+    def _strict_state_prep_config_contract(self) -> tuple[dict[str, Any], list[str]]:
+        psi_ref = np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1)
+        psi_initial = np.asarray(self.psi_initial, dtype=complex).reshape(-1)
+        errors: list[str] = []
+        errors.extend(
+            f"strict_qpu_faithful state prep invalid: {reason}"
+            for reason in _statevector_validation_errors(psi_ref, label="ansatz input state")
+        )
+        errors.extend(
+            f"strict_qpu_faithful state prep invalid: {reason}"
+            for reason in _statevector_validation_errors(psi_initial, label="prepared initial state")
+        )
+        if psi_ref.size != psi_initial.size:
+            errors.append(
+                "strict_qpu_faithful state prep invalid: ansatz input and prepared initial "
+                f"state dimensions differ ({psi_ref.size} vs {psi_initial.size})"
+            )
+
+        reference_is_basis = _is_computational_basis_statevector(psi_ref)
+        metadata = _strict_state_prep_metadata_from_replay_context(self.replay_context)
+        contract: dict[str, Any] = {
+            "version": "strict_state_prep_v1",
+            "state_prep_role": "prepared_seed_state_only",
+            "reference_state_is_computational_basis": bool(reference_is_basis),
+            "non_basis_ansatz_input_allowed": False,
+            "exact_target_or_reference_trajectory": False,
+            "feeds_controller_decisions": "prepared_ansatz_observables_only",
+        }
+        if metadata:
+            contract.update(dict(metadata))
+            contract["reference_state_is_computational_basis"] = bool(reference_is_basis)
+            contract["feeds_controller_decisions"] = "prepared_ansatz_observables_only"
+
+        if reference_is_basis:
+            contract["state_prep_kind"] = "computational_basis_ansatz_input"
+            contract["non_basis_ansatz_input_allowed"] = False
+            return contract, errors
+
+        if not metadata:
+            errors.append(
+                "strict_qpu_faithful non-basis state prep requires seed/artifact "
+                "strict_state_prep_contract metadata"
+            )
+        else:
+            source_errors = _strict_state_prep_source_errors(metadata)
+            errors.extend(str(item) for item in source_errors)
+            ansatz = metadata.get("ansatz_input_state", {})
+            initial = metadata.get("initial_state", {})
+            if not isinstance(ansatz, Mapping):
+                ansatz = {}
+            if not isinstance(initial, Mapping):
+                initial = {}
+            expected_ref_digest = ansatz.get("state_sha256", None)
+            expected_initial_digest = initial.get("state_sha256", None)
+            actual_ref_digest = _statevector_sha256(psi_ref)
+            actual_initial_digest = _statevector_sha256(psi_initial)
+            if expected_ref_digest in {None, ""}:
+                errors.append("strict_qpu_faithful non-basis state prep requires ansatz_input_state.state_sha256")
+            elif str(expected_ref_digest) != str(actual_ref_digest):
+                errors.append("strict_qpu_faithful ansatz_input_state state digest mismatch")
+            if expected_initial_digest in {None, ""}:
+                errors.append("strict_qpu_faithful non-basis state prep requires initial_state.state_sha256")
+            elif str(expected_initial_digest) != str(actual_initial_digest):
+                errors.append("strict_qpu_faithful initial_state state digest mismatch")
+            ref_spec = getattr(getattr(self, "resolved_problem", None), "reference_state", None)
+            build_trusted_ref = getattr(ref_spec, "build_state", None)
+            if not callable(build_trusted_ref):
+                errors.append(
+                    "strict_qpu_faithful non-basis state prep requires "
+                    "resolved_problem.reference_state.build_state"
+                )
+            else:
+                try:
+                    trusted_ref = np.asarray(build_trusted_ref(), dtype=complex).reshape(-1)
+                    if trusted_ref.size != psi_ref.size:
+                        errors.append(
+                            "strict_qpu_faithful non-basis ansatz input dimension does not "
+                            "match resolved_problem.reference_state"
+                        )
+                    else:
+                        trusted_error = float(np.linalg.norm(trusted_ref - psi_ref))
+                        contract["trusted_reference_state_match_error"] = float(trusted_error)
+                        if trusted_error > float(getattr(self.cfg, "reconstruction_tol", 1.0e-8)):
+                            errors.append(
+                                "strict_qpu_faithful non-basis ansatz input must match "
+                                "resolved_problem.reference_state"
+                            )
+                except Exception as exc:
+                    errors.append(
+                        "strict_qpu_faithful non-basis state prep could not validate "
+                        f"resolved_problem.reference_state: {type(exc).__name__}: {exc}"
+                    )
+        if not errors:
+            contract["state_prep_kind"] = "non_basis_seed_ansatz_input"
+            contract["non_basis_ansatz_input_allowed"] = True
+        return contract, errors
+
+    def _validate_prepared_state_reconstruction(self) -> float:
+        psi_reconstructed = self.current_executor.prepare_state(
+            self.current_theta,
+            np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1),
+        )
+        reconstruction_error = float(np.linalg.norm(psi_reconstructed - self.psi_initial))
+        tol = float(getattr(self.cfg, "reconstruction_tol", 1.0e-8))
+        if reconstruction_error > tol:
+            if bool(self.strict_qpu_faithful):
+                raise ValueError(
+                    "strict_qpu_faithful state-prep contract requires psi_initial to "
+                    "match the prepared ansatz/circuit state from the seed: "
+                    f"||psi_reconstructed - psi_initial||={reconstruction_error:.3e} > {tol:.3e}."
+                )
+            raise ValueError(
+                f"Replay reconstruction mismatch: ||psi_reconstructed - psi_initial||={reconstruction_error:.3e} > {tol:.3e}."
+            )
+        if bool(self.strict_qpu_faithful):
+            contract = dict(getattr(self, "_strict_state_prep_contract", {}))
+            contract["prepared_state_reconstruction_error"] = float(reconstruction_error)
+            contract["prepared_state_reconstruction_tol"] = float(tol)
+            contract["prepared_state_reconstruction_passed"] = True
+            self._strict_state_prep_contract = contract
+        return float(reconstruction_error)
+
+    def _validate_strict_qpu_faithful_config(self) -> None:
+        if not bool(getattr(self, "strict_qpu_faithful", False)):
+            return
+        cfg = self.cfg
+        errors: list[str] = []
+
+        def _require(condition: bool, reason: str) -> None:
+            if not bool(condition):
+                errors.append(str(reason))
+
+        mode = str(cfg.mode)
+        _require(
+            mode in QPU_FAITHFUL_CONTROLLER_MODES,
+            "strict_qpu_faithful requires mode=observable_v1 or oracle_v1",
+        )
+        _require(
+            str(cfg.reference_mode) == "off",
+            "strict_qpu_faithful requires controller exact inputs off (reference_mode=off)",
+        )
+        state_prep_contract, state_prep_errors = self._strict_state_prep_config_contract()
+        self._strict_state_prep_contract = dict(state_prep_contract)
+        errors.extend(str(item) for item in state_prep_errors)
+        if mode == "oracle_v1":
+            _require(
+                self._oracle_base_config is not None,
+                "strict_qpu_faithful oracle_v1 requires oracle_base_config",
+            )
+        if self._oracle_base_config is not None:
+            oracle_cfg = self._oracle_base_config
+            _require(
+                str(getattr(oracle_cfg, "noise_mode", "")).strip().lower()
+                in {"ideal", "shots"},
+                "strict_qpu_faithful requires oracle noise_mode=ideal or shots",
+            )
+            _require(
+                not bool(getattr(oracle_cfg, "use_fake_backend", False)),
+                "strict_qpu_faithful forbids fake backends",
+            )
+            _require(
+                not bool(getattr(oracle_cfg, "allow_aer_fallback", False)),
+                "strict_qpu_faithful forbids Aer fallback",
+            )
+            _require(
+                self._strict_config_mode(
+                    getattr(oracle_cfg, "mitigation", "none"),
+                    default="none",
+                )
+                in {"none", "off"},
+                "strict_qpu_faithful forbids mitigation",
+            )
+            _require(
+                self._strict_config_mode(
+                    getattr(oracle_cfg, "symmetry_mitigation", "off"),
+                    default="off",
+                )
+                == "off",
+                "strict_qpu_faithful forbids symmetry mitigation",
+            )
+            _require(
+                str(getattr(oracle_cfg, "execution_surface", "expectation_v1")).strip().lower()
+                == "expectation_v1",
+                "strict_qpu_faithful forbids raw/runtime execution surfaces",
+            )
+            _require(
+                str(getattr(oracle_cfg, "raw_transport", "auto")).strip().lower()
+                in {"auto", "none", "off"},
+                "strict_qpu_faithful forbids raw transport",
+            )
+            _require(
+                not bool(getattr(oracle_cfg, "raw_store_memory", False)),
+                "strict_qpu_faithful forbids raw memory storage",
+            )
+            _require(
+                getattr(oracle_cfg, "raw_artifact_path", None) in {None, ""},
+                "strict_qpu_faithful forbids raw artifact paths",
+            )
+        _require(
+            str(getattr(cfg, "integrator_policy", "euler"))
+            in {"euler", "rk4", "auto_euler_rk4"},
+            "strict_qpu_faithful requires integrator_policy in {euler,rk4,auto_euler_rk4}",
+        )
+        if mode == "oracle_v1":
+            _require(
+                str(getattr(cfg, "prune_mode", "off")) == "off",
+                "strict_qpu_faithful oracle_v1 forbids prune_mode",
+            )
+        _require(
+            normalize_high_miss_no_admit_policy(
+                getattr(cfg, "high_miss_no_admit_policy", None)
+            )
+            == HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
+            "strict_qpu_faithful forbids repair_stop/repair_retry high-miss policies",
+        )
+        if mode == "oracle_v1":
+            _require(
+                not bool(getattr(cfg, "append_no_harm_guard_enabled", True)),
+                "strict_qpu_faithful oracle_v1 forbids append-no-harm guard",
+            )
+        _require(
+            str(getattr(cfg, "oracle_selection_policy", "measured_gain_commit_veto"))
+            == "measured_gain_commit_veto",
+            "strict_qpu_faithful requires oracle_selection_policy=measured_gain_commit_veto",
+        )
+        _require(
+            int(getattr(cfg, "exact_forecast_baseline_step_refine_rounds", 0)) == 0,
+            "strict_qpu_faithful forbids exact forecast baseline refinement",
+        )
+        _require(
+            not tuple(getattr(cfg, "exact_forecast_baseline_blend_weights", ())),
+            "strict_qpu_faithful forbids exact forecast baseline blend weights",
+        )
+        _require(
+            not tuple(getattr(cfg, "exact_forecast_baseline_gain_scales", ())),
+            "strict_qpu_faithful forbids exact forecast baseline gain scales",
+        )
+        _require(
+            not bool(getattr(cfg, "exact_forecast_include_tangent_secant_proposal", False)),
+            "strict_qpu_faithful forbids exact tangent/secant proposals",
+        )
+        _require(
+            str(getattr(cfg, "exact_forecast_guardrail_mode", "off")) == "off",
+            "strict_qpu_faithful forbids exact forecast guardrails",
+        )
+        _require(
+            str(getattr(cfg, "exact_v1_repeat_reopen_mode", "off")) == "off",
+            "strict_qpu_faithful forbids exact repeat reopen",
+        )
+        for field_name in (
+            "exact_v1_postcross_compare_diag",
+            "exact_v1_below_floor_energy_safe_turn_escape",
+            "exact_v1_below_floor_energy_safe_d_shape_escape",
+            "exact_v1_d_shape_pre_turn_shadow_bridge",
+            "exact_v1_single_surface_commit_law",
+        ):
+            _require(
+                not bool(getattr(cfg, field_name, False)),
+                f"strict_qpu_faithful forbids {field_name}",
+            )
+        _require(
+            int(getattr(cfg, "progress_early_stop_min_checkpoint", 0)) == 0,
+            "strict_qpu_faithful forbids progress early-stop configuration",
+        )
+        for field_name in (
+            "progress_early_stop_site_error_mean_max",
+            "progress_early_stop_primary_density_error_mean_max",
+            "progress_early_stop_energy_error_mean_max",
+            "progress_early_stop_site_span_max",
+            "progress_early_stop_primary_density_span_max",
+            "progress_early_stop_energy_span_max",
+        ):
+            _require(
+                getattr(cfg, field_name, None) is None,
+                f"strict_qpu_faithful forbids progress early-stop threshold {field_name}",
+            )
+        if errors:
+            raise ValueError(
+                "strict_qpu_faithful incompatible controller config: " + "; ".join(errors)
+            )
 
     def _active_cfg(self) -> RealtimeCheckpointConfig:
         return getattr(self, "_repair_effective_cfg", self.cfg)
@@ -1350,6 +1937,9 @@ class RealtimeCheckpointController:
                 "rolling_abs_energy_total_error_mean": None,
                 "rolling_site_occupations_abs_error_max_mean": None,
                 "rolling_abs_primary_density_error_mean": None,
+                "rolling_energy_total_span": None,
+                "rolling_site_occupations_span_max": None,
+                "rolling_primary_density_span": None,
             }
         physical_rows = physical_trajectory_rows(self._trajectory, fallback_to_raw=False)
         if not physical_rows:
@@ -1363,6 +1953,9 @@ class RealtimeCheckpointController:
                 "rolling_abs_energy_total_error_mean": None,
                 "rolling_site_occupations_abs_error_max_mean": None,
                 "rolling_abs_primary_density_error_mean": None,
+                "rolling_energy_total_span": None,
+                "rolling_site_occupations_span_max": None,
+                "rolling_primary_density_span": None,
             }
         latest = physical_rows[-1]
         window = int(min(self._progress_observable_window(), len(physical_rows)))
@@ -1372,6 +1965,63 @@ class RealtimeCheckpointController:
             if not values:
                 return None
             return float(sum(values) / len(values))
+
+        def _finite_row_value(row: Mapping[str, Any], *keys: str) -> float | None:
+            for key in keys:
+                raw_value = row.get(key, None)
+                if raw_value is None:
+                    continue
+                try:
+                    value = float(raw_value)
+                except Exception:
+                    continue
+                if np.isfinite(value):
+                    return float(value)
+            return None
+
+        def _span(values: list[float]) -> float | None:
+            if not values:
+                return None
+            return float(max(values) - min(values))
+
+        def _rolling_scalar_span(*keys: str) -> float | None:
+            values: list[float] = []
+            for row in rows:
+                value = _finite_row_value(row, *keys)
+                if value is not None:
+                    values.append(float(value))
+            return _span(values)
+
+        def _rolling_site_occupations_span_max() -> float | None:
+            vectors: list[list[float]] = []
+            for row in rows:
+                raw_values = row.get("site_occupations", None)
+                if isinstance(raw_values, (str, bytes)) or not isinstance(raw_values, Sequence):
+                    continue
+                values: list[float] = []
+                valid = True
+                for raw_value in raw_values:
+                    try:
+                        value = float(raw_value)
+                    except Exception:
+                        valid = False
+                        break
+                    if not np.isfinite(value):
+                        valid = False
+                        break
+                    values.append(float(value))
+                if valid and values:
+                    vectors.append(values)
+            if not vectors:
+                return None
+            width = min(len(values) for values in vectors)
+            if width <= 0:
+                return None
+            max_span = 0.0
+            for site_index in range(width):
+                site_values = [float(values[site_index]) for values in vectors]
+                max_span = max(max_span, float(max(site_values) - min(site_values)))
+            return float(max_span)
 
         fidelity_vals = [
             float(row["fidelity_exact"])
@@ -1399,6 +2049,9 @@ class RealtimeCheckpointController:
         latest_fidelity = latest.get("fidelity_exact", None)
         latest_energy = latest.get("abs_energy_total_error", None)
         latest_site = latest.get("site_occupations_abs_error_max", None)
+        rolling_energy_total_span = _rolling_scalar_span("energy_total", "energy_total_controller")
+        rolling_primary_density_span = _rolling_scalar_span("primary_density", "staggered")
+        rolling_site_occupations_span = _rolling_site_occupations_span_max()
         return {
             "latest_fidelity_exact": (
                 None
@@ -1423,10 +2076,17 @@ class RealtimeCheckpointController:
             "rolling_abs_energy_total_error_mean": _rolling_mean(energy_vals),
             "rolling_site_occupations_abs_error_max_mean": _rolling_mean(site_vals),
             "rolling_abs_primary_density_error_mean": _rolling_mean(density_vals),
+            "rolling_energy_total_span": rolling_energy_total_span,
+            "rolling_site_occupations_span_max": rolling_site_occupations_span,
+            "rolling_primary_density_span": rolling_primary_density_span,
         }
 
     def _progress_early_stop_reason(self, *, checkpoint_index: int) -> str | None:
-        if int(checkpoint_index) < int(getattr(self.cfg, "progress_early_stop_min_checkpoint", 0)):
+        min_checkpoint_raw = getattr(self.cfg, "progress_early_stop_min_checkpoint", None)
+        if min_checkpoint_raw is None:
+            return None
+        min_checkpoint = int(min_checkpoint_raw)
+        if int(checkpoint_index) < int(min_checkpoint):
             return None
         metrics = self._progress_observable_metrics()
         threshold_specs = (
@@ -1455,6 +2115,37 @@ class RealtimeCheckpointController:
                 continue
             if float(metric_value) > float(threshold):
                 return f"{reason}:{float(metric_value):.6g}>{float(threshold):.6g}"
+        stable_specs = (
+            (
+                "progress_early_stop_site_span_max",
+                "rolling_site_occupations_span_max",
+                "site_span",
+            ),
+            (
+                "progress_early_stop_primary_density_span_max",
+                "rolling_primary_density_span",
+                "primary_density_span",
+            ),
+            (
+                "progress_early_stop_energy_span_max",
+                "rolling_energy_total_span",
+                "energy_span",
+            ),
+        )
+        stable_checks: list[str] = []
+        for cfg_key, metric_key, label in stable_specs:
+            threshold = getattr(self.cfg, cfg_key, None)
+            if threshold is None:
+                continue
+            metric_value = metrics.get(metric_key, None)
+            if metric_value is None:
+                return None
+            if float(metric_value) > float(threshold):
+                return None
+            stable_checks.append(f"{label}<={float(threshold):.6g}")
+        if stable_checks:
+            stable_checks.append(f"checkpoint>={int(min_checkpoint)}")
+            return "progress_observables_stable:" + ",".join(stable_checks)
         return None
 
     def _progress_payload(self, *, stage: str, **extra: Any) -> dict[str, Any]:
@@ -2214,7 +2905,7 @@ class RealtimeCheckpointController:
             float(rho_only_condition_cap),
         )
         zero_motion_projective_support = bool(
-            str(getattr(self, "_family_key", "")) in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
+            str(getattr(self, "_family_key", "")) in _HAMILTONIAN_FLOW_FAMILIES
             and str(getattr(self.cfg, "mode", "")) == "exact_v1"
             and not bool(motion_bad)
             and stay_displacement is not None
@@ -2237,7 +2928,7 @@ class RealtimeCheckpointController:
             )
         )
         hamiltonian_flow_projective_support = bool(
-            str(getattr(self, "_family_key", "")) in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
+            str(getattr(self, "_family_key", "")) in _HAMILTONIAN_FLOW_FAMILIES
             and str(getattr(self.cfg, "mode", "")) == "exact_v1"
             and selected_candidate_label == "ham_full"
             and rho_miss_delta is not None
@@ -5772,7 +6463,12 @@ class RealtimeCheckpointController:
         if int(self.current_layout.logical_parameter_count) < 2:
             return False, "scaffold_too_small"
         if float(rho_miss) > float(getattr(self.cfg, "prune_miss_threshold", 0.0)):
-            return False, "rho_miss_above_prune_threshold"
+            if not (
+                self._recoverability_prune_enabled()
+                and bool(getattr(self.cfg, "prune_high_miss_differential_enabled", True))
+            ):
+                return False, "rho_miss_above_prune_threshold"
+            return True, "prune_permitted_high_miss_differential"
         direction_cosine = motion.direction_cosine
         if direction_cosine is None or float(direction_cosine) < float(self.cfg.motion_calm_direction_cosine_threshold):
             return False, "motion_not_calm_direction"
@@ -5816,6 +6512,304 @@ class RealtimeCheckpointController:
         self._prune_blocker_reason_counts[category] = (
             int(self._prune_blocker_reason_counts.get(category, 0)) + 1
         )
+
+    def _recoverability_prune_enabled(self) -> bool:
+        return str(getattr(self.cfg, "prune_mode", "off")) == "schur_projected_shadow_v1"
+
+    def _schur_gain_for_indices(
+        self,
+        *,
+        K: np.ndarray,
+        f_vec: np.ndarray,
+        indices: Sequence[int],
+    ) -> float:
+        idx = [int(i) for i in indices if 0 <= int(i) < int(f_vec.size)]
+        if not idx:
+            return 0.0
+        K_sub = np.asarray(K[np.ix_(idx, idx)], dtype=float)
+        f_sub = np.asarray(f_vec[idx], dtype=float).reshape(-1)
+        if K_sub.size <= 0 or f_sub.size <= 0:
+            return 0.0
+        try:
+            K_pinv = np.linalg.pinv(K_sub, rcond=self._cfg_float("pinv_rcond"))
+            value = float(f_sub @ (K_pinv @ f_sub))
+        except np.linalg.LinAlgError:
+            return float("nan")
+        return float(max(0.0, value)) if np.isfinite(value) else float("nan")
+
+    def _schur_prune_loss_ladder(
+        self,
+        *,
+        baseline: Mapping[str, Any],
+        runtime_indices: Sequence[int],
+        logical_index: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """McLachlan-Schur prune loss ladder from Math 17A.
+
+        This uses the controller's ridge-consistent K/f geometry.  It does not
+        inspect ED target states or reference trajectories.
+        """
+        remove = sorted({int(idx) for idx in runtime_indices})
+        f_vec = np.asarray(baseline.get("f", np.zeros(0, dtype=float)), dtype=float).reshape(-1)
+        if f_vec.size <= 0:
+            return []
+        K_raw = baseline.get("K", None)
+        if K_raw is None:
+            G = np.asarray(baseline.get("G", np.zeros((0, 0), dtype=float)), dtype=float)
+            K = np.asarray(G + self._cfg_float("regularization_lambda") * np.eye(int(G.shape[0])), dtype=float)
+        else:
+            K = np.asarray(K_raw, dtype=float)
+        if K.shape != (int(f_vec.size), int(f_vec.size)):
+            return []
+        full_indices = list(range(int(f_vec.size)))
+        keep_full = [idx for idx in full_indices if idx not in set(remove)]
+        norm_b_sq = max(
+            float(baseline.get("norm_b_sq", 0.0)),
+            float(getattr(self.cfg, "prune_loss_norm_epsilon", 1.0e-14)),
+            1.0e-14,
+        )
+        full_gain = self._schur_gain_for_indices(K=K, f_vec=f_vec, indices=full_indices)
+        if not np.isfinite(full_gain):
+            return []
+
+        rung_specs: list[tuple[str, list[int]]] = [("empty", [])]
+        if logical_index is not None and self.current_layout.blocks:
+            radius = max(0, int(getattr(self.cfg, "prune_schur_ladder_local_radius", 1)))
+            lo = max(0, int(logical_index) - radius)
+            hi = min(len(self.current_layout.blocks), int(logical_index) + radius + 1)
+            local: list[int] = []
+            remove_set = set(remove)
+            for block in self.current_layout.blocks[lo:hi]:
+                for idx in range(int(block.runtime_start), int(block.runtime_stop)):
+                    if idx not in remove_set and idx in keep_full:
+                        local.append(int(idx))
+            rung_specs.append(("local", sorted(set(local))))
+        rung_specs.append(("full", keep_full))
+
+        rows: list[dict[str, Any]] = []
+        seen: set[tuple[int, ...]] = set()
+        previous: float | None = None
+        tol = float(getattr(self.cfg, "prune_schur_monotonicity_tol", 1.0e-9))
+        for kind, compensators in rung_specs:
+            key = tuple(int(x) for x in sorted(set(compensators)))
+            if key in seen:
+                continue
+            seen.add(key)
+            gain_keep = self._schur_gain_for_indices(K=K, f_vec=f_vec, indices=key)
+            if np.isfinite(gain_keep):
+                raw_loss = float(max(0.0, full_gain - gain_keep))
+                normalized_loss = float(raw_loss / norm_b_sq)
+            else:
+                raw_loss = float("inf")
+                normalized_loss = float("inf")
+            monotone = bool(np.isfinite(normalized_loss)) and (
+                True if previous is None else bool(normalized_loss <= previous + tol)
+            )
+            rows.append(
+                {
+                    "rung_index": int(len(rows)),
+                    "rung_kind": str(kind),
+                    "compensator_runtime_indices": [int(x) for x in key],
+                    "raw_loss": float(raw_loss),
+                    "normalized_loss": float(normalized_loss),
+                    "monotone_nonincreasing": bool(monotone),
+                    "loss_semantics": "schur_normalized_v1",
+                }
+            )
+            previous = normalized_loss
+        return rows
+
+    def _phase_aligned_state(
+        self,
+        *,
+        target: np.ndarray | Sequence[complex],
+        state: np.ndarray | Sequence[complex],
+    ) -> np.ndarray:
+        target_arr = np.asarray(target, dtype=complex).reshape(-1)
+        state_arr = np.asarray(state, dtype=complex).reshape(-1)
+        if target_arr.size != state_arr.size or target_arr.size <= 0:
+            return np.asarray(state_arr, dtype=complex).reshape(-1)
+        overlap = complex(np.vdot(target_arr, state_arr))
+        if abs(overlap) <= 1.0e-14:
+            return np.asarray(state_arr, dtype=complex).reshape(-1)
+        return np.asarray(state_arr * np.exp(-1.0j * float(np.angle(overlap))), dtype=complex).reshape(-1)
+
+    def _state_ray_distance(
+        self,
+        lhs: np.ndarray | Sequence[complex],
+        rhs: np.ndarray | Sequence[complex],
+    ) -> float:
+        lhs_arr = np.asarray(lhs, dtype=complex).reshape(-1)
+        rhs_arr = np.asarray(rhs, dtype=complex).reshape(-1)
+        if lhs_arr.size != rhs_arr.size or lhs_arr.size <= 0:
+            return float("inf")
+        lhs_norm = float(np.linalg.norm(lhs_arr))
+        rhs_norm = float(np.linalg.norm(rhs_arr))
+        if lhs_norm <= 1.0e-14 or rhs_norm <= 1.0e-14:
+            return float("inf")
+        overlap = abs(complex(np.vdot(lhs_arr, rhs_arr))) / max(lhs_norm * rhs_norm, 1.0e-14)
+        overlap = float(np.clip(overlap, 0.0, 1.0))
+        return float(np.sqrt(max(0.0, 1.0 - overlap * overlap)))
+
+    def _prune_projection_objective(
+        self,
+        *,
+        incumbent_psi: np.ndarray,
+        candidate_psi: np.ndarray,
+        theta_runtime: np.ndarray,
+        raw_theta: np.ndarray,
+    ) -> float:
+        ray = self._state_ray_distance(incumbent_psi, candidate_psi)
+        theta_delta = float(np.linalg.norm(np.asarray(theta_runtime, dtype=float).reshape(-1) - np.asarray(raw_theta, dtype=float).reshape(-1)))
+        state_weight = float(getattr(self.cfg, "prune_projection_state_weight", 1.0))
+        reg = float(getattr(self.cfg, "prune_projection_regularization", 1.0e-8))
+        value = state_weight * float(ray) * float(ray) + reg * theta_delta * theta_delta
+        return float(value if np.isfinite(value) else float("inf"))
+
+    def _project_pruned_runtime_state(
+        self,
+        *,
+        reduced_executor: Any,
+        reduced_theta_raw: np.ndarray | Sequence[float],
+        incumbent_psi: np.ndarray | Sequence[complex],
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        """Project a pruned scaffold back toward the current prepared ansatz state.
+
+        This is a reduced-state ansatz projection.  It targets the incumbent
+        prepared controller state, not an ED target/reference trajectory.
+        """
+        raw_theta = np.asarray(reduced_theta_raw, dtype=float).reshape(-1)
+        incumbent = np.asarray(incumbent_psi, dtype=complex).reshape(-1)
+        diagnostics: dict[str, Any] = {
+            "prune_projection_mode": str(getattr(self.cfg, "prune_projection_mode", "state_tangent_ls_v1")),
+            "prune_projection_uses_exact_reference": False,
+            "prune_projection_rounds_requested": int(getattr(self.cfg, "prune_projection_rounds", 2)),
+        }
+        def _prepare(theta_vec: np.ndarray) -> np.ndarray:
+            return np.asarray(
+                reduced_executor.prepare_state(np.asarray(theta_vec, dtype=float).reshape(-1), self.replay_context.psi_ref),
+                dtype=complex,
+            ).reshape(-1)
+
+        if str(getattr(self.cfg, "prune_projection_mode", "state_tangent_ls_v1")) == "raw_delete":
+            psi_raw = _prepare(raw_theta)
+            aligned_raw = self._phase_aligned_state(target=incumbent, state=psi_raw)
+            diagnostics.update(
+                {
+                    "prune_projection_rounds_completed": 0,
+                    "prune_projection_raw_state_jump_l2": float(np.linalg.norm(aligned_raw - incumbent)),
+                    "prune_projected_state_jump_l2": float(np.linalg.norm(aligned_raw - incumbent)),
+                    "prune_ray_distance": float(self._state_ray_distance(incumbent, psi_raw)),
+                    "prune_projection_objective": float(self._prune_projection_objective(
+                        incumbent_psi=incumbent,
+                        candidate_psi=psi_raw,
+                        theta_runtime=raw_theta,
+                        raw_theta=raw_theta,
+                    )),
+                }
+            )
+            return raw_theta, psi_raw, diagnostics
+
+        theta = np.asarray(raw_theta, dtype=float).reshape(-1).copy()
+        n_param = int(theta.size)
+        active_cap = max(1, int(getattr(self.cfg, "prune_projection_max_active_runtime", 64)))
+        active = list(range(min(n_param, active_cap)))
+        rounds = max(0, int(getattr(self.cfg, "prune_projection_rounds", 2)))
+        trust = max(0.0, float(getattr(self.cfg, "prune_projection_trust_radius", 5.0e-2)))
+        reg = max(0.0, float(getattr(self.cfg, "prune_projection_regularization", 1.0e-8)))
+        eps = 1.0e-5
+
+        psi_raw = _prepare(raw_theta)
+        aligned_raw = self._phase_aligned_state(target=incumbent, state=psi_raw)
+        best_theta = theta.copy()
+        best_psi = np.asarray(psi_raw, dtype=complex).reshape(-1)
+        best_objective = self._prune_projection_objective(
+            incumbent_psi=incumbent,
+            candidate_psi=best_psi,
+            theta_runtime=best_theta,
+            raw_theta=raw_theta,
+        )
+        completed = 0
+        for _round_idx in range(rounds):
+            if not active:
+                break
+            psi = _prepare(theta)
+            aligned = self._phase_aligned_state(target=incumbent, state=psi)
+            residual = np.asarray(incumbent - aligned, dtype=complex).reshape(-1)
+            cols: list[np.ndarray] = []
+            for runtime_idx in active:
+                theta_eps = theta.copy()
+                theta_eps[int(runtime_idx)] += eps
+                psi_eps = _prepare(theta_eps)
+                aligned_eps = self._phase_aligned_state(target=incumbent, state=psi_eps)
+                cols.append(np.asarray((aligned_eps - aligned) / eps, dtype=complex).reshape(-1))
+            if not cols:
+                break
+            J_complex = np.column_stack(cols)
+            A = np.vstack([np.real(J_complex), np.imag(J_complex)])
+            b = np.concatenate([np.real(residual), np.imag(residual)])
+            if reg > 0.0:
+                A = np.vstack([A, np.sqrt(reg) * np.eye(len(active))])
+                b = np.concatenate([b, np.zeros(len(active), dtype=float)])
+            try:
+                delta_active = np.linalg.lstsq(A, b, rcond=self._cfg_float("pinv_rcond"))[0]
+            except Exception:
+                break
+            delta_active = np.asarray(delta_active, dtype=float).reshape(-1)
+            delta_norm = float(np.linalg.norm(delta_active))
+            if delta_norm > trust > 0.0:
+                delta_active = np.asarray(delta_active * (trust / max(delta_norm, 1.0e-14)), dtype=float)
+            trial_theta = theta.copy()
+            for slot, runtime_idx in enumerate(active):
+                trial_theta[int(runtime_idx)] += float(delta_active[int(slot)])
+            trial_psi = _prepare(trial_theta)
+            trial_objective = self._prune_projection_objective(
+                incumbent_psi=incumbent,
+                candidate_psi=trial_psi,
+                theta_runtime=trial_theta,
+                raw_theta=raw_theta,
+            )
+            completed += 1
+            if float(trial_objective) <= float(best_objective) + 1.0e-15:
+                theta = trial_theta
+                best_theta = trial_theta.copy()
+                best_psi = np.asarray(trial_psi, dtype=complex).reshape(-1)
+                best_objective = float(trial_objective)
+            else:
+                break
+
+        aligned_best = self._phase_aligned_state(target=incumbent, state=best_psi)
+        diagnostics.update(
+            {
+                "prune_projection_rounds_completed": int(completed),
+                "prune_projection_active_runtime_count": int(len(active)),
+                "prune_projection_raw_state_jump_l2": float(np.linalg.norm(aligned_raw - incumbent)),
+                "prune_projected_state_jump_l2": float(np.linalg.norm(aligned_best - incumbent)),
+                "prune_ray_distance": float(self._state_ray_distance(incumbent, best_psi)),
+                "prune_projection_objective": float(best_objective),
+            }
+        )
+        return np.asarray(best_theta, dtype=float).reshape(-1), np.asarray(best_psi, dtype=complex).reshape(-1), diagnostics
+
+    def _prune_persistence_key(self, proposed: Mapping[str, Any]) -> str:
+        return "|".join(
+            [
+                str(proposed.get("candidate_label", "unknown")),
+                str(proposed.get("origin_kind", "unknown")),
+                str(proposed.get("birth_checkpoint", "unknown")),
+                str(proposed.get("position_id", "unknown")),
+            ]
+        )
+
+    def _update_prune_persistence(self, *, key: str, passed: bool) -> tuple[int, int, bool]:
+        window = max(1, int(getattr(self.cfg, "prune_persistence_window", 1)))
+        required = max(1, min(int(getattr(self.cfg, "prune_persistence_required", 1)), window))
+        hist = list(self._prune_persistence_history.get(str(key), []))
+        hist.append(bool(passed))
+        hist = hist[-window:]
+        self._prune_persistence_history[str(key)] = hist
+        count = int(sum(1 for item in hist if bool(item)))
+        return count, required, bool(count >= required)
 
     def _cached_prune_loss(
         self,
@@ -5922,14 +6916,37 @@ class RealtimeCheckpointController:
             stale_score_for_gate = float(
                 min(1.0, float(stagnation_score) * (1.0 + float(bias_factor)))
             )
-            if float(stale_score_for_gate) < float(stale_threshold):
+            recoverability_mode = self._recoverability_prune_enabled()
+            if (not recoverability_mode) and float(stale_score_for_gate) < float(stale_threshold):
                 continue
-            cached_prune_loss = float(
-                self._cached_prune_loss(
+            if recoverability_mode:
+                schur_ladder = self._schur_prune_loss_ladder(
                     baseline=baseline,
                     runtime_indices=runtime_indices,
+                    logical_index=int(logical_index),
                 )
-            )
+                selected_schur = dict(schur_ladder[-1]) if schur_ladder else {}
+                cached_prune_loss = float(selected_schur.get("normalized_loss", float("inf")))
+                cached_prune_loss_semantics = "schur_normalized_v1"
+                monotone_ok = bool(all(bool(row.get("monotone_nonincreasing", True)) for row in schur_ladder))
+                schur_status = "ok" if monotone_ok else "nonmonotone_ladder"
+                permit_path = (
+                    "high_miss_differential"
+                    if float(baseline["summary"].rho_miss) > float(getattr(self.cfg, "prune_miss_threshold", 0.0))
+                    else "low_miss_standard"
+                )
+            else:
+                schur_ladder = []
+                selected_schur = {}
+                cached_prune_loss = float(
+                    self._cached_prune_loss(
+                        baseline=baseline,
+                        runtime_indices=runtime_indices,
+                    )
+                )
+                cached_prune_loss_semantics = "legacy_proxy_v1"
+                schur_status = None
+                permit_path = "legacy_low_miss"
             prune_selection_score = float(
                 cached_prune_loss / max(1.0, 1.0 + float(bias_factor))
             )
@@ -5939,6 +6956,7 @@ class RealtimeCheckpointController:
                     "position_id": int(logical_index),
                     "runtime_block_indices": [int(x) for x in runtime_indices],
                     "cached_prune_loss": float(cached_prune_loss),
+                    "cached_prune_loss_semantics": str(cached_prune_loss_semantics),
                     "prune_selection_score": float(prune_selection_score),
                     "stagnation_score": float(stagnation_score),
                     "stagnation_score_for_gate": float(stale_score_for_gate),
@@ -5956,6 +6974,24 @@ class RealtimeCheckpointController:
                     "appended_origin_target_policy_applied": False,
                     "appended_origin_bias_factor": float(bias_factor),
                     "appended_origin_bias_applied": bool(bias_applied),
+                    "prune_permit_path": str(permit_path),
+                    "prune_schur_ladder": [dict(row) for row in schur_ladder],
+                    "prune_schur_raw_loss": (
+                        None if selected_schur.get("raw_loss") is None else float(selected_schur.get("raw_loss"))
+                    ),
+                    "prune_schur_normalized_loss": (
+                        None
+                        if selected_schur.get("normalized_loss") is None
+                        else float(selected_schur.get("normalized_loss"))
+                    ),
+                    "prune_schur_selected_rung": (
+                        None
+                        if selected_schur.get("rung_index") is None
+                        else int(selected_schur.get("rung_index"))
+                    ),
+                    "prune_schur_monotonicity_status": (
+                        None if schur_status is None else str(schur_status)
+                    ),
                     "removed_carrier": carrier,
                 }
             )
@@ -5984,22 +7020,58 @@ class RealtimeCheckpointController:
             return [], "no_prune_eligible_coordinates"
         return rows[: max(1, int(getattr(self.cfg, "prune_max_candidates", 1)))], "prune_candidates_available"
 
-    def _build_pruned_runtime_state(self, *, logical_index: int) -> dict[str, Any]:
+    def _build_pruned_runtime_state(
+        self,
+        *,
+        logical_index: int,
+        baseline: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         idx = int(logical_index)
         removed_block = self.current_layout.blocks[idx]
         removed_carrier = self.current_terms[idx]
         reduced_terms = list(self.current_terms[:idx]) + list(self.current_terms[idx + 1 :])
         reduced_layout = _layout_from_carriers(reduced_terms, template=self.current_layout)
-        reduced_theta = _delete_theta_block(
+        reduced_theta_raw = _delete_theta_block(
             self.current_theta,
             runtime_start=int(removed_block.runtime_start),
             runtime_stop=int(removed_block.runtime_stop),
         )
         reduced_executor = self._build_executor(reduced_terms, reduced_layout)
-        reduced_psi = np.asarray(
-            reduced_executor.prepare_state(reduced_theta, self.replay_context.psi_ref),
-            dtype=complex,
-        ).reshape(-1)
+        projection_diagnostics: dict[str, Any] = {
+            "prune_projection_mode": "raw_delete",
+            "prune_projection_uses_exact_reference": False,
+        }
+        if self._recoverability_prune_enabled() and baseline is not None:
+            reduced_theta, reduced_psi, projection_diagnostics = self._project_pruned_runtime_state(
+                reduced_executor=reduced_executor,
+                reduced_theta_raw=np.asarray(reduced_theta_raw, dtype=float).reshape(-1),
+                incumbent_psi=np.asarray(baseline["psi"], dtype=complex).reshape(-1),
+            )
+        else:
+            reduced_theta = np.asarray(reduced_theta_raw, dtype=float).reshape(-1)
+            reduced_psi = np.asarray(
+                reduced_executor.prepare_state(reduced_theta, self.replay_context.psi_ref),
+                dtype=complex,
+            ).reshape(-1)
+            incumbent = (
+                None
+                if baseline is None
+                else np.asarray(baseline.get("psi"), dtype=complex).reshape(-1)
+            )
+            if incumbent is not None and incumbent.size == reduced_psi.size:
+                aligned = self._phase_aligned_state(target=incumbent, state=reduced_psi)
+                projection_diagnostics.update(
+                    {
+                        "prune_projected_state_jump_l2": float(np.linalg.norm(aligned - incumbent)),
+                        "prune_ray_distance": float(self._state_ray_distance(incumbent, reduced_psi)),
+                        "prune_projection_objective": float(self._prune_projection_objective(
+                            incumbent_psi=incumbent,
+                            candidate_psi=reduced_psi,
+                            theta_runtime=reduced_theta,
+                            raw_theta=np.asarray(reduced_theta_raw, dtype=float).reshape(-1),
+                        )),
+                    }
+                )
         return {
             "removed_label": str(removed_carrier.label),
             "removed_source_label": str(removed_carrier.source_label),
@@ -6009,8 +7081,9 @@ class RealtimeCheckpointController:
             "reduced_layout": reduced_layout,
             "reduced_theta": np.asarray(reduced_theta, dtype=float).reshape(-1),
             "reduced_executor": reduced_executor,
-            "reduced_psi": reduced_psi,
+            "reduced_psi": np.asarray(reduced_psi, dtype=complex).reshape(-1),
             "reduced_planning_audit": self._build_planning_audit_for_terms(reduced_terms),
+            "prune_projection_diagnostics": dict(projection_diagnostics),
         }
 
     def _oracle_wallclock_hit(self) -> bool:
@@ -6044,6 +7117,43 @@ class RealtimeCheckpointController:
             return float(time_value)
         return float(time_value) + float(self._drive_config.drive_t0)
 
+    def _static_hmat_for_artifacts(self) -> np.ndarray:
+        if self.hmat is None:
+            if bool(self.strict_qpu_faithful):
+                return np.zeros((0, 0), dtype=complex)
+            raise ValueError("static Hamiltonian matrix is unavailable")
+        return np.asarray(self.hmat, dtype=complex)
+
+    def _strict_step_hamiltonian_artifacts_from_poly(
+        self,
+        *,
+        physical_time: float,
+        h_poly_step: Any,
+        drive_term_count: int,
+    ) -> StepHamiltonianArtifacts:
+        try:
+            h_poly_step._reduce()
+        except Exception:
+            pass
+        compiled_h_step = compile_polynomial_action(
+            h_poly_step,
+            tol=1e-12,
+            pauli_action_cache=self._pauli_action_cache,
+        )
+        oracle_observable = (
+            None
+            if self._oracle_base_config is None
+            else pauli_poly_to_sparse_pauli_op(h_poly_step)
+        )
+        return StepHamiltonianArtifacts(
+            physical_time=float(physical_time),
+            h_poly=h_poly_step,
+            hmat=np.zeros((0, 0), dtype=complex),
+            compiled_h=compiled_h_step,
+            oracle_observable=oracle_observable,
+            drive_term_count=int(drive_term_count),
+        )
+
     def _step_hamiltonian_artifacts(self, time_value: float) -> StepHamiltonianArtifacts:
         if self._drive_model is not None:
             physical_time = self._physical_time(float(time_value))
@@ -6052,13 +7162,19 @@ class RealtimeCheckpointController:
                 return StepHamiltonianArtifacts(
                     physical_time=float(physical_time),
                     h_poly=self.h_poly,
-                    hmat=np.asarray(self.hmat, dtype=complex),
+                    hmat=self._static_hmat_for_artifacts(),
                     compiled_h=self._compiled_h,
                     oracle_observable=self._oracle_qop,
                     drive_term_count=0,
                 )
             h_poly_step = self.h_poly + (float(drive_coeff) * self._drive_model.drive_poly)
             h_poly_step._reduce()
+            if bool(self.strict_qpu_faithful):
+                return self._strict_step_hamiltonian_artifacts_from_poly(
+                    physical_time=float(physical_time),
+                    h_poly_step=h_poly_step,
+                    drive_term_count=int(self._drive_model.drive_term_count),
+                )
             hmat_step = np.asarray(hamiltonian_matrix(h_poly_step), dtype=complex)
             compiled_h_step = compile_polynomial_action(
                 h_poly_step,
@@ -6077,19 +7193,55 @@ class RealtimeCheckpointController:
             return StepHamiltonianArtifacts(
                 physical_time=float(time_value),
                 h_poly=self.h_poly,
-                hmat=np.asarray(self.hmat, dtype=complex),
+                hmat=self._static_hmat_for_artifacts(),
                 compiled_h=self._compiled_h,
                 oracle_observable=self._oracle_qop,
                 drive_term_count=0,
             )
 
         from pipelines.exact_bench.noise_oracle_runtime import pauli_poly_to_sparse_pauli_op
+
+        physical_time = self._physical_time(float(time_value))
+        if bool(self.strict_qpu_faithful):
+            geom_cfg = self._measured_geometry_config()
+            drive_coeff_map = {
+                str(label): complex(coeff)
+                for label, coeff in dict(self._drive_coeff_provider_exyz(float(physical_time))).items()
+            }
+            drive_poly = _pauli_poly_from_real_coeff_map(
+                drive_coeff_map,
+                nq=int(self._num_qubits),
+                drop_abs_tol=1.0e-15,
+                hermiticity_tol=float(geom_cfg.observable_hermiticity_tol),
+                context="strict_qpu_faithful drive Hamiltonian",
+            )
+            drive_terms = list(drive_poly.return_polynomial())
+            if not drive_terms:
+                return StepHamiltonianArtifacts(
+                    physical_time=float(physical_time),
+                    h_poly=self.h_poly,
+                    hmat=np.zeros((0, 0), dtype=complex),
+                    compiled_h=self._compiled_h,
+                    oracle_observable=self._oracle_qop,
+                    drive_term_count=0,
+                )
+            h_poly_step = self.h_poly + drive_poly
+            h_poly_step._reduce()
+            kept_map = {
+                str(term.pw2strng()): complex(term.p_coeff)
+                for term in drive_terms
+            }
+            return self._strict_step_hamiltonian_artifacts_from_poly(
+                physical_time=float(physical_time),
+                h_poly_step=h_poly_step,
+                drive_term_count=int(len(kept_map)),
+            )
+
         from pipelines.hardcoded.hh_fixed_manifold_measured import (
             FixedManifoldMeasuredConfig,
             _build_driven_hamiltonian,
         )
 
-        physical_time = self._physical_time(float(time_value))
         h_poly_step, hmat_step, drive_coeff_map = _build_driven_hamiltonian(
             h_poly_static=self.h_poly,
             hmat_static=self.hmat,
@@ -6243,7 +7395,9 @@ class RealtimeCheckpointController:
             return "stay", "terminal_checkpoint"
         if str(self.cfg.mode) == "off":
             return "stay", "controller_disabled"
-        if self._high_miss_active(baseline=baseline):
+        if self._high_miss_active(baseline=baseline) and not (
+            self._recoverability_prune_enabled() and bool(prune_candidates_available)
+        ):
             return "append", "exact_rho_miss_above_threshold"
         if bool(prune_candidates_available):
             return "prune", str(prune_reason or "prune_candidates_available")
@@ -6287,9 +7441,24 @@ class RealtimeCheckpointController:
             FixedManifoldMeasuredConfig,
         )
 
+        observable_max_terms = 512
+        if (
+            bool(getattr(self, "strict_qpu_faithful", False))
+            and self._oracle_base_config is not None
+            and str(getattr(self._oracle_base_config, "noise_mode", "")).strip().lower()
+            == "ideal"
+        ):
+            # The local ideal oracle is an infinite-shot observable-interface
+            # emulator.  It should not fail on HH recovery routes just because
+            # the direct exact-state observable path can evaluate large
+            # anticommutators and the measured helper's planning guard
+            # defaulted to 512.  L=3 strict runs can exceed 10k terms in AHsym
+            # observables.  This is a cap increase, not term dropping.
+            observable_max_terms = 32768
         return FixedManifoldMeasuredConfig(
             regularization_lambda=self._cfg_float("regularization_lambda"),
             pinv_rcond=self._cfg_float("pinv_rcond"),
+            observable_max_terms=int(observable_max_terms),
         )
 
     def _measurement_state_key(
@@ -6304,6 +7473,261 @@ class RealtimeCheckpointController:
             logical_count=int(layout.logical_parameter_count),
             runtime_count=int(layout.runtime_parameter_count),
             theta=theta_runtime,
+        )
+
+    def _strict_measurement_active_window_size(self) -> int:
+        if not bool(getattr(self, "strict_qpu_faithful", False)):
+            return 0
+        if self._oracle_base_config is None:
+            return 0
+        if str(getattr(self._oracle_base_config, "noise_mode", "")).strip().lower() != "ideal":
+            return 0
+        return max(0, int(getattr(self.cfg, "measurement_active_window_size", 0)))
+
+    def _selected_measurement_runtime_indices(
+        self,
+        *,
+        layout: AnsatzParameterLayout,
+    ) -> tuple[int, ...] | None:
+        window_size = int(self._strict_measurement_active_window_size())
+        if window_size <= 0:
+            return None
+        blocks = tuple(getattr(layout, "blocks", ()))
+        if not blocks or int(window_size) >= int(len(blocks)):
+            return None
+        selected_blocks = blocks[-int(window_size) :]
+        indices: list[int] = []
+        for block in selected_blocks:
+            indices.extend(
+                int(idx)
+                for idx in range(int(block.runtime_start), int(block.runtime_stop))
+            )
+        selected = tuple(sorted({int(idx) for idx in indices}))
+        total_runtime = int(layout.runtime_parameter_count)
+        if not selected or tuple(selected) == tuple(range(total_runtime)):
+            return None
+        return selected
+
+    def _strict_qpu_observable_spec_from_poly(
+        self,
+        *,
+        name: str,
+        kind: str,
+        poly: PauliPolynomial,
+    ) -> ObservableSpec:
+        try:
+            poly._reduce()
+        except Exception:
+            pass
+        term_count = int(poly.count_number_terms())
+        sparse = pauli_poly_to_sparse_pauli_op(poly, tol=1.0e-12)
+        return ObservableSpec(
+            name=str(name),
+            kind=str(kind),
+            runtime_index=None,
+            runtime_pair=None,
+            poly=poly,
+            sparse_op=sparse,
+            term_count=int(term_count),
+            is_zero=bool(term_count <= 0),
+        )
+
+    def _strict_qpu_observable_specs(
+        self,
+    ) -> tuple[Any | None, list[ObservableSpec], dict[str, Any]]:
+        n_sites = int(max(1, self._num_sites))
+        family_hint = str(getattr(self, "_family_key", "hh") or "hh")
+        try:
+            bundle = observable_measurement_bundle_for_problem(
+                resolved_problem=self.resolved_problem,
+                num_sites=int(n_sites),
+                ordering=str(self._ordering),
+                num_qubits=int(self._num_qubits),
+            )
+        except Exception as exc:
+            return None, [], {
+                "observable_telemetry_supported": False,
+                "observable_telemetry_reason": f"observable measurement bundle unavailable: {type(exc).__name__}: {exc}",
+                "observable_family": family_hint,
+            }
+        specs = [
+            self._strict_qpu_observable_spec_from_poly(
+                name=str(definition.name),
+                kind=str(definition.kind),
+                poly=definition.poly,
+            )
+            for definition in tuple(bundle.definitions)
+        ]
+        return bundle, specs, {
+            "observable_telemetry_supported": True,
+            "observable_telemetry_reason": None,
+            "observable_family": str(bundle.observable_family),
+            "observable_telemetry_primary_density_mode": str(
+                self._exact_forecast_primary_density_target_mode()
+            ),
+            "observable_telemetry_spec_count": int(len(specs)),
+            "observable_telemetry_max_terms": int(
+                max((int(spec.term_count) for spec in specs), default=0)
+            ),
+        }
+
+    # Backwards-compatible private aliases for tests and older in-repo probes.
+    def _strict_qpu_hh_observable_spec_from_poly(
+        self,
+        *,
+        name: str,
+        kind: str,
+        poly: PauliPolynomial,
+    ) -> ObservableSpec:
+        return self._strict_qpu_observable_spec_from_poly(
+            name=str(name),
+            kind=str(kind),
+            poly=poly,
+        )
+
+    def _strict_qpu_hh_observable_specs(self) -> tuple[list[ObservableSpec], dict[str, Any]]:
+        _bundle, specs, meta = self._strict_qpu_observable_specs()
+        return specs, dict(meta)
+
+    def _strict_observable_unsupported_payload(
+        self,
+        *,
+        family: str,
+        reason: str,
+        meta: Mapping[str, Any] | None = None,
+        estimates: Mapping[str, Any] | None = None,
+        backend_info: Mapping[str, Any] | None = None,
+        backend_info_count: int = 0,
+    ) -> dict[str, Any]:
+        return {
+            **dict(meta or {}),
+            "observable_telemetry_supported": False,
+            "observable_telemetry_reason": str(reason),
+            "observable_telemetry_kind": "oracle_measured",
+            "observable_telemetry_noise_mode": (
+                None
+                if self._oracle_base_config is None
+                else str(self._oracle_base_config.noise_mode)
+            ),
+            "observable_telemetry_backend_info": dict(backend_info or {}),
+            "observable_telemetry_backend_info_count": int(backend_info_count),
+            "observable_telemetry_estimates": dict(estimates or {}),
+            "observable_family": str(family),
+            "site_occupations": [],
+            "site_occupations_up": [],
+            "site_occupations_dn": [],
+            "n_up_site": [],
+            "n_dn_site": [],
+            "staggered": None,
+            "doublon": None,
+            "primary_density": None,
+        }
+
+    def _strict_qpu_measured_observable_telemetry(
+        self,
+        *,
+        checkpoint_ctx: Any,
+        raw_group_pool: BackendScheduledRawGroupPool | None,
+        layout: AnsatzParameterLayout,
+        theta_runtime: np.ndarray | Sequence[float],
+        tier_name: str,
+        budget_scale: float,
+    ) -> dict[str, Any]:
+        bundle, specs, meta = self._strict_qpu_observable_specs()
+        family = str(meta.get("observable_family", getattr(self, "_family_key", "hh")))
+        if bundle is None or not bool(meta.get("observable_telemetry_supported", False)):
+            return self._strict_observable_unsupported_payload(
+                family=family,
+                reason=str(meta.get("observable_telemetry_reason", "observable telemetry unavailable")),
+                meta=meta,
+            )
+        if self._oracle_base_config is None:
+            return self._strict_observable_unsupported_payload(
+                family=family,
+                reason="oracle_base_config unavailable",
+                meta=meta,
+            )
+        theta_arr = np.asarray(theta_runtime, dtype=float).reshape(-1)
+        circuit = build_runtime_layout_circuit(
+            layout,
+            theta_arr,
+            int(self._num_qubits),
+            reference_state=np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1),
+        )
+        oracle = self._oracle_for_tier(str(tier_name))
+        min_total_shots, min_samples = self._oracle_sampling_targets(
+            tier_name=str(tier_name),
+            budget_scale=float(budget_scale),
+            floor_to_base_config=True,
+        )
+        state_key = self._measurement_state_key(layout=layout, theta_runtime=theta_arr)
+        measured = estimate_observable_specs(
+            oracle=oracle,
+            raw_group_pool=raw_group_pool,
+            circuit=circuit,
+            specs=specs,
+            observable_family_prefix="strict_observable_telemetry",
+            candidate_label=None,
+            position_id=None,
+            state_key=str(state_key),
+            min_total_shots=int(min_total_shots),
+            min_samples=int(min_samples),
+            zero_abs_tol=max(0.0, 10.0 * float(self._measured_geometry_config().observable_drop_abs_tol)),
+        )
+        estimates = dict(measured.get("observable_estimates", {}))
+        try:
+            snapshot = measured_snapshot_from_estimates(
+                bundle,
+                estimates,
+                resolved_problem=self.resolved_problem,
+                num_sites=int(max(1, self._num_sites)),
+                requested_primary_density_mode=str(
+                    self._exact_forecast_primary_density_target_mode()
+                ),
+            )
+        except Exception as exc:
+            return self._strict_observable_unsupported_payload(
+                family=family,
+                reason=f"measured snapshot reconstruction failed: {type(exc).__name__}: {exc}",
+                meta=meta,
+                estimates=estimates,
+                backend_info=dict(measured.get("backend_info", {})),
+                backend_info_count=int(measured.get("backend_info_count", 0)),
+            )
+        return {
+            **dict(meta),
+            "observable_telemetry_supported": True,
+            "observable_telemetry_reason": None,
+            "observable_telemetry_kind": "oracle_measured",
+            "observable_telemetry_noise_mode": str(self._oracle_base_config.noise_mode),
+            "observable_telemetry_backend_info": dict(measured.get("backend_info", {})),
+            "observable_telemetry_backend_info_count": int(
+                measured.get("backend_info_count", 0)
+            ),
+            "observable_telemetry_estimates": estimates,
+            **dict(snapshot),
+            "observable_family": str(snapshot.get("observable_family", family)),
+            "site_occupations_up": list(snapshot.get("site_occupations_up", snapshot.get("n_up_site", []))),
+            "site_occupations_dn": list(snapshot.get("site_occupations_dn", snapshot.get("n_dn_site", []))),
+        }
+
+    def _strict_qpu_hh_measured_observable_telemetry(
+        self,
+        *,
+        checkpoint_ctx: Any,
+        raw_group_pool: BackendScheduledRawGroupPool | None,
+        layout: AnsatzParameterLayout,
+        theta_runtime: np.ndarray | Sequence[float],
+        tier_name: str,
+        budget_scale: float,
+    ) -> dict[str, Any]:
+        return self._strict_qpu_measured_observable_telemetry(
+            checkpoint_ctx=checkpoint_ctx,
+            raw_group_pool=raw_group_pool,
+            layout=layout,
+            theta_runtime=theta_runtime,
+            tier_name=str(tier_name),
+            budget_scale=float(budget_scale),
         )
 
     def _candidate_step_scales(self) -> tuple[float, ...]:
@@ -7524,6 +8948,9 @@ class RealtimeCheckpointController:
         h_poly_step: Any,
         tier_name: str,
         budget_scale: float = 1.0,
+        layout: AnsatzParameterLayout | None = None,
+        theta_runtime: np.ndarray | Sequence[float] | None = None,
+        planning_audit: MeasurementCacheAudit | None = None,
     ) -> dict[str, Any]:
         memo_key = DerivedGeometryKey(
             checkpoint_id=str(checkpoint_ctx.checkpoint_id),
@@ -7539,15 +8966,24 @@ class RealtimeCheckpointController:
                 budget_scale=float(budget_scale),
                 floor_to_base_config=True,
             )
+            layout_obj = self.current_layout if layout is None else layout
+            theta_arr = np.asarray(
+                self.current_theta if theta_runtime is None else theta_runtime,
+                dtype=float,
+            ).reshape(-1)
+            planning = self._planning_audit if planning_audit is None else planning_audit
             state_key = self._measurement_state_key(
-                layout=self.current_layout,
-                theta_runtime=self.current_theta,
+                layout=layout_obj,
+                theta_runtime=theta_arr,
+            )
+            selected_runtime_indices = self._selected_measurement_runtime_indices(
+                layout=layout_obj,
             )
             measured = estimate_grouped_raw_mclachlan_geometry(
                 oracle=oracle,
                 raw_group_pool=raw_group_pool,
-                layout=self.current_layout,
-                theta_runtime=self.current_theta,
+                layout=layout_obj,
+                theta_runtime=theta_arr,
                 psi_ref=np.asarray(self.replay_context.psi_ref, dtype=complex).reshape(-1),
                 h_poly=h_poly_step,
                 geom_cfg=self._measured_geometry_config(),
@@ -7557,6 +8993,7 @@ class RealtimeCheckpointController:
                 state_key=str(state_key),
                 min_total_shots=int(min_total_shots),
                 min_samples=int(min_samples),
+                selected_runtime_indices=selected_runtime_indices,
             )
             geometry = dict(measured["geometry"])
             step_objective_value = float(measured.get("step_objective_value", 0.0))
@@ -7578,9 +9015,9 @@ class RealtimeCheckpointController:
                 condition_number=float(geometry["condition_number"]),
                 regularization_lambda=self._cfg_float("regularization_lambda"),
                 solve_mode="grouped_raw_measured",
-                logical_block_count=int(self.current_layout.logical_parameter_count),
-                runtime_parameter_count=int(self.current_layout.runtime_parameter_count),
-                planning_summary=dict(self._planning_audit.summary()),
+                logical_block_count=int(layout_obj.logical_parameter_count),
+                runtime_parameter_count=int(layout_obj.runtime_parameter_count),
+                planning_summary=dict(planning.summary()),
                 exact_cache_summary=dict(cache.summary()),
             )
             return {
@@ -7627,6 +9064,9 @@ class RealtimeCheckpointController:
                 budget_scale=float(budget_scale),
             )
             candidate_data = dict(record["candidate_data"])
+            selected_baseline_runtime_indices = self._selected_measurement_runtime_indices(
+                layout=self.current_layout,
+            )
             state_key = self._measurement_state_key(
                 layout=candidate_data["aug_layout"],
                 theta_runtime=np.asarray(candidate_data["theta_aug"], dtype=float).reshape(-1),
@@ -7650,6 +9090,7 @@ class RealtimeCheckpointController:
                 state_key=str(state_key),
                 min_total_shots=int(min_total_shots),
                 min_samples=int(min_samples),
+                selected_baseline_runtime_indices=selected_baseline_runtime_indices,
             )
             incremental = dict(measured["incremental_block"])
             return {
@@ -7743,6 +9184,7 @@ class RealtimeCheckpointController:
                     q=np.asarray(measured_candidate["q"], dtype=float).reshape(-1),
                     w=np.asarray(measured_candidate["w"], dtype=float).reshape(-1),
                     gain_ratio=float(gain_ratio),
+                    gain_exact=float(gain_exact),
                     groups_new=float(rec.get("groups_new", 0.0)),
                     directional_change_l2=directional_change_l2,
                 )
@@ -8419,6 +9861,116 @@ class RealtimeCheckpointController:
     def _integrator_policy(self) -> str:
         return str(getattr(self.cfg, "integrator_policy", "euler")).strip().lower()
 
+    def _integrator_time_fraction(self, time_start: float) -> float:
+        if int(getattr(self.times, "size", 0)) <= 1:
+            return 1.0
+        t0 = float(self.times[0])
+        t1 = float(self.times[-1])
+        span = float(t1 - t0)
+        if abs(span) <= 1.0e-14:
+            return 1.0
+        frac = (float(time_start) - t0) / span
+        return float(min(1.0, max(0.0, frac)))
+
+    def _integrator_euler_time_gate_pass(self, time_start: float) -> tuple[bool, float, float]:
+        fraction = self._integrator_time_fraction(float(time_start))
+        min_fraction = float(getattr(self.cfg, "integrator_euler_min_time_fraction", 0.0))
+        return bool(float(fraction) >= float(min_fraction)), float(fraction), float(min_fraction)
+
+    def _integrator_euler_observable_gate(self) -> dict[str, Any]:
+        """Return whether recent controller observables are calm enough for Euler.
+
+        This gate deliberately uses controller trajectory observables only. Exact
+        benchmark rows may exist in the same trajectory for reporting, but Euler
+        eligibility must be based on whether the prepared-controller observables
+        have stopped changing.
+        """
+        window = int(max(1, int(getattr(self.cfg, "integrator_euler_observable_window", 16))))
+        physical_rows = physical_trajectory_rows(self._trajectory, fallback_to_raw=False)
+        rows = physical_rows[-window:]
+
+        def _finite_scalar(row: Mapping[str, Any], *keys: str) -> float | None:
+            for key in keys:
+                raw_value = row.get(key, None)
+                if raw_value is None:
+                    continue
+                try:
+                    value = float(raw_value)
+                except Exception:
+                    continue
+                if np.isfinite(value):
+                    return float(value)
+            return None
+
+        def _span(values: Sequence[float]) -> float | None:
+            vals = [float(value) for value in values if np.isfinite(float(value))]
+            if len(vals) < 2:
+                return None
+            return float(max(vals) - min(vals))
+
+        def _scalar_span(*keys: str) -> float | None:
+            values: list[float] = []
+            for row in rows:
+                value = _finite_scalar(row, *keys)
+                if value is not None:
+                    values.append(float(value))
+            return _span(values)
+
+        def _site_span_max() -> float | None:
+            vectors: list[list[float]] = []
+            for row in rows:
+                raw_values = row.get("site_occupations", None)
+                if isinstance(raw_values, (str, bytes)) or not isinstance(raw_values, Sequence):
+                    continue
+                values: list[float] = []
+                valid = True
+                for raw_value in raw_values:
+                    try:
+                        value = float(raw_value)
+                    except Exception:
+                        valid = False
+                        break
+                    if not np.isfinite(value):
+                        valid = False
+                        break
+                    values.append(float(value))
+                if valid and values:
+                    vectors.append(values)
+            if len(vectors) < 2:
+                return None
+            width = min(len(values) for values in vectors)
+            if width <= 0:
+                return None
+            max_span = 0.0
+            for site_index in range(width):
+                site_values = [float(values[site_index]) for values in vectors]
+                max_span = max(max_span, float(max(site_values) - min(site_values)))
+            return float(max_span)
+
+        site_span = _site_span_max()
+        primary_span = _scalar_span("primary_density", "staggered")
+        energy_span = _scalar_span("energy_total", "energy_total_controller")
+        checks = (
+            ("integrator_euler_site_span_max", site_span),
+            ("integrator_euler_primary_density_span_max", primary_span),
+            ("integrator_euler_energy_span_max", energy_span),
+        )
+        pass_gate = True
+        any_enabled = False
+        for field_name, metric_value in checks:
+            threshold = getattr(self.cfg, field_name, None)
+            if threshold is None:
+                continue
+            any_enabled = True
+            if metric_value is None or float(metric_value) > float(threshold):
+                pass_gate = False
+        return {
+            "integrator_euler_observable_gate_pass": bool(pass_gate if any_enabled else True),
+            "integrator_euler_site_span": site_span,
+            "integrator_euler_primary_density_span": primary_span,
+            "integrator_euler_energy_span": energy_span,
+        }
+
     def _integrator_vector_diagnostics(
         self,
         theta_dot: np.ndarray | Sequence[float],
@@ -8600,6 +10152,10 @@ class RealtimeCheckpointController:
         condition_number = float(getattr(summary, "condition_number", 1.0))
         rho_miss = float(getattr(summary, "rho_miss", 0.0))
         columnarity, curvature = self._integrator_vector_diagnostics(theta_dot_euler)
+        euler_time_gate_pass, time_fraction, euler_min_time_fraction = (
+            self._integrator_euler_time_gate_pass(float(time_start))
+        )
+        observable_gate = self._integrator_euler_observable_gate()
         condition_pass = bool(condition_number <= float(getattr(self.cfg, "integrator_condition_max", 1.0e10)))
         rho_miss_pass = bool(rho_miss <= float(getattr(self.cfg, "miss_threshold", 0.05)))
         theta_next_euler = np.asarray(theta0 + float(dt) * theta_dot_euler, dtype=float).reshape(-1)
@@ -8612,6 +10168,10 @@ class RealtimeCheckpointController:
             "integrator_condition_number": float(condition_number),
             "integrator_condition_pass": bool(condition_pass),
             "integrator_rho_miss_pass": bool(rho_miss_pass),
+            "integrator_time_fraction": float(time_fraction),
+            "integrator_euler_min_time_fraction": float(euler_min_time_fraction),
+            "integrator_euler_time_gate_pass": bool(euler_time_gate_pass),
+            **observable_gate,
             "integrator_error": None,
         }
         if time_stop is None or abs(float(dt)) <= 0.0:
@@ -8647,6 +10207,205 @@ class RealtimeCheckpointController:
             and float(diagnostics["integrator_euler_fs_error"]) <= float(getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3))
             and bool(condition_pass)
             and bool(rho_miss_pass)
+            and bool(euler_time_gate_pass)
+            and bool(observable_gate["integrator_euler_observable_gate_pass"])
+        )
+        if use_euler:
+            diagnostics["integrator_used"] = "euler"
+            return theta_next_euler, theta_dot_euler, diagnostics
+        diagnostics["integrator_used"] = "rk4"
+        return theta_next_rk4, theta_dot_rk4, diagnostics
+
+    def _strict_qpu_hh_measured_integrator_stage_baseline(
+        self,
+        *,
+        checkpoint_index: int,
+        stage_time: float,
+        layout: AnsatzParameterLayout,
+        theta_runtime: np.ndarray | Sequence[float],
+        planning_audit: MeasurementCacheAudit,
+        scaffold_labels: Sequence[str],
+        tier_name: str,
+        budget_scale: float,
+    ) -> dict[str, Any]:
+        theta_arr = np.asarray(theta_runtime, dtype=float).reshape(-1)
+        labels = [str(label) for label in scaffold_labels]
+        stage_ctx = make_measurement_checkpoint_context(
+            checkpoint_index=int(checkpoint_index),
+            time_start=float(stage_time),
+            time_stop=float(stage_time),
+            scaffold_labels=labels,
+            theta=theta_arr,
+            logical_count=int(layout.logical_parameter_count),
+            runtime_count=int(layout.runtime_parameter_count),
+            resolved_family=str(self.replay_context.family_info.get("resolved", "unknown")),
+            grouping_mode=str(self.cfg.grouping_mode),
+            structure_locked=False,
+        )
+        stage_cache = ExactCheckpointValueCache(
+            checkpoint_id=str(stage_ctx.checkpoint_id),
+            grouping_mode=str(self.cfg.grouping_mode),
+        )
+        stage_memo = DerivedGeometryMemo(checkpoint_id=str(stage_ctx.checkpoint_id))
+        stage_raw_group_pool = (
+            BackendScheduledRawGroupPool(checkpoint_id=str(stage_ctx.checkpoint_id))
+            if self._oracle_base_config is not None
+            and bool(controller_oracle_supports_raw_group_sampling(self._oracle_base_config))
+            else None
+        )
+        step_hamiltonian = self._step_hamiltonian_artifacts(float(stage_time))
+        return self._oracle_measured_baseline_geometry(
+            checkpoint_ctx=stage_ctx,
+            cache=stage_cache,
+            geometry_memo=stage_memo,
+            raw_group_pool=stage_raw_group_pool,
+            h_poly_step=step_hamiltonian.h_poly,
+            tier_name=str(tier_name),
+            budget_scale=float(budget_scale),
+            layout=layout,
+            theta_runtime=theta_arr,
+            planning_audit=planning_audit,
+        )
+
+    def _strict_qpu_hh_integrate_theta_one_step(
+        self,
+        *,
+        checkpoint_index: int,
+        time_start: float,
+        time_stop: float | None,
+        layout: AnsatzParameterLayout,
+        theta_runtime: np.ndarray | Sequence[float],
+        baseline: Mapping[str, Any],
+        planning_audit: MeasurementCacheAudit,
+        scaffold_labels: Sequence[str],
+        tier_name: str,
+        budget_scale: float,
+        euler_theta_dot: np.ndarray | Sequence[float] | None = None,
+        forced_policy: str | None = None,
+        forced_policy_reason: str | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        theta0 = np.asarray(theta_runtime, dtype=float).reshape(-1)
+        dt = 0.0 if time_stop is None else float(float(time_stop) - float(time_start))
+        theta_dot_euler = np.asarray(
+            baseline.get("theta_dot_step") if euler_theta_dot is None else euler_theta_dot,
+            dtype=float,
+        ).reshape(-1)
+        policy = str(
+            self._integrator_policy() if forced_policy is None else forced_policy
+        ).strip().lower()
+        summary = baseline.get("summary", None)
+        condition_number = float(getattr(summary, "condition_number", 1.0))
+        rho_miss = float(getattr(summary, "rho_miss", 0.0))
+        columnarity, curvature = self._integrator_vector_diagnostics(theta_dot_euler)
+        euler_time_gate_pass, time_fraction, euler_min_time_fraction = (
+            self._integrator_euler_time_gate_pass(float(time_start))
+        )
+        observable_gate = self._integrator_euler_observable_gate()
+        condition_pass = bool(
+            condition_number <= float(getattr(self.cfg, "integrator_condition_max", 1.0e10))
+        )
+        rho_miss_pass = bool(rho_miss <= float(getattr(self.cfg, "miss_threshold", 0.05)))
+        theta_next_euler = np.asarray(theta0 + float(dt) * theta_dot_euler, dtype=float).reshape(-1)
+        diagnostics: dict[str, Any] = {
+            "integrator_policy": str(policy),
+            "integrator_used": "euler",
+            "integrator_columnarity": float(columnarity),
+            "integrator_curvature": float(curvature),
+            "integrator_euler_fs_error": None,
+            "integrator_condition_number": float(condition_number),
+            "integrator_condition_pass": bool(condition_pass),
+            "integrator_rho_miss_pass": bool(rho_miss_pass),
+            "integrator_time_fraction": float(time_fraction),
+            "integrator_euler_min_time_fraction": float(euler_min_time_fraction),
+            "integrator_euler_time_gate_pass": bool(euler_time_gate_pass),
+            **observable_gate,
+            "integrator_error": None,
+            "integrator_forced_policy": (
+                None if forced_policy is None else str(forced_policy)
+            ),
+            "integrator_forced_policy_reason": (
+                None if forced_policy_reason is None else str(forced_policy_reason)
+            ),
+        }
+        if time_stop is None or abs(float(dt)) <= 0.0:
+            diagnostics["integrator_used"] = "none"
+            return theta_next_euler, theta_dot_euler, diagnostics
+        if policy == "euler":
+            return theta_next_euler, theta_dot_euler, diagnostics
+        try:
+            t0 = float(time_start)
+            tm = float(time_start) + 0.5 * float(dt)
+            t1 = float(time_stop)
+            k1 = np.asarray(
+                self._strict_qpu_hh_measured_integrator_stage_baseline(
+                    checkpoint_index=int(checkpoint_index),
+                    stage_time=t0,
+                    layout=layout,
+                    theta_runtime=theta0,
+                    planning_audit=planning_audit,
+                    scaffold_labels=scaffold_labels,
+                    tier_name=str(tier_name),
+                    budget_scale=float(budget_scale),
+                )["theta_dot_step"],
+                dtype=float,
+            ).reshape(-1)
+            k2 = np.asarray(
+                self._strict_qpu_hh_measured_integrator_stage_baseline(
+                    checkpoint_index=int(checkpoint_index),
+                    stage_time=tm,
+                    layout=layout,
+                    theta_runtime=theta0 + 0.5 * float(dt) * k1,
+                    planning_audit=planning_audit,
+                    scaffold_labels=scaffold_labels,
+                    tier_name=str(tier_name),
+                    budget_scale=float(budget_scale),
+                )["theta_dot_step"],
+                dtype=float,
+            ).reshape(-1)
+            k3 = np.asarray(
+                self._strict_qpu_hh_measured_integrator_stage_baseline(
+                    checkpoint_index=int(checkpoint_index),
+                    stage_time=tm,
+                    layout=layout,
+                    theta_runtime=theta0 + 0.5 * float(dt) * k2,
+                    planning_audit=planning_audit,
+                    scaffold_labels=scaffold_labels,
+                    tier_name=str(tier_name),
+                    budget_scale=float(budget_scale),
+                )["theta_dot_step"],
+                dtype=float,
+            ).reshape(-1)
+            k4 = np.asarray(
+                self._strict_qpu_hh_measured_integrator_stage_baseline(
+                    checkpoint_index=int(checkpoint_index),
+                    stage_time=t1,
+                    layout=layout,
+                    theta_runtime=theta0 + float(dt) * k3,
+                    planning_audit=planning_audit,
+                    scaffold_labels=scaffold_labels,
+                    tier_name=str(tier_name),
+                    budget_scale=float(budget_scale),
+                )["theta_dot_step"],
+                dtype=float,
+            ).reshape(-1)
+            theta_dot_rk4 = np.asarray((k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0, dtype=float).reshape(-1)
+            theta_next_rk4 = np.asarray(theta0 + float(dt) * theta_dot_rk4, dtype=float).reshape(-1)
+            euler_fs_error = self._theta_fs_distance(theta_next_rk4 - theta_next_euler, baseline=baseline)
+            diagnostics["integrator_euler_fs_error"] = float(euler_fs_error)
+        except Exception as exc:
+            diagnostics["integrator_error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        if policy == "rk4":
+            diagnostics["integrator_used"] = "rk4"
+            return theta_next_rk4, theta_dot_rk4, diagnostics
+        use_euler = bool(
+            float(columnarity) >= float(getattr(self.cfg, "integrator_columnarity_threshold", 0.80))
+            and float(curvature) <= float(getattr(self.cfg, "integrator_curvature_threshold", 0.10))
+            and float(diagnostics["integrator_euler_fs_error"]) <= float(getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3))
+            and bool(condition_pass)
+            and bool(rho_miss_pass)
+            and bool(euler_time_gate_pass)
+            and bool(observable_gate["integrator_euler_observable_gate_pass"])
         )
         if use_euler:
             diagnostics["integrator_used"] = "euler"
@@ -8664,6 +10423,15 @@ class RealtimeCheckpointController:
             "integrator_condition_number": None,
             "integrator_condition_pass": None,
             "integrator_rho_miss_pass": None,
+            "integrator_time_fraction": None,
+            "integrator_euler_min_time_fraction": float(
+                getattr(self.cfg, "integrator_euler_min_time_fraction", 0.0)
+            ),
+            "integrator_euler_time_gate_pass": None,
+            "integrator_euler_observable_gate_pass": None,
+            "integrator_euler_site_span": None,
+            "integrator_euler_primary_density_span": None,
+            "integrator_euler_energy_span": None,
             "integrator_error": None,
         }
 
@@ -8694,8 +10462,8 @@ class RealtimeCheckpointController:
     ) -> tuple[AnsatzTerm, dict[str, Any]] | None:
         if (
             self._drive_config is None
-            or self._drive_coeff_provider_exyz is None
-            or str(getattr(self, "_family_key", "")) not in _DRIVEN_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES
+            or (self._drive_coeff_provider_exyz is None and self._drive_model is None)
+            or str(getattr(self, "_family_key", "")) not in _DRIVEN_HAMILTONIAN_FLOW_FAMILIES
             or str(getattr(self.cfg, "mode", "")) != "exact_v1"
             or time_start is None
             or time_stop is None
@@ -10345,6 +12113,152 @@ class RealtimeCheckpointController:
             "theta_dot_aug": theta_dot_aug,
         }
 
+
+    def _prune_no_harm_guard_reason(
+        self,
+        *,
+        checkpoint_index: int,
+        time_value: float,
+        time_stop: float | None,
+        baseline: Mapping[str, Any],
+        reduced_baseline: Mapping[str, Any],
+        reduced_state: Mapping[str, Any],
+    ) -> tuple[str | None, dict[str, Any]]:
+        """Verify a nominated prune over the next segment before accepting it.
+
+        This is the code-side form of the Math 17A prune segment residual gate:
+        acceptance is allowed only when the reduced scaffold is no worse than
+        stay under the same one-step Euler/RK4 policy and local projective
+        forecast scoring.  The check uses prepared-state observables and
+        McLachlan geometry only; exact ED target/reference data is not an input.
+        """
+        enabled = bool(getattr(self.cfg, "prune_no_harm_guard_enabled", True))
+        diagnostics: dict[str, Any] = {
+            "prune_no_harm_guard_enabled": bool(enabled),
+            "prune_no_harm_mode": "local_projective_same_integrator_v1",
+            "prune_no_harm_uses_exact_reference": False,
+        }
+        if not enabled:
+            diagnostics["prune_no_harm_skipped_reason"] = "disabled"
+            return None, diagnostics
+        if time_stop is None:
+            diagnostics["prune_no_harm_skipped_reason"] = "terminal_checkpoint"
+            return "prune_no_harm_unverifiable", diagnostics
+        dt = float(time_stop) - float(time_value)
+        if not np.isfinite(dt) or dt <= 0.0:
+            diagnostics["prune_no_harm_skipped_reason"] = "nonpositive_dt"
+            return "prune_no_harm_unverifiable", diagnostics
+        try:
+            stay_theta_next, stay_theta_dot, stay_integrator = self._integrate_theta_one_step(
+                checkpoint_index=int(checkpoint_index),
+                time_start=float(time_value),
+                time_stop=float(time_stop),
+                executor=self.current_executor,
+                layout=self.current_layout,
+                theta_runtime=self.current_theta,
+                baseline=baseline,
+                planning_audit=self._planning_audit,
+                scaffold_labels=self._current_scaffold_labels(),
+            )
+            prune_theta_next, prune_theta_dot, prune_integrator = self._integrate_theta_one_step(
+                checkpoint_index=int(checkpoint_index),
+                time_start=float(time_value),
+                time_stop=float(time_stop),
+                executor=reduced_state["reduced_executor"],
+                layout=reduced_state["reduced_layout"],
+                theta_runtime=np.asarray(reduced_state["reduced_theta"], dtype=float).reshape(-1),
+                baseline=reduced_baseline,
+                planning_audit=reduced_state["reduced_planning_audit"],
+                scaffold_labels=[str(carrier.label) for carrier in reduced_state["reduced_terms"]],
+            )
+            stay_forecast, _, stay_score = self._local_projective_forecast_rollout(
+                checkpoint_index=int(checkpoint_index),
+                time_stop=float(time_stop),
+                executor=self.current_executor,
+                layout=self.current_layout,
+                theta_runtime_start=np.asarray(stay_theta_next, dtype=float).reshape(-1),
+                theta_dot_step=np.asarray(stay_theta_dot, dtype=float).reshape(-1),
+                planning_audit=self._planning_audit,
+                scaffold_labels=self._current_scaffold_labels(),
+                immediate_gain_ratio=float(getattr(baseline["summary"], "step_gain_ratio", 0.0)),
+                anchor_summary=baseline["summary"],
+                anchor_predicted_displacement=self._predicted_displacement(dt=float(dt), baseline=baseline),
+            )
+            prune_forecast, _, prune_score = self._local_projective_forecast_rollout(
+                checkpoint_index=int(checkpoint_index),
+                time_stop=float(time_stop),
+                executor=reduced_state["reduced_executor"],
+                layout=reduced_state["reduced_layout"],
+                theta_runtime_start=np.asarray(prune_theta_next, dtype=float).reshape(-1),
+                theta_dot_step=np.asarray(prune_theta_dot, dtype=float).reshape(-1),
+                planning_audit=reduced_state["reduced_planning_audit"],
+                scaffold_labels=[str(carrier.label) for carrier in reduced_state["reduced_terms"]],
+                immediate_gain_ratio=float(getattr(reduced_baseline["summary"], "step_gain_ratio", 0.0)),
+                anchor_summary=reduced_baseline["summary"],
+                anchor_predicted_displacement=self._predicted_displacement(dt=float(dt), baseline=reduced_baseline),
+            )
+        except Exception as exc:
+            diagnostics["prune_no_harm_error"] = f"{type(exc).__name__}: {exc}"
+            return "prune_no_harm_verification_error", diagnostics
+
+        def _ff(value: Any) -> float | None:
+            try:
+                out = float(value)
+            except (TypeError, ValueError):
+                return None
+            return out if np.isfinite(out) else None
+
+        stay_score_f = float(stay_score)
+        prune_score_f = float(prune_score)
+        score_delta = float(prune_score_f - stay_score_f)
+        stay_step_residual = _ff(stay_forecast.get("step_residual_ratio_next"))
+        prune_step_residual = _ff(prune_forecast.get("step_residual_ratio_next"))
+        step_residual_delta = (
+            None
+            if stay_step_residual is None or prune_step_residual is None
+            else float(prune_step_residual - stay_step_residual)
+        )
+        stay_rho = _ff(stay_forecast.get("rho_miss_next"))
+        prune_rho = _ff(prune_forecast.get("rho_miss_next"))
+        rho_delta = None if stay_rho is None or prune_rho is None else float(prune_rho - stay_rho)
+        diagnostics.update(
+            {
+                "prune_no_harm_stay_score": float(stay_score_f),
+                "prune_no_harm_prune_score": float(prune_score_f),
+                "prune_no_harm_score_delta": float(score_delta),
+                "prune_no_harm_score_increase_tol": float(
+                    getattr(self.cfg, "prune_no_harm_score_increase_tol", 0.0)
+                ),
+                "prune_no_harm_stay_step_residual_ratio": stay_step_residual,
+                "prune_no_harm_prune_step_residual_ratio": prune_step_residual,
+                "prune_no_harm_step_residual_ratio_delta": step_residual_delta,
+                "prune_no_harm_step_residual_ratio_increase_tol": float(
+                    getattr(self.cfg, "prune_no_harm_step_residual_ratio_increase_tol", 1.0e-6)
+                ),
+                "prune_no_harm_stay_rho_miss_next": stay_rho,
+                "prune_no_harm_prune_rho_miss_next": prune_rho,
+                "prune_no_harm_rho_miss_next_delta": rho_delta,
+                "prune_no_harm_rho_miss_increase_tol": float(
+                    getattr(self.cfg, "prune_safe_miss_increase_tol", 0.0)
+                ),
+                "prune_no_harm_stay_integrator": str(stay_integrator.get("integrator_used", "unknown")),
+                "prune_no_harm_prune_integrator": str(prune_integrator.get("integrator_used", "unknown")),
+            }
+        )
+        if not np.isfinite(stay_score_f) or not np.isfinite(prune_score_f):
+            return "prune_no_harm_nonfinite_score", diagnostics
+        if score_delta > float(getattr(self.cfg, "prune_no_harm_score_increase_tol", 0.0)):
+            return "prune_no_harm_score_increase_above_tol", diagnostics
+        if step_residual_delta is not None and step_residual_delta > float(
+            getattr(self.cfg, "prune_no_harm_step_residual_ratio_increase_tol", 1.0e-6)
+        ):
+            return "prune_no_harm_step_residual_increase_above_tol", diagnostics
+        if rho_delta is not None and rho_delta > float(
+            getattr(self.cfg, "prune_safe_miss_increase_tol", 0.0)
+        ):
+            return "prune_no_harm_rho_miss_increase_above_tol", diagnostics
+        return None, diagnostics
+
     def _select_prune_action(
         self,
         *,
@@ -10360,6 +12274,7 @@ class RealtimeCheckpointController:
             return "stay", None, None, [], None
         theta_tol = float(getattr(self.cfg, "prune_theta_block_tol", 0.0))
         loss_tol = float(getattr(self.cfg, "prune_loss_threshold", float("inf")))
+        recoverability_mode = self._recoverability_prune_enabled()
         rejection_reason_out: str | None = None
         proposed_out: dict[str, Any] | None = None
         for idx, raw in enumerate(list(evaluated)):
@@ -10375,7 +12290,7 @@ class RealtimeCheckpointController:
                     proposed_out = dict(proposed)
                     rejection_reason_out = "prune_rejected_cached_prune_loss_above_tol"
                 continue
-            if float(proposed.get("theta_block_norm", 0.0)) > float(theta_tol):
+            if (not recoverability_mode) and float(proposed.get("theta_block_norm", 0.0)) > float(theta_tol):
                 self._block_cooldown[str(proposed["candidate_label"])] = int(self.cfg.prune_cooldown_steps)
                 proposed["prune_accept"] = False
                 proposed["post_prune_state_jump_l2"] = None
@@ -10387,14 +12302,24 @@ class RealtimeCheckpointController:
                     rejection_reason_out = "prune_rejected_theta_block_above_tol"
                 continue
 
-            reduced_state = self._build_pruned_runtime_state(logical_index=int(proposed["position_id"]))
-            state_jump_l2 = float(
-                np.linalg.norm(
-                    np.asarray(reduced_state["reduced_psi"], dtype=complex).reshape(-1)
-                    - np.asarray(baseline["psi"], dtype=complex).reshape(-1)
-                )
+            reduced_state = self._build_pruned_runtime_state(
+                logical_index=int(proposed["position_id"]),
+                baseline=baseline,
             )
+            projection_diagnostics = dict(reduced_state.get("prune_projection_diagnostics", {}))
+            proposed.update(projection_diagnostics)
+            baseline_psi = np.asarray(baseline["psi"], dtype=complex).reshape(-1)
+            reduced_psi_aligned = self._phase_aligned_state(
+                target=baseline_psi,
+                state=np.asarray(reduced_state["reduced_psi"], dtype=complex).reshape(-1),
+            )
+            state_jump_l2 = float(np.linalg.norm(reduced_psi_aligned - baseline_psi))
             proposed["post_prune_state_jump_l2"] = float(state_jump_l2)
+            proposed["prune_projected_state_jump_l2"] = float(state_jump_l2)
+            if projection_diagnostics.get("prune_ray_distance") is not None:
+                proposed["prune_ray_distance"] = float(projection_diagnostics["prune_ray_distance"])
+            if projection_diagnostics.get("prune_projection_objective") is not None:
+                proposed["prune_projection_objective"] = float(projection_diagnostics["prune_projection_objective"])
             if float(state_jump_l2) > float(getattr(self.cfg, "prune_state_jump_l2_tol", 0.0)):
                 self._block_cooldown[str(proposed["candidate_label"])] = int(self.cfg.prune_cooldown_steps)
                 proposed["prune_accept"] = False
@@ -10434,16 +12359,83 @@ class RealtimeCheckpointController:
             )
             delta_rho = float(reduced_baseline["summary"].rho_miss) - float(baseline["summary"].rho_miss)
             proposed["prune_delta_rho_miss"] = float(delta_rho)
-            if float(delta_rho) > float(getattr(self.cfg, "prune_safe_miss_increase_tol", 0.0)):
+            proposed["prune_differential_miss"] = float(delta_rho)
+            miss_increase_tol = (
+                float(getattr(self.cfg, "prune_differential_miss_tol", 1.0e-2))
+                if recoverability_mode
+                else float(getattr(self.cfg, "prune_safe_miss_increase_tol", 0.0))
+            )
+            if float(delta_rho) > float(miss_increase_tol):
                 self._block_cooldown[str(proposed["candidate_label"])] = int(self.cfg.prune_cooldown_steps)
                 proposed["prune_accept"] = False
                 proposed["pruned_baseline"] = reduced_baseline
-                proposed["prune_rejection_reason"] = "rho_miss_increase_above_tol"
+                proposed["prune_rejection_reason"] = (
+                    "differential_miss_above_tol" if recoverability_mode else "rho_miss_increase_above_tol"
+                )
                 evaluated[idx] = proposed
                 if proposed_out is None:
                     proposed_out = dict(proposed)
-                    rejection_reason_out = "prune_rejected_rho_miss_increase_above_tol"
+                    rejection_reason_out = (
+                        "prune_rejected_differential_miss_above_tol"
+                        if recoverability_mode
+                        else "prune_rejected_rho_miss_increase_above_tol"
+                    )
                 continue
+
+            no_harm_reason, no_harm_diagnostics = self._prune_no_harm_guard_reason(
+                checkpoint_index=int(checkpoint_index),
+                time_value=float(time_value),
+                time_stop=time_stop,
+                baseline=baseline,
+                reduced_baseline=reduced_baseline,
+                reduced_state=reduced_state,
+            )
+            proposed["prune_no_harm_diagnostics"] = dict(no_harm_diagnostics)
+            proposed.update(dict(no_harm_diagnostics))
+            proposed["prune_shadow_score"] = (
+                None
+                if no_harm_diagnostics.get("prune_no_harm_score_delta") is None
+                else float(no_harm_diagnostics.get("prune_no_harm_score_delta"))
+            )
+            proposed["prune_shadow_mode"] = "local_projective_same_integrator_v1"
+            proposed["prune_shadow_uses_exact_reference"] = False
+            if no_harm_reason is not None:
+                self._block_cooldown[str(proposed["candidate_label"])] = int(self.cfg.prune_cooldown_steps)
+                proposed["prune_accept"] = False
+                proposed["pruned_baseline"] = reduced_baseline
+                proposed["reduced_state"] = reduced_state
+                proposed["prune_rejection_reason"] = str(no_harm_reason)
+                evaluated[idx] = proposed
+                if proposed_out is None:
+                    proposed_out = dict(proposed)
+                    rejection_reason_out = f"prune_rejected_{no_harm_reason}"
+                continue
+
+            if recoverability_mode:
+                persistence_key = self._prune_persistence_key(proposed)
+                persistence_count, persistence_required, persistence_passed = self._update_prune_persistence(
+                    key=str(persistence_key),
+                    passed=True,
+                )
+                proposed["prune_persistence_key"] = str(persistence_key)
+                proposed["prune_persistence_count"] = int(persistence_count)
+                proposed["prune_persistence_required"] = int(persistence_required)
+                proposed["prune_persistence_passed"] = bool(persistence_passed)
+                if not persistence_passed:
+                    proposed["prune_accept"] = False
+                    proposed["pruned_baseline"] = reduced_baseline
+                    proposed["reduced_state"] = reduced_state
+                    proposed["prune_rejection_reason"] = "prune_persistence_pending"
+                    evaluated[idx] = proposed
+                    if proposed_out is None:
+                        proposed_out = dict(proposed)
+                        rejection_reason_out = "prune_rejected_persistence_pending"
+                    continue
+                self._prune_persistence_history.pop(str(persistence_key), None)
+            else:
+                proposed["prune_persistence_count"] = None
+                proposed["prune_persistence_required"] = None
+                proposed["prune_persistence_passed"] = None
 
             proposed["prune_accept"] = True
             proposed["pruned_baseline"] = reduced_baseline
@@ -11424,7 +13416,1241 @@ class RealtimeCheckpointController:
             "checkpoints": probe_results,
         }
 
+    def _strict_qpu_hh_candidate_data(
+        self,
+        *,
+        candidate_term: AnsatzTerm,
+        candidate_pool_index: int,
+        position_id: int,
+    ) -> dict[str, Any]:
+        unique_label = (
+            f"{candidate_term.label}__pool{int(candidate_pool_index)}"
+            f"__append{self._append_counter}_p{int(position_id)}"
+        )
+        candidate_carrier = _build_candidate_carrier(
+            candidate_term,
+            logical_index=int(position_id),
+            unique_label=str(unique_label),
+            template_layout=self.current_layout,
+            candidate_pool_index=int(candidate_pool_index),
+        )
+        aug_terms = list(self.current_terms)
+        aug_terms.insert(int(position_id), candidate_carrier)
+        aug_layout = _layout_from_carriers(aug_terms, template=self.current_layout)
+        runtime_pos = int(runtime_insert_position(self.current_layout, int(position_id)))
+        theta_aug = _insert_theta_block(
+            self.current_theta,
+            runtime_position=int(runtime_pos),
+            width=int(len(candidate_carrier.runtime_specs)),
+        )
+        return {
+            "candidate_carrier": candidate_carrier,
+            "aug_terms": aug_terms,
+            "aug_layout": aug_layout,
+            "aug_executor": self._build_executor(aug_terms, aug_layout),
+            "theta_aug": theta_aug,
+            "runtime_insert_position": int(runtime_pos),
+            "runtime_block_indices": [
+                int(x)
+                for x in range(
+                    int(runtime_pos),
+                    int(runtime_pos + len(candidate_carrier.runtime_specs)),
+                )
+            ],
+        }
+
+    def _strict_qpu_hh_shortlist(
+        self,
+        *,
+        checkpoint_ctx: Any,
+        predicted_displacement: float,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        del checkpoint_ctx
+        raw_append_family_pool = getattr(self.replay_context, "append_family_pool", None)
+        append_pool_terms = list(
+            self.replay_context.family_pool
+            if raw_append_family_pool is None
+            else raw_append_family_pool
+        )
+        append_info = dict(
+            getattr(self.replay_context, "append_family_info", None)
+            or {
+                "requested": "match_replay",
+                "resolved": self.replay_context.family_info.get("resolved", "unknown"),
+                "resolution_source": "replay_family",
+                "fallback_used": False,
+                "uses_replay_pool": True,
+            }
+        )
+        raw_append_pool_meta = getattr(self.replay_context, "append_pool_meta", None)
+        append_meta = dict(
+            self.replay_context.pool_meta if raw_append_pool_meta is None else raw_append_pool_meta
+        )
+        current_source_labels = self._current_source_labels()
+        records: list[dict[str, Any]] = []
+        repeated_count = 0
+        for candidate_pool_index, candidate_term in enumerate(append_pool_terms):
+            source_label = str(candidate_term.label)
+            if source_label in current_source_labels and not bool(self.allow_repeats):
+                repeated_count += 1
+                continue
+            for position_id in self._candidate_positions():
+                candidate_data = self._strict_qpu_hh_candidate_data(
+                    candidate_term=candidate_term,
+                    candidate_pool_index=int(candidate_pool_index),
+                    position_id=int(position_id),
+                )
+                planning_stats = planning_stats_for_term(candidate_term, self._planning_audit)
+                compile_est = self._compile_oracle.estimate(
+                    candidate_term_count=max(
+                        1, len(candidate_data["runtime_block_indices"])
+                    ),
+                    position_id=int(position_id),
+                    append_position=int(self.current_layout.logical_parameter_count),
+                    refit_active_count=max(
+                        0,
+                        int(self.current_layout.logical_parameter_count)
+                        - int(position_id),
+                    ),
+                    candidate_term=candidate_term,
+                )
+                position_jump_penalty = self._position_jump_penalty(int(position_id))
+                temporal_prior_bonus = float(
+                    self._temporal_ledger.candidate_probe_bonus(
+                        candidate_identity=(
+                            f"{candidate_term.label}__pool{int(candidate_pool_index)}"
+                        ),
+                        position_id=int(position_id),
+                        predicted_displacement=float(predicted_displacement),
+                    )
+                )
+                strict_score = float(
+                    float(temporal_prior_bonus)
+                    - float(self.cfg.compile_penalty_weight) * float(compile_est.proxy_total)
+                    - float(self.cfg.measurement_penalty_weight)
+                    * float(planning_stats.groups_new)
+                    - float(self.cfg.directional_penalty_weight)
+                    * float(position_jump_penalty)
+                )
+                candidate_summary = CandidateProbeSummary(
+                    candidate_label=str(candidate_term.label),
+                    candidate_pool_index=int(candidate_pool_index),
+                    position_id=int(position_id),
+                    runtime_insert_position=int(candidate_data["runtime_insert_position"]),
+                    runtime_block_indices=list(candidate_data["runtime_block_indices"]),
+                    residual_overlap_l2=0.0,
+                    gain_exact=None,
+                    gain_ratio=None,
+                    compile_proxy_total=float(compile_est.proxy_total),
+                    groups_new=float(planning_stats.groups_new),
+                    novelty=None,
+                    position_jump_penalty=float(position_jump_penalty),
+                    directional_change_l2=None,
+                    tier_reached="scout",
+                    admissible=True,
+                    rejection_reason=None,
+                    decision_metric="strict_structure_cost",
+                    oracle_estimate_kind=self._oracle_estimate_kind(),
+                    temporal_prior_bonus=float(temporal_prior_bonus),
+                )
+                records.append(
+                    {
+                        "candidate_label": str(candidate_term.label),
+                        "candidate_identity": (
+                            f"{candidate_term.label}__pool{int(candidate_pool_index)}"
+                        ),
+                        "candidate_pool_index": int(candidate_pool_index),
+                        "position_id": int(position_id),
+                        "runtime_insert_position": int(
+                            candidate_data["runtime_insert_position"]
+                        ),
+                        "runtime_block_indices": list(
+                            candidate_data["runtime_block_indices"]
+                        ),
+                        "residual_overlap_l2": 0.0,
+                        "compile_proxy_total": float(compile_est.proxy_total),
+                        "groups_new": float(planning_stats.groups_new),
+                        "novelty": None,
+                        "position_jump_penalty": float(position_jump_penalty),
+                        "temporal_prior_bonus": float(temporal_prior_bonus),
+                        "strict_structure_score": float(strict_score),
+                        "scout_score": float(strict_score),
+                        "scout_score_kind": "strict_structure_cost_minus_penalties",
+                        "simple_score": float(strict_score),
+                        "adjusted_gain": float(strict_score),
+                        "confirm_score": float(strict_score),
+                        "confirm_score_kind": "strict_structure_cost_prefilter",
+                        "candidate_data": candidate_data,
+                        "candidate_term": candidate_term,
+                        "candidate_summary": candidate_summary,
+                    }
+                )
+        self._last_candidate_pool_diagnostics = {
+            "replay_family_requested": str(self.replay_context.family_info.get("requested", "")),
+            "replay_family_resolved": str(self.replay_context.family_info.get("resolved", "")),
+            "replay_family_resolution_source": str(
+                self.replay_context.family_info.get("resolution_source", "")
+            ),
+            "replay_family_fallback_used": bool(
+                self.replay_context.family_info.get("fallback_used", False)
+            ),
+            "append_family_requested": str(append_info.get("requested", "match_replay")),
+            "append_family_resolved": str(append_info.get("resolved", "")),
+            "append_family_resolution_source": str(
+                append_info.get("resolution_source", "")
+            ),
+            "append_family_fallback_used": bool(append_info.get("fallback_used", False)),
+            "append_uses_replay_pool": bool(append_info.get("uses_replay_pool", False)),
+            "family_pool_sizes": {
+                "replay_family_pool_count": int(len(self.replay_context.family_pool)),
+                "append_family_pool_count": int(len(append_pool_terms)),
+                "replay_terms_count": int(len(self.replay_context.replay_terms)),
+                "current_source_label_count": int(len(current_source_labels)),
+                "available_candidate_count": int(len(records)),
+                "repeated_candidate_count": int(repeated_count),
+                "repeated_suppressed_count": int(repeated_count),
+                "repeated_allowed_count": 0,
+            },
+            "candidate_pool_complete": bool(
+                append_meta.get("candidate_pool_complete", True)
+            ),
+            "candidate_pool_incomplete_reason": append_meta.get(
+                "incomplete_reason",
+                None,
+            ),
+            "candidate_label_samples": [
+                str(item["candidate_label"]) for item in records[:8]
+            ],
+            "current_source_label_samples": sorted(str(x) for x in current_source_labels)[:8],
+            "repeat_reopen_reason": None,
+            "allow_repeats": bool(self.allow_repeats),
+            "strict_qpu_faithful": True,
+            "strict_qpu_hh": bool(self.strict_qpu_hh),
+            "strict_qpu_family": str(self._family_key),
+        }
+        if not records:
+            return [], []
+        ordered = sorted(
+            records,
+            key=lambda rec: (
+                -float(rec.get("strict_structure_score", float("-inf"))),
+                float(rec["candidate_summary"].position_jump_penalty),
+                float(rec["candidate_summary"].compile_proxy_total),
+                float(rec["candidate_summary"].groups_new),
+                int(rec["candidate_summary"].candidate_pool_index),
+                int(rec["candidate_summary"].position_id),
+            ),
+        )
+        fraction = float(getattr(self.cfg, "shortlist_fraction", 1.0))
+        fraction_limit = (
+            len(ordered)
+            if fraction <= 0.0 or fraction >= 1.0
+            else max(1, int(np.ceil(float(len(ordered)) * float(fraction))))
+        )
+        size_limit = max(1, int(getattr(self.cfg, "shortlist_size", 1)))
+        limit = min(len(ordered), max(1, min(int(size_limit), int(fraction_limit))))
+        return [dict(item) for item in ordered[:limit]], [dict(item) for item in records]
+
+    def _strict_qpu_hh_summary(
+        self,
+        *,
+        strict_fail_closed: bool,
+        strict_fail_closed_reason: str | None,
+        early_stop_reason: str | None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        physical_rows = physical_trajectory_rows(self._trajectory)
+        final_row = physical_rows[-1] if physical_rows else {}
+        full_horizon_fields = full_horizon_completion_fields(
+            self._trajectory,
+            expected_t_final=float(self.times[-1]) if len(self.times) else 0.0,
+            expected_row_count=int(len(self.times)),
+            early_stop_reason=early_stop_reason,
+            stable_early_stop_accepted=is_successful_stable_early_stop_reason(early_stop_reason),
+        )
+        raw_exact_decision_checkpoints = int(
+            sum(1 for row in self._ledger if str(row.get("decision_backend")) == "exact")
+        )
+        raw_oracle_decision_checkpoints = int(
+            sum(1 for row in self._ledger if str(row.get("decision_backend")) == "oracle")
+        )
+        raw_ideal_observable_decision_checkpoints = int(
+            sum(1 for row in self._ledger if str(row.get("decision_backend")) == "ideal_observable")
+        )
+        oracle_attempted_checkpoints = int(
+            sum(1 for row in self._ledger if bool(row.get("oracle_attempted", False)))
+        )
+        append_count = int(
+            sum(1 for row in self._ledger if str(row.get("action_kind")) == "append_candidate")
+        )
+        stay_count = int(
+            sum(1 for row in self._ledger if str(row.get("action_kind")) == "stay")
+        )
+        integrator_used_values = [
+            str(row.get("integrator_used"))
+            for row in self._ledger
+            if row.get("integrator_used", None) not in {None, ""}
+        ]
+        contract_report = strict_qpu_faithful_decision_contract(
+            summary={
+                "reference_mode": self._reference_mode(),
+                "reference_enabled": False,
+                "exact_decision_checkpoints": int(raw_exact_decision_checkpoints),
+                "oracle_decision_checkpoints": int(raw_oracle_decision_checkpoints),
+                "ideal_observable_decision_checkpoints": int(raw_ideal_observable_decision_checkpoints),
+            },
+            reference={
+                "reference_mode": self._reference_mode(),
+                "reference_enabled": False,
+            },
+            decision_rows=self._ledger,
+        )
+        contract_violations = [str(item) for item in contract_report.get("violations", [])]
+        contract_passed = bool(contract_report.get("passed", False))
+        exact_decision_checkpoints = int(contract_report.get("exact_decision_checkpoints", 0))
+        oracle_decision_checkpoints = int(contract_report.get("oracle_decision_checkpoints", 0))
+        ideal_observable_decision_checkpoints = int(
+            contract_report.get("ideal_observable_decision_checkpoints", 0)
+        )
+        contract_fail_closed = bool(not contract_passed)
+        effective_strict_fail_closed = bool(strict_fail_closed or contract_fail_closed)
+        effective_strict_fail_closed_reason = strict_fail_closed_reason
+        if contract_fail_closed and effective_strict_fail_closed_reason in {None, ""}:
+            effective_strict_fail_closed_reason = (
+                "strict_decision_contract_violation: " + "; ".join(contract_violations)
+            )
+        effective_status = str(status) if status is not None else None
+        if contract_fail_closed:
+            effective_status = "strict_fail_closed"
+        passed = bool(not effective_strict_fail_closed and contract_passed)
+        executed_backends = (
+            sorted({str(row.get("decision_backend", "oracle")) for row in self._ledger})
+            if self._ledger
+            else []
+        )
+        decision_data_flow_counts = dict(
+            contract_report.get("decision_data_flow_counts", {})
+        )
+        executed_data_flows = sorted(str(key) for key in decision_data_flow_counts)
+        decision_data_flow = (
+            "unknown"
+            if not executed_data_flows
+            else (executed_data_flows[0] if len(executed_data_flows) == 1 else "mixed")
+        )
+        return {
+            "mode": str(self.cfg.mode),
+            "reference_mode": self._reference_mode(),
+            "reference_enabled": False,
+            "controller_reference_mode": self._reference_mode(),
+            "controller_reference_enabled": False,
+            "controller_exact_input_mode": self._reference_mode(),
+            "requested_decision_backend": (
+                "ideal_observable" if str(self.cfg.mode) == "observable_v1" else "oracle"
+            ),
+            "decision_backend": (
+                "none"
+                if not executed_backends
+                else (executed_backends[0] if len(executed_backends) == 1 else "mixed")
+            ),
+            "executed_decision_backends": list(executed_backends),
+            "decision_data_flow": str(decision_data_flow),
+            "uses_reference_for_decision": bool(
+                contract_report.get("uses_reference_for_decision", False)
+            ),
+            "uses_future_exact_forecast_for_decision": bool(
+                contract_report.get("uses_future_exact_forecast_for_decision", False)
+            ),
+            "uses_statevector_as_ideal_observable_estimator": bool(
+                contract_report.get(
+                    "uses_statevector_as_ideal_observable_estimator", False
+                )
+            ),
+            "strict_measurement_oracle_certified": bool(
+                contract_report.get("strict_measurement_oracle_certified", False)
+            ),
+            "decision_path_kind": STRICT_QPU_FAITHFUL_DECISION_PATH_KIND,
+            "strict_qpu_faithful": True,
+            "strict_qpu_hh": bool(self.strict_qpu_hh),
+            "strict_qpu_family": str(self._family_key),
+            "strict_state_prep_contract": dict(
+                getattr(self, "_strict_state_prep_contract", {})
+            ),
+            "strict_fail_closed": bool(effective_strict_fail_closed),
+            "strict_fail_closed_reason": effective_strict_fail_closed_reason,
+            "qpu_faithful_decisions_expected": True,
+            "qpu_faithful_decisions_passed": bool(passed),
+            "strict_decision_contract_passed": bool(contract_passed),
+            "strict_decision_contract_violations": list(contract_violations),
+            "status": (
+                str(effective_status)
+                if effective_status is not None
+                else ("strict_fail_closed" if effective_strict_fail_closed else "completed")
+            ),
+            "decision_noise_mode": (
+                "ideal"
+                if str(self.cfg.mode) == "observable_v1"
+                else (
+                    None
+                    if self._oracle_base_config is None
+                    else str(self._oracle_base_config.noise_mode)
+                )
+            ),
+            "oracle_estimate_kind": (
+                None if oracle_attempted_checkpoints <= 0 else self._oracle_estimate_kind()
+            ),
+            "ideal_observable_decision_checkpoints": int(ideal_observable_decision_checkpoints),
+            "oracle_selection_policy": str(self.cfg.oracle_selection_policy),
+            "confirm_score_mode": str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio")),
+            "prune_mode": str(getattr(self.cfg, "prune_mode", "off")),
+            "high_miss_no_admit_policy": str(
+                getattr(
+                    self.cfg,
+                    "high_miss_no_admit_policy",
+                    HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
+                )
+            ),
+            "integrator_policy": str(self._integrator_policy()),
+            "integrator_used_values": sorted(set(integrator_used_values)),
+            "integrator_euler_count": int(
+                sum(1 for value in integrator_used_values if str(value) == "euler")
+            ),
+            "integrator_rk4_count": int(
+                sum(1 for value in integrator_used_values if str(value) == "rk4")
+            ),
+            "append_no_harm_guard_enabled": False,
+            "append_count": int(append_count),
+            "prune_count": 0,
+            "repair_count": 0,
+            "stay_count": int(stay_count),
+            **trajectory_repair_counts(self._trajectory),
+            **high_miss_no_admit_soft_fallback_counts(self._ledger),
+            **high_miss_no_admit_diagnostic_counts(self._ledger),
+            **full_horizon_fields,
+            "exact_decision_checkpoints": int(exact_decision_checkpoints),
+            "oracle_decision_checkpoints": int(oracle_decision_checkpoints),
+            "ideal_observable_decision_checkpoints": int(ideal_observable_decision_checkpoints),
+            "oracle_attempted_checkpoints": int(oracle_attempted_checkpoints),
+            "degraded_checkpoints": int(
+                sum(1 for row in self._ledger if row.get("degraded_reason") not in {None, ""})
+            ),
+            "final_logical_block_count": int(self.current_layout.logical_parameter_count),
+            "final_runtime_parameter_count": int(self.current_layout.runtime_parameter_count),
+            "final_fidelity_exact": None,
+            "final_abs_energy_total_error": None,
+            "final_staggered": self._finite_float_or_none(final_row.get("staggered", None)),
+            "final_staggered_exact": None,
+            "final_abs_staggered_error": None,
+            "final_doublon": self._finite_float_or_none(final_row.get("doublon", None)),
+            "final_doublon_exact": None,
+            "final_abs_doublon_error": None,
+            "final_site_occupations": list(final_row.get("site_occupations", [])),
+            "final_site_occupations_exact": None,
+            "final_site_occupations_abs_error_max": None,
+            **summary_fields_from_row(final_row),
+            "planning_audit": dict(self._planning_audit.summary()),
+            "temporal_measurement_ledger": dict(self._temporal_ledger.summary()),
+            "early_stop_reason": early_stop_reason,
+            "early_stop_checkpoint_index": (
+                None if not self._ledger else int(self._ledger[-1].get("checkpoint_index", 0))
+            )
+            if early_stop_reason is not None
+            else None,
+            "early_stop_time": (
+                None if not self._ledger else float(self._ledger[-1].get("time", 0.0))
+            )
+            if early_stop_reason is not None
+            else None,
+        }
+
+    def _strict_qpu_hh_reference(self) -> dict[str, Any]:
+        return {
+            "reference_mode": self._reference_mode(),
+            "reference_enabled": False,
+            "controller_exact_input_mode": self._reference_mode(),
+            "uses_reference_for_decision": False,
+            "uses_future_exact_forecast_for_decision": False,
+            "kind": None,
+            "initial_state": "stage_result.psi_final",
+            "times": [float(x) for x in self.times.tolist()],
+            "drive_profile": None if self._drive_profile is None else dict(self._drive_profile),
+            "reference_method": None,
+            "reference_steps_multiplier": None,
+            "projection_time_sampling": (
+                None
+                if self._drive_config is None
+                else str(self._drive_config.drive_time_sampling)
+            ),
+            "geometry_sample_time_policy": "measurement_only",
+        }
+
+    def _run_strict_qpu_hh(self, *, checkpoint_observer: Any | None = None) -> ControllerRunArtifacts:
+        if checkpoint_observer is not None:
+            raise ValueError("strict_qpu_faithful forbids checkpoint_observer")
+        self._run_wallclock_start = time.perf_counter()
+        early_stop_reason: str | None = None
+
+        def _finish(
+            *,
+            strict_fail_closed: bool,
+            strict_fail_closed_reason: str | None,
+            status: str | None = None,
+        ) -> ControllerRunArtifacts:
+            summary = self._strict_qpu_hh_summary(
+                strict_fail_closed=bool(strict_fail_closed),
+                strict_fail_closed_reason=strict_fail_closed_reason,
+                early_stop_reason=early_stop_reason,
+                status=status,
+            )
+            reference = self._strict_qpu_hh_reference()
+            final_status = str(summary.get("status", "completed"))
+            self._write_progress(
+                stage="run_complete",
+                force=True,
+                status=final_status,
+                summary=summary,
+            )
+            self._write_partial_payload(
+                status=final_status,
+                stage="run_complete",
+                summary=summary,
+            )
+            return ControllerRunArtifacts(
+                trajectory=[dict(row) for row in self._trajectory],
+                ledger=[dict(row) for row in self._ledger],
+                summary=summary,
+                reference=reference,
+            )
+
+        try:
+            self._write_progress(
+                stage="run_start",
+                force=True,
+                strict_qpu_faithful=True,
+                strict_qpu_hh=bool(self.strict_qpu_hh),
+                strict_qpu_family=str(self._family_key),
+            )
+            self._write_partial_payload(stage="run_start")
+            for checkpoint_index in range(int(len(self.times))):
+                time_value = float(self.times[int(checkpoint_index)])
+                time_stop = (
+                    None
+                    if int(checkpoint_index) + 1 >= int(len(self.times))
+                    else float(self.times[int(checkpoint_index) + 1])
+                )
+                dt = 0.0 if time_stop is None else float(time_stop - time_value)
+                step_sample_time = self._projection_sample_time(float(time_value), time_stop)
+                step_hamiltonian = self._step_hamiltonian_artifacts(float(step_sample_time))
+                checkpoint_ctx = make_measurement_checkpoint_context(
+                    checkpoint_index=int(checkpoint_index),
+                    time_start=float(time_value),
+                    time_stop=(None if time_stop is None else float(time_stop)),
+                    scaffold_labels=self._current_scaffold_labels(),
+                    theta=self.current_theta,
+                    logical_count=int(self.current_layout.logical_parameter_count),
+                    runtime_count=int(self.current_layout.runtime_parameter_count),
+                    resolved_family=str(
+                        self.replay_context.family_info.get("resolved", "unknown")
+                    ),
+                    grouping_mode=str(self.cfg.grouping_mode),
+                    structure_locked=False,
+                )
+                cache = ExactCheckpointValueCache(
+                    checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+                    grouping_mode=str(self.cfg.grouping_mode),
+                )
+                geometry_memo = DerivedGeometryMemo(
+                    checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+                )
+                oracle_cache = OracleCheckpointValueCache(
+                    checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+                )
+                raw_group_pool = (
+                    BackendScheduledRawGroupPool(checkpoint_id=str(checkpoint_ctx.checkpoint_id))
+                    if self._oracle_base_config is not None
+                    and bool(controller_oracle_supports_raw_group_sampling(self._oracle_base_config))
+                    else None
+                )
+                oracle_budget_scale = 1.0
+                try:
+                    baseline = self._oracle_measured_baseline_geometry(
+                        checkpoint_ctx=checkpoint_ctx,
+                        cache=cache,
+                        geometry_memo=geometry_memo,
+                        raw_group_pool=raw_group_pool,
+                        h_poly_step=step_hamiltonian.h_poly,
+                        tier_name="confirm",
+                        budget_scale=float(oracle_budget_scale),
+                    )
+                except Exception as exc:
+                    reason = f"measured_baseline_error: {type(exc).__name__}: {exc}"
+                    early_stop_reason = f"strict_fail_closed:{reason}"
+                    return _finish(
+                        strict_fail_closed=True,
+                        strict_fail_closed_reason=reason,
+                        status="strict_fail_closed",
+                    )
+
+                predicted_displacement = self._predicted_displacement(
+                    dt=float(dt),
+                    baseline=baseline,
+                )
+                motion_telemetry = self._motion_telemetry(
+                    theta_dot=np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1),
+                    predicted_displacement=float(predicted_displacement),
+                )
+                self._record_high_miss_history(baseline=baseline)
+                base_refresh_pressure = self._temporal_ledger.refresh_pressure(
+                    predicted_displacement=float(predicted_displacement),
+                    rho_miss=float(baseline["summary"].rho_miss),
+                    condition_number=float(baseline["summary"].condition_number),
+                )
+                refresh_pressure = self._effective_refresh_pressure(
+                    base_refresh_pressure=str(base_refresh_pressure),
+                    motion=motion_telemetry,
+                )
+                oracle_budget_scale = self._oracle_budget_scale_for_motion(
+                    refresh_pressure=str(refresh_pressure),
+                    motion=motion_telemetry,
+                )
+                oracle_confirm_limit = 0
+                shortlist: list[dict[str, Any]] = []
+                scout_records: list[dict[str, Any]] = []
+                confirmed: list[dict[str, Any]] = []
+                selected: Mapping[str, Any] | None = None
+                action_kind = "stay"
+                proposed_action_kind = "stay"
+                controller_lane = "stay"
+                controller_lane_reason = "measured_rho_miss_below_threshold"
+                selection_metric = "measured_baseline_stay"
+                degraded_reason: str | None = None
+                decision_override_reason: str | None = None
+                if time_stop is None:
+                    controller_lane_reason = "terminal_checkpoint"
+                elif float(baseline["summary"].rho_miss) > float(self.cfg.miss_threshold):
+                    controller_lane = "append"
+                    controller_lane_reason = "measured_rho_miss_above_threshold"
+                    shortlist, scout_records = self._strict_qpu_hh_shortlist(
+                        checkpoint_ctx=checkpoint_ctx,
+                        predicted_displacement=float(predicted_displacement),
+                    )
+                    oracle_confirm_limit = self._oracle_confirm_limit_with_selection_policy(
+                        confirmed_count=len(shortlist),
+                        refresh_pressure=str(refresh_pressure),
+                        motion=motion_telemetry,
+                    )
+                    measured_baseline, measured_confirmed, geometry_error = (
+                        self._confirm_candidates_oracle_geometry(
+                            checkpoint_ctx=checkpoint_ctx,
+                            cache=cache,
+                            geometry_memo=geometry_memo,
+                            confirmed=shortlist,
+                            raw_group_pool=raw_group_pool,
+                            h_poly_step=step_hamiltonian.h_poly,
+                            confirm_limit=int(oracle_confirm_limit),
+                            budget_scale=float(oracle_budget_scale),
+                        )
+                    )
+                    if geometry_error is not None or measured_baseline is None:
+                        reason = str(geometry_error or "measured_geometry_missing")
+                        early_stop_reason = f"strict_fail_closed:{reason}"
+                        return _finish(
+                            strict_fail_closed=True,
+                            strict_fail_closed_reason=reason,
+                            status="strict_fail_closed",
+                        )
+                    baseline = measured_baseline
+                    confirmed = [dict(rec) for rec in measured_confirmed]
+                    viable = [
+                        rec
+                        for rec in confirmed
+                        if rec.get("gain_exact") is not None
+                        and rec.get("gain_ratio") is not None
+                    ]
+                    selection_metric = "measured_incremental_gain_ratio"
+                    for rec in sorted(viable, key=self._confirm_rank_key):
+                        if (
+                            float(rec.get("gain_ratio", 0.0))
+                            >= float(self.cfg.gain_ratio_threshold)
+                            and float(rec.get("gain_exact", 0.0))
+                            >= float(self.cfg.append_margin_abs)
+                        ):
+                            action_kind = "append_candidate"
+                            selected = dict(rec)
+                            break
+                    proposed_action_kind = str(action_kind)
+                else:
+                    confirmed = []
+
+                oracle_commit_payload, commit_degraded_reason = self._oracle_commit_payload(
+                    checkpoint_ctx=checkpoint_ctx,
+                    oracle_cache=oracle_cache,
+                    raw_group_pool=raw_group_pool,
+                    baseline=baseline,
+                    selected=selected,
+                    action_kind=str(action_kind),
+                    dt=float(dt),
+                    oracle_observable=step_hamiltonian.oracle_observable,
+                    budget_scale=float(oracle_budget_scale),
+                )
+                if commit_degraded_reason is not None:
+                    reason = f"measured_commit_error: {commit_degraded_reason}"
+                    early_stop_reason = f"strict_fail_closed:{reason}"
+                    return _finish(
+                        strict_fail_closed=True,
+                        strict_fail_closed_reason=reason,
+                        status="strict_fail_closed",
+                    )
+                override_reason = self._oracle_commit_override_reason(
+                    motion=motion_telemetry,
+                    selected=selected,
+                    action_kind=str(action_kind),
+                    oracle_commit_payload=oracle_commit_payload,
+                    predicted_displacement=float(predicted_displacement),
+                    runtime_parameter_count_before=int(
+                        self.current_layout.runtime_parameter_count
+                    ),
+                )
+                if override_reason is not None:
+                    decision_override_reason = str(override_reason)
+                    action_kind = "stay"
+                    selected = None
+
+                logical_before = int(self.current_layout.logical_parameter_count)
+                runtime_before = int(self.current_layout.runtime_parameter_count)
+                selected_candidate_label = (
+                    None if selected is None else str(selected["candidate_label"])
+                )
+                selected_position_id = None if selected is None else int(selected["position_id"])
+                selected_groups_new = 0.0 if selected is None else float(selected.get("groups_new", 0.0))
+                selected_gain_ratio = 0.0 if selected is None else float(selected.get("gain_ratio", 0.0))
+                rate_change_l2 = _overlap_l2(
+                    np.asarray(baseline["theta_dot_step"], dtype=float),
+                    self._previous_theta_dot,
+                )
+                integrator_diagnostics: dict[str, Any] = self._no_advance_integrator_diagnostics()
+                commit_theta_dot = np.asarray(
+                    baseline["theta_dot_step"], dtype=float
+                ).reshape(-1)
+                commit_layout = self.current_layout
+                commit_theta_start = np.asarray(self.current_theta, dtype=float).reshape(-1)
+                commit_scaffold_labels = self._current_scaffold_labels()
+                commit_planning_audit = self._planning_audit
+                strict_integrator_forced_policy: str | None = None
+                strict_integrator_forced_policy_reason: str | None = None
+                if str(action_kind) == "append_candidate" and selected is not None:
+                    if int(self._strict_measurement_active_window_size()) > 0:
+                        strict_integrator_forced_policy = "euler"
+                        strict_integrator_forced_policy_reason = (
+                            "measurement_active_window_append_euler"
+                        )
+                    candidate_data = dict(selected["candidate_data"])
+                    commit_layout = candidate_data["aug_layout"]
+                    commit_theta_start = np.asarray(candidate_data["theta_aug"], dtype=float).reshape(-1)
+                    commit_scaffold_labels = [
+                        str(term.label) for term in candidate_data["aug_terms"]
+                    ]
+                    commit_planning_audit = self._build_planning_audit_for_terms(
+                        candidate_data["aug_terms"]
+                    )
+                    commit_theta_dot = np.asarray(
+                        selected["theta_dot_aug"], dtype=float
+                    ).reshape(-1)
+                try:
+                    commit_theta_next, commit_theta_dot, integrator_diagnostics = (
+                        self._strict_qpu_hh_integrate_theta_one_step(
+                            checkpoint_index=int(checkpoint_index),
+                            time_start=float(time_value),
+                            time_stop=(None if time_stop is None else float(time_stop)),
+                            layout=commit_layout,
+                            theta_runtime=commit_theta_start,
+                            baseline=baseline,
+                            planning_audit=commit_planning_audit,
+                            scaffold_labels=commit_scaffold_labels,
+                            tier_name="confirm",
+                            budget_scale=float(oracle_budget_scale),
+                            euler_theta_dot=commit_theta_dot,
+                            forced_policy=strict_integrator_forced_policy,
+                            forced_policy_reason=strict_integrator_forced_policy_reason,
+                        )
+                    )
+                except Exception as exc:
+                    reason = f"measured_integrator_error: {type(exc).__name__}: {exc}"
+                    early_stop_reason = f"strict_fail_closed:{reason}"
+                    return _finish(
+                        strict_fail_closed=True,
+                        strict_fail_closed_reason=reason,
+                        status="strict_fail_closed",
+                    )
+
+                baseline_summary = baseline["summary"]
+                try:
+                    observable_telemetry = self._strict_qpu_measured_observable_telemetry(
+                        checkpoint_ctx=checkpoint_ctx,
+                        raw_group_pool=raw_group_pool,
+                        layout=self.current_layout,
+                        theta_runtime=self.current_theta,
+                        tier_name="commit",
+                        budget_scale=float(oracle_budget_scale),
+                    )
+                except Exception as exc:
+                    observable_telemetry = {
+                        "observable_family": str(self._family_key),
+                        "observable_telemetry_supported": False,
+                        "observable_telemetry_reason": f"{type(exc).__name__}: {exc}",
+                        "observable_telemetry_kind": "oracle_measured",
+                        "observable_telemetry_noise_mode": (
+                            None
+                            if self._oracle_base_config is None
+                            else str(self._oracle_base_config.noise_mode)
+                        ),
+                        "observable_telemetry_backend_info": {},
+                        "observable_telemetry_backend_info_count": 0,
+                        "observable_telemetry_estimates": {},
+                        "site_occupations": [],
+                        "site_occupations_up": [],
+                        "site_occupations_dn": [],
+                        "staggered": None,
+                        "doublon": None,
+                        "primary_density": None,
+                    }
+                candidate_pool_diagnostics = dict(self._last_candidate_pool_diagnostics)
+                shortlist_payload = [
+                    {
+                        "candidate_label": str(item["candidate_label"]),
+                        "candidate_pool_index": int(item["candidate_pool_index"]),
+                        "position_id": int(item["position_id"]),
+                        "runtime_insert_position": int(item["runtime_insert_position"]),
+                        "runtime_block_indices": list(item["runtime_block_indices"]),
+                        "residual_overlap_l2": float(item.get("residual_overlap_l2", 0.0)),
+                        "compile_proxy_total": float(item["compile_proxy_total"]),
+                        "groups_new": float(item["groups_new"]),
+                        "novelty": None,
+                        "position_jump_penalty": float(item["position_jump_penalty"]),
+                        "temporal_prior_bonus": float(item.get("temporal_prior_bonus", 0.0)),
+                        "scout_score": float(item.get("scout_score", 0.0)),
+                        "scout_score_kind": item.get("scout_score_kind", None),
+                        "simple_score": float(item.get("simple_score", 0.0)),
+                    }
+                    for item in shortlist
+                ]
+                confirmed_payload = [
+                    {
+                        "candidate_label": str(rec["candidate_label"]),
+                        "candidate_pool_index": int(rec["candidate_pool_index"]),
+                        "position_id": int(rec["position_id"]),
+                        "gain_exact": (
+                            None if rec.get("gain_exact") is None else float(rec["gain_exact"])
+                        ),
+                        "gain_ratio": (
+                            None if rec.get("gain_ratio") is None else float(rec["gain_ratio"])
+                        ),
+                        "adjusted_gain": float(rec.get("adjusted_gain", float("-inf"))),
+                        "confirm_score": (
+                            None
+                            if rec.get("confirm_score", rec.get("adjusted_gain", None))
+                            is None
+                            else float(rec.get("confirm_score", rec.get("adjusted_gain")))
+                        ),
+                        "confirm_score_kind": rec.get(
+                            "confirm_score_kind",
+                            "measured_geometry_gain_ratio_minus_penalties",
+                        ),
+                        "confirm_error": rec.get("confirm_error", None),
+                        "candidate_summary": dataclass_to_payload(rec["candidate_summary"]),
+                    }
+                    for rec in confirmed
+                ]
+                common_row = {
+                    "checkpoint_index": int(checkpoint_index),
+                    "time": float(time_value),
+                    "physical_time": float(step_hamiltonian.physical_time),
+                    "action_kind": str(action_kind),
+                    "trajectory_sample_kind": "state_sample",
+                    "advances_time": True,
+                    "candidate_label": selected_candidate_label,
+                    "proposed_action_kind": str(proposed_action_kind),
+                    "proposed_candidate_label": selected_candidate_label,
+                    "controller_lane": str(controller_lane),
+                    "controller_lane_reason": str(controller_lane_reason),
+                    "position_id": selected_position_id,
+                    "requested_mode": str(self.cfg.mode),
+                    "decision_backend": (
+                        "ideal_observable"
+                        if str(self.cfg.mode) == "observable_v1"
+                        else "oracle"
+                    ),
+                    "decision_noise_mode": (
+                        "ideal"
+                        if str(self.cfg.mode) == "observable_v1"
+                        else None
+                        if self._oracle_base_config is None
+                        else str(self._oracle_base_config.noise_mode)
+                    ),
+                    **decision_data_flow_fields(
+                        controller_mode=str(self.cfg.mode),
+                        controller_exact_input_mode=self._reference_mode(),
+                        decision_backend=(
+                            "ideal_observable"
+                            if str(self.cfg.mode) == "observable_v1"
+                            else "oracle"
+                        ),
+                        decision_noise_mode=(
+                            "ideal"
+                            if str(self.cfg.mode) == "observable_v1"
+                            else None
+                            if self._oracle_base_config is None
+                            else str(self._oracle_base_config.noise_mode)
+                        ),
+                        strict_qpu_faithful=True,
+                        uses_reference_for_decision=False,
+                        uses_future_exact_forecast_for_decision=False,
+                    ),
+                    "oracle_attempted": True,
+                    "oracle_decision_used": True,
+                    "oracle_estimate_kind": self._oracle_estimate_kind(),
+                    "selection_metric": str(selection_metric),
+                    "decision_path_kind": STRICT_QPU_FAITHFUL_DECISION_PATH_KIND,
+                    "strict_qpu_faithful": True,
+                    "strict_qpu_hh": bool(self.strict_qpu_hh),
+                    "strict_qpu_family": str(self._family_key),
+                    "decision_override_reason": decision_override_reason,
+                    "selection_reason": None,
+                    "forecast_mode": None,
+                    "forecast_error": None,
+                    "exact_forecast_error": None,
+                    "integrator_policy": str(integrator_diagnostics["integrator_policy"]),
+                    "integrator_used": str(integrator_diagnostics["integrator_used"]),
+                    "integrator_columnarity": (
+                        None
+                        if integrator_diagnostics.get("integrator_columnarity") is None
+                        else float(integrator_diagnostics["integrator_columnarity"])
+                    ),
+                    "integrator_curvature": (
+                        None
+                        if integrator_diagnostics.get("integrator_curvature") is None
+                        else float(integrator_diagnostics["integrator_curvature"])
+                    ),
+                    "integrator_euler_fs_error": (
+                        None
+                        if integrator_diagnostics.get("integrator_euler_fs_error") is None
+                        else float(integrator_diagnostics["integrator_euler_fs_error"])
+                    ),
+                    "integrator_condition_number": (
+                        None
+                        if integrator_diagnostics.get("integrator_condition_number") is None
+                        else float(integrator_diagnostics["integrator_condition_number"])
+                    ),
+                    "integrator_condition_pass": (
+                        None
+                        if integrator_diagnostics.get("integrator_condition_pass") is None
+                        else bool(integrator_diagnostics["integrator_condition_pass"])
+                    ),
+                    "integrator_rho_miss_pass": (
+                        None
+                        if integrator_diagnostics.get("integrator_rho_miss_pass") is None
+                        else bool(integrator_diagnostics["integrator_rho_miss_pass"])
+                    ),
+                    "integrator_time_fraction": integrator_diagnostics.get(
+                        "integrator_time_fraction"
+                    ),
+                    "integrator_euler_min_time_fraction": integrator_diagnostics.get(
+                        "integrator_euler_min_time_fraction"
+                    ),
+                    "integrator_euler_time_gate_pass": integrator_diagnostics.get(
+                        "integrator_euler_time_gate_pass"
+                    ),
+                    "integrator_euler_observable_gate_pass": integrator_diagnostics.get(
+                        "integrator_euler_observable_gate_pass"
+                    ),
+                    "integrator_euler_site_span": integrator_diagnostics.get(
+                        "integrator_euler_site_span"
+                    ),
+                    "integrator_euler_primary_density_span": integrator_diagnostics.get(
+                        "integrator_euler_primary_density_span"
+                    ),
+                    "integrator_euler_energy_span": integrator_diagnostics.get(
+                        "integrator_euler_energy_span"
+                    ),
+                    "integrator_error": integrator_diagnostics.get("integrator_error"),
+                    "integrator_forced_policy": integrator_diagnostics.get(
+                        "integrator_forced_policy"
+                    ),
+                    "integrator_forced_policy_reason": integrator_diagnostics.get(
+                        "integrator_forced_policy_reason"
+                    ),
+                    "temporal_refresh_pressure": str(refresh_pressure),
+                    "oracle_confirm_limit": int(oracle_confirm_limit),
+                    "oracle_budget_scale": float(oracle_budget_scale),
+                    "rho_miss": float(baseline_summary.rho_miss),
+                    "rho_real": float(baseline_summary.rho_real),
+                    "rho_num": float(baseline_summary.rho_num),
+                    "epsilon_proj_sq": float(baseline_summary.epsilon_proj_sq),
+                    "epsilon_step_sq": float(baseline_summary.epsilon_step_sq),
+                    "energy_total": float(baseline_summary.energy),
+                    "energy_total_controller": float(baseline_summary.energy),
+                    "energy_total_exact": None,
+                    "abs_energy_total_error": None,
+                    "fidelity_exact": None,
+                    "fidelity_initial_controller": None,
+                    "fidelity_initial_exact": None,
+                    "primary_density_mode": str(
+                        self._exact_forecast_primary_density_target_mode()
+                    ),
+                    "primary_density": observable_telemetry.get("primary_density", None),
+                    "primary_density_exact": None,
+                    "abs_primary_density_error": None,
+                    "observable_family": str(observable_telemetry.get("observable_family", self._family_key)),
+                    "observable_telemetry_kind": observable_telemetry.get(
+                        "observable_telemetry_kind", None
+                    ),
+                    "observable_telemetry_supported": bool(
+                        observable_telemetry.get("observable_telemetry_supported", False)
+                    ),
+                    "observable_telemetry_reason": observable_telemetry.get(
+                        "observable_telemetry_reason", None
+                    ),
+                    "observable_telemetry_noise_mode": observable_telemetry.get(
+                        "observable_telemetry_noise_mode", None
+                    ),
+                    "observable_telemetry_primary_density_mode": observable_telemetry.get(
+                        "observable_telemetry_primary_density_mode", None
+                    ),
+                    "observable_telemetry_spec_count": observable_telemetry.get(
+                        "observable_telemetry_spec_count", None
+                    ),
+                    "observable_telemetry_max_terms": observable_telemetry.get(
+                        "observable_telemetry_max_terms", None
+                    ),
+                    "observable_telemetry_backend_info": dict(
+                        observable_telemetry.get("observable_telemetry_backend_info", {})
+                    ),
+                    "observable_telemetry_backend_info_count": int(
+                        observable_telemetry.get("observable_telemetry_backend_info_count", 0)
+                    ),
+                    "observable_telemetry_estimates": dict(
+                        observable_telemetry.get("observable_telemetry_estimates", {})
+                    ),
+                    "staggered": observable_telemetry.get("staggered", None),
+                    "staggered_exact": None,
+                    "abs_staggered_error": None,
+                    "doublon": observable_telemetry.get("doublon", None),
+                    "doublon_exact": None,
+                    "abs_doublon_error": None,
+                    "site_occupations": list(
+                        observable_telemetry.get("site_occupations", [])
+                    ),
+                    "site_occupations_exact": None,
+                    "site_occupations_up": list(
+                        observable_telemetry.get("site_occupations_up", [])
+                    ),
+                    "site_occupations_up_exact": None,
+                    "site_occupations_dn": list(
+                        observable_telemetry.get("site_occupations_dn", [])
+                    ),
+                    "site_occupations_dn_exact": None,
+                    "site_occupations_label": observable_telemetry.get(
+                        "site_occupations_label", None
+                    ),
+                    "site_occupations_component_labels": list(
+                        observable_telemetry.get("site_occupations_component_labels", [])
+                    ),
+                    "emitter_mode_labels": list(
+                        observable_telemetry.get("emitter_mode_labels", [])
+                    ),
+                    "emitter_ground_occupation": observable_telemetry.get(
+                        "emitter_ground_occupation", None
+                    ),
+                    "emitter_excited_occupation": observable_telemetry.get(
+                        "emitter_excited_occupation", None
+                    ),
+                    "boson_number": observable_telemetry.get("boson_number", None),
+                    "emitter_imbalance": observable_telemetry.get("emitter_imbalance", None),
+                    "spin_x": observable_telemetry.get("spin_x", None),
+                    "spinless_particle_number": observable_telemetry.get(
+                        "spinless_particle_number", None
+                    ),
+                    "spinless_staggered_density": observable_telemetry.get(
+                        "spinless_staggered_density", None
+                    ),
+                    "boson_number_total": observable_telemetry.get(
+                        "boson_number_total", None
+                    ),
+                    "site0_occupation": observable_telemetry.get("site0_occupation", None),
+                    "site_occupations_abs_error": None,
+                    "site_occupations_abs_error_max": None,
+                    "logical_block_count": int(logical_before),
+                    "runtime_parameter_count": int(runtime_before),
+                    "selected_noisy_energy_mean": oracle_commit_payload.get(
+                        "selected_noisy_energy_mean", None
+                    ),
+                    "selected_noisy_energy_stderr": oracle_commit_payload.get(
+                        "selected_noisy_energy_stderr", None
+                    ),
+                    "selected_noisy_backend_info": oracle_commit_payload.get(
+                        "selected_noisy_backend_info", None
+                    ),
+                    "stay_noisy_energy_mean": oracle_commit_payload.get(
+                        "stay_noisy_energy_mean", None
+                    ),
+                    "stay_noisy_energy_stderr": oracle_commit_payload.get(
+                        "stay_noisy_energy_stderr", None
+                    ),
+                    "stay_noisy_backend_info": oracle_commit_payload.get(
+                        "stay_noisy_backend_info", None
+                    ),
+                    "baseline_backend_info": dict(baseline.get("backend_info", {})),
+                    "selected_noisy_improvement_abs": oracle_commit_payload.get(
+                        "selected_noisy_improvement_abs", None
+                    ),
+                    "selected_noisy_improvement_ratio": oracle_commit_payload.get(
+                        "selected_noisy_improvement_ratio", None
+                    ),
+                    "drive_term_count": int(step_hamiltonian.drive_term_count),
+                    "degraded_reason": degraded_reason,
+                    "baseline_geometry": dataclass_to_payload(baseline_summary),
+                    "candidate_pool_diagnostics": candidate_pool_diagnostics,
+                    "raw_scout_record_count": int(len(scout_records)),
+                    "shortlisted_candidate_count": int(len(shortlist)),
+                    "confirmed_candidate_count": int(len(confirmed)),
+                    "shortlist": shortlist_payload,
+                    "confirmed": confirmed_payload,
+                    "prune_candidates": [],
+                    "predicted_displacement": float(predicted_displacement),
+                    "motion_regime": str(motion_telemetry.regime),
+                    "motion_direction_cosine": (
+                        None
+                        if motion_telemetry.direction_cosine is None
+                        else float(motion_telemetry.direction_cosine)
+                    ),
+                    "motion_rate_change_ratio": (
+                        None
+                        if motion_telemetry.rate_change_ratio is None
+                        else float(motion_telemetry.rate_change_ratio)
+                    ),
+                    "motion_acceleration_l2": (
+                        None
+                        if motion_telemetry.acceleration_l2 is None
+                        else float(motion_telemetry.acceleration_l2)
+                    ),
+                    "motion_curvature_cosine": (
+                        None
+                        if motion_telemetry.curvature_cosine is None
+                        else float(motion_telemetry.curvature_cosine)
+                    ),
+                    "motion_direction_reversal": bool(motion_telemetry.direction_reversal),
+                    "motion_curvature_sign_flip": bool(motion_telemetry.curvature_sign_flip),
+                    "motion_kink_score": float(motion_telemetry.kink_score),
+                }
+                self._trajectory.append(dict(common_row))
+
+                if str(action_kind) == "append_candidate" and selected is not None:
+                    candidate_data = dict(selected["candidate_data"])
+                    self.current_terms = list(candidate_data["aug_terms"])
+                    self.current_layout = candidate_data["aug_layout"]
+                    self.current_executor = candidate_data["aug_executor"]
+                    self.current_theta = np.asarray(commit_theta_next, dtype=float).reshape(-1)
+                    self._append_counter += 1
+                    self._previous_append_position = int(selected_position_id)
+                    self._planning_audit.commit(
+                        planning_group_keys_for_term(selected["candidate_term"])
+                    )
+                    appended_carrier = selected["candidate_data"].get("candidate_carrier")
+                    appended_label = str(
+                        selected_candidate_label
+                        if appended_carrier is None
+                        else getattr(appended_carrier, "label", selected_candidate_label)
+                    )
+                    self._block_birth_checkpoint[appended_label] = int(checkpoint_index)
+                    self._block_cooldown[appended_label] = 0
+                    self._block_burden[appended_label] = float(
+                        selected["candidate_summary"].compile_proxy_total
+                    )
+                    self._block_origin[appended_label] = "append"
+                    self._block_motion_history.setdefault(appended_label, [])
+                    self._block_fit_history.setdefault(appended_label, [])
+                    tier_reached = "commit"
+                else:
+                    self.current_theta = np.asarray(commit_theta_next, dtype=float).reshape(-1)
+                    tier_reached = "confirm" if shortlist else "scout"
+                self._record_theta_dot_history(np.asarray(commit_theta_dot, dtype=float))
+                self._set_previous_block_theta_snapshot()
+
+                ledger_row = {
+                    **dict(common_row),
+                    "shortlist_size": int(len(shortlist)),
+                    "tier_reached": str(tier_reached),
+                    "logical_block_count_before": int(logical_before),
+                    "logical_block_count_after": int(self.current_layout.logical_parameter_count),
+                    "runtime_parameter_count_before": int(runtime_before),
+                    "runtime_parameter_count_after": int(self.current_layout.runtime_parameter_count),
+                    "rate_change_l2": (
+                        None if rate_change_l2 is None else float(rate_change_l2)
+                    ),
+                    "exact_cache_hits": int(cache.summary()["hits"]),
+                    "exact_cache_misses": 0,
+                    "geometry_memo_hits": int(geometry_memo.summary()["hits"]),
+                    "geometry_memo_misses": int(geometry_memo.summary()["misses"]),
+                    "planning_groups_new_selected": float(selected_groups_new),
+                    "gain_ratio_selected": float(selected_gain_ratio),
+                    "oracle_cache_hits": int(oracle_cache.summary()["hits"]),
+                    "oracle_cache_misses": int(oracle_cache.summary()["misses"]),
+                    "raw_group_cache_hits": (
+                        0 if raw_group_pool is None else int(raw_group_pool.summary()["hits"])
+                    ),
+                    "raw_group_cache_misses": (
+                        0 if raw_group_pool is None else int(raw_group_pool.summary()["misses"])
+                    ),
+                    "raw_group_cache_extensions": (
+                        0
+                        if raw_group_pool is None
+                        else int(raw_group_pool.summary()["extensions"])
+                    ),
+                    "analytic_noise_std": float(self.cfg.analytic_noise_std),
+                    "analytic_noise_seed": getattr(self.cfg, "analytic_noise_seed", None),
+                }
+                self._ledger.append(dict(ledger_row))
+                self._temporal_ledger.record_checkpoint(
+                    checkpoint_index=int(checkpoint_index),
+                    selected_candidate_identity=(
+                        None
+                        if selected is None
+                        else str(selected.get("candidate_identity", selected_candidate_label))
+                    ),
+                    selected_position_id=selected_position_id,
+                    selected_groups_new=float(selected_groups_new),
+                    selected_gain_ratio=float(selected_gain_ratio),
+                    predicted_displacement=float(predicted_displacement),
+                    refresh_pressure=str(refresh_pressure),
+                )
+                self._write_progress(
+                    stage="checkpoint_done",
+                    force=True,
+                    checkpoint_index=int(checkpoint_index),
+                    time=float(time_value),
+                    physical_time=float(step_hamiltonian.physical_time),
+                    action_kind=str(action_kind),
+                    controller_lane=str(controller_lane),
+                    decision_backend="oracle",
+                    oracle_decision_used=True,
+                    shortlist_size=int(len(shortlist)),
+                    oracle_confirm_limit=int(oracle_confirm_limit),
+                    oracle_budget_scale=float(oracle_budget_scale),
+                    strict_qpu_faithful=True,
+                    strict_qpu_hh=bool(self.strict_qpu_hh),
+                    strict_qpu_family=str(self._family_key),
+                )
+                self._write_partial_payload(stage="checkpoint_done")
+            return _finish(
+                strict_fail_closed=False,
+                strict_fail_closed_reason=None,
+                status="completed",
+            )
+        finally:
+            self._close_oracles()
+
     def run(self, *, checkpoint_observer: Any | None = None) -> ControllerRunArtifacts:
+        if bool(getattr(self, "strict_qpu_faithful", False)) and str(self.cfg.mode) == "oracle_v1":
+            return self._run_strict_qpu_hh(checkpoint_observer=checkpoint_observer)
         if checkpoint_observer is None and self._reference_mode() == "benchmark_exact":
             from pipelines.time_dynamics.hh_realtime_exact_audit import (
                 run_controller_with_exact_audit,
@@ -11498,8 +14724,12 @@ class RealtimeCheckpointController:
                 )
                 baseline_for_decision = baseline_exact
                 degraded_reason = baseline_exact.get("analytic_noise_degraded_reason")
-                decision_backend = "exact"
-                decision_noise_mode: str | None = None
+                decision_backend = (
+                    "ideal_observable" if str(self.cfg.mode) == "observable_v1" else "exact"
+                )
+                decision_noise_mode: str | None = (
+                    "ideal" if str(self.cfg.mode) == "observable_v1" else None
+                )
                 oracle_attempted = False
                 oracle_decision_used = False
                 oracle_estimate_kind = None
@@ -11571,11 +14801,17 @@ class RealtimeCheckpointController:
                     prune_blocker_reason = "controller_disabled"
                 elif str(getattr(self.cfg, "prune_mode", "off")) == "off":
                     prune_blocker_reason = "prune_disabled"
-                elif self._high_miss_active(baseline=baseline_exact):
+                elif (
+                    self._high_miss_active(baseline=baseline_exact)
+                    and not self._recoverability_prune_enabled()
+                ):
                     prune_blocker_reason = "high_miss_append_lane"
                 elif (
                     degraded_reason is None
-                    and float(baseline_exact["summary"].rho_miss) <= float(self.cfg.miss_threshold)
+                    and (
+                        float(baseline_exact["summary"].rho_miss) <= float(self.cfg.miss_threshold)
+                        or self._recoverability_prune_enabled()
+                    )
                 ):
                     prune_candidates, prune_reason = self._prune_candidates(
                         checkpoint_index=int(checkpoint_index),
@@ -11929,7 +15165,7 @@ class RealtimeCheckpointController:
                 forecast_stay: dict[str, Any] | None = None
                 forecast_selected: dict[str, Any] | None = None
                 if (
-                    str(self.cfg.mode) in {"oracle_v1", "exact_v1"}
+                    str(self.cfg.mode) in {"oracle_v1", "exact_v1", "observable_v1"}
                     and time_stop is not None
                     and str(proposed_action_kind) == "append_candidate"
                     and proposed_selected is not None
@@ -12242,6 +15478,19 @@ class RealtimeCheckpointController:
                 selected_prune_age_checkpoints: int | None = None
                 selected_prune_appended_origin_bias_factor: float | None = None
                 selected_prune_appended_origin_bias_applied: bool | None = None
+                selected_prune_schur_raw_loss: float | None = None
+                selected_prune_schur_normalized_loss: float | None = None
+                selected_prune_schur_selected_rung: int | None = None
+                selected_prune_schur_monotonicity_status: str | None = None
+                selected_prune_differential_miss: float | None = None
+                selected_prune_permit_path: str | None = None
+                selected_prune_projection_objective: float | None = None
+                selected_prune_projected_state_jump_l2: float | None = None
+                selected_prune_ray_distance: float | None = None
+                selected_prune_shadow_score: float | None = None
+                selected_prune_persistence_count: int | None = None
+                selected_prune_persistence_required: int | None = None
+                selected_prune_persistence_passed: bool | None = None
                 selected_candidate_label: str | None = None
                 selected_position_id: int | None = None
                 if selected is not None:
@@ -12263,6 +15512,32 @@ class RealtimeCheckpointController:
                         selected_prune_appended_origin_bias_factor = float(selected["appended_origin_bias_factor"])
                     if selected.get("appended_origin_bias_applied", None) is not None:
                         selected_prune_appended_origin_bias_applied = bool(selected["appended_origin_bias_applied"])
+                    if selected.get("prune_schur_raw_loss", None) is not None:
+                        selected_prune_schur_raw_loss = float(selected["prune_schur_raw_loss"])
+                    if selected.get("prune_schur_normalized_loss", None) is not None:
+                        selected_prune_schur_normalized_loss = float(selected["prune_schur_normalized_loss"])
+                    if selected.get("prune_schur_selected_rung", None) is not None:
+                        selected_prune_schur_selected_rung = int(selected["prune_schur_selected_rung"])
+                    if selected.get("prune_schur_monotonicity_status", None) is not None:
+                        selected_prune_schur_monotonicity_status = str(selected["prune_schur_monotonicity_status"])
+                    if selected.get("prune_differential_miss", selected.get("prune_delta_rho_miss", None)) is not None:
+                        selected_prune_differential_miss = float(selected.get("prune_differential_miss", selected.get("prune_delta_rho_miss")))
+                    if selected.get("prune_permit_path", None) is not None:
+                        selected_prune_permit_path = str(selected["prune_permit_path"])
+                    if selected.get("prune_projection_objective", None) is not None:
+                        selected_prune_projection_objective = float(selected["prune_projection_objective"])
+                    if selected.get("prune_projected_state_jump_l2", None) is not None:
+                        selected_prune_projected_state_jump_l2 = float(selected["prune_projected_state_jump_l2"])
+                    if selected.get("prune_ray_distance", None) is not None:
+                        selected_prune_ray_distance = float(selected["prune_ray_distance"])
+                    if selected.get("prune_shadow_score", None) is not None:
+                        selected_prune_shadow_score = float(selected["prune_shadow_score"])
+                    if selected.get("prune_persistence_count", None) is not None:
+                        selected_prune_persistence_count = int(selected["prune_persistence_count"])
+                    if selected.get("prune_persistence_required", None) is not None:
+                        selected_prune_persistence_required = int(selected["prune_persistence_required"])
+                    if selected.get("prune_persistence_passed", None) is not None:
+                        selected_prune_persistence_passed = bool(selected["prune_persistence_passed"])
                 selected_step_scale = (
                     None
                     if selected is None or selected.get("candidate_step_scale", None) is None
@@ -12279,9 +15554,12 @@ class RealtimeCheckpointController:
                     append_baseline_for_integrator["theta_dot_step"] = np.asarray(
                         selected["theta_dot_aug"], dtype=float
                     ).reshape(-1)
+                    # A selected candidate step scale defines the Euler trial direction,
+                    # but it must not force Euler in auto mode.  Early/tumultuous
+                    # append commits still need the same RK4/Euler gates as stay and
+                    # prune commits; otherwise the first append can silently bypass
+                    # the Chapter 17A early-RK4 prior.
                     append_forced_policy: str | None = None
-                    if selected_step_scale is not None:
-                        append_forced_policy = "euler"
                     (
                         commit_theta_next,
                         commit_theta_dot,
@@ -12503,6 +15781,7 @@ class RealtimeCheckpointController:
                         "position_id": int(item["position_id"]),
                         "runtime_block_indices": [int(x) for x in item.get("runtime_block_indices", [])],
                         "cached_prune_loss": float(item.get("cached_prune_loss", 0.0)),
+                        "cached_prune_loss_semantics": str(item.get("cached_prune_loss_semantics", "legacy_proxy_v1")),
                         "prune_selection_score": float(item.get("prune_selection_score", item.get("cached_prune_loss", 0.0))),
                         "stagnation_score": float(item.get("stagnation_score", 0.0)),
                         "stagnation_score_for_gate": float(item.get("stagnation_score_for_gate", item.get("stagnation_score", 0.0))),
@@ -12524,11 +15803,112 @@ class RealtimeCheckpointController:
                         "prune_delta_rho_miss": (
                             None if item.get("prune_delta_rho_miss") is None else float(item.get("prune_delta_rho_miss"))
                         ),
+                        "prune_no_harm_diagnostics": dict(item.get("prune_no_harm_diagnostics", {})),
+                        "prune_no_harm_score_delta": (
+                            None if item.get("prune_no_harm_score_delta") is None else float(item.get("prune_no_harm_score_delta"))
+                        ),
+                        "prune_no_harm_step_residual_ratio_delta": (
+                            None
+                            if item.get("prune_no_harm_step_residual_ratio_delta") is None
+                            else float(item.get("prune_no_harm_step_residual_ratio_delta"))
+                        ),
+                        "prune_no_harm_rho_miss_next_delta": (
+                            None
+                            if item.get("prune_no_harm_rho_miss_next_delta") is None
+                            else float(item.get("prune_no_harm_rho_miss_next_delta"))
+                        ),
+                        "prune_schur_raw_loss": (
+                            None if item.get("prune_schur_raw_loss") is None else float(item.get("prune_schur_raw_loss"))
+                        ),
+                        "prune_schur_normalized_loss": (
+                            None
+                            if item.get("prune_schur_normalized_loss") is None
+                            else float(item.get("prune_schur_normalized_loss"))
+                        ),
+                        "prune_schur_selected_rung": (
+                            None if item.get("prune_schur_selected_rung") is None else int(item.get("prune_schur_selected_rung"))
+                        ),
+                        "prune_schur_monotonicity_status": item.get("prune_schur_monotonicity_status", None),
+                        "prune_permit_path": item.get("prune_permit_path", None),
+                        "prune_differential_miss": (
+                            None if item.get("prune_differential_miss") is None else float(item.get("prune_differential_miss"))
+                        ),
+                        "prune_projection_objective": (
+                            None if item.get("prune_projection_objective") is None else float(item.get("prune_projection_objective"))
+                        ),
+                        "prune_projected_state_jump_l2": (
+                            None if item.get("prune_projected_state_jump_l2") is None else float(item.get("prune_projected_state_jump_l2"))
+                        ),
+                        "prune_ray_distance": (
+                            None if item.get("prune_ray_distance") is None else float(item.get("prune_ray_distance"))
+                        ),
+                        "prune_shadow_score": (
+                            None if item.get("prune_shadow_score") is None else float(item.get("prune_shadow_score"))
+                        ),
+                        "prune_persistence_count": (
+                            None if item.get("prune_persistence_count") is None else int(item.get("prune_persistence_count"))
+                        ),
+                        "prune_persistence_required": (
+                            None if item.get("prune_persistence_required") is None else int(item.get("prune_persistence_required"))
+                        ),
+                        "prune_persistence_passed": (
+                            None if item.get("prune_persistence_passed") is None else bool(item.get("prune_persistence_passed"))
+                        ),
                         "prune_accept": (None if item.get("prune_accept") is None else bool(item.get("prune_accept"))),
                         "prune_rejection_reason": item.get("prune_rejection_reason", None),
                     }
                     for item in prune_candidates
                 ]
+
+                exact_future_decision_keys = (
+                    "baseline_tangent_secant_next_exact_energy_delta",
+                    "baseline_tangent_secant_signed_energy_lead",
+                    "fidelity_exact_next",
+                    "energy_total_exact_next",
+                    "abs_energy_total_error_next",
+                    "primary_density_exact_next",
+                    "site_occupations_exact_next",
+                    "doublon_exact_next",
+                    "staggered_exact_next",
+                )
+
+                def _payload_has_future_exact_signal(payload: Any) -> bool:
+                    if not isinstance(payload, Mapping):
+                        return False
+                    return any(
+                        payload.get(key, None) is not None
+                        for key in exact_future_decision_keys
+                    )
+
+                uses_future_exact_forecast_for_decision = bool(
+                    str(decision_override_reason or "").startswith("exact_forecast_")
+                    or (
+                        str(self.cfg.mode) == "exact_v1"
+                        and (
+                            _payload_has_future_exact_signal(baseline_step_forecast)
+                            or _payload_has_future_exact_signal(forecast_stay)
+                            or _payload_has_future_exact_signal(forecast_selected)
+                        )
+                        and (
+                            baseline_step_scale is not None
+                            or str(proposed_action_kind) == "append_candidate"
+                            or decision_override_reason is not None
+                        )
+                    )
+                )
+                decision_flow_fields = decision_data_flow_fields(
+                    controller_mode=str(self.cfg.mode),
+                    controller_exact_input_mode=self._reference_mode(),
+                    decision_backend=str(decision_backend),
+                    decision_noise_mode=decision_noise_mode,
+                    strict_qpu_faithful=bool(getattr(self, "strict_qpu_faithful", False)),
+                    uses_reference_for_decision=bool(
+                        uses_future_exact_forecast_for_decision
+                    ),
+                    uses_future_exact_forecast_for_decision=bool(
+                        uses_future_exact_forecast_for_decision
+                    ),
+                )
 
                 self._trajectory.append(
                     {
@@ -12566,6 +15946,7 @@ class RealtimeCheckpointController:
                         "requested_mode": str(self.cfg.mode),
                         "decision_backend": str(decision_backend),
                         "decision_noise_mode": decision_noise_mode,
+                        **decision_flow_fields,
                         "oracle_attempted": bool(oracle_attempted),
                         "oracle_decision_used": bool(oracle_decision_used),
                         "oracle_estimate_kind": oracle_estimate_kind,
@@ -12835,6 +16216,13 @@ class RealtimeCheckpointController:
                         "integrator_condition_number": integrator_diagnostics.get("integrator_condition_number"),
                         "integrator_condition_pass": integrator_diagnostics.get("integrator_condition_pass"),
                         "integrator_rho_miss_pass": integrator_diagnostics.get("integrator_rho_miss_pass"),
+                        "integrator_time_fraction": integrator_diagnostics.get("integrator_time_fraction"),
+                        "integrator_euler_min_time_fraction": integrator_diagnostics.get("integrator_euler_min_time_fraction"),
+                        "integrator_euler_time_gate_pass": integrator_diagnostics.get("integrator_euler_time_gate_pass"),
+                        "integrator_euler_observable_gate_pass": integrator_diagnostics.get("integrator_euler_observable_gate_pass"),
+                        "integrator_euler_site_span": integrator_diagnostics.get("integrator_euler_site_span"),
+                        "integrator_euler_primary_density_span": integrator_diagnostics.get("integrator_euler_primary_density_span"),
+                        "integrator_euler_energy_span": integrator_diagnostics.get("integrator_euler_energy_span"),
                         "integrator_error": integrator_diagnostics.get("integrator_error"),
                         "temporal_refresh_pressure": str(refresh_pressure),
                         "oracle_confirm_limit": int(oracle_confirm_limit),
@@ -12993,10 +16381,12 @@ class RealtimeCheckpointController:
                     reduced_psi = np.asarray(reduced_state["reduced_psi"], dtype=complex).reshape(-1)
                     reduced_obs = self._observable_snapshot(reduced_psi)
                     post_prune_psi = np.asarray(reduced_psi, dtype=complex).reshape(-1)
+                    post_prune_energy_total, _, _ = self._energy_hpsi_variance(
+                        reduced_psi,
+                        compiled_h=step_hamiltonian.compiled_h,
+                    )
                     post_prune_payload = {
-                        "post_prune_energy_total": float(
-                            np.real(np.vdot(reduced_psi, step_hamiltonian.hmat @ reduced_psi))
-                        ),
+                        "post_prune_energy_total": float(post_prune_energy_total),
                         "post_prune_fidelity_exact": None,
                         "post_prune_abs_energy_total_error": None,
                         "post_prune_staggered": float(reduced_obs["staggered"]),
@@ -13082,6 +16472,19 @@ class RealtimeCheckpointController:
                     prune_age_checkpoints_selected=selected_prune_age_checkpoints,
                     prune_appended_origin_bias_factor_selected=(None if selected_prune_appended_origin_bias_factor is None else float(selected_prune_appended_origin_bias_factor)),
                     prune_appended_origin_bias_applied_selected=selected_prune_appended_origin_bias_applied,
+                    prune_schur_raw_loss_selected=(None if selected_prune_schur_raw_loss is None else float(selected_prune_schur_raw_loss)),
+                    prune_schur_normalized_loss_selected=(None if selected_prune_schur_normalized_loss is None else float(selected_prune_schur_normalized_loss)),
+                    prune_schur_selected_rung=(None if selected_prune_schur_selected_rung is None else int(selected_prune_schur_selected_rung)),
+                    prune_schur_monotonicity_status_selected=selected_prune_schur_monotonicity_status,
+                    prune_differential_miss_selected=(None if selected_prune_differential_miss is None else float(selected_prune_differential_miss)),
+                    prune_permit_path_selected=selected_prune_permit_path,
+                    prune_projection_objective_selected=(None if selected_prune_projection_objective is None else float(selected_prune_projection_objective)),
+                    prune_projected_state_jump_l2_selected=(None if selected_prune_projected_state_jump_l2 is None else float(selected_prune_projected_state_jump_l2)),
+                    prune_ray_distance_selected=(None if selected_prune_ray_distance is None else float(selected_prune_ray_distance)),
+                    prune_shadow_score_selected=(None if selected_prune_shadow_score is None else float(selected_prune_shadow_score)),
+                    prune_persistence_count_selected=(None if selected_prune_persistence_count is None else int(selected_prune_persistence_count)),
+                    prune_persistence_required_selected=(None if selected_prune_persistence_required is None else int(selected_prune_persistence_required)),
+                    prune_persistence_passed_selected=selected_prune_persistence_passed,
                     integrator_policy=str(integrator_diagnostics["integrator_policy"]),
                     integrator_used=str(integrator_diagnostics["integrator_used"]),
                     integrator_columnarity=integrator_diagnostics.get("integrator_columnarity"),
@@ -13090,6 +16493,13 @@ class RealtimeCheckpointController:
                     integrator_condition_number=integrator_diagnostics.get("integrator_condition_number"),
                     integrator_condition_pass=integrator_diagnostics.get("integrator_condition_pass"),
                     integrator_rho_miss_pass=integrator_diagnostics.get("integrator_rho_miss_pass"),
+                    integrator_time_fraction=integrator_diagnostics.get("integrator_time_fraction"),
+                    integrator_euler_min_time_fraction=integrator_diagnostics.get("integrator_euler_min_time_fraction"),
+                    integrator_euler_time_gate_pass=integrator_diagnostics.get("integrator_euler_time_gate_pass"),
+                    integrator_euler_observable_gate_pass=integrator_diagnostics.get("integrator_euler_observable_gate_pass"),
+                    integrator_euler_site_span=integrator_diagnostics.get("integrator_euler_site_span"),
+                    integrator_euler_primary_density_span=integrator_diagnostics.get("integrator_euler_primary_density_span"),
+                    integrator_euler_energy_span=integrator_diagnostics.get("integrator_euler_energy_span"),
                     integrator_error=integrator_diagnostics.get("integrator_error"),
                     shortlist_size=int(len(shortlist)),
                     tier_reached=str(tier_reached),
@@ -13120,6 +16530,7 @@ class RealtimeCheckpointController:
                     requested_mode=str(self.cfg.mode),
                     decision_backend=str(decision_backend),
                     decision_noise_mode=decision_noise_mode,
+                    **decision_flow_fields,
                     oracle_decision_used=bool(oracle_decision_used),
                     oracle_attempted=bool(oracle_attempted),
                     oracle_estimate_kind=oracle_estimate_kind,
@@ -13481,6 +16892,9 @@ class RealtimeCheckpointController:
             high_miss_no_admit_counts = high_miss_no_admit_diagnostic_counts(self._ledger)
             exact_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "exact"))
             oracle_decision_checkpoints = int(sum(1 for row in self._ledger if str(row.get("decision_backend")) == "oracle"))
+            ideal_observable_decision_checkpoints = int(
+                sum(1 for row in self._ledger if str(row.get("decision_backend")) == "ideal_observable")
+            )
             oracle_attempted_checkpoints = int(sum(1 for row in self._ledger if bool(row.get("oracle_attempted", False))))
             decision_override_count = int(
                 sum(1 for row in self._ledger if row.get("decision_override_reason") not in {None, ""})
@@ -13506,6 +16920,40 @@ class RealtimeCheckpointController:
                 if row.get("integrator_used", None) not in {None, ""}
             ]
             executed_backends = sorted({str(row.get("decision_backend", "exact")) for row in self._ledger}) or ["exact"]
+            executed_data_flows = sorted(
+                {
+                    str(row.get("decision_data_flow"))
+                    for row in self._ledger
+                    if row.get("decision_data_flow") not in {None, ""}
+                }
+            )
+            decision_data_flow = (
+                "unknown"
+                if not executed_data_flows
+                else (executed_data_flows[0] if len(executed_data_flows) == 1 else "mixed")
+            )
+            uses_reference_for_decision = bool(
+                any(bool(row.get("uses_reference_for_decision", False)) for row in self._ledger)
+            )
+            uses_future_exact_forecast_for_decision = bool(
+                any(
+                    bool(row.get("uses_future_exact_forecast_for_decision", False))
+                    for row in self._ledger
+                )
+            )
+            uses_statevector_as_ideal_observable_estimator = bool(
+                any(
+                    bool(row.get("uses_statevector_as_ideal_observable_estimator", False))
+                    for row in self._ledger
+                )
+            )
+            strict_measurement_oracle_certified = bool(
+                self._ledger
+                and all(
+                    bool(row.get("strict_measurement_oracle_certified", False))
+                    for row in self._ledger
+                )
+            )
             physical_rows = physical_trajectory_rows(self._trajectory)
             repair_row_counts = trajectory_repair_counts(self._trajectory)
             final_row = physical_rows[-1] if physical_rows else {}
@@ -13514,6 +16962,7 @@ class RealtimeCheckpointController:
                 expected_t_final=float(self.times[-1]) if len(self.times) else 0.0,
                 expected_row_count=int(len(self.times)),
                 early_stop_reason=early_stop_reason,
+                stable_early_stop_accepted=is_successful_stable_early_stop_reason(early_stop_reason),
             )
             staggered_error_vals = [
                 float(row["abs_staggered_error"])
@@ -13584,10 +17033,15 @@ class RealtimeCheckpointController:
                 "forecast_score_interpretation": "lower_is_better",
                 "reference_mode": self._reference_mode(),
                 "reference_enabled": bool(self._reference_enabled()),
+                "controller_exact_input_mode": self._reference_mode(),
                 "requested_decision_backend": (
                     "oracle"
                     if str(self.cfg.mode) == "oracle_v1"
-                    else ("off" if str(self.cfg.mode) == "off" else "exact")
+                    else (
+                        "ideal_observable"
+                        if str(self.cfg.mode) == "observable_v1"
+                        else ("off" if str(self.cfg.mode) == "off" else "exact")
+                    )
                 ),
                 "status": (
                     "stopped_early"
@@ -13600,14 +17054,30 @@ class RealtimeCheckpointController:
                     else "mixed"
                 ),
                 "executed_decision_backends": list(executed_backends),
+                "decision_data_flow": str(decision_data_flow),
+                "uses_reference_for_decision": bool(uses_reference_for_decision),
+                "uses_future_exact_forecast_for_decision": bool(
+                    uses_future_exact_forecast_for_decision
+                ),
+                "uses_statevector_as_ideal_observable_estimator": bool(
+                    uses_statevector_as_ideal_observable_estimator
+                ),
+                "strict_measurement_oracle_certified": bool(
+                    strict_measurement_oracle_certified
+                ),
                 "decision_noise_mode": (
-                    None
-                    if oracle_attempted_checkpoints <= 0 or self._oracle_base_config is None
-                    else str(self._oracle_base_config.noise_mode)
+                    "ideal"
+                    if str(self.cfg.mode) == "observable_v1"
+                    else (
+                        None
+                        if oracle_attempted_checkpoints <= 0 or self._oracle_base_config is None
+                        else str(self._oracle_base_config.noise_mode)
+                    )
                 ),
                 "oracle_estimate_kind": (
                     None if oracle_attempted_checkpoints <= 0 else self._oracle_estimate_kind()
                 ),
+                "ideal_observable_decision_checkpoints": int(ideal_observable_decision_checkpoints),
                 "oracle_selection_policy": str(self.cfg.oracle_selection_policy),
                 "confirm_score_mode": str(getattr(self.cfg, "confirm_score_mode", "exact_gain_ratio")),
                 "prune_mode": str(getattr(self.cfg, "prune_mode", "off")),
@@ -13675,6 +17145,21 @@ class RealtimeCheckpointController:
                 ),
                 "integrator_condition_max": float(
                     getattr(self.cfg, "integrator_condition_max", 1.0e10)
+                ),
+                "integrator_euler_min_time_fraction": float(
+                    getattr(self.cfg, "integrator_euler_min_time_fraction", 0.0)
+                ),
+                "integrator_euler_observable_window": int(
+                    getattr(self.cfg, "integrator_euler_observable_window", 16)
+                ),
+                "integrator_euler_site_span_max": getattr(
+                    self.cfg, "integrator_euler_site_span_max", None
+                ),
+                "integrator_euler_primary_density_span_max": getattr(
+                    self.cfg, "integrator_euler_primary_density_span_max", None
+                ),
+                "integrator_euler_energy_span_max": getattr(
+                    self.cfg, "integrator_euler_energy_span_max", None
                 ),
                 "integrator_used_values": sorted(set(integrator_used_values)),
                 "integrator_euler_count": int(
@@ -13784,6 +17269,7 @@ class RealtimeCheckpointController:
                 **full_horizon_fields,
                 "exact_decision_checkpoints": int(exact_decision_checkpoints),
                 "oracle_decision_checkpoints": int(oracle_decision_checkpoints),
+                "ideal_observable_decision_checkpoints": int(ideal_observable_decision_checkpoints),
                 "oracle_attempted_checkpoints": int(oracle_attempted_checkpoints),
                 "degraded_checkpoints": int(self._degraded_checkpoint_count),
                 "raw_group_cache_hits": int(final_ledger_row.get("raw_group_cache_hits", 0)),
@@ -13897,6 +17383,11 @@ class RealtimeCheckpointController:
             reference = {
                 "reference_mode": self._reference_mode(),
                 "reference_enabled": False,
+                "controller_exact_input_mode": self._reference_mode(),
+                "uses_reference_for_decision": bool(uses_reference_for_decision),
+                "uses_future_exact_forecast_for_decision": bool(
+                    uses_future_exact_forecast_for_decision
+                ),
                 "kind": None,
                 "initial_state": "stage_result.psi_final",
                 "times": [float(x) for x in self.times.tolist()],
@@ -13906,6 +17397,63 @@ class RealtimeCheckpointController:
                 "projection_time_sampling": None,
                 "geometry_sample_time_policy": None,
             }
+            if bool(getattr(self, "strict_qpu_faithful", False)):
+                strict_contract = strict_qpu_faithful_decision_contract(
+                    summary={
+                        "reference_mode": "off",
+                        "reference_enabled": False,
+                        "exact_decision_checkpoints": int(exact_decision_checkpoints),
+                        "oracle_decision_checkpoints": int(oracle_decision_checkpoints),
+                        "ideal_observable_decision_checkpoints": int(ideal_observable_decision_checkpoints),
+                    },
+                    reference={"reference_mode": "off", "reference_enabled": False},
+                    decision_rows=self._ledger,
+                )
+                strict_violations = [
+                    str(item) for item in strict_contract.get("violations", [])
+                ]
+                strict_passed = bool(strict_contract.get("passed", False))
+                summary.update(
+                    {
+                        "decision_path_kind": STRICT_QPU_FAITHFUL_DECISION_PATH_KIND,
+                        "strict_qpu_faithful": True,
+                        "strict_qpu_hh": bool(self.strict_qpu_hh),
+                        "strict_qpu_family": str(self._family_key),
+                        "qpu_faithful_decisions_expected": True,
+                        "qpu_faithful_decisions_passed": bool(strict_passed),
+                        "strict_decision_contract_passed": bool(strict_passed),
+                        "strict_decision_contract_violations": list(strict_violations),
+                        "strict_fail_closed": bool(not strict_passed),
+                        "strict_fail_closed_reason": (
+                            None
+                            if strict_passed
+                            else "; ".join(strict_violations) or "strict_decision_contract_failed"
+                        ),
+                        "controller_reference_mode": "off",
+                        "controller_reference_enabled": False,
+                        "controller_exact_input_mode": "off",
+                        "uses_reference_for_decision": bool(
+                            strict_contract.get("uses_reference_for_decision", False)
+                        ),
+                        "uses_future_exact_forecast_for_decision": bool(
+                            strict_contract.get(
+                                "uses_future_exact_forecast_for_decision", False
+                            )
+                        ),
+                        "uses_statevector_as_ideal_observable_estimator": bool(
+                            strict_contract.get(
+                                "uses_statevector_as_ideal_observable_estimator", False
+                            )
+                        ),
+                        "strict_measurement_oracle_certified": bool(
+                            strict_contract.get(
+                                "strict_measurement_oracle_certified", False
+                            )
+                        ),
+                    }
+                )
+                if not strict_passed:
+                    summary["status"] = "strict_fail_closed"
             if checkpoint_observer is not None and hasattr(checkpoint_observer, "finalize"):
                 final_updates = checkpoint_observer.finalize(
                     summary=summary,

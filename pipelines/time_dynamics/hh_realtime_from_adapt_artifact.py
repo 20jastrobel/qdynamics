@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -23,12 +24,14 @@ from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (
     RealtimeCheckpointController,
 )
 from pipelines.time_dynamics.hh_realtime_exact_audit import (
+    RealtimeExactAuditHelper,
     build_exact_audit_helper_for_controller,
     run_controller_with_exact_audit,
 )
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (
     HIGH_MISS_NO_ADMIT_POLICY_DEFAULT,
     RealtimeCheckpointConfig,
+    decision_data_flow_fields,
     normalize_high_miss_no_admit_policy,
     normalize_reference_mode,
     normalize_realtime_controller_mode,
@@ -61,6 +64,12 @@ from pipelines.time_dynamics.hh_realtime_route_defaults import (
     TANGENT_SECANT_TRUST_RADIUS_DEFAULT,
     T_FINAL_DEFAULT,
 )
+from pipelines.time_dynamics.realtime_route_policy import (
+    STRICT_QPU_FLAG_LABEL,
+    strict_qpu_faithful_requested,
+    validate_realtime_route_request,
+)
+from pipelines.time_dynamics.realtime_hamiltonian_adapters import adapter_for_family_key
 from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 
@@ -118,6 +127,31 @@ def _exact_energy_target_from_loaded(loaded: Any) -> tuple[float | None, str | N
             if exact_energy is not None:
                 return float(exact_energy), "artifact_payload"
     return None, None
+
+
+def _problem_family_from_loaded(
+    *,
+    loaded: Any,
+    replay_context: Any,
+    explicit_problem_family: str | None,
+) -> str:
+    if explicit_problem_family not in {None, ""}:
+        return str(explicit_problem_family)
+    runtime_input = getattr(loaded, "runtime_input", None)
+    resolved_problem = (
+        None if runtime_input is None else getattr(runtime_input, "resolved_problem", None)
+    )
+    family_key = None if resolved_problem is None else getattr(resolved_problem, "family_key", None)
+    if family_key not in {None, ""}:
+        return str(family_key)
+    payload_in = getattr(replay_context, "payload_in", None)
+    if isinstance(payload_in, Mapping):
+        settings = payload_in.get("settings", {})
+        if isinstance(settings, Mapping):
+            problem = settings.get("problem", None)
+            if problem not in {None, ""}:
+                return str(problem)
+    return "hh"
 
 
 def annotate_ed_ground_energy_target(
@@ -206,6 +240,8 @@ def _oracle_noise_mode_from_args(args: argparse.Namespace) -> str:
     raw_mode = getattr(args, "checkpoint_controller_noise_mode", None)
     if raw_mode not in {None, ""}:
         return str(raw_mode).strip().lower()
+    if strict_qpu_faithful_requested(args):
+        return "ideal"
     return "backend_scheduled" if bool(getattr(args, "use_fake_backend", False)) else "runtime"
 
 
@@ -254,12 +290,21 @@ def build_oracle_config(args: argparse.Namespace) -> OracleConfig | None:
     ) != "oracle_v1":
         return None
     noise_mode = _oracle_noise_mode_from_args(args)
+    strict_qpu_hh = strict_qpu_faithful_requested(args)
+    if strict_qpu_hh and str(noise_mode) not in {"ideal", "shots"}:
+        raise ValueError(
+            f"{STRICT_QPU_FLAG_LABEL} requires oracle noise_mode=ideal or shots."
+        )
+    if strict_qpu_hh and bool(getattr(args, "use_fake_backend", False)):
+        raise ValueError(f"{STRICT_QPU_FLAG_LABEL} forbids --use-fake-backend.")
     requested_backend = getattr(args, "backend_name", None)
     backend_name = (
         _default_backend_name_for_mode(str(noise_mode))
         if requested_backend in {None, ""}
         else str(requested_backend)
     )
+    if strict_qpu_hh:
+        backend_name = None
     runtime_profile = getattr(args, "checkpoint_controller_runtime_profile", None)
     if runtime_profile in {None, ""}:
         runtime_profile = getattr(args, "final_noise_audit_runtime_profile", None)
@@ -286,19 +331,30 @@ def build_oracle_config(args: argparse.Namespace) -> OracleConfig | None:
         transpile_optimization_level=int(getattr(args, "transpile_optimization_level")),
         oracle_repeats=int(getattr(args, "oracle_repeats")),
         oracle_aggregate=str(getattr(args, "oracle_aggregate")),
-        backend_name=str(backend_name),
+        backend_name=(None if backend_name in {None, ""} else str(backend_name)),
         use_fake_backend=bool(getattr(args, "use_fake_backend", False)),
-        allow_aer_fallback=bool(getattr(args, "allow_aer_fallback", True)),
-        mitigation=dict(_build_oracle_mitigation_config(args)),
+        allow_aer_fallback=(
+            False if strict_qpu_hh else bool(getattr(args, "allow_aer_fallback", True))
+        ),
+        mitigation=(
+            {"mode": "none"}
+            if strict_qpu_hh
+            else dict(_build_oracle_mitigation_config(args))
+        ),
         symmetry_mitigation={"mode": "off"},
         runtime_profile={"name": str(runtime_profile)},
         runtime_raw_profile={"name": str(runtime_raw_profile)},
         runtime_session={"mode": str(runtime_session)},
-        raw_transport=str(raw_transport),
-        raw_store_memory=bool(getattr(args, "checkpoint_controller_raw_store_memory", False)),
+        raw_transport=("auto" if strict_qpu_hh else str(raw_transport)),
+        raw_store_memory=(
+            False
+            if strict_qpu_hh
+            else bool(getattr(args, "checkpoint_controller_raw_store_memory", False))
+        ),
         raw_artifact_path=(
             None
-            if getattr(args, "checkpoint_controller_raw_artifact_path", None) in {None, ""}
+            if strict_qpu_hh
+            or getattr(args, "checkpoint_controller_raw_artifact_path", None) in {None, ""}
             else str(getattr(args, "checkpoint_controller_raw_artifact_path"))
         ),
     )
@@ -320,7 +376,7 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
     )
     if primary_density_weight is None:
         primary_density_weight = args.checkpoint_controller_exact_forecast_tracking_staggered_error_weight
-    return RealtimeCheckpointConfig(
+    cfg = RealtimeCheckpointConfig(
         mode=str(mode),
         reference_mode=str(reference_mode),
         oracle_selection_policy=str(args.checkpoint_controller_oracle_selection_policy),
@@ -349,6 +405,15 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
             args.checkpoint_controller_integrator_euler_fs_error_threshold
         ),
         integrator_condition_max=float(args.checkpoint_controller_integrator_condition_max),
+        integrator_euler_min_time_fraction=float(
+            args.checkpoint_controller_integrator_euler_min_time_fraction
+        ),
+        integrator_euler_observable_window=int(
+            args.checkpoint_controller_integrator_euler_observable_window
+        ),
+        integrator_euler_site_span_max=args.checkpoint_controller_integrator_euler_site_span_max,
+        integrator_euler_primary_density_span_max=args.checkpoint_controller_integrator_euler_primary_density_span_max,
+        integrator_euler_energy_span_max=args.checkpoint_controller_integrator_euler_energy_span_max,
         gain_ratio_threshold=float(args.checkpoint_controller_gain_ratio_threshold),
         append_margin_abs=float(args.checkpoint_controller_append_margin_abs),
         confirm_score_mode=str(args.checkpoint_controller_confirm_score_mode),
@@ -360,6 +425,47 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         prune_safe_miss_increase_tol=float(
             args.checkpoint_controller_prune_safe_miss_increase_tol
         ),
+        prune_no_harm_guard_enabled=bool(
+            args.checkpoint_controller_prune_no_harm_guard_enabled
+        ),
+        prune_no_harm_score_increase_tol=float(
+            args.checkpoint_controller_prune_no_harm_score_increase_tol
+        ),
+        prune_no_harm_step_residual_ratio_increase_tol=float(
+            args.checkpoint_controller_prune_no_harm_step_residual_ratio_increase_tol
+        ),
+        prune_schur_ladder_local_radius=int(
+            args.checkpoint_controller_prune_schur_ladder_local_radius
+        ),
+        prune_schur_monotonicity_tol=float(
+            args.checkpoint_controller_prune_schur_monotonicity_tol
+        ),
+        prune_loss_norm_epsilon=float(args.checkpoint_controller_prune_loss_norm_epsilon),
+        prune_differential_miss_tol=float(
+            args.checkpoint_controller_prune_differential_miss_tol
+        ),
+        prune_high_miss_differential_enabled=bool(
+            args.checkpoint_controller_prune_high_miss_differential_enabled
+        ),
+        prune_projection_mode=str(args.checkpoint_controller_prune_projection_mode),
+        prune_projection_rounds=int(args.checkpoint_controller_prune_projection_rounds),
+        prune_projection_max_active_runtime=int(
+            args.checkpoint_controller_prune_projection_max_active_runtime
+        ),
+        prune_projection_trust_radius=float(
+            args.checkpoint_controller_prune_projection_trust_radius
+        ),
+        prune_projection_regularization=float(
+            args.checkpoint_controller_prune_projection_regularization
+        ),
+        prune_ray_distance_tol=float(args.checkpoint_controller_prune_ray_distance_tol),
+        prune_shadow_enabled=bool(args.checkpoint_controller_prune_shadow_enabled),
+        prune_shadow_horizon_steps=int(args.checkpoint_controller_prune_shadow_horizon_steps),
+        prune_shadow_score_increase_tol=float(
+            args.checkpoint_controller_prune_shadow_score_increase_tol
+        ),
+        prune_persistence_window=int(args.checkpoint_controller_prune_persistence_window),
+        prune_persistence_required=int(args.checkpoint_controller_prune_persistence_required),
         prune_appended_origin_bias_enabled=bool(
             args.checkpoint_controller_prune_appended_origin_bias_enabled
         ),
@@ -517,6 +623,9 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         shortlist_size=int(args.checkpoint_controller_shortlist_size),
         shortlist_fraction=float(args.checkpoint_controller_shortlist_fraction),
         active_window_size=int(args.checkpoint_controller_active_window_size),
+        measurement_active_window_size=int(
+            args.checkpoint_controller_measurement_active_window_size
+        ),
         max_probe_positions=int(args.checkpoint_controller_max_probe_positions),
         regularization_lambda=float(args.checkpoint_controller_regularization_lambda),
         candidate_regularization_lambda=float(
@@ -548,7 +657,97 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
             if args.checkpoint_controller_progress_early_stop_energy_error_mean_max is None
             else float(args.checkpoint_controller_progress_early_stop_energy_error_mean_max)
         ),
+        progress_early_stop_site_span_max=(
+            None
+            if args.checkpoint_controller_progress_early_stop_site_span_max is None
+            else float(args.checkpoint_controller_progress_early_stop_site_span_max)
+        ),
+        progress_early_stop_primary_density_span_max=(
+            None
+            if args.checkpoint_controller_progress_early_stop_primary_density_span_max is None
+            else float(args.checkpoint_controller_progress_early_stop_primary_density_span_max)
+        ),
+        progress_early_stop_energy_span_max=(
+            None
+            if args.checkpoint_controller_progress_early_stop_energy_span_max is None
+            else float(args.checkpoint_controller_progress_early_stop_energy_span_max)
+        ),
     )
+    if strict_qpu_faithful_requested(args):
+        if str(mode) not in {"observable_v1", "oracle_v1"}:
+            raise ValueError(
+                f"{STRICT_QPU_FLAG_LABEL} requires --checkpoint-controller-mode "
+                "observable_v1 or oracle_v1."
+            )
+        if str(reference_mode) != "off":
+            raise ValueError(
+                f"{STRICT_QPU_FLAG_LABEL} requires reference-mode off / controller exact inputs off "
+                "(--checkpoint-controller-reference-mode/--checkpoint-controller-exact-input-mode off)."
+            )
+        if normalize_high_miss_no_admit_policy(
+            args.checkpoint_controller_high_miss_no_admit_policy
+        ) != HIGH_MISS_NO_ADMIT_POLICY_DEFAULT:
+            raise ValueError(
+                f"{STRICT_QPU_FLAG_LABEL} requires high-miss/no-admit policy bounded_stay_advance."
+            )
+        if str(mode) == "oracle_v1" and str(args.checkpoint_controller_prune_mode) != "off":
+            raise ValueError(f"{STRICT_QPU_FLAG_LABEL} oracle_v1 forbids prune mode.")
+        if int(args.checkpoint_controller_progress_early_stop_min_checkpoint) != 0:
+            raise ValueError(
+                f"{STRICT_QPU_FLAG_LABEL} forbids progress early-stop configuration."
+            )
+        if any(
+            value is not None
+            for value in (
+                args.checkpoint_controller_progress_early_stop_site_error_mean_max,
+                args.checkpoint_controller_progress_early_stop_primary_density_error_mean_max,
+                args.checkpoint_controller_progress_early_stop_energy_error_mean_max,
+                args.checkpoint_controller_progress_early_stop_site_span_max,
+                args.checkpoint_controller_progress_early_stop_primary_density_span_max,
+                args.checkpoint_controller_progress_early_stop_energy_span_max,
+            )
+        ):
+            raise ValueError(
+                f"{STRICT_QPU_FLAG_LABEL} forbids progress early-stop thresholds."
+            )
+        if str(args.checkpoint_controller_exact_forecast_guardrail_mode) != "off":
+            raise ValueError(f"{STRICT_QPU_FLAG_LABEL} forbids exact forecast guardrails.")
+        if str(args.checkpoint_controller_oracle_selection_policy) != "measured_gain_commit_veto":
+            raise ValueError(
+                f"{STRICT_QPU_FLAG_LABEL} currently requires oracle selection policy measured_gain_commit_veto."
+            )
+        if bool(args.checkpoint_controller_exact_forecast_include_tangent_secant_proposal):
+            raise ValueError(
+                f"{STRICT_QPU_FLAG_LABEL} forbids exact tangent/secant proposals."
+            )
+        strict_replace = {
+            "exact_forecast_baseline_step_refine_rounds": 0,
+            "exact_forecast_baseline_blend_weights": (),
+            "exact_forecast_baseline_gain_scales": (),
+            "exact_forecast_include_tangent_secant_proposal": False,
+            "exact_forecast_tangent_secant_trust_radius": 0.0,
+            "exact_forecast_tangent_secant_signed_energy_lead_limit": 0.0,
+            "exact_forecast_tracking_horizon_steps": 1,
+            "exact_forecast_tracking_horizon_weights": (),
+            "exact_forecast_guardrail_mode": "off",
+            "exact_v1_repeat_reopen_mode": "off",
+            "exact_v1_postcross_compare_diag": False,
+            "exact_v1_below_floor_energy_safe_turn_escape": False,
+            "exact_v1_below_floor_energy_safe_d_shape_escape": False,
+            "exact_v1_d_shape_pre_turn_shadow_bridge": False,
+            "exact_v1_single_surface_commit_law": False,
+            "progress_early_stop_min_checkpoint": 0,
+            "progress_early_stop_site_error_mean_max": None,
+            "progress_early_stop_primary_density_error_mean_max": None,
+            "progress_early_stop_energy_error_mean_max": None,
+            "progress_early_stop_site_span_max": None,
+            "progress_early_stop_primary_density_span_max": None,
+            "progress_early_stop_energy_span_max": None,
+        }
+        if str(mode) == "oracle_v1":
+            strict_replace["append_no_harm_guard_enabled"] = False
+        return replace(cfg, **strict_replace)
+    return cfg
 
 
 def build_drive_config(
@@ -580,6 +779,315 @@ def build_drive_config(
         drive_t0=float(args.drive_t0),
         exact_steps_multiplier=exact_steps_multiplier,
     )
+
+
+def _finite_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except Exception:
+        return None
+    return out if np.isfinite(out) else None
+
+
+def _abs_error_or_none(lhs: Any, rhs: Any) -> float | None:
+    lhs_f = _finite_or_none(lhs)
+    rhs_f = _finite_or_none(rhs)
+    if lhs_f is None or rhs_f is None:
+        return None
+    return float(abs(float(lhs_f) - float(rhs_f)))
+
+
+def _vector_abs_error_or_none(lhs: Any, rhs: Any) -> list[float] | None:
+    if not isinstance(lhs, Sequence) or isinstance(lhs, (str, bytes, bytearray)):
+        return None
+    if not isinstance(rhs, Sequence) or isinstance(rhs, (str, bytes, bytearray)):
+        return None
+    lhs_arr = np.asarray(lhs, dtype=float).reshape(-1)
+    rhs_arr = np.asarray(rhs, dtype=float).reshape(-1)
+    if lhs_arr.shape != rhs_arr.shape or lhs_arr.size == 0:
+        return None
+    return [float(x) for x in np.abs(lhs_arr - rhs_arr).tolist()]
+
+
+def _vector_error_max_or_none(lhs: Any, rhs: Any) -> float | None:
+    err = _vector_abs_error_or_none(lhs, rhs)
+    if not err:
+        return None
+    return float(max(float(x) for x in err))
+
+
+def _finite_values(rows: Sequence[Mapping[str, Any]], key: str) -> list[float]:
+    out: list[float] = []
+    for row in rows:
+        value = _finite_or_none(row.get(key, None))
+        if value is not None:
+            out.append(float(value))
+    return out
+
+
+def _summary_stats_for_values(values: Sequence[float], *, prefix: str) -> dict[str, float]:
+    arr = np.asarray([float(x) for x in values if np.isfinite(float(x))], dtype=float)
+    if arr.size == 0:
+        return {}
+    return {
+        f"initial_{prefix}": float(arr[0]),
+        f"final_{prefix}": float(arr[-1]),
+        f"mean_{prefix}": float(np.mean(arr)),
+        f"max_{prefix}": float(np.max(arr)),
+    }
+
+
+def _diagnostic_exact_step_hmat(
+    *,
+    controller: RealtimeCheckpointController,
+    hmat_static: np.ndarray,
+    physical_time: float,
+) -> np.ndarray:
+    drive_model = getattr(controller, "_drive_model", None)
+    if drive_model is not None:
+        drive_coeff = float(drive_model.coefficient_at(float(physical_time)))
+        if abs(float(drive_coeff)) <= 1.0e-15:
+            return np.asarray(hmat_static, dtype=complex)
+        drive_hmat = np.asarray(hamiltonian_matrix(drive_model.drive_poly), dtype=complex)
+        return np.asarray(np.asarray(hmat_static, dtype=complex) + float(drive_coeff) * drive_hmat, dtype=complex)
+    drive_provider = getattr(controller, "_drive_coeff_provider_exyz", None)
+    if getattr(controller, "_drive_config", None) is not None and drive_provider is not None:
+        from pipelines.hardcoded.hh_fixed_manifold_measured import (
+            FixedManifoldMeasuredConfig,
+            _build_driven_hamiltonian,
+        )
+
+        _h_poly_step, hmat_step, _drive_coeff_map = _build_driven_hamiltonian(
+            h_poly_static=controller.h_poly,
+            hmat_static=np.asarray(hmat_static, dtype=complex),
+            drive_coeff_provider_exyz=drive_provider,
+            physical_time=float(physical_time),
+            nq=int(getattr(controller, "_num_qubits")),
+            geom_cfg=FixedManifoldMeasuredConfig(),
+            drive_drop_abs_tol=1.0e-15,
+        )
+        return np.asarray(hmat_step, dtype=complex)
+    return np.asarray(hmat_static, dtype=complex)
+
+
+def _replace_result_like(result: Any, **changes: Any) -> Any:
+    """Return a result with updated fields for dataclass and lightweight test stubs."""
+
+    if is_dataclass(result) and not isinstance(result, type):
+        return replace(result, **changes)
+    if isinstance(result, SimpleNamespace):
+        payload = dict(vars(result))
+        payload.update(changes)
+        return SimpleNamespace(**payload)
+    payload = dict(getattr(result, "__dict__", {}))
+    if payload:
+        payload.update(changes)
+        return SimpleNamespace(**payload)
+    raise TypeError(f"cannot replace result fields on {type(result).__name__}")
+
+
+def _attach_diagnostic_exact_reference(
+    *,
+    args: argparse.Namespace,
+    controller: RealtimeCheckpointController,
+    result: Any,
+    exact_reference_cache: dict[str, object] | None = None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Attach exact benchmark curves as diagnostics without changing controller inputs.
+
+    `checkpoint_controller_reference_mode` remains the controller exact-input guard.
+    This helper implements the separate report/artifact side channel: exact ED
+    dynamics may be computed for plots and error metrics after the controller run,
+    but those values are not available to action selection.
+    """
+
+    diagnostic_mode = normalize_reference_mode(
+        getattr(args, "diagnostic_exact_reference_mode", "benchmark_exact")
+    )
+    summary = dict(result.summary)
+    trajectory = [dict(row) for row in result.trajectory]
+    ledger = [dict(row) for row in result.ledger]
+    summary.setdefault("controller_reference_mode", summary.get("reference_mode", "off"))
+    summary.setdefault("controller_reference_enabled", bool(summary.get("reference_enabled", False)))
+    summary.setdefault(
+        "controller_exact_input_mode",
+        summary.get("controller_reference_mode", summary.get("reference_mode", "off")),
+    )
+    summary.setdefault("uses_reference_for_decision", False)
+    summary.setdefault("uses_future_exact_forecast_for_decision", False)
+    summary["diagnostic_exact_reference_mode"] = str(diagnostic_mode)
+    if diagnostic_mode == "off":
+        summary["diagnostic_exact_reference_enabled"] = False
+        diagnostic_reference = {
+            "diagnostic_reference_mode": "off",
+            "diagnostic_reference_enabled": False,
+            "role": "diagnostic_exact_benchmark",
+            "feeds_controller_decisions": False,
+            "uses_reference_for_decision": False,
+            "uses_future_exact_forecast_for_decision": False,
+        }
+        return _replace_result_like(
+            result, summary=summary, trajectory=trajectory, ledger=ledger
+        ), diagnostic_reference
+
+    if bool(summary.get("reference_enabled", False)):
+        # The exact-audit path already populated exact diagnostic curves. Preserve
+        # legacy reference payloads, but add explicit side-channel semantics.
+        summary["diagnostic_exact_reference_enabled"] = True
+        summary["diagnostic_exact_reference_source"] = "controller_exact_audit_payload"
+        diagnostic_reference = {
+            "diagnostic_reference_mode": str(diagnostic_mode),
+            "diagnostic_reference_enabled": True,
+            "role": "diagnostic_exact_benchmark",
+            "feeds_controller_decisions": False,
+            "source": "controller_exact_audit_payload",
+            "uses_reference_for_decision": False,
+            "uses_future_exact_forecast_for_decision": False,
+        }
+        return _replace_result_like(
+            result, summary=summary, trajectory=trajectory, ledger=ledger
+        ), diagnostic_reference
+
+    try:
+        hmat_static = np.asarray(hamiltonian_matrix(controller.h_poly), dtype=complex)
+        helper = RealtimeExactAuditHelper(
+            h_poly=controller.h_poly,
+            hmat=hmat_static,
+            psi_initial=np.asarray(controller.psi_initial, dtype=complex),
+            times=np.asarray(controller.times, dtype=float),
+            drive_config=getattr(controller, "_drive_config", None),
+            drive_profile=getattr(controller, "_drive_profile", None),
+            drive_coeff_provider_exyz=getattr(controller, "_drive_coeff_provider_exyz", None),
+            drive_model=getattr(controller, "_drive_model", None),
+            exact_reference_cache=exact_reference_cache,
+        )
+        reference_payload = dict(helper.reference_payload())
+        reference_payload.update(
+            {
+                "diagnostic_reference_mode": str(diagnostic_mode),
+                "diagnostic_reference_enabled": True,
+                "role": "diagnostic_exact_benchmark",
+                "feeds_controller_decisions": False,
+                "controller_reference_mode": summary.get("controller_reference_mode", "off"),
+                "controller_reference_enabled": bool(summary.get("controller_reference_enabled", False)),
+                "controller_exact_input_mode": summary.get(
+                    "controller_exact_input_mode",
+                    summary.get("controller_reference_mode", "off"),
+                ),
+                "uses_reference_for_decision": False,
+                "uses_future_exact_forecast_for_decision": False,
+            }
+        )
+        for idx, row in enumerate(trajectory):
+            time_value = float(row.get("time", 0.0))
+            physical_time = _finite_or_none(row.get("physical_time", None))
+            if physical_time is None:
+                physical_time = (
+                    float(time_value)
+                    if getattr(controller, "_drive_config", None) is None
+                    else float(time_value) + float(getattr(controller._drive_config, "drive_t0", 0.0))
+                )
+            psi_exact = np.asarray(helper.state_at(float(time_value)), dtype=complex).reshape(-1)
+            hmat_step = _diagnostic_exact_step_hmat(
+                controller=controller,
+                hmat_static=hmat_static,
+                physical_time=float(physical_time),
+            )
+            energy_exact = float(np.real(np.vdot(psi_exact, hmat_step @ psi_exact)))
+            exact_obs = controller._observable_snapshot(psi_exact)
+            primary_mode = str(controller._exact_forecast_primary_density_target_mode())
+            primary_exact = controller._primary_density_value_from_snapshot(exact_obs)
+            site_controller = row.get("site_occupations", None)
+            site_exact = [float(x) for x in np.asarray(exact_obs.get("site_occupations", ()), dtype=float).reshape(-1).tolist()]
+            row.update(
+                {
+                    "diagnostic_exact_reference_mode": str(diagnostic_mode),
+                    "diagnostic_exact_reference_enabled": True,
+                    "energy_total_exact": float(energy_exact),
+                    "abs_energy_total_error": _abs_error_or_none(
+                        row.get("energy_total_controller", row.get("energy_total", None)),
+                        energy_exact,
+                    ),
+                    "primary_density_exact": _finite_or_none(primary_exact),
+                    "abs_primary_density_error": _abs_error_or_none(
+                        row.get("primary_density", None),
+                        primary_exact,
+                    ),
+                    "staggered_exact": _finite_or_none(exact_obs.get("staggered", None)),
+                    "abs_staggered_error": _abs_error_or_none(
+                        row.get("staggered", None),
+                        exact_obs.get("staggered", None),
+                    ),
+                    "doublon_exact": _finite_or_none(exact_obs.get("doublon", None)),
+                    "abs_doublon_error": _abs_error_or_none(
+                        row.get("doublon", None),
+                        exact_obs.get("doublon", None),
+                    ),
+                    "site_occupations_exact": site_exact,
+                    "site_occupations_up_exact": [
+                        float(x) for x in np.asarray(exact_obs.get("n_up_site", ()), dtype=float).reshape(-1).tolist()
+                    ],
+                    "site_occupations_dn_exact": [
+                        float(x) for x in np.asarray(exact_obs.get("n_dn_site", ()), dtype=float).reshape(-1).tolist()
+                    ],
+                    "site_occupations_abs_error": _vector_abs_error_or_none(site_controller, site_exact),
+                    "site_occupations_abs_error_max": _vector_error_max_or_none(site_controller, site_exact),
+                    "primary_density_mode": str(primary_mode),
+                }
+            )
+            if idx < len(ledger):
+                ledger[idx].update(
+                    {
+                        "diagnostic_exact_reference_mode": str(diagnostic_mode),
+                        "diagnostic_exact_reference_enabled": True,
+                        "energy_total_exact": float(energy_exact),
+                        "abs_energy_total_error": row.get("abs_energy_total_error"),
+                    }
+                )
+        final_row = trajectory[-1] if trajectory else {}
+        summary.update(
+            {
+                "diagnostic_exact_reference_enabled": True,
+                "diagnostic_exact_reference_source": "postrun_exact_statevector_benchmark",
+                "final_abs_energy_total_error": _finite_or_none(final_row.get("abs_energy_total_error", None)),
+                "final_staggered_exact": _finite_or_none(final_row.get("staggered_exact", None)),
+                "final_abs_staggered_error": _finite_or_none(final_row.get("abs_staggered_error", None)),
+                "final_doublon_exact": _finite_or_none(final_row.get("doublon_exact", None)),
+                "final_abs_doublon_error": _finite_or_none(final_row.get("abs_doublon_error", None)),
+                "final_site_occupations_exact": final_row.get("site_occupations_exact", None),
+                "final_site_occupations_abs_error_max": _finite_or_none(
+                    final_row.get("site_occupations_abs_error_max", None)
+                ),
+            }
+        )
+        for key, prefix in (
+            ("abs_energy_total_error", "abs_energy_total_error"),
+            ("abs_primary_density_error", "abs_primary_density_error"),
+            ("abs_staggered_error", "abs_staggered_error"),
+            ("abs_doublon_error", "abs_doublon_error"),
+            ("site_occupations_abs_error_max", "site_occupations_abs_error_max"),
+        ):
+            summary.update(_summary_stats_for_values(_finite_values(trajectory, key), prefix=prefix))
+        return _replace_result_like(
+            result, summary=summary, trajectory=trajectory, ledger=ledger
+        ), reference_payload
+    except Exception as exc:
+        summary["diagnostic_exact_reference_enabled"] = False
+        summary["diagnostic_exact_reference_error"] = f"{type(exc).__name__}: {exc}"
+        diagnostic_reference = {
+            "diagnostic_reference_mode": str(diagnostic_mode),
+            "diagnostic_reference_enabled": False,
+            "role": "diagnostic_exact_benchmark",
+            "feeds_controller_decisions": False,
+            "uses_reference_for_decision": False,
+            "uses_future_exact_forecast_for_decision": False,
+            "error": summary["diagnostic_exact_reference_error"],
+        }
+        return _replace_result_like(
+            result, summary=summary, trajectory=trajectory, ledger=ledger
+        ), diagnostic_reference
 
 
 def build_controller_bundle_from_args(
@@ -618,9 +1126,24 @@ def build_controller_bundle_from_args(
         )
     )
     drive_config = build_drive_config(args, n_sites=n_sites, ordering=ordering)
+    strict_qpu_faithful = strict_qpu_faithful_requested(args)
+    if strict_qpu_faithful:
+        validate_realtime_route_request(
+            family_key="hh",
+            controller_mode=str(cfg.mode),
+            reference_mode=str(cfg.reference_mode),
+            drive_requested=bool(getattr(args, "enable_drive", False)),
+            strict_qpu_faithful=True,
+            append_pool_family=getattr(args, "append_pool_family", "match_replay"),
+            num_sites=int(n_sites),
+            drive_include_identity=bool(getattr(args, "drive_include_identity", False)),
+            primary_density_mode=str(
+                getattr(cfg, "exact_forecast_primary_density_target_mode", "auto")
+            ),
+        )
     replay_context = loaded.replay_context
     h_poly = replay_context.h_poly
-    hmat = np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
+    hmat = None if strict_qpu_faithful else np.asarray(hamiltonian_matrix(h_poly), dtype=complex)
     controller = RealtimeCheckpointController(
         cfg=cfg,
         replay_context=replay_context,
@@ -636,23 +1159,27 @@ def build_controller_bundle_from_args(
         progress_path=getattr(args, "progress_json", None),
         partial_payload_path=getattr(args, "partial_payload_json", None),
         exact_reference_cache=exact_reference_cache,
+        strict_qpu_faithful=strict_qpu_faithful,
     )
     resolved_drive_config = getattr(controller, "_drive_config", drive_config)
     exact_helper = (
         None
-        if str(cfg.reference_mode) != "benchmark_exact"
+        if strict_qpu_faithful or str(cfg.reference_mode) != "benchmark_exact"
         else build_exact_audit_helper_for_controller(
             controller,
             exact_reference_cache=exact_reference_cache,
         )
     )
+    strict_qpu_hh_mirror = bool(getattr(controller, "strict_qpu_hh", strict_qpu_faithful))
     return {
         "loaded": loaded,
         "cfg": cfg,
-        "oracle_config": oracle_config,
         "drive_config": resolved_drive_config,
+        "oracle_config": oracle_config,
         "controller": controller,
         "exact_helper": exact_helper,
+        "strict_qpu_faithful": strict_qpu_faithful,
+        "strict_qpu_hh": strict_qpu_hh_mirror,
     }
 
 
@@ -667,6 +1194,8 @@ def build_output_payload(
     compile_audit: Mapping[str, Any] | None = None,
     ed_ground_exact_energy: float | None = None,
     ed_ground_exact_energy_source: str | None = None,
+    diagnostic_reference: Mapping[str, Any] | None = None,
+    problem_family: str | None = None,
 ) -> dict[str, Any]:
     replay_context = loaded.replay_context
     oracle_request = (
@@ -678,6 +1207,38 @@ def build_output_payload(
     summary = dict(result.summary)
     if compile_audit is not None:
         summary.update(compile_audit_summary_mirrors(compile_audit))
+    resolved_problem_family = _problem_family_from_loaded(
+        loaded=loaded,
+        replay_context=replay_context,
+        explicit_problem_family=problem_family,
+    )
+    strict_qpu_faithful_flag = bool(
+        summary.get("strict_qpu_faithful", strict_qpu_faithful_requested(args))
+    )
+    strict_qpu_hh_flag = bool(
+        summary.get(
+            "strict_qpu_hh",
+            bool(strict_qpu_faithful_flag and resolved_problem_family == "hh"),
+        )
+    )
+    summary.setdefault("controller_exact_input_mode", str(getattr(cfg, "reference_mode", "off")))
+    fallback_flow_fields = decision_data_flow_fields(
+        controller_mode=str(getattr(cfg, "mode", summary.get("mode", "off"))),
+        controller_exact_input_mode=str(summary.get("controller_exact_input_mode", "off")),
+        decision_backend=str(summary.get("decision_backend", summary.get("requested_decision_backend", ""))),
+        decision_noise_mode=(
+            None
+            if summary.get("decision_noise_mode", None) is None
+            else str(summary.get("decision_noise_mode"))
+        ),
+        strict_qpu_faithful=bool(strict_qpu_faithful_flag),
+        uses_reference_for_decision=bool(summary.get("uses_reference_for_decision", False)),
+        uses_future_exact_forecast_for_decision=bool(
+            summary.get("uses_future_exact_forecast_for_decision", False)
+        ),
+    )
+    for key, value in fallback_flow_fields.items():
+        summary.setdefault(key, value)
     payload = {
         "run_tag": str(args.run_tag),
         "artifact_json": str(Path(args.artifact_json).resolve()),
@@ -737,6 +1298,9 @@ def build_output_payload(
             ).get("append_pool_source", None),
             "adapt_depth": int(getattr(replay_context, "adapt_depth", 0)),
         },
+        "hamiltonian_capabilities": _to_jsonable(
+            adapter_for_family_key(resolved_problem_family).capabilities
+        ),
         "route_config": {
             "route_version": ROUTE_VERSION,
             "route_authority": ROUTE_AUTHORITY,
@@ -745,10 +1309,30 @@ def build_output_payload(
             "enable_drive_requested": bool(getattr(args, "enable_drive", False)),
             "disable_drive_requested": bool(getattr(args, "disable_drive", False)),
             "drive_defaults_source": DRIVE_DEFAULTS_SOURCE,
+            "problem_family": str(resolved_problem_family),
             "tangent_secant_default_enabled": bool(
                 INCLUDE_TANGENT_SECANT_PROPOSAL_DEFAULT
             ),
             "legacy_secant_lead_defaults_used": False,
+            "strict_qpu_faithful": strict_qpu_faithful_flag,
+            "strict_qpu_hh": strict_qpu_hh_flag,
+            "controller_exact_input_mode": str(getattr(cfg, "reference_mode", "off")),
+            "diagnostic_exact_reference_mode": str(
+                normalize_reference_mode(getattr(args, "diagnostic_exact_reference_mode", "benchmark_exact"))
+            ),
+            "decision_data_flow": summary.get("decision_data_flow", "unknown"),
+            "uses_reference_for_decision": bool(
+                summary.get("uses_reference_for_decision", False)
+            ),
+            "uses_future_exact_forecast_for_decision": bool(
+                summary.get("uses_future_exact_forecast_for_decision", False)
+            ),
+            "uses_statevector_as_ideal_observable_estimator": bool(
+                summary.get("uses_statevector_as_ideal_observable_estimator", False)
+            ),
+            "strict_measurement_oracle_certified": bool(
+                summary.get("strict_measurement_oracle_certified", False)
+            ),
             "compile_audit_mode": str(getattr(args, "compile_audit_mode", "off")),
             "compile_audit_local_fake_only": True,
         },
@@ -773,6 +1357,8 @@ def build_output_payload(
         "ledger": _to_jsonable([dict(row) for row in result.ledger]),
         "reference": _to_jsonable(dict(result.reference)),
     }
+    if diagnostic_reference is not None:
+        payload["diagnostic_reference"] = _to_jsonable(dict(diagnostic_reference))
     if compile_audit is not None:
         payload["compile_audit"] = _to_jsonable(compile_audit)
     annotate_ed_ground_energy_target(
@@ -807,6 +1393,11 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
             ed_ground_exact_energy_source=ed_ground_exact_energy_source,
         )
     )
+    result, diagnostic_reference = _attach_diagnostic_exact_reference(
+        args=args,
+        controller=controller,
+        result=result,
+    )
     compile_audit_config = build_compile_audit_config_from_args(args)
     compile_audit = None
     if str(compile_audit_config.mode) != "off":
@@ -824,6 +1415,8 @@ def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         compile_audit=compile_audit,
         ed_ground_exact_energy=ed_ground_exact_energy,
         ed_ground_exact_energy_source=ed_ground_exact_energy_source,
+        diagnostic_reference=diagnostic_reference,
+        problem_family="hh",
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -881,9 +1474,50 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--exact-steps-multiplier", type=int, default=EXACT_STEPS_MULTIPLIER_DEFAULT)
     parser.add_argument("--checkpoint-controller-mode", default="exact_v1")
     parser.add_argument(
+        "--checkpoint-controller-strict-qpu-faithful",
+        action="store_true",
+        help=(
+            "Strict QPU-faithful route: controller exact inputs off, "
+            "measurement-compatible observable decisions, no exact fallback. "
+            "Use observable_v1 for the fast ideal-observable statevector estimator "
+            "or oracle_v1 for the measured oracle surface. Exact diagnostic overlays "
+            "are controlled separately by --diagnostic-exact-reference-mode."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-strict-qpu-hh",
+        action="store_true",
+        help=(
+            "Legacy alias for --checkpoint-controller-strict-qpu-faithful retained "
+            "for existing HH strict-route scripts."
+        ),
+    )
+    parser.add_argument(
         "--checkpoint-controller-reference-mode",
         choices=("off", "benchmark_exact", "benchmark", "exact", "disabled"),
         default="off",
+        help=(
+            "Controller exact-input mode. 'off' means exact target/reference data "
+            "is unavailable to decision logic; it does not disable diagnostic exact plots."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-exact-input-mode",
+        dest="checkpoint_controller_reference_mode",
+        choices=("off", "benchmark_exact", "benchmark", "exact", "disabled"),
+        help=(
+            "Clear alias for --checkpoint-controller-reference-mode. Controls exact "
+            "target/reference inputs to controller decisions, not report overlays."
+        ),
+    )
+    parser.add_argument(
+        "--diagnostic-exact-reference-mode",
+        choices=("off", "benchmark_exact", "benchmark", "exact", "disabled"),
+        default="benchmark_exact",
+        help=(
+            "Post-run/report exact benchmark mode. Defaults to benchmark_exact so "
+            "strict QPU-faithful runs include exact overlays without exposing them to decisions."
+        ),
     )
     parser.add_argument(
         "--checkpoint-controller-oracle-selection-policy",
@@ -995,11 +1629,63 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=1.0e10,
     )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-euler-min-time-fraction",
+        type=float,
+        default=0.35,
+        help=(
+            "For auto_euler_rk4, suppress Euler until this fraction of the "
+            "trajectory has elapsed. This implements the early-RK4/late-Euler "
+            "time prior; Euler still also requires the Chapter 17A calm/columnar gates."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-euler-observable-window",
+        type=int,
+        default=16,
+        help=(
+            "For auto_euler_rk4, number of recent physical controller rows used "
+            "to decide whether observables are calm enough for Euler."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-euler-site-span-max",
+        type=float,
+        default=None,
+        help=(
+            "Optional maximum recent site-occupation span allowed before auto Euler may be used. "
+            "Omit to disable this additional observable-calm gate."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-euler-primary-density-span-max",
+        type=float,
+        default=None,
+        help=(
+            "Optional maximum recent primary-density span allowed before auto Euler may be used. "
+            "Omit to disable this additional observable-calm gate."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-integrator-euler-energy-span-max",
+        type=float,
+        default=None,
+        help="Optional recent controller-energy span cap before auto Euler may be used.",
+    )
     parser.add_argument("--checkpoint-controller-gain-ratio-threshold", type=float, default=0.02)
     parser.add_argument("--checkpoint-controller-append-margin-abs", type=float, default=1e-6)
     parser.add_argument("--checkpoint-controller-shortlist-size", type=int, default=4)
     parser.add_argument("--checkpoint-controller-shortlist-fraction", type=float, default=0.15)
     parser.add_argument("--checkpoint-controller-active-window-size", type=int, default=3)
+    parser.add_argument(
+        "--checkpoint-controller-measurement-active-window-size",
+        type=int,
+        default=0,
+        help=(
+            "Opt-in strict ideal oracle measured-geometry active window in logical blocks. "
+            "0 disables compact measurement planning."
+        ),
+    )
     parser.add_argument("--checkpoint-controller-max-probe-positions", type=int, default=4)
     parser.add_argument("--checkpoint-controller-regularization-lambda", type=float, default=1e-8)
     parser.add_argument("--checkpoint-controller-candidate-regularization-lambda", type=float, default=1e-8)
@@ -1025,6 +1711,59 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.01,
     )
+    parser.add_argument(
+        "--checkpoint-controller-prune-no-harm-guard-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Require a same-integrator local-projective no-harm verification before "
+            "accepting a prune. This uses measurement-compatible controller observables/geometry, "
+            "not exact target-state data."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-no-harm-score-increase-tol",
+        type=float,
+        default=0.0,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-no-harm-step-residual-ratio-increase-tol",
+        type=float,
+        default=1.0e-6,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument("--checkpoint-controller-prune-schur-ladder-local-radius", type=int, default=1, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-schur-monotonicity-tol", type=float, default=1.0e-9, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-loss-norm-epsilon", type=float, default=1.0e-14, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-differential-miss-tol", type=float, default=1.0e-2, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--checkpoint-controller-prune-high-miss-differential-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--checkpoint-controller-prune-projection-mode",
+        choices=("state_tangent_ls_v1", "raw_delete"),
+        default="state_tangent_ls_v1",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument("--checkpoint-controller-prune-projection-rounds", type=int, default=2, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-projection-max-active-runtime", type=int, default=64, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-projection-trust-radius", type=float, default=5.0e-2, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-projection-regularization", type=float, default=1.0e-8, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-ray-distance-tol", type=float, default=5.0e-2, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--checkpoint-controller-prune-shadow-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument("--checkpoint-controller-prune-shadow-horizon-steps", type=int, default=2, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-shadow-score-increase-tol", type=float, default=0.0, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-persistence-window", type=int, default=1, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-prune-persistence-required", type=int, default=1, help=argparse.SUPPRESS)
     parser.add_argument(
         "--checkpoint-controller-prune-appended-origin-bias-enabled",
         action=argparse.BooleanOptionalAction,
@@ -1349,6 +2088,32 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Optional rolling-mean total-energy exact-error threshold for early stop.",
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-early-stop-site-span-max",
+        type=float,
+        default=None,
+        help=(
+            "Optional max rolling span of measured site occupations for observable-stability "
+            "early stop; uses controller observables, not exact-reference errors."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-early-stop-primary-density-span-max",
+        type=float,
+        default=None,
+        help=(
+            "Optional rolling span of measured primary density/staggered observable for "
+            "observable-stability early stop."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-controller-progress-early-stop-energy-span-max",
+        type=float,
+        default=None,
+        help=(
+            "Optional rolling span of measured total energy for observable-stability early stop."
+        ),
     )
     return parser
 

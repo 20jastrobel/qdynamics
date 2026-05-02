@@ -157,17 +157,18 @@ def _hubbard_benchmark_exact_args(tmp_path: Path):
     )
 
 
-def _hubbard_driven_exact_v1_benchmark_exact_args(
+def _spinful_driven_exact_v1_benchmark_exact_args(
     tmp_path: Path,
     *,
+    artifact_path: Path,
     drive_A: float = 0.6,
     drive_t0: float = 0.05,
-    run_tag: str = "hubbard_driven_exact_v1_audit",
+    run_tag: str,
 ):
     return build_parser().parse_args(
         [
             "--artifact-json",
-            str(_hubbard_fixture_path()),
+            str(artifact_path),
             "--output-json",
             str(tmp_path / f"{run_tag}.json"),
             "--checkpoint-controller-mode",
@@ -190,6 +191,38 @@ def _hubbard_driven_exact_v1_benchmark_exact_args(
             "--run-tag",
             str(run_tag),
         ]
+    )
+
+
+def _hubbard_driven_exact_v1_benchmark_exact_args(
+    tmp_path: Path,
+    *,
+    drive_A: float = 0.6,
+    drive_t0: float = 0.05,
+    run_tag: str = "hubbard_driven_exact_v1_audit",
+):
+    return _spinful_driven_exact_v1_benchmark_exact_args(
+        tmp_path,
+        artifact_path=_hubbard_fixture_path(),
+        drive_A=float(drive_A),
+        drive_t0=float(drive_t0),
+        run_tag=str(run_tag),
+    )
+
+
+def _spinless_tv_driven_exact_v1_benchmark_exact_args(
+    tmp_path: Path,
+    *,
+    drive_A: float = 0.6,
+    drive_t0: float = 0.05,
+    run_tag: str = "spinless_tv_driven_exact_v1_audit",
+):
+    return _spinful_driven_exact_v1_benchmark_exact_args(
+        tmp_path,
+        artifact_path=_spinless_tv_fixture_path(),
+        drive_A=float(drive_A),
+        drive_t0=float(drive_t0),
+        run_tag=str(run_tag),
     )
 
 
@@ -684,8 +717,8 @@ def test_hubbard_driven_exact_v1_exact_audit_uses_time_dependent_spinful_drive_r
     exact_helper = bundle["exact_helper"]
 
     assert exact_helper is not None
-    assert getattr(controller, "_drive_model", None) is None
-    assert callable(getattr(controller, "_drive_coeff_provider_exyz", None))
+    assert getattr(controller, "_drive_model", None) is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
     assert exact_helper.reference_payload()["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
 
     psi_initial = np.asarray(controller.psi_initial, dtype=complex).reshape(-1)
@@ -715,6 +748,109 @@ def test_hubbard_driven_exact_v1_exact_audit_uses_time_dependent_spinful_drive_r
 
     assert actual_state == pytest.approx(expected_state, abs=1.0e-10)
     assert float(np.linalg.norm(actual_state - static_state)) > 1.0e-8
+
+
+@pytest.mark.parametrize(
+    ("family_key", "fixture_fn"),
+    [
+        ("ionic_hubbard", _ionic_hubbard_fixture_path),
+        ("extended_hubbard", _extended_hubbard_fixture_path),
+        ("ttprime_hubbard", _ttprime_hubbard_fixture_path),
+    ],
+)
+def test_adjacent_spinful_driven_exact_v1_exact_audit_uses_drive_model_reference(
+    tmp_path: Path,
+    family_key: str,
+    fixture_fn,
+) -> None:
+    bundle = build_controller_bundle_from_args(
+        _spinful_driven_exact_v1_benchmark_exact_args(
+            tmp_path,
+            artifact_path=fixture_fn(),
+            run_tag=f"{family_key}_driven_exact_v1_audit",
+        )
+    )
+    controller = bundle["controller"]
+    exact_helper = bundle["exact_helper"]
+    drive_model = getattr(controller, "_drive_model", None)
+
+    assert exact_helper is not None
+    assert controller.resolved_problem.family_key == family_key
+    assert drive_model is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
+    assert exact_helper.reference_payload()["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+
+    sample_time = float(controller.times[1])
+    step = controller._step_hamiltonian_artifacts(float(sample_time))
+    actual_state = np.asarray(exact_helper.state_at(float(sample_time)), dtype=complex).reshape(-1)
+
+    assert int(step.drive_term_count) > 0
+    assert actual_state.size == np.asarray(controller.psi_initial, dtype=complex).reshape(-1).size
+    assert float(np.linalg.norm(actual_state)) == pytest.approx(1.0, abs=1.0e-10)
+
+
+def test_spinless_tv_driven_exact_v1_exact_audit_uses_drive_model_reference(
+    tmp_path: Path,
+) -> None:
+    bundle = build_controller_bundle_from_args(
+        _spinless_tv_driven_exact_v1_benchmark_exact_args(tmp_path)
+    )
+    controller = bundle["controller"]
+    exact_helper = bundle["exact_helper"]
+    drive_model = getattr(controller, "_drive_model", None)
+
+    assert exact_helper is not None
+    assert controller.resolved_problem.family_key == "spinless_tv"
+    assert drive_model is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
+    assert exact_helper.reference_payload()["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+
+    sample_time = float(controller.times[1])
+    step = controller._step_hamiltonian_artifacts(float(sample_time))
+    actual_state = np.asarray(exact_helper.state_at(float(sample_time)), dtype=complex).reshape(-1)
+
+    assert int(step.drive_term_count) > 0
+    assert actual_state.size == np.asarray(controller.psi_initial, dtype=complex).reshape(-1).size
+    assert float(np.linalg.norm(actual_state)) == pytest.approx(1.0, abs=1.0e-10)
+
+
+@pytest.mark.parametrize(
+    ("family_key", "fixture_fn"),
+    [
+        ("bose_hubbard", _bose_hubbard_fixture_path),
+        ("harmonic_kerr_chain", _harmonic_kerr_chain_fixture_path),
+    ],
+)
+def test_boson_chain_driven_exact_v1_exact_audit_uses_drive_model_reference(
+    tmp_path: Path,
+    family_key: str,
+    fixture_fn,
+) -> None:
+    bundle = build_controller_bundle_from_args(
+        _spinful_driven_exact_v1_benchmark_exact_args(
+            tmp_path,
+            artifact_path=fixture_fn(),
+            run_tag=f"{family_key}_driven_exact_v1_audit",
+        )
+    )
+    controller = bundle["controller"]
+    exact_helper = bundle["exact_helper"]
+    drive_model = getattr(controller, "_drive_model", None)
+
+    assert exact_helper is not None
+    assert controller.resolved_problem.family_key == family_key
+    assert drive_model is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
+    assert str(drive_model.operator_label) == "boson_onsite_number"
+    assert exact_helper.reference_payload()["kind"] == "driven_piecewise_constant_reference_from_replay_seed"
+
+    sample_time = float(controller.times[1])
+    step = controller._step_hamiltonian_artifacts(float(sample_time))
+    actual_state = np.asarray(exact_helper.state_at(float(sample_time)), dtype=complex).reshape(-1)
+
+    assert int(step.drive_term_count) > 0
+    assert actual_state.size == np.asarray(controller.psi_initial, dtype=complex).reshape(-1).size
+    assert float(np.linalg.norm(actual_state)) == pytest.approx(1.0, abs=1.0e-10)
 
 
 def test_spin_boson_driven_exact_audit_cache_key_tracks_drive_identity(

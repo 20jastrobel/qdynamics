@@ -144,6 +144,221 @@ def _weighted_mean_stderr(values: Sequence[float], weights: Sequence[float]) -> 
     return float(mean), float(stderr)
 
 
+def _normalize_runtime_subset(
+    selected_runtime_indices: Sequence[int] | None,
+    *,
+    total_runtime: int,
+    label: str,
+) -> tuple[int, ...] | None:
+    if selected_runtime_indices is None:
+        return None
+    total = int(total_runtime)
+    out = tuple(sorted({int(idx) for idx in selected_runtime_indices}))
+    if not out:
+        raise ValueError(f"{label} must be nonempty when provided.")
+    bad = [int(idx) for idx in out if int(idx) < 0 or int(idx) >= total]
+    if bad:
+        raise ValueError(f"{label} out of range for {total} runtime params: {bad}.")
+    if tuple(out) == tuple(range(total)):
+        return None
+    return out
+
+
+def _expand_runtime_vector(
+    values: Sequence[float] | np.ndarray,
+    *,
+    selected_runtime_indices: Sequence[int],
+    total_runtime: int,
+) -> np.ndarray:
+    selected = tuple(int(idx) for idx in selected_runtime_indices)
+    arr = np.asarray(values, dtype=float).reshape(-1)
+    if int(arr.size) != int(len(selected)):
+        raise ValueError(
+            f"compact vector length mismatch: {arr.size} vs selected {len(selected)}."
+        )
+    out = np.zeros(int(total_runtime), dtype=float)
+    for compact_idx, runtime_idx in enumerate(selected):
+        out[int(runtime_idx)] = float(arr[int(compact_idx)])
+    return out
+
+
+def _expand_runtime_square(
+    values: Sequence[Sequence[float]] | np.ndarray,
+    *,
+    selected_runtime_indices: Sequence[int],
+    total_runtime: int,
+) -> np.ndarray:
+    selected = tuple(int(idx) for idx in selected_runtime_indices)
+    mat = np.asarray(values, dtype=float)
+    expected = (int(len(selected)), int(len(selected)))
+    if tuple(mat.shape) != expected:
+        raise ValueError(f"compact matrix shape mismatch: {mat.shape} vs {expected}.")
+    out = np.zeros((int(total_runtime), int(total_runtime)), dtype=float)
+    for row_compact, row_runtime in enumerate(selected):
+        for col_compact, col_runtime in enumerate(selected):
+            out[int(row_runtime), int(col_runtime)] = float(
+                mat[int(row_compact), int(col_compact)]
+            )
+    return out
+
+
+def _expand_baseline_geometry(
+    geometry: Mapping[str, Any],
+    *,
+    selected_runtime_indices: Sequence[int],
+    total_runtime: int,
+    regularization_lambda: float,
+    pinv_rcond: float,
+) -> dict[str, Any]:
+    selected = tuple(int(idx) for idx in selected_runtime_indices)
+    total = int(total_runtime)
+    expanded = dict(geometry)
+    G_full = _expand_runtime_square(
+        geometry.get("G", np.zeros((0, 0), dtype=float)),
+        selected_runtime_indices=selected,
+        total_runtime=total,
+    )
+    K_full = np.asarray(
+        G_full + float(regularization_lambda) * np.eye(total, dtype=float),
+        dtype=float,
+    )
+    expanded["G"] = G_full
+    expanded["f"] = _expand_runtime_vector(
+        geometry.get("f", np.zeros(0, dtype=float)),
+        selected_runtime_indices=selected,
+        total_runtime=total,
+    )
+    expanded["K"] = K_full
+    expanded["theta_dot_proj"] = _expand_runtime_vector(
+        geometry.get("theta_dot_proj", np.zeros(0, dtype=float)),
+        selected_runtime_indices=selected,
+        total_runtime=total,
+    )
+    expanded["theta_dot_step"] = _expand_runtime_vector(
+        geometry.get("theta_dot_step", np.zeros(0, dtype=float)),
+        selected_runtime_indices=selected,
+        total_runtime=total,
+    )
+    expanded["generator_means"] = [
+        float(x)
+        for x in _expand_runtime_vector(
+            geometry.get("generator_means", np.zeros(0, dtype=float)),
+            selected_runtime_indices=selected,
+            total_runtime=total,
+        ).tolist()
+    ]
+    expanded["force_expectations"] = [
+        float(x)
+        for x in _expand_runtime_vector(
+            geometry.get("force_expectations", np.zeros(0, dtype=float)),
+            selected_runtime_indices=selected,
+            total_runtime=total,
+        ).tolist()
+    ]
+    expanded["matrix_rank"] = (
+        int(np.linalg.matrix_rank(K_full, tol=float(pinv_rcond))) if K_full.size else 0
+    )
+    expanded["condition_number"] = float(np.linalg.cond(K_full)) if K_full.size else 1.0
+    expanded["measurement_active_runtime_indices"] = [int(idx) for idx in selected]
+    expanded["measurement_active_runtime_count"] = int(len(selected))
+    expanded["measurement_total_runtime_count"] = int(total)
+    expanded["measurement_active_window_expanded"] = True
+    return expanded
+
+
+def _compact_baseline_payload(
+    baseline_measured: Mapping[str, Any],
+    *,
+    selected_baseline_runtime_indices: Sequence[int],
+) -> dict[str, Any]:
+    selected = tuple(int(idx) for idx in selected_baseline_runtime_indices)
+    out = dict(baseline_measured)
+
+    def _slice_vector(key: str) -> None:
+        arr = np.asarray(
+            baseline_measured.get(key, np.zeros(0, dtype=float)),
+            dtype=float,
+        ).reshape(-1)
+        if arr.size:
+            out[key] = np.asarray([float(arr[int(idx)]) for idx in selected], dtype=float)
+
+    def _slice_square(key: str) -> None:
+        mat = np.asarray(
+            baseline_measured.get(key, np.zeros((0, 0), dtype=float)),
+            dtype=float,
+        )
+        if mat.size:
+            out[key] = np.asarray(mat[np.ix_(selected, selected)], dtype=float)
+
+    for vec_key in ("f", "theta_dot_proj", "theta_dot_step"):
+        _slice_vector(vec_key)
+    for mat_key in ("G", "K"):
+        _slice_square(mat_key)
+    for list_key in ("generator_means", "force_expectations"):
+        values = np.asarray(baseline_measured.get(list_key, ()), dtype=float).reshape(-1)
+        if values.size:
+            out[list_key] = [float(values[int(idx)]) for idx in selected]
+    out["measurement_compact_runtime_indices"] = [int(idx) for idx in selected]
+    return out
+
+
+def _lift_baseline_indices_to_augmented(
+    selected_baseline_runtime_indices: Sequence[int],
+    *,
+    runtime_insert_position: int,
+    candidate_width: int,
+) -> tuple[int, ...]:
+    runtime_pos = int(runtime_insert_position)
+    width = int(candidate_width)
+    return tuple(
+        int(idx) if int(idx) < runtime_pos else int(idx) + width
+        for idx in selected_baseline_runtime_indices
+    )
+
+
+def _expand_incremental_block(
+    incremental_block: Mapping[str, Any],
+    *,
+    selected_baseline_runtime_indices: Sequence[int],
+    selected_augmented_runtime_indices: Sequence[int],
+    total_baseline_runtime: int,
+    total_augmented_runtime: int,
+) -> dict[str, Any]:
+    baseline_selected = tuple(int(idx) for idx in selected_baseline_runtime_indices)
+    augmented_selected = tuple(int(idx) for idx in selected_augmented_runtime_indices)
+    out = dict(incremental_block)
+    B_compact = np.asarray(
+        incremental_block.get("B", np.zeros((0, 0), dtype=float)),
+        dtype=float,
+    )
+    if B_compact.shape[0] != len(baseline_selected):
+        raise ValueError(
+            f"compact B row mismatch: {B_compact.shape[0]} vs {len(baseline_selected)}."
+        )
+    B_full = np.zeros((int(total_baseline_runtime), int(B_compact.shape[1])), dtype=float)
+    for compact_row, runtime_idx in enumerate(baseline_selected):
+        B_full[int(runtime_idx), :] = B_compact[int(compact_row), :]
+    out["B"] = B_full
+    out["theta_dot_aug_existing"] = _expand_runtime_vector(
+        incremental_block.get("theta_dot_aug_existing", np.zeros(0, dtype=float)),
+        selected_runtime_indices=baseline_selected,
+        total_runtime=int(total_baseline_runtime),
+    )
+    out["theta_dot_step"] = _expand_runtime_vector(
+        incremental_block.get("theta_dot_step", np.zeros(0, dtype=float)),
+        selected_runtime_indices=augmented_selected,
+        total_runtime=int(total_augmented_runtime),
+    )
+    out["measurement_active_baseline_runtime_indices"] = [
+        int(idx) for idx in baseline_selected
+    ]
+    out["measurement_active_augmented_runtime_indices"] = [
+        int(idx) for idx in augmented_selected
+    ]
+    out["measurement_active_window_expanded"] = True
+    return out
+
+
 def _canonical_raw_group_state_key(key: RawGroupKey) -> str:
     explicit = None if key.state_key is None else str(key.state_key)
     if explicit is not None and explicit.strip() != "":
@@ -170,6 +385,57 @@ def _canonical_shared_raw_group_key(key: RawGroupKey) -> SharedRawGroupKey:
     )
 
 
+_SPARSE_EMPTY_OBSERVABLE_GUARD = 0.0
+
+
+def _sparse_observable_is_empty_or_zero(
+    observable: Any | None,
+    *,
+    zero_abs_tol: float = 0.0,
+) -> bool:
+    if observable is None:
+        return True
+    threshold = max(float(_SPARSE_EMPTY_OBSERVABLE_GUARD), float(zero_abs_tol))
+    coeffs = None
+    if hasattr(observable, "coeffs"):
+        try:
+            coeffs = np.asarray(getattr(observable, "coeffs"), dtype=complex).reshape(-1)
+        except Exception:
+            coeffs = None
+        if coeffs is not None and (
+            coeffs.size == 0
+            or float(np.max(np.abs(coeffs))) <= float(threshold)
+        ):
+            return True
+    if hasattr(observable, "to_list"):
+        try:
+            terms = list(observable.to_list())
+        except Exception:
+            terms = None
+        if terms is not None:
+            if not terms:
+                return True
+            if all(
+                abs(complex(coeff)) <= float(threshold)
+                for _label, coeff in terms
+            ):
+                return True
+    return False
+
+
+def _zero_observable_estimate() -> dict[str, Any]:
+    return {
+        "mean": 0.0,
+        "stderr": 0.0,
+        "std": 0.0,
+        "stdev": 0.0,
+        "n_samples": 0,
+        "aggregate": "mean",
+        "backend_info": None,
+        "term_payloads": [],
+    }
+
+
 def _observable_spec_mean(
     *,
     raw_group_pool: "BackendScheduledRawGroupPool | None",
@@ -183,17 +449,8 @@ def _observable_spec_mean(
     min_total_shots: int,
     min_samples: int,
 ) -> dict[str, Any]:
-    if bool(spec.is_zero) or spec.sparse_op is None:
-        return {
-            "mean": 0.0,
-            "stderr": 0.0,
-            "std": 0.0,
-            "stdev": 0.0,
-            "n_samples": 0,
-            "aggregate": "mean",
-            "backend_info": None,
-            "term_payloads": [],
-        }
+    if bool(spec.is_zero) or _sparse_observable_is_empty_or_zero(spec.sparse_op):
+        return _zero_observable_estimate()
     if raw_group_pool is not None:
         return raw_group_pool.estimate_observable(
             oracle=oracle,
@@ -206,7 +463,12 @@ def _observable_spec_mean(
             min_samples=int(min_samples),
             state_key=str(state_key),
         )
-    est = oracle.evaluate(circuit, spec.sparse_op)
+    try:
+        est = oracle.evaluate(circuit, spec.sparse_op)
+    except RuntimeError as exc:
+        if "Empty observable was detected" in str(exc):
+            return _zero_observable_estimate()
+        raise
     return {
         "mean": float(est.mean),
         "stderr": float(est.stderr),
@@ -226,6 +488,65 @@ def _observable_spec_mean(
             },
         },
         "term_payloads": [],
+    }
+
+
+def estimate_observable_specs(
+    *,
+    oracle: Any,
+    raw_group_pool: "BackendScheduledRawGroupPool | None",
+    circuit: Any,
+    specs: Sequence[ObservableSpec],
+    observable_family_prefix: str,
+    candidate_label: str | None,
+    position_id: int | None,
+    state_key: str,
+    min_total_shots: int,
+    min_samples: int,
+    zero_abs_tol: float = 0.0,
+) -> dict[str, Any]:
+    """Estimate a named observable bundle through the oracle measurement path."""
+
+    estimates: dict[str, dict[str, Any]] = {}
+    backend_infos: list[dict[str, Any]] = []
+    oracle_noise_mode = str(getattr(getattr(oracle, "backend_info", None), "noise_mode", "")).strip().lower()
+    for spec in specs:
+        if oracle_noise_mode == "ideal" and (
+            bool(spec.is_zero)
+            or _sparse_observable_is_empty_or_zero(
+                spec.sparse_op,
+                zero_abs_tol=float(zero_abs_tol),
+            )
+        ):
+            est = _zero_observable_estimate()
+        else:
+            est = _observable_spec_mean(
+                raw_group_pool=raw_group_pool,
+                oracle=oracle,
+                circuit=circuit,
+                spec=spec,
+                observable_family=f"{str(observable_family_prefix)}:{str(spec.name)}",
+                candidate_label=(None if candidate_label is None else str(candidate_label)),
+                position_id=(None if position_id is None else int(position_id)),
+                state_key=str(state_key),
+                min_total_shots=int(min_total_shots),
+                min_samples=int(min_samples),
+            )
+        estimates[str(spec.name)] = {
+            "mean": float(est.get("mean", 0.0)),
+            "stderr": float(est.get("stderr", 0.0)),
+            "n_samples": int(est.get("n_samples", 0)),
+            "term_count": int(spec.term_count),
+            "is_zero": bool(spec.is_zero),
+            "kind": str(spec.kind),
+        }
+        backend_info = est.get("backend_info")
+        if isinstance(backend_info, Mapping):
+            backend_infos.append(dict(backend_info))
+    return {
+        "observable_estimates": estimates,
+        "backend_info": dict(backend_infos[-1]) if backend_infos else {},
+        "backend_info_count": int(len(backend_infos)),
     }
 
 
@@ -811,11 +1132,17 @@ def estimate_grouped_raw_mclachlan_geometry(
     state_key: str,
     min_total_shots: int,
     min_samples: int,
+    selected_runtime_indices: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     from pipelines.hardcoded.hh_fixed_manifold_measured import (
         assemble_measured_geometry,
     )
 
+    selected_runtime = _normalize_runtime_subset(
+        selected_runtime_indices,
+        total_runtime=int(layout.runtime_parameter_count),
+        label="selected_runtime_indices",
+    )
     plan = build_checkpoint_observable_plan_from_layout(
         layout,
         theta_runtime,
@@ -824,23 +1151,36 @@ def estimate_grouped_raw_mclachlan_geometry(
         drop_abs_tol=float(geom_cfg.observable_drop_abs_tol),
         hermiticity_tol=float(geom_cfg.observable_hermiticity_tol),
         max_observable_terms=int(geom_cfg.observable_max_terms),
+        selected_runtime_indices=selected_runtime,
     )
     observable_estimates: dict[str, dict[str, Any]] = {}
     backend_infos: list[dict[str, Any]] = []
 
+    zero_abs_tol = max(0.0, 10.0 * float(geom_cfg.observable_drop_abs_tol))
+    oracle_noise_mode = str(getattr(getattr(oracle, "backend_info", None), "noise_mode", "")).strip().lower()
+
     def _estimate(spec: ObservableSpec) -> float:
-        est = _observable_spec_mean(
-            raw_group_pool=raw_group_pool,
-            oracle=oracle,
-            circuit=plan.circuit,
-            spec=spec,
-            observable_family=f"{str(observable_family_prefix)}:{str(spec.name)}",
-            candidate_label=(None if candidate_label is None else str(candidate_label)),
-            position_id=(None if position_id is None else int(position_id)),
-            state_key=str(state_key),
-            min_total_shots=int(min_total_shots),
-            min_samples=int(min_samples),
-        )
+        if oracle_noise_mode == "ideal" and (
+            bool(spec.is_zero)
+            or _sparse_observable_is_empty_or_zero(
+                spec.sparse_op,
+                zero_abs_tol=float(zero_abs_tol),
+            )
+        ):
+            est = _zero_observable_estimate()
+        else:
+            est = _observable_spec_mean(
+                raw_group_pool=raw_group_pool,
+                oracle=oracle,
+                circuit=plan.circuit,
+                spec=spec,
+                observable_family=f"{str(observable_family_prefix)}:{str(spec.name)}",
+                candidate_label=(None if candidate_label is None else str(candidate_label)),
+                position_id=(None if position_id is None else int(position_id)),
+                state_key=str(state_key),
+                min_total_shots=int(min_total_shots),
+                min_samples=int(min_samples),
+            )
         observable_estimates[str(spec.name)] = {
             "mean": float(est.get("mean", 0.0)),
             "stderr": float(est.get("stderr", 0.0)),
@@ -869,6 +1209,14 @@ def estimate_grouped_raw_mclachlan_geometry(
         force_expectations=force_expectations,
         geom_cfg=geom_cfg,
     )
+    if selected_runtime is not None:
+        geometry = _expand_baseline_geometry(
+            geometry,
+            selected_runtime_indices=selected_runtime,
+            total_runtime=int(layout.runtime_parameter_count),
+            regularization_lambda=float(geom_cfg.regularization_lambda),
+            pinv_rcond=float(geom_cfg.pinv_rcond),
+        )
     theta_dot_step = np.asarray(geometry["theta_dot_step"], dtype=float).reshape(-1)
     f_vec = np.asarray(geometry["f"], dtype=float).reshape(-1)
     step_objective_value = float(f_vec @ theta_dot_step) if f_vec.size > 0 else 0.0
@@ -929,6 +1277,7 @@ def estimate_grouped_raw_mclachlan_incremental_block(
     state_key: str,
     min_total_shots: int,
     min_samples: int,
+    selected_baseline_runtime_indices: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     theta_arr = np.asarray(theta_runtime, dtype=float).reshape(-1)
     candidate_indices = tuple(int(idx) for idx in candidate_runtime_indices)
@@ -946,6 +1295,39 @@ def estimate_grouped_raw_mclachlan_incremental_block(
         raise ValueError(
             "incremental candidate measurement requires zero inserted candidate angles."
         )
+    candidate_width = int(len(candidate_indices))
+    total_augmented_runtime = int(layout.runtime_parameter_count)
+    total_baseline_runtime = int(total_augmented_runtime - candidate_width)
+    selected_baseline_runtime = _normalize_runtime_subset(
+        selected_baseline_runtime_indices,
+        total_runtime=int(total_baseline_runtime),
+        label="selected_baseline_runtime_indices",
+    )
+    selected_augmented_runtime: tuple[int, ...] | None = None
+    candidate_indices_for_plan = tuple(candidate_indices)
+    runtime_insert_position_for_plan = int(runtime_insert_position)
+    baseline_for_assemble: Mapping[str, Any] = baseline_measured
+    if selected_baseline_runtime is not None:
+        lifted_baseline = _lift_baseline_indices_to_augmented(
+            selected_baseline_runtime,
+            runtime_insert_position=int(runtime_insert_position),
+            candidate_width=int(candidate_width),
+        )
+        selected_augmented_runtime = tuple(
+            sorted({*tuple(int(idx) for idx in lifted_baseline), *candidate_indices})
+        )
+        compact_index = {
+            int(runtime_idx): int(compact_idx)
+            for compact_idx, runtime_idx in enumerate(selected_augmented_runtime)
+        }
+        candidate_indices_for_plan = tuple(
+            int(compact_index[int(idx)]) for idx in candidate_indices
+        )
+        runtime_insert_position_for_plan = int(min(candidate_indices_for_plan))
+        baseline_for_assemble = _compact_baseline_payload(
+            baseline_measured,
+            selected_baseline_runtime_indices=selected_baseline_runtime,
+        )
     plan = build_checkpoint_observable_plan_from_layout(
         layout,
         theta_arr,
@@ -954,27 +1336,40 @@ def estimate_grouped_raw_mclachlan_incremental_block(
         drop_abs_tol=float(geom_cfg.observable_drop_abs_tol),
         hermiticity_tol=float(geom_cfg.observable_hermiticity_tol),
         max_observable_terms=int(geom_cfg.observable_max_terms),
+        selected_runtime_indices=selected_augmented_runtime,
     )
     selected = _select_incremental_candidate_specs(
         plan=plan,
-        candidate_runtime_indices=candidate_runtime_indices,
+        candidate_runtime_indices=candidate_indices_for_plan,
     )
     observable_estimates: dict[str, dict[str, Any]] = {}
     backend_infos: list[dict[str, Any]] = []
 
+    zero_abs_tol = max(0.0, 10.0 * float(geom_cfg.observable_drop_abs_tol))
+    oracle_noise_mode = str(getattr(getattr(oracle, "backend_info", None), "noise_mode", "")).strip().lower()
+
     def _estimate(spec: ObservableSpec) -> float:
-        est = _observable_spec_mean(
-            raw_group_pool=raw_group_pool,
-            oracle=oracle,
-            circuit=plan.circuit,
-            spec=spec,
-            observable_family=f"{str(observable_family_prefix)}:{str(spec.name)}",
-            candidate_label=(None if candidate_label is None else str(candidate_label)),
-            position_id=(None if position_id is None else int(position_id)),
-            state_key=str(state_key),
-            min_total_shots=int(min_total_shots),
-            min_samples=int(min_samples),
-        )
+        if oracle_noise_mode == "ideal" and (
+            bool(spec.is_zero)
+            or _sparse_observable_is_empty_or_zero(
+                spec.sparse_op,
+                zero_abs_tol=float(zero_abs_tol),
+            )
+        ):
+            est = _zero_observable_estimate()
+        else:
+            est = _observable_spec_mean(
+                raw_group_pool=raw_group_pool,
+                oracle=oracle,
+                circuit=plan.circuit,
+                spec=spec,
+                observable_family=f"{str(observable_family_prefix)}:{str(spec.name)}",
+                candidate_label=(None if candidate_label is None else str(candidate_label)),
+                position_id=(None if position_id is None else int(position_id)),
+                state_key=str(state_key),
+                min_total_shots=int(min_total_shots),
+                min_samples=int(min_samples),
+            )
         observable_estimates[str(spec.name)] = {
             "mean": float(est.get("mean", 0.0)),
             "stderr": float(est.get("stderr", 0.0)),
@@ -1009,17 +1404,25 @@ def estimate_grouped_raw_mclachlan_incremental_block(
         for idx in selected["candidate_runtime_indices"]
     ]
     incremental_block = _assemble_measured_incremental_candidate_block(
-        baseline_measured=baseline_measured,
+        baseline_measured=baseline_for_assemble,
         baseline_coeffs=baseline_coeffs,
         candidate_coeffs=candidate_coeffs,
         candidate_generator_means=candidate_generator_means,
         candidate_force_expectations=candidate_force_expectations,
         baseline_candidate_pair_expectations=baseline_candidate_pair_expectations,
         candidate_pair_expectations=candidate_pair_expectations,
-        runtime_insert_position=int(runtime_insert_position),
+        runtime_insert_position=int(runtime_insert_position_for_plan),
         candidate_regularization_lambda=float(candidate_regularization_lambda),
         pinv_rcond=float(pinv_rcond),
     )
+    if selected_baseline_runtime is not None and selected_augmented_runtime is not None:
+        incremental_block = _expand_incremental_block(
+            incremental_block,
+            selected_baseline_runtime_indices=selected_baseline_runtime,
+            selected_augmented_runtime_indices=selected_augmented_runtime,
+            total_baseline_runtime=int(total_baseline_runtime),
+            total_augmented_runtime=int(total_augmented_runtime),
+        )
     plan_stats = {
         **dict(plan.stats),
         "selected_baseline_count": int(len(selected["baseline_aug_indices"])),

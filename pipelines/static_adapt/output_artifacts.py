@@ -517,6 +517,7 @@ def build_output_payload(
             "phase1_plateau_patience": int(args.phase1_plateau_patience),
             "phase1_trough_margin_ratio": float(args.phase1_trough_margin_ratio),
             "phase1_prune_enabled": bool(args.phase1_prune_enabled),
+            "phase1_prune_policy": str(getattr(args, "phase1_prune_policy", "legacy_small_angle_v1")),
             "phase1_prune_mode": str(args.phase1_prune_mode),
             "phase1_prune_fraction": float(args.phase1_prune_fraction),
             "phase1_prune_min_candidates": int(args.phase1_prune_min_candidates),

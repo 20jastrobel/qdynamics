@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import re
+import shlex
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_RECORDS = Path(__file__).resolve().parent / "input" / "records.tsv"
+_PIPELINE_MODULE = "pipelines.time_dynamics.optimization.hh_realtime_optuna"
+_EXPECTED_VALIDATION_PROFILE = {
+    "generic_l2_exact_v1": "generic_exact_v1",
+    "append_prune_noharm_l2_v1": "generic_exact_v1",
+    "append_prune_recoverability_l2_v1": "generic_exact_v1",
+    "append_live_guard_l2_v1": "generic_exact_v1",
+    "strict_qpu_faithful_recoverability_v1": "strict_qpu_faithful",
+    "strict_qpu_hh_recoverability_v1": "strict_qpu_hh",
+}
+_TRUE = {"1", "true", "yes", "on", "y"}
+_FALSE = {"0", "false", "no", "off", "n", ""}
+_DRIVE_TIME_SAMPLING = {"", "left", "midpoint", "right"}
+_OPTION_MAP = {
+    "loader_mode": "--loader-mode",
+    "generator_family": "--generator-family",
+    "fallback_family": "--fallback-family",
+    "append_pool_family": "--append-pool-family",
+    "t_final": "--t-final",
+    "num_times": "--num-times",
+    "exact_steps_multiplier": "--exact-steps-multiplier",
+    "pair": "--pair",
+    "objective_window_start": "--objective-window-start",
+    "objective_window_end": "--objective-window-end",
+    "spectra_detrend": "--spectra-detrend",
+    "spectra_window": "--spectra-window",
+    "max_peaks": "--max-peaks",
+    "max_harmonic": "--max-harmonic",
+    "objective_weight_pair_mae_over_span": "--objective-weight-pair-mae-over-span",
+    "objective_weight_epsilon_osc": "--objective-weight-epsilon-osc",
+    "objective_weight_peak_omega": "--objective-weight-peak-omega",
+    "objective_weight_pair_corr_defect": "--objective-weight-pair-corr-defect",
+    "objective_weight_site_mae": "--objective-weight-site-mae",
+    "objective_weight_energy_mae": "--objective-weight-energy-mae",
+    "objective_weight_fidelity_defect": "--objective-weight-fidelity-defect",
+    "objective_weight_runtime_count": "--objective-weight-runtime-count",
+    "objective_weight_append_count": "--objective-weight-append-count",
+    "objective_weight_prune_count": "--objective-weight-prune-count",
+    "objective_weight_rk4_count": "--objective-weight-rk4-count",
+    "invalid_max_mean_energy_mae": "--invalid-max-mean-energy-mae",
+    "invalid_max_final_energy_mae": "--invalid-max-final-energy-mae",
+    "invalid_min_fidelity": "--invalid-min-fidelity",
+    "invalid_max_mean_total_occupation_mae": "--invalid-max-mean-total-occupation-mae",
+    "invalid_max_primary_observable_mae_over_span": "--invalid-max-primary-observable-mae-over-span",
+}
+_DRIVE_OPTION_MAP = {
+    "drive_A": "--drive-A",
+    "drive_omega": "--drive-omega",
+    "drive_tbar": "--drive-tbar",
+    "drive_phi": "--drive-phi",
+    "drive_pattern": "--drive-pattern",
+    "drive_custom_weights": "--drive-custom-weights",
+    "drive_time_sampling": "--drive-time-sampling",
+    "drive_t0": "--drive-t0",
+}
+
+
+def _now_utc() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def parse_bool(value: Any, *, default: bool = False) -> bool:
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in _TRUE:
+        return True
+    if text in _FALSE:
+        return False
+    raise ValueError(f"cannot parse boolean value {value!r}")
+
+
+def _clean(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _add_option(cmd: list[str], flag: str, value: Any) -> None:
+    text = _clean(value)
+    if text == "" or text.lower() in {"none", "null"}:
+        return
+    cmd.extend([flag, text])
+
+
+def _safe_tag(record_id: str) -> str:
+    return "chtc_td_optuna_" + re.sub(r"[^A-Za-z0-9_.-]+", "_", record_id).strip("_")
+
+
+def load_records(path: str | Path = DEFAULT_RECORDS) -> list[dict[str, str]]:
+    records_path = Path(path)
+    with records_path.open(newline="", encoding="utf-8") as fh:
+        return [dict(row) for row in csv.DictReader(fh, delimiter="\t")]
+
+
+def find_record(rows: Sequence[Mapping[str, str]], record_id: str) -> dict[str, str]:
+    matches = [dict(row) for row in rows if str(row.get("record_id", "")) == str(record_id)]
+    if not matches:
+        raise KeyError(f"record_id {record_id!r} not found")
+    if len(matches) > 1:
+        raise ValueError(f"record_id {record_id!r} appears {len(matches)} times")
+    return matches[0]
+
+
+def validate_row(row: Mapping[str, str], *, record_id: str | None = None) -> None:
+    rid = record_id or str(row.get("record_id", ""))
+    n_jobs = _clean(row.get("n_jobs"))
+    if n_jobs not in {"", "1"}:
+        raise ValueError(f"record {rid}: n_jobs must be blank or 1; got {n_jobs!r}")
+    enable_drive = parse_bool(row.get("enable_drive"), default=False)
+    disable_drive = parse_bool(row.get("disable_drive"), default=False)
+    if enable_drive and disable_drive:
+        raise ValueError(f"record {rid}: enable_drive and disable_drive cannot both be true")
+    study_profile = _clean(row.get("study_profile"))
+    validation_profile = _clean(row.get("validation_profile"))
+    expected = _EXPECTED_VALIDATION_PROFILE.get(study_profile)
+    if expected is None:
+        raise ValueError(f"record {rid}: unsupported study_profile {study_profile!r}")
+    if validation_profile != expected:
+        raise ValueError(
+            f"record {rid}: validation_profile {validation_profile!r} does not match "
+            f"study_profile {study_profile!r} expected {expected!r}"
+        )
+    if validation_profile in {"strict_qpu_faithful", "strict_qpu_hh"} and _clean(
+        row.get("invalid_max_primary_observable_mae_over_span")
+    ):
+        raise ValueError(
+            f"record {rid}: invalid_max_primary_observable_mae_over_span is diagnostic exact-v1 only"
+        )
+    if not _clean(row.get("artifact_json")):
+        raise ValueError(f"record {rid}: missing artifact_json")
+    drive_time_sampling = _clean(row.get("drive_time_sampling"))
+    if drive_time_sampling not in _DRIVE_TIME_SAMPLING:
+        allowed = sorted(item for item in _DRIVE_TIME_SAMPLING if item)
+        raise ValueError(f"record {rid}: drive_time_sampling must be blank or one of {allowed}, got {drive_time_sampling!r}")
+
+
+def build_optuna_command(
+    row: Mapping[str, str],
+    *,
+    record_id: str | None = None,
+    run_root: str | Path,
+) -> tuple[list[str], dict[str, Any]]:
+    rid = record_id or str(row.get("record_id", ""))
+    validate_row(row, record_id=rid)
+    run_dir = Path(run_root)
+    enable_drive = parse_bool(row.get("enable_drive"), default=False)
+    disable_drive = parse_bool(row.get("disable_drive"), default=False)
+    skip_spectra_pdf = parse_bool(row.get("skip_spectra_pdf"), default=True)
+    cmd = [
+        sys.executable,
+        "-u",
+        "-m",
+        _PIPELINE_MODULE,
+        "--artifact-json",
+        _clean(row.get("artifact_json")),
+        "--study-profile",
+        _clean(row.get("study_profile")),
+        "--tag",
+        _safe_tag(rid),
+        "--output-dir",
+        str(run_dir),
+        "--n-trials",
+        _clean(row.get("n_trials") or "24"),
+        "--n-startup-trials",
+        _clean(row.get("n_startup_trials") or "8"),
+        "--sampler-seed",
+        _clean(row.get("sampler_seed") or "7"),
+    ]
+    for key, flag in _OPTION_MAP.items():
+        _add_option(cmd, flag, row.get(key))
+    if parse_bool(row.get("lock_fixed_manifold"), default=False):
+        cmd.append("--lock-fixed-manifold")
+    if parse_bool(row.get("allow_repeats"), default=False):
+        cmd.append("--allow-repeats")
+    if parse_bool(row.get("no_baseline_trial"), default=False):
+        cmd.append("--no-baseline-trial")
+    if disable_drive:
+        cmd.append("--disable-drive")
+    elif enable_drive:
+        cmd.append("--enable-drive")
+        for key, flag in _DRIVE_OPTION_MAP.items():
+            _add_option(cmd, flag, row.get(key))
+        if parse_bool(row.get("drive_include_identity"), default=False):
+            cmd.append("--drive-include-identity")
+    if skip_spectra_pdf:
+        cmd.append("--skip-spectra-pdf")
+    else:
+        cmd.append("--with-spectra-pdf")
+    if "--storage" in cmd or "--n-jobs" in cmd:
+        raise AssertionError("TD Optuna CHTC command must not pass --storage or --n-jobs")
+    metadata = {
+        "record_id": rid,
+        "tag": _safe_tag(rid),
+        "validation_profile": _clean(row.get("validation_profile")),
+        "study_profile": _clean(row.get("study_profile")),
+        "run_root": str(run_dir),
+    }
+    return cmd, metadata
+
+
+def _copy_summary_if_present(run_root: Path, out_root: Path) -> Path | None:
+    summary = run_root / "summary.json"
+    if summary.exists():
+        target = out_root / "summary.json"
+        target.write_text(summary.read_text(encoding="utf-8"), encoding="utf-8")
+        return target
+    nested = sorted(run_root.glob("**/summary.json"))
+    if nested:
+        target = out_root / "summary.json"
+        target.write_text(nested[0].read_text(encoding="utf-8"), encoding="utf-8")
+        return target
+    return None
+
+
+def run_record(record_id: str, records_path: str | Path, output_root: str | Path) -> int:
+    started = _now_utc()
+    records_file = Path(records_path)
+    out_root = Path(output_root)
+    out_root.mkdir(parents=True, exist_ok=True)
+    run_root = out_root / "run"
+    run_root.mkdir(parents=True, exist_ok=True)
+    command: list[str] = []
+    error: str | None = None
+    rc = 1
+    summary_target: Path | None = None
+    try:
+        row = find_record(load_records(records_file), record_id)
+        (out_root / "record.json").write_text(json.dumps(row, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        command, _metadata = build_optuna_command(row, record_id=record_id, run_root=run_root)
+        (out_root / "command.sh").write_text(shlex.join(command) + "\n", encoding="utf-8")
+        print("RUN", shlex.join(command), flush=True)
+        completed = subprocess.run(command, cwd=REPO_ROOT, check=False)
+        rc = int(completed.returncode)
+        summary_target = _copy_summary_if_present(run_root, out_root)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        print(error, file=sys.stderr, flush=True)
+        rc = 2
+    finished = _now_utc()
+    result = {
+        "record_id": record_id,
+        "return_code": rc,
+        "command": command,
+        "run_root": str(run_root),
+        "summary_json": None if summary_target is None else str(summary_target),
+        "summary_exists": bool(summary_target is not None and summary_target.exists()),
+        "progress_json": str(run_root / "progress.json"),
+        "progress_exists": bool((run_root / "progress.json").exists()),
+        "started_utc": started,
+        "finished_utc": finished,
+    }
+    if error is not None:
+        result["error"] = error
+    (out_root / "task_result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return rc
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run one TD Optuna CHTC record.")
+    parser.add_argument("--record-id", required=True)
+    parser.add_argument("--records", type=Path, required=True)
+    parser.add_argument("--output-root", type=Path, required=True)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(list(argv) if argv is not None else None)
+    return run_record(args.record_id, args.records, args.output_root)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -24,7 +24,7 @@ from src.quantum.ansatz_parameterization import AnsatzParameterLayout
 from src.quantum.vqe_latex_python_pairs import AnsatzTerm
 
 
-_DEFAULT_PREFERRED_FAKES = ("FakeNighthawk", "FakeFez", "FakeMarrakesh")
+_DEFAULT_PREFERRED_FAKES = ("FakeMarrakesh", "FakeNighthawk", "FakeFez")
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,17 @@ class BackendCompileConfig:
     structure_theta_value: float = 1.0
     preferred_fake_backends: tuple[str, ...] = _DEFAULT_PREFERRED_FAKES
     shortlist_reduction_mode: str = "best_backend_in_shortlist_v1"
-    penalty_version: str = "transpile_burden_scalar_v1"
+    penalty_version: str = "transpile_signed_burden_scalar_v2"
+    reward_negative_deltas: bool = True
+    weight_2q: float = 1.0
+    weight_depth: float = 0.1
+    weight_size: float = 0.01
+
+    def __post_init__(self) -> None:
+        for field_name in ("weight_2q", "weight_depth", "weight_size"):
+            value = float(getattr(self, field_name))
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError("backend compile cost weights must be finite and nonnegative.")
 
 
 @dataclass(frozen=True)
@@ -243,7 +253,16 @@ class BackendCompileOracle:
             delta_2q = max(raw_2q, 0)
             delta_depth = max(raw_depth, 0)
             delta_size = max(raw_size, 0)
-            penalty_total = float(delta_2q + 0.1 * delta_depth + 0.01 * delta_size)
+            w_2q = float(self.config.weight_2q)
+            w_depth = float(self.config.weight_depth)
+            w_size = float(self.config.weight_size)
+            clipped_penalty_total = float(w_2q * delta_2q + w_depth * delta_depth + w_size * delta_size)
+            signed_penalty_total = float(w_2q * raw_2q + w_depth * raw_depth + w_size * raw_size)
+            penalty_total = (
+                float(signed_penalty_total)
+                if bool(self.config.reward_negative_deltas)
+                else float(clipped_penalty_total)
+            )
             rows.append(
                 {
                     **trial_row,
@@ -262,13 +281,23 @@ class BackendCompileOracle:
                     "delta_compiled_cx_count": int(max(int(trial_row.get("compiled_cx_count", 0)) - int(base_row.get("compiled_cx_count", 0)), 0)),
                     "delta_compiled_ecr_count": int(max(int(trial_row.get("compiled_ecr_count", 0)) - int(base_row.get("compiled_ecr_count", 0)), 0)),
                     "penalty_total": float(penalty_total),
+                    "clipped_penalty_total": float(clipped_penalty_total),
+                    "signed_penalty_total": float(signed_penalty_total),
+                    "negative_delta_reward_enabled": bool(self.config.reward_negative_deltas),
+                    "penalty_weight_2q": float(self.config.weight_2q),
+                    "penalty_weight_depth": float(self.config.weight_depth),
+                    "penalty_weight_size": float(self.config.weight_size),
                 }
             )
 
         selected = rank_compile_rows(
             rows,
             status_key="transpile_status",
-            field_order=("delta_compiled_count_2q", "delta_compiled_depth", "delta_compiled_size", "selected_backend_name"),
+            field_order=(
+                ("penalty_total", "selected_backend_name")
+                if bool(self.config.reward_negative_deltas)
+                else ("delta_compiled_count_2q", "delta_compiled_depth", "delta_compiled_size", "selected_backend_name")
+            ),
         )
         proxy_dict = self._proxy_baseline_dict(proxy_baseline)
         if selected is None:

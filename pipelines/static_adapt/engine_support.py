@@ -38,6 +38,7 @@ from src.quantum.vqe_latex_python_pairs import (
 from pipelines.scaffold.hh_continuation_scoring import MeasurementCacheAudit
 from pipelines.scaffold.hh_continuation_stage_control import StageController
 from pipelines.scaffold.hh_continuation_types import ScaffoldCoordinateMetadata
+from pipelines.static_adapt.selector_measurement_proxy import ControllerMeasurementWorkAccumulator
 
 
 @dataclass
@@ -85,6 +86,7 @@ class _BeamBranchState:
     phase1_features_history: list[dict[str, Any]]
     phase1_stage_events: list[dict[str, Any]]
     phase1_measure_cache: MeasurementCacheAudit
+    controller_measurement_work: ControllerMeasurementWorkAccumulator
     phase1_last_retained_records: list[dict[str, Any]]
     phase2_optimizer_memory: dict[str, Any]
     phase2_last_shortlist_records: list[dict[str, Any]]
@@ -137,6 +139,7 @@ class _BeamBranchState:
             phase1_features_history=copy.deepcopy(self.phase1_features_history),
             phase1_stage_events=copy.deepcopy(self.phase1_stage_events),
             phase1_measure_cache=self.phase1_measure_cache.clone(),
+            controller_measurement_work=self.controller_measurement_work.clone(),
             phase1_last_retained_records=copy.deepcopy(self.phase1_last_retained_records),
             phase2_optimizer_memory=copy.deepcopy(self.phase2_optimizer_memory),
             phase2_last_shortlist_records=copy.deepcopy(self.phase2_last_shortlist_records),
@@ -217,6 +220,8 @@ class _BranchStepScratch:
     phase1_residual_opened: bool
     available_indices_after_transition: set[int]
     phase1_stage_events_after_transition: list[dict[str, Any]]
+    controller_measurement_work_after_eval: ControllerMeasurementWorkAccumulator
+    controller_measurement_work_step_proxy: dict[str, Any]
     phase3_runtime_split_summary_after_eval: dict[str, Any]
     proposals: list[_BranchExpansionPlan]
     stop_reason: str | None

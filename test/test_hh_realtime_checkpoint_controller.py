@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace as dataclass_replace
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -14,6 +15,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import pipelines.hardcoded.hh_realtime_checkpoint_controller as controller_mod
+import pipelines.hardcoded.hh_realtime_measurement as measurement_mod
 from pipelines.exact_bench.noise_oracle_runtime import OracleConfig
 from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
     ControllerDriveConfig,
@@ -24,14 +27,18 @@ from pipelines.hardcoded.hh_realtime_checkpoint_controller import (
 from pipelines.hardcoded.hh_realtime_checkpoint_types import (
     HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_REASON,
     HIGH_MISS_NO_ADMIT_SOFT_FALLBACK_WARNING,
+    BaselineGeometrySummary,
     CandidateProbeSummary,
     RealtimeCheckpointConfig,
     make_checkpoint_context,
+    make_measurement_checkpoint_context,
     physical_trajectory_rows,
+    strict_qpu_faithful_decision_contract,
 )
 from pipelines.hardcoded.hh_realtime_exact_audit import (
     RealtimeExactAuditHelper,
     build_exact_audit_helper_for_controller,
+    run_controller_with_exact_audit,
 )
 from pipelines.hardcoded.hh_realtime_measurement import DerivedGeometryMemo, ExactCheckpointValueCache
 from pipelines.hardcoded.hh_realtime_measurement import OracleCheckpointValueCache
@@ -47,6 +54,14 @@ def _basis(idx: int) -> np.ndarray:
     out = np.zeros(2, dtype=complex)
     out[int(idx)] = 1.0
     return out
+
+
+def _state_sha256(psi: np.ndarray) -> str:
+    arr = np.asarray(psi, dtype=np.complex128).reshape(-1)
+    payload = np.ascontiguousarray(
+        np.stack([arr.real, arr.imag], axis=1).astype("<f8", copy=False)
+    )
+    return hashlib.sha256(payload.tobytes()).hexdigest()
 
 
 def _toy_context(theta_x: float = 0.2) -> tuple[ReplayScaffoldContext, np.ndarray, np.ndarray, np.ndarray]:
@@ -326,6 +341,1574 @@ def _steady_motion() -> MotionSchedulerTelemetry:
     )
 
 
+def _strict_oracle_config(*, noise_mode: str = "ideal") -> OracleConfig:
+    return OracleConfig(
+        noise_mode=str(noise_mode),
+        shots=32,
+        oracle_repeats=1,
+        oracle_aggregate="mean",
+        allow_aer_fallback=False,
+        mitigation={"mode": "none"},
+        symmetry_mitigation={"mode": "off"},
+    )
+
+
+def _strict_controller(
+    *,
+    miss_threshold: float = 2.0,
+    cfg_overrides: dict[str, object] | None = None,
+    oracle_noise_mode: str = "ideal",
+) -> RealtimeCheckpointController:
+    replay_context, h_poly, _hmat, psi_initial = _toy_context(theta_x=0.2)
+    cfg_kwargs: dict[str, object] = {
+        "mode": "oracle_v1",
+        "reference_mode": "off",
+        "miss_threshold": float(miss_threshold),
+        "integrator_policy": "euler",
+        "append_no_harm_guard_enabled": False,
+    }
+    if cfg_overrides:
+        cfg_kwargs.update(dict(cfg_overrides))
+    return RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(**cfg_kwargs),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(noise_mode=str(oracle_noise_mode)),
+        strict_qpu_hh=True,
+    )
+
+
+def _strict_driven_controller(
+    *,
+    miss_threshold: float = 2.0,
+    oracle_noise_mode: str = "ideal",
+    integrator_policy: str = "euler",
+) -> RealtimeCheckpointController:
+    replay_context, h_poly, _hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    drive_cfg = ControllerDriveConfig(
+        enabled=True,
+        n_sites=1,
+        ordering="blocked",
+        drive_A=0.55,
+        drive_omega=2.0,
+        drive_tbar=4.0,
+        drive_phi=0.0,
+        drive_pattern="staggered",
+        drive_custom_weights=None,
+        drive_include_identity=False,
+        drive_time_sampling="midpoint",
+        drive_t0=4.0,
+        exact_steps_multiplier=1,
+    )
+    return RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=float(miss_threshold),
+            integrator_policy=str(integrator_policy),
+            append_no_harm_guard_enabled=False,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        drive_config=drive_cfg,
+        oracle_base_config=_strict_oracle_config(noise_mode=str(oracle_noise_mode)),
+        strict_qpu_hh=True,
+    )
+
+
+def _strict_measured_baseline(
+    controller: RealtimeCheckpointController,
+    *,
+    rho_miss: float = 0.0,
+) -> dict[str, object]:
+    theta_dot = np.zeros_like(np.asarray(controller.current_theta, dtype=float))
+    summary = BaselineGeometrySummary(
+        energy=-1.0,
+        variance=1.0,
+        epsilon_proj_sq=float(rho_miss),
+        epsilon_step_sq=float(rho_miss),
+        rho_miss=float(rho_miss),
+        rho_real=float(rho_miss),
+        rho_num=0.0,
+        step_objective_value=0.0,
+        step_gain_ratio=0.0,
+        theta_dot_l2=0.0,
+        matrix_rank=int(theta_dot.size),
+        condition_number=1.0,
+        regularization_lambda=1.0e-8,
+        solve_mode="grouped_raw_measured",
+        logical_block_count=int(controller.current_layout.logical_parameter_count),
+        runtime_parameter_count=int(controller.current_layout.runtime_parameter_count),
+        planning_summary={},
+        exact_cache_summary={},
+    )
+    return {
+        "summary": summary,
+        "theta_dot_step": theta_dot,
+        "backend_info": {"noise_mode": "shots", "strict_test": True},
+        "observable_estimates": {"baseline": {"mean": -1.0}},
+        "raw_group_pool_summary": {},
+        "plan_stats": {},
+        "rho_real": float(rho_miss),
+        "rho_num": 0.0,
+    }
+
+
+def test_strict_qpu_hh_rejects_dense_hmat_boundary() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+
+    with pytest.raises(ValueError, match="strict_qpu_hh forbids dense hmat"):
+        RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(
+                mode="oracle_v1",
+                reference_mode="off",
+                integrator_policy="euler",
+                append_no_harm_guard_enabled=False,
+            ),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=hmat,
+            psi_initial=psi_initial,
+            best_theta=[0.2],
+            allow_repeats=False,
+            t_final=0.1,
+            num_times=2,
+            oracle_base_config=_strict_oracle_config(),
+            strict_qpu_hh=True,
+        )
+
+
+def _non_basis_state_prep_contract(
+    *,
+    psi_ref: np.ndarray,
+    psi_initial: np.ndarray,
+    ansatz_source: str = "uncoupled_ground",
+    ansatz_kind: str = "reference_state",
+    ansatz_source_allowlist: tuple[str, ...] | None = None,
+    initial_source: str = "adapt_vqe",
+    initial_kind: str = "prepared_state",
+    initial_source_allowlist: tuple[str, ...] = ("adapt_vqe", "reconstructed_from_scaffold"),
+) -> dict[str, object]:
+    ansatz_allowlist = (
+        tuple(ansatz_source_allowlist)
+        if ansatz_source_allowlist is not None
+        else (str(ansatz_source),)
+    )
+    return {
+        "version": "strict_state_prep_v1",
+        "role": "prepared_seed_state_only",
+        "feeds_controller_decisions": "prepared_ansatz_observables_only",
+        "exact_target_or_reference_trajectory": False,
+        "ansatz_input_state": {
+            "role": "ansatz_input_state",
+            "source_location": "payload.ansatz_input_state",
+            "source": str(ansatz_source),
+            "source_allowlist": [str(item) for item in ansatz_allowlist],
+            "handoff_state_kind": str(ansatz_kind),
+            "state_sha256": _state_sha256(np.asarray(psi_ref, dtype=complex)),
+        },
+        "initial_state": {
+            "role": "prepared_ansatz_state",
+            "source_location": "payload.initial_state",
+            "source": str(initial_source),
+            "source_allowlist": [str(item) for item in initial_source_allowlist],
+            "handoff_state_kind": str(initial_kind),
+            "state_sha256": _state_sha256(np.asarray(psi_initial, dtype=complex)),
+        },
+    }
+
+
+def _resolved_problem_with_reference(psi_ref: np.ndarray, *, family_key: str = "hh") -> SimpleNamespace:
+    psi = np.asarray(psi_ref, dtype=complex).reshape(-1)
+    return SimpleNamespace(
+        family_key=str(family_key),
+        reference_state=SimpleNamespace(build_state=lambda: np.array(psi, copy=True)),
+    )
+
+
+def test_strict_qpu_hh_rejects_non_basis_reference_state_without_seed_contract() -> None:
+    replay_context, h_poly, _hmat, psi_initial = _toy_context(theta_x=0.2)
+    bad_ref = np.asarray([1.0, 1.0], dtype=complex) / np.sqrt(2.0)
+    replay_context = dataclass_replace(replay_context, psi_ref=bad_ref)
+
+    with pytest.raises(ValueError, match="non-basis state prep requires seed/artifact"):
+        RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(
+                mode="oracle_v1",
+                reference_mode="off",
+                integrator_policy="euler",
+                append_no_harm_guard_enabled=False,
+            ),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=None,
+            psi_initial=psi_initial,
+            best_theta=[0.2],
+            allow_repeats=False,
+            t_final=0.1,
+            num_times=2,
+            oracle_base_config=_strict_oracle_config(),
+            strict_qpu_hh=True,
+        )
+
+
+def test_strict_qpu_faithful_accepts_non_basis_seed_ansatz_input_state() -> None:
+    replay_context, h_poly, _hmat, _psi_initial = _toy_context(theta_x=0.2)
+    psi_ref = np.asarray([1.0, 1.0], dtype=complex) / np.sqrt(2.0)
+    executor = CompiledAnsatzExecutor(
+        list(replay_context.replay_terms),
+        parameterization_mode="per_pauli_term",
+        parameterization_layout=replay_context.base_layout,
+    )
+    theta = np.asarray([0.2], dtype=float)
+    psi_initial = executor.prepare_state(theta, psi_ref)
+    replay_context = dataclass_replace(
+        replay_context,
+        psi_ref=psi_ref,
+        pool_meta={
+            **dict(replay_context.pool_meta),
+            "strict_state_prep_contract": _non_basis_state_prep_contract(
+                psi_ref=psi_ref,
+                psi_initial=psi_initial,
+            ),
+        },
+    )
+
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=False,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=theta,
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(),
+        resolved_problem=_resolved_problem_with_reference(psi_ref),
+        strict_qpu_faithful=True,
+    )
+
+    contract = controller._strict_state_prep_contract
+    assert controller.strict_qpu_faithful is True
+    assert contract["state_prep_kind"] == "non_basis_seed_ansatz_input"
+    assert contract["non_basis_ansatz_input_allowed"] is True
+    assert contract["prepared_state_reconstruction_passed"] is True
+    assert contract["ansatz_input_state"]["source"] == "uncoupled_ground"
+
+
+def test_strict_qpu_faithful_rejects_exact_target_state_prep_metadata() -> None:
+    replay_context, h_poly, _hmat, _psi_initial = _toy_context(theta_x=0.2)
+    psi_ref = np.asarray([1.0, 1.0], dtype=complex) / np.sqrt(2.0)
+    executor = CompiledAnsatzExecutor(
+        list(replay_context.replay_terms),
+        parameterization_mode="per_pauli_term",
+        parameterization_layout=replay_context.base_layout,
+    )
+    theta = np.asarray([0.2], dtype=float)
+    psi_initial = executor.prepare_state(theta, psi_ref)
+    replay_context = dataclass_replace(
+        replay_context,
+        psi_ref=psi_ref,
+        pool_meta={
+            **dict(replay_context.pool_meta),
+            "strict_state_prep_contract": _non_basis_state_prep_contract(
+                psi_ref=psi_ref,
+                psi_initial=psi_initial,
+                ansatz_source="static_hamiltonian_ed_ground_state",
+                ansatz_source_allowlist=("static_hamiltonian_ed_ground_state",),
+            ),
+        },
+    )
+
+    with pytest.raises(ValueError, match="forbids exact-target/reference state prep metadata"):
+        RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(
+                mode="oracle_v1",
+                reference_mode="off",
+                miss_threshold=2.0,
+                integrator_policy="euler",
+                append_no_harm_guard_enabled=False,
+                measurement_active_window_size=2,
+            ),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=None,
+            psi_initial=psi_initial,
+            best_theta=theta,
+            allow_repeats=False,
+            t_final=0.1,
+            num_times=2,
+            oracle_base_config=_strict_oracle_config(),
+            resolved_problem=_resolved_problem_with_reference(psi_ref),
+            strict_qpu_faithful=True,
+        )
+
+
+def test_strict_qpu_faithful_rejects_non_basis_seed_not_matching_trusted_reference() -> None:
+    replay_context, h_poly, _hmat, _psi_initial = _toy_context(theta_x=0.2)
+    psi_ref = np.asarray([1.0, 1.0], dtype=complex) / np.sqrt(2.0)
+    executor = CompiledAnsatzExecutor(
+        list(replay_context.replay_terms),
+        parameterization_mode="per_pauli_term",
+        parameterization_layout=replay_context.base_layout,
+    )
+    theta = np.asarray([0.2], dtype=float)
+    psi_initial = executor.prepare_state(theta, psi_ref)
+    replay_context = dataclass_replace(
+        replay_context,
+        psi_ref=psi_ref,
+        pool_meta={
+            **dict(replay_context.pool_meta),
+            "strict_state_prep_contract": _non_basis_state_prep_contract(
+                psi_ref=psi_ref,
+                psi_initial=psi_initial,
+            ),
+        },
+    )
+
+    with pytest.raises(ValueError, match="must match resolved_problem.reference_state"):
+        RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(
+                mode="oracle_v1",
+                reference_mode="off",
+                miss_threshold=2.0,
+                integrator_policy="euler",
+                append_no_harm_guard_enabled=False,
+            ),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=None,
+            psi_initial=psi_initial,
+            best_theta=theta,
+            allow_repeats=False,
+            t_final=0.1,
+            num_times=2,
+            oracle_base_config=_strict_oracle_config(),
+            resolved_problem=_resolved_problem_with_reference(_basis(0)),
+            strict_qpu_faithful=True,
+        )
+
+
+def test_strict_qpu_faithful_takes_precedence_over_false_legacy_alias() -> None:
+    replay_context, h_poly, _hmat, psi_initial = _toy_context(theta_x=0.2)
+
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=False,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(),
+        strict_qpu_faithful=True,
+        strict_qpu_hh=False,
+    )
+
+    assert controller.strict_qpu_faithful is True
+    assert controller.strict_qpu_hh is True
+
+
+def test_strict_qpu_hh_rejects_incompatible_controller_config() -> None:
+    with pytest.raises(ValueError, match="strict_qpu_faithful.*mode=observable_v1 or oracle_v1"):
+        _strict_controller(cfg_overrides={"mode": "exact_v1"})
+    assert _strict_controller(cfg_overrides={"integrator_policy": "rk4"})._integrator_policy() == "rk4"
+    assert (
+        _strict_controller(
+            cfg_overrides={"integrator_policy": "auto_euler_rk4"}
+        )._integrator_policy()
+        == "auto_euler_rk4"
+    )
+    with pytest.raises(ValueError, match="append-no-harm"):
+        _strict_controller(cfg_overrides={"append_no_harm_guard_enabled": True})
+    with pytest.raises(ValueError, match="oracle_selection_policy"):
+        _strict_controller(
+            cfg_overrides={"oracle_selection_policy": "measured_topk_oracle_energy"}
+        )
+    shots_controller = _strict_controller(oracle_noise_mode="shots")
+    assert shots_controller._oracle_base_config.noise_mode == "shots"
+    ideal_controller = _strict_controller(oracle_noise_mode="ideal")
+    assert ideal_controller._oracle_base_config.noise_mode == "ideal"
+
+
+def test_strict_observable_v1_accepts_no_oracle_config() -> None:
+    replay_context, h_poly, _hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="observable_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=True,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=None,
+        strict_qpu_faithful=True,
+    )
+
+    result = controller.run()
+
+    assert result.summary["mode"] == "observable_v1"
+    assert result.summary["strict_qpu_faithful"] is True
+    assert result.summary["qpu_faithful_decisions_passed"] is True
+    assert result.summary["decision_backend"] == "ideal_observable"
+    assert result.summary["ideal_observable_decision_checkpoints"] == 2
+    assert result.summary["exact_decision_checkpoints"] == 0
+    assert set(result.summary["executed_decision_backends"]) == {"ideal_observable"}
+    assert result.summary["controller_exact_input_mode"] == "off"
+    assert result.summary["decision_data_flow"] == "ideal_observable_estimator"
+    assert result.summary["uses_reference_for_decision"] is False
+    assert result.summary["uses_future_exact_forecast_for_decision"] is False
+    assert result.summary["uses_statevector_as_ideal_observable_estimator"] is True
+    assert result.summary["strict_measurement_oracle_certified"] is True
+    assert all(
+        row["decision_data_flow"] == "ideal_observable_estimator"
+        for row in result.ledger
+    )
+
+
+def test_selected_runtime_observable_plan_bounds_pair_surface() -> None:
+    from pipelines.hardcoded.hh_fixed_manifold_observables import (
+        build_checkpoint_observable_plan_from_layout,
+    )
+
+    replay_context, h_poly, _hmat, _psi_initial = _multi_block_context(block_count=5)
+    plan = build_checkpoint_observable_plan_from_layout(
+        replay_context.base_layout,
+        replay_context.adapt_theta_runtime,
+        psi_ref=replay_context.psi_ref,
+        h_poly=h_poly,
+        selected_runtime_indices=(3, 4),
+    )
+
+    assert [int(rot.runtime_index) for rot in plan.runtime_rotations] == [3, 4]
+    assert plan.stats["observable_selection_mode"] == "runtime_subset"
+    assert int(plan.stats["total_runtime_parameter_count"]) == 5
+    assert int(plan.stats["runtime_parameter_count"]) == 2
+    assert int(plan.stats["pair_anticommutator_count"]) == 1
+    assert int(plan.stats["selected_observable_count_total"]) == 7
+
+
+def test_strict_ideal_measurement_active_window_expands_baseline_shapes() -> None:
+    replay_context, h_poly, _hmat, psi_initial = _multi_block_context(block_count=5)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=False,
+            measurement_active_window_size=2,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(noise_mode="ideal"),
+        strict_qpu_faithful=True,
+    )
+    checkpoint_ctx = make_measurement_checkpoint_context(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        scaffold_labels=controller._current_scaffold_labels(),
+        theta=controller.current_theta,
+        logical_count=int(controller.current_layout.logical_parameter_count),
+        runtime_count=int(controller.current_layout.runtime_parameter_count),
+        resolved_family="toy_multi_block",
+        grouping_mode=str(controller.cfg.grouping_mode),
+        structure_locked=False,
+    )
+
+    assert controller._selected_measurement_runtime_indices(
+        layout=controller.current_layout
+    ) == (3, 4)
+    measured = controller._oracle_measured_baseline_geometry(
+        checkpoint_ctx=checkpoint_ctx,
+        cache=ExactCheckpointValueCache(
+            checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+            grouping_mode=str(controller.cfg.grouping_mode),
+        ),
+        geometry_memo=DerivedGeometryMemo(
+            checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+        ),
+        raw_group_pool=None,
+        h_poly_step=h_poly,
+        tier_name="confirm",
+    )
+
+    assert np.asarray(measured["G"]).shape == (5, 5)
+    assert np.asarray(measured["theta_dot_step"]).shape == (5,)
+    assert measured["plan_stats"]["observable_selection_mode"] == "runtime_subset"
+    assert measured["plan_stats"]["selected_runtime_indices"] == [3, 4]
+    assert int(measured["plan_stats"]["selected_pair_anticommutator_count"]) == 1
+
+
+def test_strict_ideal_measurement_active_window_is_ignored_outside_strict_ideal() -> None:
+    replay_context, h_poly, _hmat, psi_initial = _multi_block_context(block_count=5)
+    strict_shots = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=False,
+            measurement_active_window_size=2,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(noise_mode="shots"),
+        strict_qpu_faithful=True,
+    )
+    non_strict_ideal = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=False,
+            measurement_active_window_size=2,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=np.asarray(hamiltonian_matrix(h_poly), dtype=complex),
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(noise_mode="ideal"),
+    )
+
+    assert strict_shots._selected_measurement_runtime_indices(
+        layout=strict_shots.current_layout
+    ) is None
+    assert non_strict_ideal._selected_measurement_runtime_indices(
+        layout=non_strict_ideal.current_layout
+    ) is None
+
+
+def test_strict_active_window_append_forced_euler_preserves_outside_tail_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, _hmat, psi_initial = _multi_block_context(block_count=5)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="auto_euler_rk4",
+            append_no_harm_guard_enabled=False,
+            measurement_active_window_size=1,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(noise_mode="ideal"),
+        strict_qpu_faithful=True,
+    )
+    assert controller._selected_measurement_runtime_indices(
+        layout=controller.current_layout
+    ) == (4,)
+
+    def _stage_should_not_run(**kwargs):
+        raise AssertionError("active-window append commits must not rewindow through RK stages")
+
+    monkeypatch.setattr(
+        controller,
+        "_strict_qpu_hh_measured_integrator_stage_baseline",
+        _stage_should_not_run,
+    )
+    theta0 = np.asarray(controller.current_theta, dtype=float).copy()
+    theta_dot = np.zeros_like(theta0)
+    theta_dot[0] = 0.5
+    theta_next, theta_dot_out, diagnostics = controller._strict_qpu_hh_integrate_theta_one_step(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        layout=controller.current_layout,
+        theta_runtime=theta0,
+        baseline={
+            "theta_dot_step": np.zeros_like(theta0),
+            "summary": SimpleNamespace(condition_number=1.0, rho_miss=0.0),
+        },
+        planning_audit=controller._planning_audit,
+        scaffold_labels=controller._current_scaffold_labels(),
+        tier_name="confirm",
+        budget_scale=1.0,
+        euler_theta_dot=theta_dot,
+        forced_policy="euler",
+        forced_policy_reason="measurement_active_window_append_euler",
+    )
+
+    np.testing.assert_allclose(theta_dot_out, theta_dot)
+    np.testing.assert_allclose(theta_next, theta0 + 0.1 * theta_dot)
+    assert diagnostics["integrator_policy"] == "euler"
+    assert diagnostics["integrator_used"] == "euler"
+    assert diagnostics["integrator_forced_policy"] == "euler"
+    assert diagnostics["integrator_forced_policy_reason"] == "measurement_active_window_append_euler"
+
+
+def test_strict_ideal_measurement_active_window_expands_incremental_candidate_shapes() -> None:
+    replay_context, h_poly, _hmat, psi_initial = _multi_block_context(block_count=5)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            miss_threshold=0.0,
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=False,
+            measurement_active_window_size=2,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(noise_mode="ideal"),
+        strict_qpu_faithful=True,
+    )
+    checkpoint_ctx = make_measurement_checkpoint_context(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        scaffold_labels=controller._current_scaffold_labels(),
+        theta=controller.current_theta,
+        logical_count=int(controller.current_layout.logical_parameter_count),
+        runtime_count=int(controller.current_layout.runtime_parameter_count),
+        resolved_family="toy_multi_block",
+        grouping_mode=str(controller.cfg.grouping_mode),
+        structure_locked=False,
+    )
+    cache = ExactCheckpointValueCache(
+        checkpoint_id=str(checkpoint_ctx.checkpoint_id),
+        grouping_mode=str(controller.cfg.grouping_mode),
+    )
+    geometry_memo = DerivedGeometryMemo(checkpoint_id=str(checkpoint_ctx.checkpoint_id))
+    baseline = controller._oracle_measured_baseline_geometry(
+        checkpoint_ctx=checkpoint_ctx,
+        cache=cache,
+        geometry_memo=geometry_memo,
+        raw_group_pool=None,
+        h_poly_step=h_poly,
+        tier_name="confirm",
+    )
+    candidate_term = tuple(replay_context.family_pool)[-1]
+    candidate_data = controller._strict_qpu_hh_candidate_data(
+        candidate_term=candidate_term,
+        candidate_pool_index=int(len(tuple(replay_context.family_pool)) - 1),
+        position_id=3,
+    )
+    measured_candidate = controller._oracle_measured_candidate_incremental_block(
+        checkpoint_ctx=checkpoint_ctx,
+        geometry_memo=geometry_memo,
+        raw_group_pool=None,
+        tier_name="confirm",
+        baseline_measured=baseline,
+        record={
+            "candidate_label": str(candidate_term.label),
+            "candidate_identity": f"{candidate_term.label}__pool5",
+            "position_id": 3,
+            "candidate_data": candidate_data,
+        },
+        h_poly_step=h_poly,
+    )
+
+    assert np.asarray(measured_candidate["B"]).shape == (5, 1)
+    assert np.asarray(measured_candidate["theta_dot_aug_existing"]).shape == (5,)
+    assert np.asarray(measured_candidate["theta_dot_step"]).shape == (6,)
+    assert measured_candidate["measurement_active_baseline_runtime_indices"] == [3, 4]
+    assert measured_candidate["measurement_active_augmented_runtime_indices"] == [3, 4, 5]
+    assert measured_candidate["plan_stats"]["observable_selection_mode"] == "runtime_subset"
+
+
+@pytest.mark.parametrize(
+    ("family_key", "expected_error"),
+    [
+        ("ttprime_hubbard", "no drive-term seam"),
+        ("spinless_tv", "no drive-term seam"),
+        ("bose_hubbard", "no drive-term seam"),
+    ],
+)
+def test_driven_neutral_additional_families_require_resolved_problem_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    family_key: str,
+    expected_error: str,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    monkeypatch.setattr(
+        controller_mod,
+        "_controller_family_key",
+        lambda *, resolved_problem=None, replay_context=None: family_key,
+    )
+
+    with pytest.raises(ValueError, match=expected_error):
+        RealtimeCheckpointController(
+            cfg=RealtimeCheckpointConfig(mode="exact_v1", reference_mode="benchmark_exact"),
+            replay_context=replay_context,
+            h_poly=h_poly,
+            hmat=hmat,
+            psi_initial=psi_initial,
+            best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+            allow_repeats=False,
+            t_final=0.1,
+            num_times=2,
+            drive_config=_drive_cfg(),
+        )
+
+
+def test_strict_qpu_hh_accepts_driven_construction_without_dense_hamiltonian() -> None:
+    controller = _strict_driven_controller()
+
+    assert controller.strict_qpu_faithful is True
+    assert controller.strict_qpu_hh is True
+    assert controller.hmat is None
+    assert controller._drive_config is not None
+    assert controller._drive_config.drive_A == pytest.approx(0.55)
+    assert controller._drive_aligned_density_active is True
+    assert controller._drive_aligned_density_label == "drive_aligned_density(pattern=staggered)"
+    assert controller.current_layout.runtime_parameter_count > 1
+    step = controller._step_hamiltonian_artifacts(0.05)
+    assert step.physical_time == pytest.approx(4.05)
+    assert step.drive_term_count > 0
+    assert step.hmat.shape == (0, 0)
+    assert step.oracle_observable is not None
+
+
+def test_strict_qpu_hh_driven_checkpoint_path_does_not_touch_exact_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _strict_driven_controller(
+        miss_threshold=2.0,
+        oracle_noise_mode="ideal",
+        integrator_policy="auto_euler_rk4",
+    )
+
+    def _sentinel(*args, **kwargs):
+        raise AssertionError("strict driven route touched exact decision helper")
+
+    monkeypatch.setattr(controller_mod, "make_checkpoint_context", _sentinel)
+    monkeypatch.setattr(controller_mod, "hamiltonian_matrix", _sentinel)
+    monkeypatch.setattr(controller, "_baseline_geometry", _sentinel)
+    monkeypatch.setattr(controller, "_confirm_candidates", _sentinel)
+    monkeypatch.setattr(controller, "_select_action_exact_v1", _sentinel)
+    monkeypatch.setattr(controller, "_exact_step_forecast", _sentinel)
+    monkeypatch.setattr(controller, "_integrate_theta_one_step", _sentinel)
+    monkeypatch.setattr(controller, "_integrator_stage_baseline", _sentinel)
+    monkeypatch.setattr(
+        type(controller.current_executor),
+        "prepare_state",
+        lambda self, *args, **kwargs: _sentinel(*args, **kwargs),
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["strict_fail_closed"] is False
+    assert result.summary["qpu_faithful_decisions_passed"] is True
+    assert result.summary["controller_exact_input_mode"] == "off"
+    assert result.summary["decision_data_flow"] == "ideal_observable_estimator"
+    assert result.summary["uses_reference_for_decision"] is False
+    assert result.summary["uses_future_exact_forecast_for_decision"] is False
+    assert result.summary["uses_statevector_as_ideal_observable_estimator"] is True
+    assert result.summary["strict_measurement_oracle_certified"] is True
+    assert result.summary["exact_decision_checkpoints"] == 0
+    assert result.ledger
+    assert result.ledger[0]["physical_time"] == pytest.approx(4.05)
+    assert any(int(row["drive_term_count"]) > 0 for row in result.ledger)
+    assert {row["decision_backend"] for row in result.ledger} == {"oracle"}
+    assert {row["decision_data_flow"] for row in result.ledger} == {
+        "ideal_observable_estimator"
+    }
+    assert all(row["integrator_used"] in {"euler", "rk4", "none"} for row in result.ledger)
+    assert all(row["integrator_policy"] == "auto_euler_rk4" for row in result.ledger)
+    assert any(float(row["baseline_geometry"]["theta_dot_l2"]) > 1.0e-6 for row in result.ledger)
+    assert all(row["observable_telemetry_supported"] is True for row in result.ledger)
+    assert all(row["site_occupations"] for row in result.ledger)
+    assert all(row["site_occupations_up"] for row in result.ledger)
+    assert all(row["site_occupations_dn"] for row in result.ledger)
+    assert all(row["staggered"] is not None for row in result.ledger)
+    assert all(row["doublon"] is not None for row in result.ledger)
+    assert all(row["primary_density"] is not None for row in result.ledger)
+
+
+def test_strict_qpu_hh_driven_measured_baseline_matches_exact_local_geometry() -> None:
+    controller = _strict_driven_controller(miss_threshold=2.0, oracle_noise_mode="ideal")
+    time_start = 0.0
+    time_stop = 0.1
+    sample_time = controller._projection_sample_time(time_start, time_stop)
+    step_hamiltonian = controller._step_hamiltonian_artifacts(sample_time)
+    measurement_ctx = make_measurement_checkpoint_context(
+        checkpoint_index=0,
+        time_start=float(time_start),
+        time_stop=float(time_stop),
+        scaffold_labels=controller._current_scaffold_labels(),
+        theta=controller.current_theta,
+        logical_count=int(controller.current_layout.logical_parameter_count),
+        runtime_count=int(controller.current_layout.runtime_parameter_count),
+        resolved_family="hh",
+        grouping_mode=str(controller.cfg.grouping_mode),
+        structure_locked=False,
+    )
+    measured = controller._oracle_measured_baseline_geometry(
+        checkpoint_ctx=measurement_ctx,
+        cache=ExactCheckpointValueCache(
+            checkpoint_id=str(measurement_ctx.checkpoint_id),
+            grouping_mode=str(controller.cfg.grouping_mode),
+        ),
+        geometry_memo=DerivedGeometryMemo(checkpoint_id=str(measurement_ctx.checkpoint_id)),
+        raw_group_pool=None,
+        h_poly_step=step_hamiltonian.h_poly,
+        tier_name="confirm",
+    )
+
+    # Diagnostic comparison only: exact local state/tangent geometry is allowed in this test
+    # to prove the measurement observable path matches the local McLachlan equations.
+    psi = controller.current_executor.prepare_state(
+        controller.current_theta,
+        controller.replay_context.psi_ref,
+    )
+    exact_ctx = make_checkpoint_context(
+        checkpoint_index=0,
+        time_start=float(time_start),
+        time_stop=float(time_stop),
+        scaffold_labels=controller._current_scaffold_labels(),
+        theta=controller.current_theta,
+        psi=psi,
+        logical_count=int(controller.current_layout.logical_parameter_count),
+        runtime_count=int(controller.current_layout.runtime_parameter_count),
+        resolved_family="hh",
+        grouping_mode=str(controller.cfg.grouping_mode),
+        structure_locked=False,
+    )
+    exact = controller._compute_baseline_geometry_for_runtime_state(
+        checkpoint_ctx=exact_ctx,
+        cache=ExactCheckpointValueCache(
+            checkpoint_id=str(exact_ctx.checkpoint_id),
+            grouping_mode=str(controller.cfg.grouping_mode),
+        ),
+        executor=controller.current_executor,
+        layout=controller.current_layout,
+        theta_runtime=controller.current_theta,
+        planning_audit=controller._planning_audit,
+        step_hamiltonian=step_hamiltonian,
+    )
+
+    measured_f = np.asarray(measured["f"], dtype=float).reshape(-1)
+    exact_f = np.asarray(exact["f"], dtype=float).reshape(-1)
+    measured_theta_dot = np.asarray(measured["theta_dot_step"], dtype=float).reshape(-1)
+    exact_theta_dot = np.asarray(exact["theta_dot_step"], dtype=float).reshape(-1)
+    assert step_hamiltonian.drive_term_count > 0
+    assert np.linalg.norm(measured_f) > 1.0e-6
+    assert np.linalg.norm(measured_theta_dot) > 1.0e-6
+    np.testing.assert_allclose(measured_f, exact_f, rtol=1.0e-6, atol=1.0e-8)
+    np.testing.assert_allclose(measured_theta_dot, exact_theta_dot, rtol=1.0e-5, atol=1.0e-7)
+    assert measured["summary"].rho_miss == pytest.approx(exact["summary"].rho_miss, rel=1.0e-5, abs=1.0e-7)
+
+
+def test_strict_qpu_hh_driven_measured_rk4_matches_exact_local_rk4() -> None:
+    strict_controller = _strict_driven_controller(
+        miss_threshold=2.0,
+        oracle_noise_mode="ideal",
+        integrator_policy="rk4",
+    )
+    replay_context, h_poly, hmat, psi_initial = _two_qubit_drive_context(theta_x=0.2)
+    exact_controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            miss_threshold=2.0,
+            integrator_policy="rk4",
+            append_no_harm_guard_enabled=False,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=np.asarray(replay_context.adapt_theta_runtime, dtype=float),
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        drive_config=strict_controller._drive_config,
+    )
+    time_start = 0.0
+    time_stop = 0.1
+    sample_time = strict_controller._projection_sample_time(time_start, time_stop)
+    strict_step = strict_controller._step_hamiltonian_artifacts(sample_time)
+    measurement_ctx = make_measurement_checkpoint_context(
+        checkpoint_index=0,
+        time_start=float(time_start),
+        time_stop=float(time_stop),
+        scaffold_labels=strict_controller._current_scaffold_labels(),
+        theta=strict_controller.current_theta,
+        logical_count=int(strict_controller.current_layout.logical_parameter_count),
+        runtime_count=int(strict_controller.current_layout.runtime_parameter_count),
+        resolved_family="hh",
+        grouping_mode=str(strict_controller.cfg.grouping_mode),
+        structure_locked=False,
+    )
+    measured_baseline = strict_controller._oracle_measured_baseline_geometry(
+        checkpoint_ctx=measurement_ctx,
+        cache=ExactCheckpointValueCache(
+            checkpoint_id=str(measurement_ctx.checkpoint_id),
+            grouping_mode=str(strict_controller.cfg.grouping_mode),
+        ),
+        geometry_memo=DerivedGeometryMemo(checkpoint_id=str(measurement_ctx.checkpoint_id)),
+        raw_group_pool=None,
+        h_poly_step=strict_step.h_poly,
+        tier_name="confirm",
+    )
+    measured_next, measured_dot, measured_diag = (
+        strict_controller._strict_qpu_hh_integrate_theta_one_step(
+            checkpoint_index=0,
+            time_start=float(time_start),
+            time_stop=float(time_stop),
+            layout=strict_controller.current_layout,
+            theta_runtime=strict_controller.current_theta,
+            baseline=measured_baseline,
+            planning_audit=strict_controller._planning_audit,
+            scaffold_labels=strict_controller._current_scaffold_labels(),
+            tier_name="confirm",
+            budget_scale=1.0,
+        )
+    )
+
+    exact_step = exact_controller._step_hamiltonian_artifacts(sample_time)
+    psi = exact_controller.current_executor.prepare_state(
+        exact_controller.current_theta,
+        exact_controller.replay_context.psi_ref,
+    )
+    exact_ctx = make_checkpoint_context(
+        checkpoint_index=0,
+        time_start=float(time_start),
+        time_stop=float(time_stop),
+        scaffold_labels=exact_controller._current_scaffold_labels(),
+        theta=exact_controller.current_theta,
+        psi=psi,
+        logical_count=int(exact_controller.current_layout.logical_parameter_count),
+        runtime_count=int(exact_controller.current_layout.runtime_parameter_count),
+        resolved_family="hh",
+        grouping_mode=str(exact_controller.cfg.grouping_mode),
+        structure_locked=False,
+    )
+    exact_baseline = exact_controller._compute_baseline_geometry_for_runtime_state(
+        checkpoint_ctx=exact_ctx,
+        cache=ExactCheckpointValueCache(
+            checkpoint_id=str(exact_ctx.checkpoint_id),
+            grouping_mode=str(exact_controller.cfg.grouping_mode),
+        ),
+        executor=exact_controller.current_executor,
+        layout=exact_controller.current_layout,
+        theta_runtime=exact_controller.current_theta,
+        planning_audit=exact_controller._planning_audit,
+        step_hamiltonian=exact_step,
+    )
+    exact_next, exact_dot, exact_diag = exact_controller._integrate_theta_one_step(
+        checkpoint_index=0,
+        time_start=float(time_start),
+        time_stop=float(time_stop),
+        executor=exact_controller.current_executor,
+        layout=exact_controller.current_layout,
+        theta_runtime=exact_controller.current_theta,
+        baseline=exact_baseline,
+        planning_audit=exact_controller._planning_audit,
+        scaffold_labels=exact_controller._current_scaffold_labels(),
+    )
+
+    assert measured_diag["integrator_used"] == "rk4"
+    assert exact_diag["integrator_used"] == "rk4"
+    np.testing.assert_allclose(measured_dot, exact_dot, rtol=1.0e-5, atol=1.0e-7)
+    np.testing.assert_allclose(measured_next, exact_next, rtol=1.0e-5, atol=1.0e-7)
+
+
+def test_strict_qpu_hh_driven_measured_observable_telemetry_matches_exact_snapshot() -> None:
+    controller = _strict_driven_controller(miss_threshold=2.0, oracle_noise_mode="ideal")
+    measurement_ctx = make_measurement_checkpoint_context(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        scaffold_labels=controller._current_scaffold_labels(),
+        theta=controller.current_theta,
+        logical_count=int(controller.current_layout.logical_parameter_count),
+        runtime_count=int(controller.current_layout.runtime_parameter_count),
+        resolved_family="hh",
+        grouping_mode=str(controller.cfg.grouping_mode),
+        structure_locked=False,
+    )
+    telemetry = controller._strict_qpu_hh_measured_observable_telemetry(
+        checkpoint_ctx=measurement_ctx,
+        raw_group_pool=None,
+        layout=controller.current_layout,
+        theta_runtime=controller.current_theta,
+        tier_name="confirm",
+        budget_scale=1.0,
+    )
+
+    # Diagnostic exact-state snapshot is used only in the test assertion; the
+    # strict telemetry helper above goes through the oracle observable interface.
+    psi = controller.current_executor.prepare_state(
+        controller.current_theta,
+        controller.replay_context.psi_ref,
+    )
+    exact_snapshot = controller._observable_snapshot(psi)
+    assert telemetry["observable_telemetry_supported"] is True
+    np.testing.assert_allclose(
+        telemetry["site_occupations"],
+        exact_snapshot["site_occupations"],
+        rtol=1.0e-8,
+        atol=1.0e-10,
+    )
+    np.testing.assert_allclose(
+        telemetry["site_occupations_up"],
+        exact_snapshot["n_up_site"],
+        rtol=1.0e-8,
+        atol=1.0e-10,
+    )
+    np.testing.assert_allclose(
+        telemetry["site_occupations_dn"],
+        exact_snapshot["n_dn_site"],
+        rtol=1.0e-8,
+        atol=1.0e-10,
+    )
+    assert telemetry["staggered"] == pytest.approx(exact_snapshot["staggered"], abs=1.0e-10)
+    assert telemetry["doublon"] == pytest.approx(exact_snapshot["doublon"], abs=1.0e-10)
+    assert telemetry["primary_density"] == pytest.approx(
+        controller._primary_density_value_from_snapshot(exact_snapshot),
+        abs=1.0e-10,
+    )
+    assert "primary_density" not in telemetry["observable_telemetry_estimates"]
+    assert telemetry["observable_telemetry_kind"] == "oracle_measured"
+
+
+def test_strict_qpu_hh_constructor_does_not_prepare_exact_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, _hmat, psi_initial = _toy_context(theta_x=0.2)
+
+    def _sentinel(*args, **kwargs):  # pragma: no cover - should not run
+        raise AssertionError("strict constructor prepared an exact state")
+
+    monkeypatch.setattr(CompiledAnsatzExecutor, "prepare_state", _sentinel)
+
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="oracle_v1",
+            reference_mode="off",
+            integrator_policy="euler",
+            append_no_harm_guard_enabled=False,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=None,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.1,
+        num_times=2,
+        oracle_base_config=_strict_oracle_config(),
+        strict_qpu_hh=True,
+    )
+
+    assert controller.strict_qpu_faithful is True
+    assert controller.strict_qpu_hh is True
+    assert controller.hmat is None
+
+
+def test_strict_qpu_hh_rejects_checkpoint_observer() -> None:
+    controller = _strict_controller()
+
+    with pytest.raises(ValueError, match="checkpoint_observer"):
+        controller.run(checkpoint_observer=SimpleNamespace(on_checkpoint=lambda payload: None))
+
+
+def test_strict_qpu_faithful_rejects_exact_audit_wrapper() -> None:
+    controller = _strict_controller()
+
+    with pytest.raises(ValueError, match="strict QPU-faithful controllers"):
+        build_exact_audit_helper_for_controller(controller)
+    with pytest.raises(ValueError, match="strict QPU-faithful controllers"):
+        run_controller_with_exact_audit(controller)
+
+
+def test_strict_qpu_hh_sentinel_does_not_touch_exact_decision_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _strict_controller(miss_threshold=2.0)
+    monkeypatch.setattr(
+        controller,
+        "_oracle_measured_baseline_geometry",
+        lambda **kwargs: _strict_measured_baseline(controller, rho_miss=0.0),
+    )
+
+    def _sentinel(*args, **kwargs):
+        raise AssertionError("strict route touched exact decision helper")
+
+    monkeypatch.setattr(controller_mod, "make_checkpoint_context", _sentinel)
+    monkeypatch.setattr(controller, "_baseline_geometry", _sentinel)
+    monkeypatch.setattr(controller, "_confirm_candidates", _sentinel)
+    monkeypatch.setattr(controller, "_select_action_exact_v1", _sentinel)
+    monkeypatch.setattr(controller, "_exact_step_forecast", _sentinel)
+    monkeypatch.setattr(controller, "_integrate_theta_one_step", _sentinel)
+    monkeypatch.setattr(controller, "_integrator_stage_baseline", _sentinel)
+    monkeypatch.setattr(
+        type(controller.current_executor),
+        "prepare_state",
+        lambda self, *args, **kwargs: _sentinel(*args, **kwargs),
+    )
+
+    result = controller.run()
+
+    assert result.summary["decision_path_kind"] == "strict_qpu_faithful_observable_v1"
+    assert result.summary["strict_qpu_faithful"] is True
+    assert result.summary["strict_qpu_hh"] is True
+    assert result.summary["strict_fail_closed"] is False
+    assert result.summary["qpu_faithful_decisions_expected"] is True
+    assert result.summary["qpu_faithful_decisions_passed"] is True
+    assert result.summary["exact_decision_checkpoints"] == 0
+    assert result.summary["reference_enabled"] is False
+    assert {row["decision_backend"] for row in result.ledger} == {"oracle"}
+    assert all(row["integrator_used"] in {"euler", "none"} for row in result.ledger)
+
+
+def test_strict_qpu_hh_ideal_baseline_treats_tiny_empty_observables_as_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qiskit.quantum_info import SparsePauliOp
+
+    controller = _strict_controller(miss_threshold=2.0, oracle_noise_mode="ideal")
+    original_builder = measurement_mod.build_checkpoint_observable_plan_from_layout
+
+    def _empty_spec(spec):
+        sparse = getattr(spec, "sparse_op", None)
+        nq = int(getattr(sparse, "num_qubits", controller._num_qubits))
+        tiny_op = SparsePauliOp.from_list([("I" * int(nq), 1.25e-12)]).simplify(atol=1.0e-12)
+        return dataclass_replace(spec, sparse_op=tiny_op, term_count=1, is_zero=False)
+
+    def _empty_observable_plan(*args, **kwargs):
+        plan = original_builder(*args, **kwargs)
+        return dataclass_replace(
+            plan,
+            energy=_empty_spec(plan.energy),
+            variance_h2=_empty_spec(plan.variance_h2),
+            generator_means=tuple(_empty_spec(spec) for spec in plan.generator_means),
+            pair_anticommutators={
+                pair: _empty_spec(spec)
+                for pair, spec in plan.pair_anticommutators.items()
+            },
+            force_anticommutators=tuple(
+                _empty_spec(spec) for spec in plan.force_anticommutators
+            ),
+        )
+
+    monkeypatch.setattr(
+        measurement_mod,
+        "build_checkpoint_observable_plan_from_layout",
+        _empty_observable_plan,
+    )
+    monkeypatch.setattr(controller, "_oracle_commit_payload", lambda **kwargs: ({}, None))
+
+    def _sentinel(*args, **kwargs):
+        raise AssertionError("strict route touched exact decision helper")
+
+    monkeypatch.setattr(controller_mod, "make_checkpoint_context", _sentinel)
+    monkeypatch.setattr(controller, "_baseline_geometry", _sentinel)
+    monkeypatch.setattr(controller, "_confirm_candidates", _sentinel)
+    monkeypatch.setattr(controller, "_select_action_exact_v1", _sentinel)
+    monkeypatch.setattr(controller, "_exact_step_forecast", _sentinel)
+    monkeypatch.setattr(controller, "_integrate_theta_one_step", _sentinel)
+    monkeypatch.setattr(controller, "_integrator_stage_baseline", _sentinel)
+    monkeypatch.setattr(
+        type(controller.current_executor),
+        "prepare_state",
+        lambda self, *args, **kwargs: _sentinel(*args, **kwargs),
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["strict_fail_closed"] is False
+    assert result.summary["decision_noise_mode"] == "ideal"
+    assert result.summary["exact_decision_checkpoints"] == 0
+    assert result.ledger
+    baseline = result.ledger[0]["baseline_geometry"]
+    assert baseline["energy"] == pytest.approx(0.0)
+    assert baseline["variance"] == pytest.approx(0.0)
+    assert result.ledger[0]["baseline_backend_info"]["noise_mode"] == "ideal"
+
+
+def test_strict_ideal_observable_helper_zeroes_estimator_empty_error() -> None:
+    from qiskit.quantum_info import SparsePauliOp
+
+    spec = measurement_mod.ObservableSpec(
+        name="AAsym_11_25",
+        kind="pair_anticommutator",
+        runtime_index=None,
+        runtime_pair=(11, 25),
+        poly=None,
+        sparse_op=SparsePauliOp.from_list(
+            [
+                ("YIXYXX", 2.767675310124968e-11),
+                ("YIYXXX", -3.1884956211298003e-12),
+                ("YYXXXX", 3.676648796950067e-11),
+                ("YYYYXX", 3.1914016229510865e-10),
+            ]
+        ),
+        term_count=4,
+        is_zero=False,
+    )
+
+    class _EmptyEstimatorOracle:
+        def evaluate(self, circuit, observable):
+            del circuit, observable
+            raise RuntimeError(
+                "Estimator execution failed across known call paths. Details: "
+                "ValueError: Empty observable was detected.; ValueError: Empty observable was detected."
+            )
+
+    estimate = measurement_mod._observable_spec_mean(
+        raw_group_pool=None,
+        oracle=_EmptyEstimatorOracle(),
+        circuit=SimpleNamespace(),
+        spec=spec,
+        observable_family="candidate_incremental_block:AAsym_11_25",
+        candidate_label="candidate",
+        position_id=0,
+        state_key="state",
+        min_total_shots=1,
+        min_samples=1,
+    )
+
+    assert estimate["mean"] == pytest.approx(0.0)
+    assert estimate["stderr"] == pytest.approx(0.0)
+    assert estimate["n_samples"] == 0
+
+
+def test_strict_qpu_hh_measured_candidate_scoring_supplies_gain_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _strict_controller(
+        miss_threshold=0.1,
+        cfg_overrides={"gain_ratio_threshold": 1.0, "append_margin_abs": 1.0},
+    )
+    candidate = _no_harm_candidate_record(
+        label="candidate_a",
+        gain_ratio=0.0,
+        gain_exact=0.0,
+        confirm_score=0.0,
+    )
+    candidate.update(
+        {
+            "runtime_insert_position": 0,
+            "runtime_block_indices": (0,),
+            "residual_overlap_l2": 0.0,
+            "compile_proxy_total": 1.0,
+            "groups_new": 0.0,
+            "position_jump_penalty": 0.0,
+        }
+    )
+
+    monkeypatch.setattr(
+        controller,
+        "_oracle_measured_baseline_geometry",
+        lambda **kwargs: _strict_measured_baseline(controller, rho_miss=1.0),
+    )
+    monkeypatch.setattr(
+        controller,
+        "_strict_qpu_hh_shortlist",
+        lambda **kwargs: ([dict(candidate)], [dict(candidate)]),
+    )
+    monkeypatch.setattr(
+        controller,
+        "_oracle_confirm_limit_with_selection_policy",
+        lambda **kwargs: 1,
+    )
+    monkeypatch.setattr(
+        controller,
+        "_oracle_commit_payload",
+        lambda **kwargs: ({}, None),
+    )
+
+    def _measured_candidate(**kwargs):
+        theta_dot = np.zeros_like(np.asarray(controller.current_theta, dtype=float))
+        return {
+            "theta_dot_step": theta_dot,
+            "theta_dot_aug_existing": theta_dot,
+            "eta_dot": np.zeros(1, dtype=float),
+            "gain_exact": 0.25,
+            "gain_ratio": 0.25,
+            "B": np.zeros((1, 1), dtype=float),
+            "C": np.zeros((1, 1), dtype=float),
+            "q": np.zeros(1, dtype=float),
+            "w": np.zeros(1, dtype=float),
+            "backend_info": {"noise_mode": "shots", "strict_test": True},
+        }
+
+    monkeypatch.setattr(
+        controller,
+        "_oracle_measured_candidate_incremental_block",
+        _measured_candidate,
+    )
+
+    def _sentinel(*args, **kwargs):
+        raise AssertionError("strict route touched exact decision helper")
+
+    monkeypatch.setattr(controller_mod, "make_checkpoint_context", _sentinel)
+    monkeypatch.setattr(controller, "_baseline_geometry", _sentinel)
+    monkeypatch.setattr(controller, "_confirm_candidates", _sentinel)
+    monkeypatch.setattr(controller, "_select_action_exact_v1", _sentinel)
+    monkeypatch.setattr(controller, "_exact_step_forecast", _sentinel)
+    monkeypatch.setattr(controller, "_integrate_theta_one_step", _sentinel)
+    monkeypatch.setattr(controller, "_integrator_stage_baseline", _sentinel)
+    monkeypatch.setattr(
+        type(controller.current_executor),
+        "prepare_state",
+        lambda self, *args, **kwargs: _sentinel(*args, **kwargs),
+    )
+
+    result = controller.run()
+
+    assert result.summary["status"] == "completed"
+    assert result.summary["strict_fail_closed"] is False
+    assert result.summary["qpu_faithful_decisions_passed"] is True
+    first_confirmed = result.ledger[0]["confirmed"][0]
+    assert first_confirmed["gain_exact"] == pytest.approx(0.25)
+    assert first_confirmed["gain_ratio"] == pytest.approx(0.25)
+    assert first_confirmed["confirm_error"] is None
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        (
+            lambda summary, reference, row: summary.update({"exact_decision_checkpoints": 1}),
+            "summary.exact_decision_checkpoints=1",
+        ),
+        (
+            lambda summary, reference, row: row.update({"decision_backend": "exact"}),
+            "row[0].decision_backend=exact",
+        ),
+        (
+            lambda summary, reference, row: summary.update({"reference_enabled": True}),
+            "summary.reference_enabled=true",
+        ),
+        (
+            lambda summary, reference, row: reference.update({"reference_enabled": True}),
+            "reference.reference_enabled=true",
+        ),
+        (
+            lambda summary, reference, row: summary.update({"reference_mode": "benchmark_exact"}),
+            "summary.reference_mode=benchmark_exact",
+        ),
+        (
+            lambda summary, reference, row: reference.update({"reference_mode": "benchmark_exact"}),
+            "reference.reference_mode=benchmark_exact",
+        ),
+        (
+            lambda summary, reference, row: summary.update(
+                {"controller_exact_input_mode": "benchmark_exact"}
+            ),
+            "summary.controller_exact_input_mode=benchmark_exact",
+        ),
+        (
+            lambda summary, reference, row: row.update(
+                {"uses_reference_for_decision": True}
+            ),
+            "row[0].uses_reference_for_decision=true",
+        ),
+        (
+            lambda summary, reference, row: row.update(
+                {"uses_future_exact_forecast_for_decision": True}
+            ),
+            "row[0].uses_future_exact_forecast_for_decision=true",
+        ),
+        (
+            lambda summary, reference, row: row.update(
+                {"decision_data_flow": "exact_assisted_controller"}
+            ),
+            "row[0].decision_data_flow=exact_assisted_controller",
+        ),
+        (
+            lambda summary, reference, row: row.update({"exact_forecast_error": "used"}),
+            "row[0].exact_forecast_error=present",
+        ),
+        (
+            lambda summary, reference, row: row.update(
+                {"decision_override_reason": "exact_forecast_dual_metric_regression"}
+            ),
+            "row[0].decision_override_reason=exact_forecast_dual_metric_regression",
+        ),
+        (
+            lambda summary, reference, row: summary.update({"exact_audit_helper_active": True}),
+            "summary.exact_audit_helper_active=active",
+        ),
+        (
+            lambda summary, reference, row: row.update(
+                {
+                    "repair_no_admit_diagnostics": {
+                        "forecast_veto_reason": "exact_forecast_nonimproving_tracking_score"
+                    }
+                }
+            ),
+            "row[0].repair_no_admit_diagnostics.forecast_veto_reason=exact_forecast_nonimproving_tracking_score",
+        ),
+    ],
+)
+def test_strict_qpu_contract_rejects_exact_decision_leaks(mutate, expected: str) -> None:
+    summary = {
+        "reference_mode": "off",
+        "reference_enabled": False,
+        "exact_decision_checkpoints": 0,
+        "oracle_decision_checkpoints": 1,
+    }
+    reference = {"reference_mode": "off", "reference_enabled": False, "kind": None}
+    row = {
+        "decision_backend": "oracle",
+        "decision_noise_mode": "ideal",
+        "oracle_decision_used": True,
+    }
+
+    mutate(summary, reference, row)
+    report = strict_qpu_faithful_decision_contract(
+        summary=summary,
+        reference=reference,
+        decision_rows=[row],
+    )
+
+    assert report["passed"] is False
+    assert expected in report["violations"]
+
+
+def test_strict_qpu_contract_allows_post_run_exact_observable_diagnostics() -> None:
+    report = strict_qpu_faithful_decision_contract(
+        summary={
+            "reference_mode": "off",
+            "reference_enabled": False,
+            "exact_decision_checkpoints": 0,
+            "oracle_decision_checkpoints": 1,
+            # Post-run diagnostics/report overlays may record exact quality fields.
+            "final_abs_energy_total_error": 0.01,
+            "final_fidelity_exact": 0.99,
+        },
+        reference={"reference_mode": "off", "reference_enabled": False, "kind": None},
+        decision_rows=[
+            {
+                "decision_backend": "oracle",
+                "decision_noise_mode": "ideal",
+                "oracle_decision_used": True,
+                "energy_total_exact": 0.2,
+                "abs_energy_total_error": 0.01,
+                "fidelity_exact": 0.99,
+                "site_occupations_exact": [1.0, 1.0],
+            }
+        ],
+    )
+
+    assert report["passed"] is True
+    assert report["violations"] == []
+
+
+def test_strict_qpu_hh_summary_contract_violation_fails_closed() -> None:
+    controller = _strict_controller()
+    controller._ledger = [
+        {
+            "checkpoint_index": 0,
+            "time": 0.0,
+            "physical_time": 0.0,
+            "decision_backend": "exact",
+            "decision_noise_mode": "ideal",
+            "action_kind": "stay",
+        }
+    ]
+
+    summary = controller._strict_qpu_hh_summary(
+        strict_fail_closed=False,
+        strict_fail_closed_reason=None,
+        early_stop_reason=None,
+        status="completed",
+    )
+
+    assert summary["status"] == "strict_fail_closed"
+    assert summary["strict_fail_closed"] is True
+    assert summary["qpu_faithful_decisions_passed"] is False
+    assert summary["strict_decision_contract_passed"] is False
+    assert summary["exact_decision_checkpoints"] == 1
+    assert "row[0].decision_backend=exact" in summary["strict_decision_contract_violations"]
+    assert "strict_decision_contract_violation" in summary["strict_fail_closed_reason"]
+
+
+def test_strict_qpu_hh_measured_baseline_failure_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _strict_controller(miss_threshold=2.0)
+
+    def _raise_baseline(**kwargs):
+        raise RuntimeError("shot budget unavailable")
+
+    monkeypatch.setattr(controller, "_oracle_measured_baseline_geometry", _raise_baseline)
+
+    result = controller.run()
+
+    assert result.summary["status"] == "strict_fail_closed"
+    assert result.summary["strict_fail_closed"] is True
+    assert "shot budget unavailable" in result.summary["strict_fail_closed_reason"]
+    assert result.summary["qpu_faithful_decisions_expected"] is True
+    assert result.summary["qpu_faithful_decisions_passed"] is False
+    assert result.summary["exact_decision_checkpoints"] == 0
+    assert result.ledger == []
+
+
 def test_realtime_controller_baseline_geometry_persists_real_and_numeric_miss() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(
@@ -506,6 +2089,171 @@ def test_realtime_controller_auto_integrator_can_select_rk4_from_condition_gate(
     assert float(diagnostics["integrator_euler_fs_error"]) >= 0.0
 
 
+def test_realtime_controller_auto_integrator_blocks_early_euler_by_time_gate() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="auto_euler_rk4",
+            miss_threshold=2.0,
+            integrator_columnarity_threshold=0.0,
+            integrator_curvature_threshold=10.0,
+            integrator_euler_fs_error_threshold=10.0,
+            integrator_euler_min_time_fraction=0.5,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    baseline = _baseline_geometry_payload(controller)
+
+    _, _, diagnostics = controller._integrate_theta_one_step(
+        checkpoint_index=0,
+        time_start=0.0,
+        time_stop=0.1,
+        executor=controller.current_executor,
+        layout=controller.current_layout,
+        theta_runtime=controller.current_theta,
+        baseline=baseline,
+        planning_audit=controller._planning_audit,
+        scaffold_labels=controller._current_scaffold_labels(),
+    )
+
+    assert diagnostics["integrator_policy"] == "auto_euler_rk4"
+    assert diagnostics["integrator_used"] == "rk4"
+    assert diagnostics["integrator_euler_time_gate_pass"] is False
+    assert diagnostics["integrator_time_fraction"] == pytest.approx(0.0)
+    assert diagnostics["integrator_euler_min_time_fraction"] == pytest.approx(0.5)
+
+
+def test_realtime_controller_default_euler_observable_gate_is_disabled_without_rows() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="auto_euler_rk4",
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+
+    gate = controller._integrator_euler_observable_gate()
+
+    assert gate["integrator_euler_observable_gate_pass"] is True
+    assert gate["integrator_euler_site_span"] is None
+    assert gate["integrator_euler_primary_density_span"] is None
+
+
+
+def test_realtime_controller_euler_observable_gate_fails_closed_without_rows() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="auto_euler_rk4",
+            integrator_euler_site_span_max=1.0e-3,
+            integrator_euler_primary_density_span_max=1.0e-3,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+
+    gate = controller._integrator_euler_observable_gate()
+
+    assert gate["integrator_euler_observable_gate_pass"] is False
+    assert gate["integrator_euler_site_span"] is None
+    assert gate["integrator_euler_primary_density_span"] is None
+
+
+
+def test_realtime_controller_auto_integrator_blocks_euler_until_observables_are_calm() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="auto_euler_rk4",
+            miss_threshold=2.0,
+            integrator_columnarity_threshold=0.0,
+            integrator_curvature_threshold=10.0,
+            integrator_euler_fs_error_threshold=10.0,
+            integrator_euler_min_time_fraction=0.0,
+            integrator_euler_observable_window=2,
+            integrator_euler_site_span_max=1.0e-3,
+            integrator_euler_primary_density_span_max=1.0e-3,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    controller._trajectory = [
+        {
+            "trajectory_sample_kind": "state_sample",
+            "advances_time": True,
+            "site_occupations": [0.50, 0.50],
+            "site_occupations_exact": [0.50, 0.50],
+            "primary_density": 0.0,
+            "primary_density_exact": 0.0,
+            "energy_total": -1.0,
+        },
+        {
+            "trajectory_sample_kind": "state_sample",
+            "advances_time": True,
+            "site_occupations": [0.55, 0.45],
+            "site_occupations_exact": [0.50, 0.50],
+            "primary_density": 0.10,
+            "primary_density_exact": 0.0,
+            "energy_total": -1.0,
+        },
+    ]
+    baseline = _baseline_geometry_payload(controller)
+
+    _, _, diagnostics = controller._integrate_theta_one_step(
+        checkpoint_index=1,
+        time_start=0.1,
+        time_stop=0.2,
+        executor=controller.current_executor,
+        layout=controller.current_layout,
+        theta_runtime=controller.current_theta,
+        baseline=baseline,
+        planning_audit=controller._planning_audit,
+        scaffold_labels=controller._current_scaffold_labels(),
+    )
+
+    assert diagnostics["integrator_policy"] == "auto_euler_rk4"
+    assert diagnostics["integrator_euler_time_gate_pass"] is True
+    assert diagnostics["integrator_euler_observable_gate_pass"] is False
+    assert diagnostics["integrator_euler_site_span"] == pytest.approx(0.05)
+    assert diagnostics["integrator_euler_primary_density_span"] == pytest.approx(0.10)
+    assert diagnostics["integrator_used"] == "rk4"
+
+
+
 def test_realtime_controller_auto_integrator_does_not_silently_fallback_to_euler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -620,6 +2368,61 @@ def _two_block_context(
         handoff_state_kind="prepared_state",
         provenance_source="explicit",
         family_terms_count=3,
+    )
+    return replay_context, h_poly, hmat, psi_initial
+
+
+def _multi_block_context(
+    *,
+    block_count: int = 5,
+) -> tuple[ReplayScaffoldContext, np.ndarray, np.ndarray, np.ndarray]:
+    paulis = ("x", "y", "z", "x", "y", "z")
+    terms = tuple(
+        AnsatzTerm(
+            label=f"op_{idx}_{paulis[int(idx) % len(paulis)]}",
+            polynomial=PauliPolynomial(
+                "JW",
+                [PauliTerm(1, ps=paulis[int(idx) % len(paulis)], pc=1.0)],
+            ),
+        )
+        for idx in range(int(block_count))
+    )
+    candidate = AnsatzTerm(
+        label="op_candidate",
+        polynomial=PauliPolynomial("JW", [PauliTerm(1, ps="z", pc=1.0)]),
+    )
+    h_poly = PauliPolynomial("JW", [PauliTerm(1, ps="z", pc=1.0)])
+    hmat = np.array([[1.0, 0.0], [0.0, -1.0]], dtype=complex)
+    psi_ref = _basis(0)
+    base_layout = build_parameter_layout(
+        list(terms),
+        ignore_identity=True,
+        coefficient_tolerance=1e-12,
+        sort_terms=True,
+    )
+    executor = CompiledAnsatzExecutor(
+        list(terms),
+        parameterization_mode="per_pauli_term",
+        parameterization_layout=base_layout,
+    )
+    best_theta = np.linspace(0.02, 0.02 * int(block_count), int(block_count), dtype=float)
+    psi_initial = executor.prepare_state(best_theta, psi_ref)
+    replay_context = ReplayScaffoldContext(
+        cfg=SimpleNamespace(reps=1, L=1, ordering="blocked"),
+        h_poly=h_poly,
+        psi_ref=psi_ref,
+        payload_in={"adapt_vqe": {"pool_type": "phase3_v1"}},
+        family_info={"resolved": "toy_multi_block"},
+        family_pool=tuple([*terms, candidate]),
+        pool_meta={"candidate_pool_complete": True},
+        replay_terms=tuple(terms),
+        base_layout=base_layout,
+        adapt_theta_runtime=np.asarray(best_theta, dtype=float),
+        adapt_theta_logical=np.asarray(best_theta, dtype=float),
+        adapt_depth=int(block_count),
+        handoff_state_kind="prepared_state",
+        provenance_source="explicit",
+        family_terms_count=int(len(terms) + 1),
     )
     return replay_context, h_poly, hmat, psi_initial
 
@@ -961,7 +2764,7 @@ def test_candidate_insert_theta_block_preserves_old_theta_and_state() -> None:
     assert np.allclose(candidate_data["aug_psi"], old_state, atol=1.0e-12)
 
 
-def test_append_commit_with_damped_candidate_step_uses_scaled_euler_under_auto_policy(
+def test_append_commit_with_damped_candidate_step_obeys_auto_rk4_euler_policy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -987,23 +2790,20 @@ def test_append_commit_with_damped_candidate_step_uses_scaled_euler_under_auto_p
         num_times=2,
     )
     monkeypatch.setattr(controller, "_exact_v1_forecast_override_reason", lambda **kwargs: None)
-    monkeypatch.setattr(
-        controller,
-        "_rk4_integrate_theta_one_step",
-        lambda **kwargs: pytest.fail("auto append commit should still stay on scaled Euler after selected damping"),
-    )
 
     result = controller.run()
 
     assert int(result.summary["append_count"]) >= 1
     assert str(result.trajectory[0]["action_kind"]) == "append_candidate"
     assert result.trajectory[0]["selected_step_scale"] == pytest.approx(0.15)
-    assert str(result.trajectory[0]["integrator_policy"]) == "euler"
-    assert str(result.trajectory[0]["integrator_used"]) == "euler"
-    assert str(result.ledger[0]["integrator_used"]) == "euler"
+    assert str(result.trajectory[0]["integrator_policy"]) == "auto_euler_rk4"
+    assert str(result.trajectory[0]["integrator_used"]) == "rk4"
+    assert result.trajectory[0]["integrator_euler_time_gate_pass"] is False
+    assert result.trajectory[0]["integrator_euler_observable_gate_pass"] is True
+    assert str(result.ledger[0]["integrator_used"]) == "rk4"
 
 
-def test_append_commit_with_damped_candidate_step_forces_scaled_euler_even_under_explicit_rk4(
+def test_append_commit_with_damped_candidate_step_does_not_override_explicit_rk4(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
@@ -1029,20 +2829,15 @@ def test_append_commit_with_damped_candidate_step_forces_scaled_euler_even_under
         num_times=2,
     )
     monkeypatch.setattr(controller, "_exact_v1_forecast_override_reason", lambda **kwargs: None)
-    monkeypatch.setattr(
-        controller,
-        "_rk4_integrate_theta_one_step",
-        lambda **kwargs: pytest.fail("damped append commit should preserve the selected scaled-Euler law"),
-    )
 
     result = controller.run()
 
     assert int(result.summary["append_count"]) >= 1
     assert str(result.trajectory[0]["action_kind"]) == "append_candidate"
     assert result.trajectory[0]["selected_step_scale"] == pytest.approx(0.15)
-    assert str(result.trajectory[0]["integrator_policy"]) == "euler"
-    assert str(result.trajectory[0]["integrator_used"]) == "euler"
-    assert str(result.ledger[0]["integrator_used"]) == "euler"
+    assert str(result.trajectory[0]["integrator_policy"]) == "rk4"
+    assert str(result.trajectory[0]["integrator_used"]) == "rk4"
+    assert str(result.ledger[0]["integrator_used"]) == "rk4"
 
 
 def test_realtime_controller_run_persists_postcross_compare_diag(
@@ -3174,6 +4969,7 @@ def test_realtime_controller_prune_lane_can_commit_coordinate_removal(monkeypatc
             prune_theta_block_tol=1.0,
             prune_state_jump_l2_tol=1.0,
             prune_safe_miss_increase_tol=1.0,
+            prune_no_harm_guard_enabled=False,
             prune_max_candidates=1,
         ),
         replay_context=replay_context,
@@ -3213,6 +5009,62 @@ def test_realtime_controller_prune_lane_can_commit_coordinate_removal(monkeypatc
     assert result.trajectory[0]["selected_prune_appended_origin_bias_applied"] is False
     assert result.trajectory[0]["post_prune_energy_total"] is not None
     assert result.trajectory[0]["post_prune_fidelity_exact"] is not None
+
+
+def test_realtime_controller_prune_no_harm_rejects_segment_residual_regression(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_block_context(theta_x=0.2, theta_y=1.0e-3)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=2.0,
+            prune_mode="exact_local_v1",
+            prune_appended_origin_target_policy="bias_only",
+            prune_miss_threshold=2.0,
+            prune_loss_threshold=1.0,
+            prune_theta_block_tol=1.0,
+            prune_state_jump_l2_tol=1.0,
+            prune_safe_miss_increase_tol=1.0,
+            prune_max_candidates=1,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2, 1.0e-3],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    monkeypatch.setattr(
+        controller,
+        "_motion_telemetry",
+        lambda **kwargs: MotionSchedulerTelemetry(
+            regime="calm",
+            direction_cosine=1.0,
+            rate_change_l2=0.0,
+            rate_change_ratio=0.0,
+            acceleration_l2=0.0,
+            curvature_cosine=1.0,
+            direction_reversal=False,
+            curvature_sign_flip=False,
+            kink_score=0.0,
+        ),
+    )
+
+    result = controller.run()
+
+    assert int(result.summary["prune_count"]) == 0
+    assert str(result.trajectory[0]["controller_lane"]) == "prune"
+    assert str(result.trajectory[0]["action_kind"]) == "stay"
+    assert str(result.trajectory[0]["proposed_action_kind"]) == "prune_coordinate"
+    assert str(result.trajectory[0]["decision_override_reason"]) == "prune_rejected_prune_no_harm_score_increase_above_tol"
+    candidate = result.trajectory[0]["prune_candidates"][0]
+    assert candidate["prune_accept"] is False
+    assert str(candidate["prune_rejection_reason"]) == "prune_no_harm_score_increase_above_tol"
+    assert candidate["prune_no_harm_diagnostics"]["prune_no_harm_uses_exact_reference"] is False
+    assert float(candidate["prune_no_harm_step_residual_ratio_delta"]) > 0.0
 
 
 def test_realtime_controller_stays_when_prune_theta_block_is_too_large(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3312,6 +5164,104 @@ def test_realtime_controller_stays_when_prune_loss_proxy_is_too_large(monkeypatc
     assert str(result.trajectory[0]["action_kind"]) == "stay"
     assert str(result.trajectory[0]["proposed_action_kind"]) == "prune_coordinate"
     assert str(result.trajectory[0]["decision_override_reason"]) == "prune_rejected_cached_prune_loss_above_tol"
+
+
+def test_realtime_controller_recoverability_prune_emits_schur_projection_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_block_context(theta_x=0.2, theta_y=1.0e-3)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=2.0,
+            prune_mode="schur_projected_shadow_v1",
+            prune_appended_origin_target_policy="bias_only",
+            prune_miss_threshold=2.0,
+            prune_loss_threshold=1.0,
+            prune_theta_block_tol=1.0e-8,
+            prune_state_jump_l2_tol=1.0,
+            prune_differential_miss_tol=1.0,
+            prune_no_harm_guard_enabled=False,
+            prune_persistence_window=1,
+            prune_persistence_required=1,
+            prune_max_candidates=1,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2, 1.0e-3],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    monkeypatch.setattr(controller, "_motion_telemetry", lambda **kwargs: _calm_motion())
+
+    result = controller.run()
+
+    assert int(result.summary["prune_count"]) == 1
+    row = result.trajectory[0]
+    assert str(row["action_kind"]) == "prune_coordinate"
+    candidate = row["prune_candidates"][0]
+    assert str(candidate["cached_prune_loss_semantics"]) == "schur_normalized_v1"
+    assert str(candidate["prune_permit_path"]) == "low_miss_standard"
+    assert candidate["prune_schur_normalized_loss"] is not None
+    assert candidate["prune_projection_objective"] is not None
+    assert candidate["prune_projected_state_jump_l2"] is not None
+    assert candidate["prune_persistence_passed"] is True
+    assert result.ledger[0]["prune_schur_normalized_loss_selected"] is not None
+    assert result.ledger[0]["prune_projection_objective_selected"] is not None
+
+
+def test_realtime_controller_recoverability_prune_can_nominate_high_miss_noncalm_block() -> None:
+    replay_context, h_poly, hmat, psi_initial = _two_block_context(theta_x=0.2, theta_y=1.0e-3)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            miss_threshold=0.0,
+            prune_mode="schur_projected_shadow_v1",
+            prune_appended_origin_target_policy="bias_only",
+            prune_miss_threshold=0.0,
+            prune_loss_threshold=1.0,
+            prune_protection_steps=0,
+            prune_max_candidates=1,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2, 1.0e-3],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=2,
+    )
+    baseline = dict(_baseline_geometry_payload(controller))
+    baseline["summary"] = dataclass_replace(
+        baseline["summary"],
+        rho_miss=0.5,
+    )
+    noncalm = MotionSchedulerTelemetry(
+        regime="kink",
+        direction_cosine=0.0,
+        rate_change_l2=1.0,
+        rate_change_ratio=10.0,
+        acceleration_l2=1.0,
+        curvature_cosine=-1.0,
+        direction_reversal=True,
+        curvature_sign_flip=True,
+        kink_score=1.0,
+    )
+
+    rows, reason = controller._prune_candidates(
+        checkpoint_index=4,
+        baseline=baseline,
+        motion=noncalm,
+    )
+
+    assert str(reason) == "prune_candidates_available"
+    assert rows
+    assert str(rows[0]["prune_permit_path"]) == "high_miss_differential"
+    assert str(rows[0]["cached_prune_loss_semantics"]) == "schur_normalized_v1"
 
 
 def test_realtime_controller_default_prune_policy_protects_original_scaffold_until_append() -> None:
@@ -3474,6 +5424,7 @@ def test_realtime_controller_prune_bias_prefers_stale_appended_over_original(
             prune_theta_block_tol=1.0,
             prune_state_jump_l2_tol=1.0,
             prune_safe_miss_increase_tol=1.0,
+            prune_no_harm_guard_enabled=False,
             prune_protection_steps=0,
             prune_stagnation_window=1,
             prune_stale_score_threshold=0.75,
@@ -14116,12 +16067,18 @@ def test_progress_payload_includes_latest_and_rolling_exact_deltas() -> None:
             "abs_energy_total_error": 0.01,
             "site_occupations_abs_error_max": 0.20,
             "abs_primary_density_error": 0.30,
+            "energy_total": 1.00,
+            "primary_density": 0.10,
+            "site_occupations": [0.40, 0.60],
         },
         {
             "fidelity_exact": 0.80,
             "abs_energy_total_error": 0.03,
             "site_occupations_abs_error_max": 0.40,
             "abs_primary_density_error": 0.50,
+            "energy_total": 1.02,
+            "primary_density": 0.12,
+            "site_occupations": [0.42, 0.58],
         },
     ]
 
@@ -14140,6 +16097,9 @@ def test_progress_payload_includes_latest_and_rolling_exact_deltas() -> None:
     assert float(payload["rolling_abs_energy_total_error_mean"]) == pytest.approx(0.02)
     assert float(payload["rolling_site_occupations_abs_error_max_mean"]) == pytest.approx(0.30)
     assert float(payload["rolling_abs_primary_density_error_mean"]) == pytest.approx(0.40)
+    assert float(payload["rolling_energy_total_span"]) == pytest.approx(0.02)
+    assert float(payload["rolling_site_occupations_span_max"]) == pytest.approx(0.02)
+    assert float(payload["rolling_primary_density_span"]) == pytest.approx(0.02)
 
 
 def test_progress_early_stop_reason_uses_rolling_exact_delta_thresholds() -> None:
@@ -14178,6 +16138,37 @@ def test_progress_early_stop_reason_uses_rolling_exact_delta_thresholds() -> Non
     reason = controller._progress_early_stop_reason(checkpoint_index=1)
 
     assert str(reason).startswith("progress_site_error_mean_exceeds_threshold:")
+
+
+def test_progress_early_stop_reason_can_stop_on_observable_stability() -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            progress_observable_window=3,
+            progress_early_stop_min_checkpoint=2,
+            progress_early_stop_site_span_max=0.01,
+            progress_early_stop_primary_density_span_max=0.01,
+            progress_early_stop_energy_span_max=0.01,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.3,
+        num_times=4,
+    )
+    controller._trajectory = [
+        {"energy_total": 1.000, "primary_density": 0.100, "site_occupations": [0.40, 0.60]},
+        {"energy_total": 1.002, "primary_density": 0.101, "site_occupations": [0.401, 0.599]},
+        {"energy_total": 1.003, "primary_density": 0.102, "site_occupations": [0.402, 0.598]},
+    ]
+
+    reason = controller._progress_early_stop_reason(checkpoint_index=2)
+
+    assert str(reason).startswith("progress_observables_stable:")
 
 
 def test_exact_forecast_tracking_score_adds_live_d_shape_terms_from_sequence() -> None:

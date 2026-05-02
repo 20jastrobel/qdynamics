@@ -16,12 +16,13 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 
-SCHEMA_VERSION = "hh_bench_metrics_v1"
+SCHEMA_VERSION = "hh_bench_metrics_v5"
 
 
 @dataclass(frozen=True)
 class ProxyMetricRow:
     run_id: str = ""
+    hamiltonian_id: str = ""
     status: str = ""
     method_id: str = ""
     method_kind: str = ""
@@ -34,8 +35,14 @@ class ProxyMetricRow:
     finished_utc: str = ""
     wallclock_cap_s: int | None = None
     nfev: int | None = None
+    shots_total: int | None = None
     nit: int | None = None
     num_parameters: int | None = None
+    selected_operator_count: int | None = None
+    subspace_dimension: int | None = None
+    avqite_steps_completed: int | None = None
+    avqite_stop_reason: str = ""
+    imaginary_time_total: float | None = None
     vqe_reps: int | None = None
     vqe_restarts: int | None = None
     vqe_maxiter: int | None = None
@@ -176,6 +183,9 @@ def extract_proxy_metric_row(
     merged.update(dict(row))
 
     run_id = str(_first_nonempty(merged.get("run_id"), merged.get("name"), "") or "")
+    hamiltonian_id = str(
+        _first_nonempty(merged.get("hamiltonian_id"), merged.get("case_id"), "") or ""
+    )
     status = str(_first_nonempty(merged.get("status"), "") or "")
     method_id = str(_first_nonempty(merged.get("method_id"), merged.get("name"), run_id) or "")
     method_kind = str(_first_nonempty(merged.get("method_kind"), merged.get("category"), "") or "")
@@ -189,8 +199,14 @@ def extract_proxy_metric_row(
     wallclock_cap_s = _to_int(merged.get("wallclock_cap_s"))
 
     nfev = _to_int(merged.get("nfev"))
+    shots_total = _to_int(merged.get("shots_total"))
     nit = _to_int(merged.get("nit"))
     num_parameters = _to_int(_first_nonempty(merged.get("num_parameters"), merged.get("num_params")))
+    selected_operator_count = _to_int(merged.get("selected_operator_count"))
+    subspace_dimension = _to_int(merged.get("subspace_dimension"))
+    avqite_steps_completed = _to_int(merged.get("avqite_steps_completed"))
+    avqite_stop_reason = str(_first_nonempty(merged.get("avqite_stop_reason"), "") or "")
+    imaginary_time_total = _to_float(merged.get("imaginary_time_total"))
     vqe_reps = _to_int(_first_nonempty(merged.get("vqe_reps"), merged.get("vqe_reps_used"), merged.get("reps")))
     vqe_restarts = _to_int(merged.get("vqe_restarts"))
     vqe_maxiter = _to_int(_first_nonempty(merged.get("vqe_maxiter"), merged.get("vqe_maxiter_used"), merged.get("maxiter")))
@@ -213,6 +229,7 @@ def extract_proxy_metric_row(
 
     return ProxyMetricRow(
         run_id=run_id,
+        hamiltonian_id=hamiltonian_id,
         status=status,
         method_id=method_id,
         method_kind=method_kind,
@@ -225,8 +242,14 @@ def extract_proxy_metric_row(
         finished_utc=finished_utc,
         wallclock_cap_s=wallclock_cap_s,
         nfev=nfev,
+        shots_total=shots_total,
         nit=nit,
         num_parameters=num_parameters,
+        selected_operator_count=selected_operator_count,
+        subspace_dimension=subspace_dimension,
+        avqite_steps_completed=avqite_steps_completed,
+        avqite_stop_reason=avqite_stop_reason,
+        imaginary_time_total=imaginary_time_total,
         vqe_reps=vqe_reps,
         vqe_restarts=vqe_restarts,
         vqe_maxiter=vqe_maxiter,
@@ -248,6 +271,7 @@ def summarize_proxy_rows(
 ) -> dict[str, Any]:
     runtime_vals = [float(r.runtime_s) for r in rows if r.runtime_s is not None]
     depth_vals = [int(r.depth_proxy) for r in rows if r.depth_proxy is not None]
+    shot_vals = [int(r.shots_total) for r in rows if r.shots_total is not None]
     delta_vals = [float(r.delta_E_abs) for r in rows if r.delta_E_abs is not None]
 
     status_counts: dict[str, int] = {}
@@ -293,6 +317,11 @@ def summarize_proxy_rows(
             "min": int(min(depth_vals)) if depth_vals else None,
             "median": float(statistics.median(depth_vals)) if depth_vals else None,
             "max": int(max(depth_vals)) if depth_vals else None,
+        },
+        "shots_total": {
+            "sum": int(sum(shot_vals)) if shot_vals else None,
+            "median": float(statistics.median(shot_vals)) if shot_vals else None,
+            "max": int(max(shot_vals)) if shot_vals else None,
         },
         "delta_E_abs": {
             "best": float(min(delta_vals)) if delta_vals else None,
@@ -344,4 +373,3 @@ def write_proxy_sidecars(
         "jsonl": jsonl_path,
         "summary_json": summary_path,
     }
-

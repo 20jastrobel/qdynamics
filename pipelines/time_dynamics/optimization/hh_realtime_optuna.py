@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Optuna harness for HH adaptive realtime checkpoint-controller tuning.
+"""Optuna harness for adaptive realtime checkpoint-controller tuning.
 
-This module is intentionally isolated under ``pipelines/time_dynamics/optimization``
-so experimentation does not change the canonical controller workflow.
+Exact-v1 tuning surfaces remain diagnostic/exact-assisted.  Strict QPU-faithful
+surfaces are family-generic and launch through the canonical generic realtime
+artifact runner so online Optuna feedback stays measurement-compatible.
 """
 
 from __future__ import annotations
@@ -23,18 +24,19 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from pipelines.scaffold.runtime_loader import load_scaffold_runtime_input  # noqa: E402
 from pipelines.time_dynamics.hh_realtime_checkpoint_types import (  # noqa: E402
     full_horizon_completion_fields,
     high_miss_no_admit_diagnostic_counts,
     high_miss_no_admit_soft_fallback_counts,
     normalize_high_miss_no_admit_policy,
     physical_trajectory_rows,
+    strict_qpu_faithful_decision_contract,
     trajectory_repair_counts,
 )
 from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (  # noqa: E402
     build_controller_config,
     build_output_payload,
-    build_parser as build_realtime_parser,
 )
 from pipelines.time_dynamics.hh_realtime_route_defaults import (  # noqa: E402
     DRIVE_A_DEFAULT,
@@ -59,8 +61,15 @@ from pipelines.time_dynamics.hh_time_dynamics_spectra import (  # noqa: E402
     render_spectrum_pdf,
 )
 from pipelines.time_dynamics.realtime_from_adapt_artifact import (  # noqa: E402
+    build_controller_bundle_from_args as build_generic_controller_bundle_from_args,
     build_controller_seed_from_args,
+    build_parser as build_realtime_parser,
     finalize_controller_bundle_from_seed,
+    run_from_args as run_generic_realtime_from_args,
+)
+from pipelines.time_dynamics.realtime_route_policy import (  # noqa: E402
+    policy_for_family,
+    strict_qpu_faithful_requested,
 )
 
 _PIPELINE_NAME = "hh_realtime_optuna_v1"
@@ -143,6 +152,12 @@ class BaseRunConfig:
 
 
 @dataclass(frozen=True)
+class OptunaRouteContext:
+    problem_family: str
+    locked_primary_density_target_mode: str | None = None
+
+
+@dataclass(frozen=True)
 class ObjectiveWeights:
     pair_mae_over_exact_span: float = 1.0
     epsilon_osc_pair: float = 0.5
@@ -154,6 +169,7 @@ class ObjectiveWeights:
     final_runtime_parameter_count: float = 0.01
     append_count: float = 0.05
     prune_count: float = 0.05
+    rk4_count: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -162,6 +178,7 @@ class ValidityGates:
     max_final_abs_energy_total_error: float | None = None
     min_fidelity_exact: float | None = None
     max_mean_total_occupation_abs_error: float | None = None
+    max_primary_observable_mae_over_exact_span: float | None = None
 
 
 @dataclass(frozen=True)
@@ -270,12 +287,31 @@ class TrialParams:
     progress_early_stop_site_error_mean_max: float | None = None
     progress_early_stop_primary_density_error_mean_max: float | None = None
     progress_early_stop_energy_error_mean_max: float | None = None
+    progress_early_stop_site_span_max: float | None = None
+    progress_early_stop_primary_density_span_max: float | None = None
+    progress_early_stop_energy_span_max: float | None = None
     prune_mode: str | None = None
     prune_miss_threshold: float | None = None
     prune_loss_threshold: float | None = None
     prune_theta_block_tol: float | None = None
     prune_state_jump_l2_tol: float | None = None
     prune_safe_miss_increase_tol: float | None = None
+    prune_schur_ladder_local_radius: int | None = None
+    prune_schur_monotonicity_tol: float | None = None
+    prune_loss_norm_epsilon: float | None = None
+    prune_differential_miss_tol: float | None = None
+    prune_high_miss_differential_enabled: bool | None = None
+    prune_projection_mode: str | None = None
+    prune_projection_rounds: int | None = None
+    prune_projection_max_active_runtime: int | None = None
+    prune_projection_trust_radius: float | None = None
+    prune_projection_regularization: float | None = None
+    prune_ray_distance_tol: float | None = None
+    prune_shadow_enabled: bool | None = None
+    prune_shadow_horizon_steps: int | None = None
+    prune_shadow_score_increase_tol: float | None = None
+    prune_persistence_window: int | None = None
+    prune_persistence_required: int | None = None
     prune_appended_origin_bias_enabled: bool | None = None
     prune_appended_origin_target_policy: str | None = None
     prune_appended_origin_grace_steps: int | None = None
@@ -287,6 +323,16 @@ class TrialParams:
     prune_stale_score_threshold: float | None = None
     prune_max_candidates: int | None = None
     prune_cooldown_steps: int | None = None
+    integrator_policy: str | None = "auto_euler_rk4"
+    integrator_columnarity_threshold: float | None = 0.80
+    integrator_curvature_threshold: float | None = 0.10
+    integrator_euler_fs_error_threshold: float | None = 1.0e-3
+    integrator_condition_max: float | None = 1.0e10
+    integrator_euler_min_time_fraction: float | None = 0.35
+    integrator_euler_observable_window: int | None = 16
+    integrator_euler_site_span_max: float | None = None
+    integrator_euler_primary_density_span_max: float | None = None
+    integrator_euler_energy_span_max: float | None = None
     motion_calm_direction_cosine_threshold: float | None = None
     motion_calm_rate_change_ratio_threshold: float | None = None
     motion_direction_reversal_cosine_threshold: float | None = None
@@ -337,12 +383,35 @@ _SITE3_PREFSITE_AUTOBASELINE_GUARDRAIL_MODES = {
 
 _FULL_SITE3_ALGORITHM_PROFILES = frozenset({"high_amp_guarded_site3_full_surface_v2"})
 _APPEND_PRUNE_NARROW_PROFILE = "append_live_guard_l2_v1"
+_APPEND_PRUNE_RECOVERABILITY_PROFILE = "append_prune_recoverability_l2_v1"
 _APPEND_PRUNE_TUNE_PROFILES = frozenset(
     {
         "append_prune_noharm_l2_v1",
         _APPEND_PRUNE_NARROW_PROFILE,
+        _APPEND_PRUNE_RECOVERABILITY_PROFILE,
     }
 )
+_STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE = "strict_qpu_faithful_recoverability_v1"
+_STRICT_QPU_HH_RECOVERABILITY_PROFILE = "strict_qpu_hh_recoverability_v1"
+_STRICT_QPU_FAITHFUL_PROFILES = frozenset(
+    {
+        _STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE,
+        _STRICT_QPU_HH_RECOVERABILITY_PROFILE,
+    }
+)
+_STRICT_QPU_HH_PROFILES = frozenset({_STRICT_QPU_HH_RECOVERABILITY_PROFILE})
+_STRICT_QPU_HH_RECOVERABILITY_REFERENCE: dict[str, Any] = {
+    "kind": "metadata_only_recoverability_target",
+    "source": "artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1/result.json",
+    "note": (
+        "Exact-assisted HH t=8 good-run calibration target. This reference is "
+        "recorded only for human recoverability context; strict Optuna trial "
+        "metrics, validity, and objective scoring do not consume exact-assisted "
+        "or benchmark-exact fields."
+    ),
+    "controller_decision_use": "forbidden",
+    "optuna_objective_feedback_use": "forbidden",
+}
 
 _HIDDEN_EXACT_V1_CFG_FIELD_MAP: dict[str, str] = {
     "forecast_score_gain_weight": "forecast_score_gain_weight",
@@ -369,6 +438,22 @@ _HIDDEN_EXACT_V1_CFG_FIELD_MAP: dict[str, str] = {
     "site_occupations_scale_floor": "exact_forecast_site_occupations_scale_floor",
     "energy_total_scale_floor": "exact_forecast_energy_total_scale_floor",
     "prune_protection_steps": "prune_protection_steps",
+    "prune_schur_ladder_local_radius": "prune_schur_ladder_local_radius",
+    "prune_schur_monotonicity_tol": "prune_schur_monotonicity_tol",
+    "prune_loss_norm_epsilon": "prune_loss_norm_epsilon",
+    "prune_differential_miss_tol": "prune_differential_miss_tol",
+    "prune_high_miss_differential_enabled": "prune_high_miss_differential_enabled",
+    "prune_projection_mode": "prune_projection_mode",
+    "prune_projection_rounds": "prune_projection_rounds",
+    "prune_projection_max_active_runtime": "prune_projection_max_active_runtime",
+    "prune_projection_trust_radius": "prune_projection_trust_radius",
+    "prune_projection_regularization": "prune_projection_regularization",
+    "prune_ray_distance_tol": "prune_ray_distance_tol",
+    "prune_shadow_enabled": "prune_shadow_enabled",
+    "prune_shadow_horizon_steps": "prune_shadow_horizon_steps",
+    "prune_shadow_score_increase_tol": "prune_shadow_score_increase_tol",
+    "prune_persistence_window": "prune_persistence_window",
+    "prune_persistence_required": "prune_persistence_required",
     "prune_appended_origin_bias_enabled": "prune_appended_origin_bias_enabled",
     "prune_appended_origin_target_policy": "prune_appended_origin_target_policy",
     "prune_appended_origin_grace_steps": "prune_appended_origin_grace_steps",
@@ -399,6 +484,91 @@ def _site3_prefsite_autobaseline_guardrail_mode(profile: str) -> str | None:
     return _SITE3_PREFSITE_AUTOBASELINE_GUARDRAIL_MODES.get(str(profile))
 
 
+def _is_strict_qpu_faithful_profile(profile: str) -> bool:
+    return str(profile) in _STRICT_QPU_FAITHFUL_PROFILES
+
+
+def _is_strict_qpu_hh_profile(profile: str) -> bool:
+    """Return true only for the legacy HH strict profile literal."""
+
+    return str(profile) in _STRICT_QPU_HH_PROFILES
+
+
+def _is_diagnostic_generic_exact_profile(profile: str) -> bool:
+    return str(profile) == "generic_l2_exact_v1" or str(profile) in _APPEND_PRUNE_TUNE_PROFILES
+
+
+def _summary_declares_successful_stable_early_stop(summary: Mapping[str, Any]) -> bool:
+    return bool(
+        summary.get("full_horizon_gate_passed") is True
+        and summary.get("full_horizon_successful_early_stop") is True
+        and str(summary.get("full_horizon_completion_kind", "")) == "stable_early_stop"
+    )
+
+
+def _strict_payload_flags(payload: Mapping[str, Any]) -> dict[str, Any]:
+    summary = (
+        dict(payload.get("summary", {}))
+        if isinstance(payload.get("summary", {}), Mapping)
+        else {}
+    )
+    route_config = (
+        dict(payload.get("route_config", {}))
+        if isinstance(payload.get("route_config", {}), Mapping)
+        else {}
+    )
+    runtime_contract = (
+        dict(payload.get("runtime_contract", {}))
+        if isinstance(payload.get("runtime_contract", {}), Mapping)
+        else {}
+    )
+    strict_qpu_hh = bool(summary.get("strict_qpu_hh", route_config.get("strict_qpu_hh", False)))
+    strict_qpu_faithful = bool(
+        summary.get(
+            "strict_qpu_faithful",
+            route_config.get("strict_qpu_faithful", strict_qpu_hh),
+        )
+    )
+    raw_family = (
+        summary.get("strict_qpu_family")
+        or route_config.get("strict_qpu_family")
+        or route_config.get("problem_family")
+        or runtime_contract.get("problem_family")
+        or ("hh" if strict_qpu_hh else "unknown")
+    )
+    strict_qpu_family = str(raw_family or "unknown")
+    if strict_qpu_family == "hh" and strict_qpu_faithful:
+        strict_qpu_hh = True
+    return {
+        "strict_qpu_faithful": bool(strict_qpu_faithful),
+        "strict_qpu_hh": bool(strict_qpu_hh),
+        "strict_qpu_family": strict_qpu_family,
+    }
+
+
+def _strict_recoverability_reference(flags: Mapping[str, Any]) -> dict[str, Any]:
+    family = str(flags.get("strict_qpu_family", "unknown") or "unknown")
+    if bool(flags.get("strict_qpu_hh", False)) or family == "hh":
+        return dict(_STRICT_QPU_HH_RECOVERABILITY_REFERENCE)
+    return {
+        "kind": "metadata_only_strict_qpu_faithful_diagnostic_context",
+        "strict_qpu_family": family,
+        "note": (
+            "Strict QPU-faithful Optuna feedback for this family is measured-only. "
+            "Exact references may be attached after execution for diagnostics, but "
+            "they are forbidden as controller or objective feedback."
+        ),
+        "controller_decision_use": "forbidden",
+        "optuna_objective_feedback_use": "forbidden",
+    }
+
+
+def _strict_analysis_status(flags: Mapping[str, Any]) -> str:
+    if bool(flags.get("strict_qpu_hh", False)) or str(flags.get("strict_qpu_family")) == "hh":
+        return "strict_qpu_hh_exact_analysis_skipped"
+    return "strict_qpu_faithful_exact_analysis_skipped"
+
+
 def _resolve_csv_override(*, explicit: str | None, preset_key: str, preset_map: Mapping[str, str]) -> str:
     if explicit is not None:
         return str(explicit)
@@ -422,11 +592,67 @@ def _hidden_exact_v1_cfg_overrides(params: TrialParams) -> dict[str, Any]:
     return overrides
 
 
+def _resolve_optuna_route_context(base_cfg: BaseRunConfig) -> OptunaRouteContext | None:
+    if not _is_diagnostic_generic_exact_profile(str(base_cfg.study_profile)):
+        return None
+    artifact_path = Path(base_cfg.artifact_json).expanduser()
+    if not artifact_path.exists():
+        return None
+    runtime_input = load_scaffold_runtime_input(
+        artifact_path,
+        loader_mode=str(base_cfg.loader_mode),
+        tag=f"optuna_route_context_{artifact_path.stem}",
+        generator_family=str(base_cfg.generator_family),
+        fallback_family=str(base_cfg.fallback_family),
+    )
+    resolved_problem = getattr(runtime_input, "resolved_problem", None)
+    raw_family = getattr(resolved_problem, "family_key", None)
+    problem_family = "hh" if raw_family in {None, ""} else str(raw_family).strip().lower()
+    policy = policy_for_family(problem_family)
+    locked_primary_density_target_mode = (
+        "auto" if policy.exact_v1_requires_reference_mode is not None else None
+    )
+    return OptunaRouteContext(
+        problem_family=str(policy.family_key),
+        locked_primary_density_target_mode=locked_primary_density_target_mode,
+    )
+
+
+def _apply_route_context_to_trial_params(
+    params: TrialParams,
+    route_ctx: OptunaRouteContext | None,
+) -> TrialParams:
+    if (
+        route_ctx is not None
+        and str(route_ctx.locked_primary_density_target_mode or "").strip().lower() == "auto"
+        and params.primary_density_target_mode != "auto"
+    ):
+        return replace(params, primary_density_target_mode="auto")
+    return params
+
+
+def _apply_route_context_to_search_space(
+    space: Mapping[str, Sequence[Any]],
+    route_ctx: OptunaRouteContext | None,
+) -> dict[str, list[Any]]:
+    locked = (
+        None
+        if route_ctx is None
+        else str(route_ctx.locked_primary_density_target_mode or "").strip().lower()
+    )
+    out = {str(key): list(values) for key, values in space.items()}
+    if locked == "auto":
+        out["primary_density_target_mode"] = ["auto"]
+    return out
+
+
 def _build_controller_bundle_with_optuna_overrides(
     *,
     args: argparse.Namespace,
     params: TrialParams,
 ) -> dict[str, Any]:
+    if strict_qpu_faithful_requested(args):
+        return build_generic_controller_bundle_from_args(args)
     cfg = build_controller_config(args)
     hidden_overrides = _hidden_exact_v1_cfg_overrides(params)
     if hidden_overrides:
@@ -440,6 +666,8 @@ def _run_realtime_from_args_with_optuna_overrides(
     args: argparse.Namespace,
     params: TrialParams,
 ) -> dict[str, Any]:
+    if strict_qpu_faithful_requested(args):
+        return run_generic_realtime_from_args(args)
     output_json = Path(args.output_json).expanduser().resolve()
     bundle = _build_controller_bundle_with_optuna_overrides(args=args, params=params)
     loaded = bundle["loaded"]
@@ -448,6 +676,15 @@ def _run_realtime_from_args_with_optuna_overrides(
     resolved_drive_config = bundle["drive_config"]
     controller = bundle["controller"]
     result = controller.run()
+    runtime_input = bundle.get("runtime_input")
+    resolved_problem = (
+        None if runtime_input is None else getattr(runtime_input, "resolved_problem", None)
+    )
+    problem_family = (
+        str(getattr(resolved_problem, "family_key"))
+        if getattr(resolved_problem, "family_key", None) not in {None, ""}
+        else "hh"
+    )
     payload = build_output_payload(
         args=args,
         loaded=loaded,
@@ -455,6 +692,7 @@ def _run_realtime_from_args_with_optuna_overrides(
         drive_config=resolved_drive_config,
         oracle_config=oracle_config,
         result=result,
+        problem_family=str(problem_family),
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -560,6 +798,16 @@ def _site3_full_surface_search_space() -> dict[str, list[Any]]:
         "progress_early_stop_site_error_mean_max": [None, 0.25, 0.3, 0.35],
         "progress_early_stop_primary_density_error_mean_max": [None, 0.5, 0.6, 0.7],
         "progress_early_stop_energy_error_mean_max": [None, 0.05, 0.1, 0.15],
+        "integrator_policy": ["auto_euler_rk4"],
+        "integrator_columnarity_threshold": [0.70, 0.80, 0.90],
+        "integrator_curvature_threshold": [0.10, 0.20, 0.35],
+        "integrator_euler_fs_error_threshold": [1.0e-3, 2.5e-3, 5.0e-3],
+        "integrator_condition_max": [1.0e8, 1.0e10],
+        "integrator_euler_min_time_fraction": [0.35, 0.50, 0.65],
+        "integrator_euler_observable_window": [12, 16, 24],
+        "integrator_euler_site_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2, 5.0e-2],
+        "integrator_euler_primary_density_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2, 5.0e-2],
+        "integrator_euler_energy_span_max": [None],
         "prune_mode": ["off", "exact_local_v1"],
         "prune_miss_threshold": [0.01, 0.02, 0.05],
         "prune_loss_threshold": [0.005, 0.01, 0.02],
@@ -612,6 +860,22 @@ def _suggest_trial_params_from_space(
             "prune_theta_block_tol",
             "prune_state_jump_l2_tol",
             "prune_safe_miss_increase_tol",
+            "prune_schur_ladder_local_radius",
+            "prune_schur_monotonicity_tol",
+            "prune_loss_norm_epsilon",
+            "prune_differential_miss_tol",
+            "prune_high_miss_differential_enabled",
+            "prune_projection_mode",
+            "prune_projection_rounds",
+            "prune_projection_max_active_runtime",
+            "prune_projection_trust_radius",
+            "prune_projection_regularization",
+            "prune_ray_distance_tol",
+            "prune_shadow_enabled",
+            "prune_shadow_horizon_steps",
+            "prune_shadow_score_increase_tol",
+            "prune_persistence_window",
+            "prune_persistence_required",
             "prune_appended_origin_bias_enabled",
             "prune_appended_origin_target_policy",
             "prune_appended_origin_grace_steps",
@@ -630,6 +894,20 @@ def _suggest_trial_params_from_space(
 
 
 def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> ObjectiveWeights:
+    if _is_strict_qpu_faithful_profile(profile):
+        return ObjectiveWeights(
+            pair_mae_over_exact_span=0.0,
+            epsilon_osc_pair=0.0,
+            dominant_peak_abs_omega_error=0.0,
+            pair_corr_defect=0.0,
+            mean_abs_site_occupations_error=0.0,
+            mean_abs_energy_total_error=0.0,
+            fidelity_defect=0.0,
+            final_runtime_parameter_count=0.005,
+            append_count=0.02,
+            prune_count=0.0,
+            rk4_count=0.0,
+        )
     if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
         return ObjectiveWeights(
             pair_mae_over_exact_span=0.75,
@@ -641,7 +919,8 @@ def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> Objectiv
             fidelity_defect=0.5,
             final_runtime_parameter_count=0.001,
             append_count=0.01,
-            prune_count=0.02,
+            prune_count=0.0,
+            rk4_count=0.001,
         )
     if str(profile) in _DENSITY_FIRST_FEASIBLE_PROFILES:
         return ObjectiveWeights(
@@ -655,11 +934,14 @@ def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> Objectiv
             final_runtime_parameter_count=0.01,
             append_count=0.02,
             prune_count=0.02,
+            rk4_count=0.001,
         )
     return ObjectiveWeights()
 
 
 def _default_validity_gates(profile: str = "generic_l2_exact_v1") -> ValidityGates:
+    if _is_strict_qpu_faithful_profile(profile):
+        return ValidityGates()
     if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
         return ValidityGates(
             max_mean_abs_energy_total_error=0.05,
@@ -782,6 +1064,14 @@ def _safe_min(values: Sequence[float]) -> float:
     return float(np.min(finite)) if finite.size else float("nan")
 
 
+def _safe_max(values: Sequence[float]) -> float:
+    arr = np.asarray(list(values), dtype=float)
+    if arr.size == 0:
+        return float("nan")
+    finite = arr[np.isfinite(arr)]
+    return float(np.max(finite)) if finite.size else float("nan")
+
+
 def _safe_last(values: Sequence[float]) -> float:
     arr = np.asarray(list(values), dtype=float)
     if arr.size == 0:
@@ -801,6 +1091,36 @@ def _string_histogram(values: Sequence[Any]) -> dict[str, int]:
 
 
 def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
+    if _is_strict_qpu_faithful_profile(profile):
+        return {
+            "oracle_selection_policy": ["measured_gain_commit_veto"],
+            "candidate_step_scales": [
+                _STEP_SCALE_PRESETS["narrow"],
+                _STEP_SCALE_PRESETS["default"],
+                _STEP_SCALE_PRESETS["wide"],
+            ],
+            "high_miss_no_admit_policy": ["bounded_stay_advance"],
+            "miss_threshold": [0.03, 0.05, 0.08],
+            "miss_abs_threshold": [0.0, 1.0e-4, 1.0e-3],
+            "miss_persistence_spec": ["1:1", "3:2", "3:3"],
+            "gain_ratio_threshold": [1.0e-4, 1.0e-3, 0.01, 0.02],
+            "append_margin_abs": [1.0e-6, 1.0e-5, 5.0e-5],
+            "shortlist_size": [4, 6, 8],
+            "shortlist_fraction": [0.15, 0.25, 0.35],
+            "active_window_size": [3, 4, 6],
+            "max_probe_positions": [4, 6, 8],
+            "regularization_lambda": [1.0e-10, 1.0e-8, 1.0e-6],
+            "candidate_regularization_lambda": [1.0e-10, 1.0e-8, 1.0e-6],
+            "pinv_rcond": [1.0e-12, 1.0e-10, 1.0e-8],
+            "compile_penalty_weight": [0.0, 0.02, 0.05],
+            "measurement_penalty_weight": [0.0, 0.005, 0.02],
+            "directional_penalty_weight": [0.0, 0.002, 0.01],
+            "confirm_score_mode": ["compressed_whitened_v1"],
+            "confirm_compress_fraction": [0.25, 0.5, 0.75],
+            "confirm_compress_min_modes": [1, 2],
+            "confirm_compress_max_modes": [4, 8, 12],
+            "prune_mode": ["off"],
+        }
     if str(profile) == _APPEND_PRUNE_NARROW_PROFILE:
         return {
             "horizon_mode": ["lead2"],
@@ -846,6 +1166,16 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
             "density_slope_weight": [0.5, 1.0],
             "fidelity_weight": [0.0],
             "doublon_weight": [0.0],
+            "integrator_policy": ["auto_euler_rk4"],
+            "integrator_columnarity_threshold": [0.70, 0.80],
+            "integrator_curvature_threshold": [0.10, 0.20, 0.35],
+            "integrator_euler_fs_error_threshold": [1.0e-3, 2.5e-3, 5.0e-3],
+            "integrator_condition_max": [1.0e10],
+            "integrator_euler_min_time_fraction": [0.35, 0.50],
+            "integrator_euler_observable_window": [12, 16, 24],
+            "integrator_euler_site_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2],
+            "integrator_euler_primary_density_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2],
+            "integrator_euler_energy_span_max": [None],
             "prune_mode": ["off", "exact_local_v1"],
             "prune_miss_threshold": [0.02],
             "prune_loss_threshold": [0.01, 0.05],
@@ -877,6 +1207,32 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
             "reconstruction_tol": [1.0e-10],
             "grouping_mode": ["qwc_basis_cover_reuse"],
         }
+    if str(profile) == _APPEND_PRUNE_RECOVERABILITY_PROFILE:
+        space = dict(_search_space(profile="append_prune_noharm_l2_v1"))
+        space.update(
+            {
+                "prune_mode": ["off", "schur_projected_shadow_v1"],
+                "prune_loss_threshold": [0.01, 0.02, 0.05],
+                "prune_theta_block_tol": [0.05, 0.1, 0.25],
+                "prune_state_jump_l2_tol": [0.05, 0.1],
+                "prune_safe_miss_increase_tol": [0.01, 0.05],
+                "prune_schur_ladder_local_radius": [1, 2],
+                "prune_differential_miss_tol": [0.005, 0.01, 0.02],
+                "prune_projection_mode": ["state_tangent_ls_v1"],
+                "prune_projection_rounds": [1, 2],
+                "prune_projection_max_active_runtime": [32, 64],
+                "prune_projection_trust_radius": [0.02, 0.05, 0.1],
+                "prune_projection_regularization": [1.0e-10, 1.0e-8, 1.0e-6],
+                "prune_ray_distance_tol": [0.02, 0.05, 0.1],
+                "prune_shadow_enabled": [True],
+                "prune_shadow_horizon_steps": [1, 2],
+                "prune_shadow_score_increase_tol": [0.0, 1.0e-3],
+                "prune_persistence_window": [2, 3],
+                "prune_persistence_required": [2],
+            }
+        )
+        return space
+
     if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
         return {
             "horizon_mode": ["lead2", "lead3"],
@@ -922,6 +1278,16 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
             "density_slope_weight": [0.5, 1.0, 2.0],
             "fidelity_weight": [0.0, 0.25],
             "doublon_weight": [0.0, 0.5],
+            "integrator_policy": ["auto_euler_rk4"],
+            "integrator_columnarity_threshold": [0.70, 0.80, 0.90],
+            "integrator_curvature_threshold": [0.10, 0.20, 0.35],
+            "integrator_euler_fs_error_threshold": [1.0e-3, 2.5e-3, 5.0e-3],
+            "integrator_condition_max": [1.0e8, 1.0e10],
+            "integrator_euler_min_time_fraction": [0.35, 0.50, 0.65],
+            "integrator_euler_observable_window": [12, 16, 24],
+            "integrator_euler_site_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2, 5.0e-2],
+            "integrator_euler_primary_density_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2, 5.0e-2],
+            "integrator_euler_energy_span_max": [None],
             "prune_mode": ["off", "exact_local_v1"],
             "prune_miss_threshold": [0.02, 0.05],
             "prune_loss_threshold": [0.01, 0.05, 0.1],
@@ -1191,6 +1557,72 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
 
 
 def _baseline_trial_params(profile: str = "generic_l2_exact_v1") -> TrialParams:
+    if str(profile) == "generic_l2_exact_v1":
+        return TrialParams(primary_density_target_mode="auto")
+    if _is_strict_qpu_faithful_profile(profile):
+        return TrialParams(
+            oracle_selection_policy="measured_gain_commit_veto",
+            candidate_step_scales=_STEP_SCALE_PRESETS["default"],
+            baseline_blend_weights="",
+            baseline_gain_scales="",
+            baseline_step_refine_rounds=0,
+            include_tangent_secant_proposal=False,
+            high_miss_no_admit_policy="bounded_stay_advance",
+            miss_threshold=0.05,
+            miss_abs_threshold=0.0,
+            miss_persistence_spec="3:3",
+            gain_ratio_threshold=0.02,
+            append_margin_abs=1.0e-5,
+            append_no_harm_guard_enabled=False,
+            trust_radius=0.0,
+            signed_energy_lead_limit=0.0,
+            shortlist_size=4,
+            shortlist_fraction=0.15,
+            active_window_size=3,
+            max_probe_positions=4,
+            regularization_lambda=1.0e-8,
+            candidate_regularization_lambda=1.0e-8,
+            pinv_rcond=1.0e-10,
+            compile_penalty_weight=0.02,
+            measurement_penalty_weight=0.005,
+            directional_penalty_weight=0.002,
+            confirm_score_mode="compressed_whitened_v1",
+            confirm_compress_fraction=0.5,
+            confirm_compress_min_modes=1,
+            confirm_compress_max_modes=8,
+            progress_observable_window=None,
+            progress_early_stop_min_checkpoint=None,
+            progress_early_stop_site_error_mean_max=None,
+            progress_early_stop_primary_density_error_mean_max=None,
+            progress_early_stop_energy_error_mean_max=None,
+            prune_mode="off",
+        )
+    if str(profile) == _APPEND_PRUNE_RECOVERABILITY_PROFILE:
+        baseline = _baseline_trial_params(profile="append_prune_noharm_l2_v1")
+        return TrialParams(
+            **{
+                **asdict(baseline),
+                "prune_mode": "schur_projected_shadow_v1",
+                "prune_loss_threshold": 0.02,
+                "prune_theta_block_tol": 0.10,
+                "prune_state_jump_l2_tol": 0.05,
+                "prune_safe_miss_increase_tol": 0.01,
+                "prune_differential_miss_tol": 0.01,
+                "prune_schur_ladder_local_radius": 1,
+                "prune_projection_mode": "state_tangent_ls_v1",
+                "prune_projection_rounds": 2,
+                "prune_projection_max_active_runtime": 64,
+                "prune_projection_trust_radius": 0.05,
+                "prune_projection_regularization": 1.0e-8,
+                "prune_ray_distance_tol": 0.05,
+                "prune_shadow_enabled": True,
+                "prune_shadow_horizon_steps": 2,
+                "prune_shadow_score_increase_tol": 0.0,
+                "prune_persistence_window": 2,
+                "prune_persistence_required": 2,
+                "prune_appended_origin_target_policy": "append_only",
+            }
+        )
     if str(profile) == _APPEND_PRUNE_NARROW_PROFILE:
         baseline = _baseline_trial_params(profile="append_prune_noharm_l2_v1")
         return TrialParams(
@@ -1256,11 +1688,14 @@ def _baseline_trial_params(profile: str = "generic_l2_exact_v1") -> TrialParams:
             density_slope_weight=1.0,
             fidelity_weight=0.0,
             doublon_weight=0.0,
-            progress_observable_window=None,
-            progress_early_stop_min_checkpoint=None,
+            progress_observable_window=16,
+            progress_early_stop_min_checkpoint=160,
             progress_early_stop_site_error_mean_max=None,
             progress_early_stop_primary_density_error_mean_max=None,
             progress_early_stop_energy_error_mean_max=None,
+            progress_early_stop_site_span_max=2.5e-3,
+            progress_early_stop_primary_density_span_max=2.5e-3,
+            progress_early_stop_energy_span_max=2.5e-3,
             prune_mode="exact_local_v1",
             prune_miss_threshold=0.02,
             prune_loss_threshold=0.01,
@@ -1676,6 +2111,42 @@ def _baseline_trial_params(profile: str = "generic_l2_exact_v1") -> TrialParams:
 
 
 def _profile_seed_trials(profile: str = "generic_l2_exact_v1") -> list[TrialParams]:
+    if _is_strict_qpu_faithful_profile(profile):
+        baseline = _baseline_trial_params(profile=profile)
+        return [
+            baseline,
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "miss_threshold": 0.03,
+                    "miss_persistence_spec": "3:2",
+                    "gain_ratio_threshold": 0.01,
+                    "append_margin_abs": 1.0e-6,
+                    "shortlist_size": 6,
+                    "shortlist_fraction": 0.25,
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "candidate_step_scales": _STEP_SCALE_PRESETS["wide"],
+                    "shortlist_size": 8,
+                    "max_probe_positions": 6,
+                    "regularization_lambda": 1.0e-10,
+                    "candidate_regularization_lambda": 1.0e-10,
+                    "confirm_compress_fraction": 0.75,
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "measurement_penalty_weight": 0.02,
+                    "directional_penalty_weight": 0.01,
+                    "compile_penalty_weight": 0.05,
+                    "pinv_rcond": 1.0e-8,
+                }
+            ),
+        ]
     if str(profile) == _APPEND_PRUNE_NARROW_PROFILE:
         baseline = _baseline_trial_params(profile=profile)
         return [
@@ -1713,6 +2184,43 @@ def _profile_seed_trials(profile: str = "generic_l2_exact_v1") -> list[TrialPara
                     "prune_appended_origin_grace_steps": 2,
                     "prune_appended_origin_bias_scale": 0.5,
                     "prune_appended_origin_bias_max_factor": 1.0,
+                }
+            ),
+        ]
+    if str(profile) == _APPEND_PRUNE_RECOVERABILITY_PROFILE:
+        baseline = _baseline_trial_params(profile=profile)
+        return [
+            baseline,
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "prune_mode": "schur_projected_shadow_v1",
+                    "prune_loss_threshold": 0.01,
+                    "prune_theta_block_tol": 0.05,
+                    "prune_state_jump_l2_tol": 0.05,
+                    "prune_safe_miss_increase_tol": 0.01,
+                    "prune_shadow_horizon_steps": 1,
+                    "prune_persistence_window": 2,
+                    "prune_persistence_required": 2,
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "prune_mode": "schur_projected_shadow_v1",
+                    "prune_loss_threshold": 0.05,
+                    "prune_theta_block_tol": 0.25,
+                    "prune_state_jump_l2_tol": 0.10,
+                    "prune_safe_miss_increase_tol": 0.05,
+                    "prune_shadow_horizon_steps": 2,
+                    "prune_persistence_window": 3,
+                    "prune_persistence_required": 2,
+                }
+            ),
+            TrialParams(
+                **{
+                    **asdict(baseline),
+                    "prune_mode": "off",
                 }
             ),
         ]
@@ -2029,8 +2537,19 @@ def _profile_seed_trials(profile: str = "generic_l2_exact_v1") -> list[TrialPara
     ]
 
 
-def _trial_to_enqueue_params(params: TrialParams, *, profile: str) -> dict[str, Any]:
-    keys = list(_search_space(profile=profile).keys())
+def _trial_to_enqueue_params(
+    params: TrialParams,
+    *,
+    profile: str,
+    route_ctx: OptunaRouteContext | None = None,
+) -> dict[str, Any]:
+    params = _apply_route_context_to_trial_params(params, route_ctx)
+    keys = list(
+        _apply_route_context_to_search_space(
+            _search_space(profile=profile),
+            route_ctx,
+        ).keys()
+    )
     payload = asdict(params)
     return {
         key: payload[key]
@@ -2039,19 +2558,39 @@ def _trial_to_enqueue_params(params: TrialParams, *, profile: str) -> dict[str, 
     }
 
 
-def _suggest_trial_params(trial: Any, *, profile: str = "generic_l2_exact_v1") -> TrialParams:
-    space = _search_space(profile=profile)
+def _suggest_trial_params(
+    trial: Any,
+    *,
+    profile: str = "generic_l2_exact_v1",
+    route_ctx: OptunaRouteContext | None = None,
+) -> TrialParams:
+    space = _apply_route_context_to_search_space(_search_space(profile=profile), route_ctx)
+    if _is_strict_qpu_faithful_profile(profile):
+        return _apply_route_context_to_trial_params(
+            _suggest_trial_params_from_space(
+                trial,
+                baseline=_baseline_trial_params(profile=profile),
+                space=space,
+            ),
+            route_ctx,
+        )
     if str(profile) in _APPEND_PRUNE_TUNE_PROFILES:
-        return _suggest_trial_params_from_space(
-            trial,
-            baseline=_baseline_trial_params(profile=profile),
-            space=space,
+        return _apply_route_context_to_trial_params(
+            _suggest_trial_params_from_space(
+                trial,
+                baseline=_baseline_trial_params(profile=profile),
+                space=space,
+            ),
+            route_ctx,
         )
     if str(profile) in _FULL_SITE3_ALGORITHM_PROFILES:
-        return _suggest_trial_params_from_space(
-            trial,
-            baseline=_baseline_trial_params(profile=profile),
-            space=space,
+        return _apply_route_context_to_trial_params(
+            _suggest_trial_params_from_space(
+                trial,
+                baseline=_baseline_trial_params(profile=profile),
+                space=space,
+            ),
+            route_ctx,
         )
     if _site3_prefsite_autobaseline_guardrail_mode(profile) is not None:
         baseline = _baseline_trial_params(profile=profile)
@@ -2788,56 +3327,59 @@ def _suggest_trial_params(trial: Any, *, profile: str = "generic_l2_exact_v1") -
             progress_early_stop_energy_error_mean_max=0.05,
             prune_mode="exact_local_v1",
         )
-    return TrialParams(
-        horizon_mode=str(trial.suggest_categorical("horizon_mode", list(space["horizon_mode"]))),
-        step_scale_mode=str(trial.suggest_categorical("step_scale_mode", list(space["step_scale_mode"]))),
-        blend_weight_mode=str(trial.suggest_categorical("blend_weight_mode", list(space["blend_weight_mode"]))),
-        gain_scale_mode=str(trial.suggest_categorical("gain_scale_mode", list(space["gain_scale_mode"]))),
-        baseline_step_refine_rounds=int(
-            trial.suggest_categorical("baseline_step_refine_rounds", list(space["baseline_step_refine_rounds"]))
+    return _apply_route_context_to_trial_params(
+        TrialParams(
+            horizon_mode=str(trial.suggest_categorical("horizon_mode", list(space["horizon_mode"]))),
+            step_scale_mode=str(trial.suggest_categorical("step_scale_mode", list(space["step_scale_mode"]))),
+            blend_weight_mode=str(trial.suggest_categorical("blend_weight_mode", list(space["blend_weight_mode"]))),
+            gain_scale_mode=str(trial.suggest_categorical("gain_scale_mode", list(space["gain_scale_mode"]))),
+            baseline_step_refine_rounds=int(
+                trial.suggest_categorical("baseline_step_refine_rounds", list(space["baseline_step_refine_rounds"]))
+            ),
+            primary_density_target_mode=str(
+                trial.suggest_categorical("primary_density_target_mode", list(space["primary_density_target_mode"]))
+            ),
+            high_miss_no_admit_policy=str(
+                trial.suggest_categorical("high_miss_no_admit_policy", list(space["high_miss_no_admit_policy"]))
+            ),
+            miss_threshold=float(trial.suggest_categorical("miss_threshold", list(space["miss_threshold"]))),
+            miss_abs_threshold=float(
+                trial.suggest_categorical("miss_abs_threshold", list(space["miss_abs_threshold"]))
+            ),
+            miss_persistence_spec=str(
+                trial.suggest_categorical("miss_persistence_spec", list(space["miss_persistence_spec"]))
+            ),
+            gain_ratio_threshold=float(
+                trial.suggest_categorical("gain_ratio_threshold", list(space["gain_ratio_threshold"]))
+            ),
+            append_margin_abs=float(trial.suggest_categorical("append_margin_abs", list(space["append_margin_abs"]))),
+            compile_penalty_weight=float(
+                trial.suggest_categorical("compile_penalty_weight", list(space["compile_penalty_weight"]))
+            ),
+            measurement_penalty_weight=float(
+                trial.suggest_categorical("measurement_penalty_weight", list(space["measurement_penalty_weight"]))
+            ),
+            directional_penalty_weight=float(
+                trial.suggest_categorical("directional_penalty_weight", list(space["directional_penalty_weight"]))
+            ),
+            confirm_score_mode=str(trial.suggest_categorical("confirm_score_mode", list(space["confirm_score_mode"]))),
+            trust_radius=float(trial.suggest_categorical("trust_radius", list(space["trust_radius"]))),
+            signed_energy_lead_limit=float(
+                trial.suggest_categorical(
+                    "signed_energy_lead_limit",
+                    list(space["signed_energy_lead_limit"]),
+                )
+            ),
+            primary_density_weight=float(
+                trial.suggest_categorical("primary_density_weight", list(space["primary_density_weight"]))
+            ),
+            site_weight=float(trial.suggest_categorical("site_weight", list(space["site_weight"]))),
+            energy_weight=float(trial.suggest_categorical("energy_weight", list(space["energy_weight"]))),
+            density_slope_weight=float(
+                trial.suggest_categorical("density_slope_weight", list(space["density_slope_weight"]))
+            ),
         ),
-        primary_density_target_mode=str(
-            trial.suggest_categorical("primary_density_target_mode", list(space["primary_density_target_mode"]))
-        ),
-        high_miss_no_admit_policy=str(
-            trial.suggest_categorical("high_miss_no_admit_policy", list(space["high_miss_no_admit_policy"]))
-        ),
-        miss_threshold=float(trial.suggest_categorical("miss_threshold", list(space["miss_threshold"]))),
-        miss_abs_threshold=float(
-            trial.suggest_categorical("miss_abs_threshold", list(space["miss_abs_threshold"]))
-        ),
-        miss_persistence_spec=str(
-            trial.suggest_categorical("miss_persistence_spec", list(space["miss_persistence_spec"]))
-        ),
-        gain_ratio_threshold=float(
-            trial.suggest_categorical("gain_ratio_threshold", list(space["gain_ratio_threshold"]))
-        ),
-        append_margin_abs=float(trial.suggest_categorical("append_margin_abs", list(space["append_margin_abs"]))),
-        compile_penalty_weight=float(
-            trial.suggest_categorical("compile_penalty_weight", list(space["compile_penalty_weight"]))
-        ),
-        measurement_penalty_weight=float(
-            trial.suggest_categorical("measurement_penalty_weight", list(space["measurement_penalty_weight"]))
-        ),
-        directional_penalty_weight=float(
-            trial.suggest_categorical("directional_penalty_weight", list(space["directional_penalty_weight"]))
-        ),
-        confirm_score_mode=str(trial.suggest_categorical("confirm_score_mode", list(space["confirm_score_mode"]))),
-        trust_radius=float(trial.suggest_categorical("trust_radius", list(space["trust_radius"]))),
-        signed_energy_lead_limit=float(
-            trial.suggest_categorical(
-                "signed_energy_lead_limit",
-                list(space["signed_energy_lead_limit"]),
-            )
-        ),
-        primary_density_weight=float(
-            trial.suggest_categorical("primary_density_weight", list(space["primary_density_weight"]))
-        ),
-        site_weight=float(trial.suggest_categorical("site_weight", list(space["site_weight"]))),
-        energy_weight=float(trial.suggest_categorical("energy_weight", list(space["energy_weight"]))),
-        density_slope_weight=float(
-            trial.suggest_categorical("density_slope_weight", list(space["density_slope_weight"]))
-        ),
+        route_ctx,
     )
 
 
@@ -2933,6 +3475,11 @@ def _build_objective_weights(args: argparse.Namespace) -> ObjectiveWeights:
             if args.objective_weight_prune_count is None
             else args.objective_weight_prune_count
         ),
+        rk4_count=float(
+            defaults.rk4_count
+            if args.objective_weight_rk4_count is None
+            else args.objective_weight_rk4_count
+        ),
     )
 
 
@@ -2959,7 +3506,156 @@ def _build_validity_gates(args: argparse.Namespace) -> ValidityGates:
             if args.invalid_max_mean_total_occupation_mae is None
             else float(args.invalid_max_mean_total_occupation_mae)
         ),
+        max_primary_observable_mae_over_exact_span=(
+            defaults.max_primary_observable_mae_over_exact_span
+            if args.invalid_max_primary_observable_mae_over_span is None
+            else float(args.invalid_max_primary_observable_mae_over_span)
+        ),
     )
+
+
+def _build_strict_qpu_faithful_realtime_tokens(
+    *,
+    base_cfg: BaseRunConfig,
+    params: TrialParams,
+    output_json: Path,
+    run_tag: str,
+    progress_json: Path | None = None,
+    partial_payload_json: Path | None = None,
+) -> list[str]:
+    if bool(base_cfg.enable_drive) and bool(base_cfg.disable_drive):
+        raise ValueError("BaseRunConfig cannot set both enable_drive and disable_drive.")
+    candidate_step_scales = _resolve_csv_override(
+        explicit=params.candidate_step_scales,
+        preset_key=str(params.step_scale_mode),
+        preset_map=_STEP_SCALE_PRESETS,
+    )
+    strict_prune_mode = "off" if params.prune_mode in {None, ""} else str(params.prune_mode)
+    strict_high_miss_policy = (
+        "bounded_stay_advance"
+        if params.high_miss_no_admit_policy in {None, ""}
+        else normalize_high_miss_no_admit_policy(params.high_miss_no_admit_policy)
+    )
+    strict_oracle_selection_policy = (
+        "measured_gain_commit_veto"
+        if params.oracle_selection_policy in {None, ""}
+        else str(params.oracle_selection_policy)
+    )
+    tokens = [
+        "--artifact-json",
+        str(base_cfg.artifact_json),
+        "--output-json",
+        str(output_json),
+        "--run-tag",
+        str(run_tag),
+        "--loader-mode",
+        str(base_cfg.loader_mode),
+        "--generator-family",
+        str(base_cfg.generator_family),
+        "--fallback-family",
+        str(base_cfg.fallback_family),
+        "--append-pool-family",
+        str(base_cfg.append_pool_family),
+        "--t-final",
+        str(float(base_cfg.t_final)),
+        "--num-times",
+        str(int(base_cfg.num_times)),
+        "--checkpoint-controller-mode",
+        "observable_v1",
+        "--checkpoint-controller-reference-mode",
+        "off",
+        "--checkpoint-controller-exact-input-mode",
+        "off",
+        "--checkpoint-controller-strict-qpu-faithful",
+        "--checkpoint-controller-noise-mode",
+        "ideal",
+        "--checkpoint-controller-integrator-policy",
+        "euler",
+        "--checkpoint-controller-prune-mode",
+        str(strict_prune_mode),
+        "--checkpoint-controller-high-miss-no-admit-policy",
+        str(strict_high_miss_policy),
+        "--checkpoint-controller-oracle-selection-policy",
+        str(strict_oracle_selection_policy),
+        "--checkpoint-controller-miss-threshold",
+        str(float(params.miss_threshold)),
+        "--checkpoint-controller-gain-ratio-threshold",
+        str(float(params.gain_ratio_threshold)),
+        "--checkpoint-controller-candidate-step-scales",
+        str(candidate_step_scales),
+    ]
+    optional_float_flags = [
+        ("--checkpoint-controller-miss-abs-threshold", params.miss_abs_threshold),
+        ("--checkpoint-controller-append-margin-abs", params.append_margin_abs),
+        ("--checkpoint-controller-shortlist-fraction", params.shortlist_fraction),
+        ("--checkpoint-controller-regularization-lambda", params.regularization_lambda),
+        ("--checkpoint-controller-candidate-regularization-lambda", params.candidate_regularization_lambda),
+        ("--checkpoint-controller-pinv-rcond", params.pinv_rcond),
+        ("--checkpoint-controller-compile-penalty-weight", params.compile_penalty_weight),
+        ("--checkpoint-controller-measurement-penalty-weight", params.measurement_penalty_weight),
+        ("--checkpoint-controller-directional-penalty-weight", params.directional_penalty_weight),
+        ("--checkpoint-controller-confirm-compress-fraction", params.confirm_compress_fraction),
+    ]
+    for flag, value in optional_float_flags:
+        if value is not None:
+            tokens.extend([str(flag), str(float(value))])
+    optional_int_flags = [
+        ("--checkpoint-controller-shortlist-size", params.shortlist_size),
+        ("--checkpoint-controller-active-window-size", params.active_window_size),
+        ("--checkpoint-controller-max-probe-positions", params.max_probe_positions),
+        ("--checkpoint-controller-confirm-compress-min-modes", params.confirm_compress_min_modes),
+        ("--checkpoint-controller-confirm-compress-max-modes", params.confirm_compress_max_modes),
+    ]
+    for flag, value in optional_int_flags:
+        if value is not None:
+            tokens.extend([str(flag), str(int(value))])
+    if params.confirm_score_mode not in {None, ""}:
+        tokens.extend(["--checkpoint-controller-confirm-score-mode", str(params.confirm_score_mode)])
+    if params.miss_persistence_spec not in {None, ""}:
+        raw_window, raw_count = str(params.miss_persistence_spec).split(":", 1)
+        tokens.extend(
+            [
+                "--checkpoint-controller-miss-persistence-window",
+                str(int(raw_window)),
+                "--checkpoint-controller-miss-persistence-count",
+                str(int(raw_count)),
+            ]
+        )
+    if progress_json is not None:
+        tokens.extend(["--progress-json", str(progress_json)])
+    if partial_payload_json is not None:
+        tokens.extend(["--partial-payload-json", str(partial_payload_json)])
+    if bool(base_cfg.lock_fixed_manifold):
+        tokens.append("--lock-fixed-manifold")
+    if bool(base_cfg.allow_repeats):
+        tokens.append("--allow-repeats")
+    if bool(base_cfg.disable_drive):
+        tokens.append("--disable-drive")
+    elif bool(base_cfg.enable_drive):
+        tokens.extend(
+            [
+                "--enable-drive",
+                "--drive-A",
+                str(float(base_cfg.drive_A)),
+                "--drive-omega",
+                str(float(base_cfg.drive_omega)),
+                "--drive-tbar",
+                str(float(base_cfg.drive_tbar)),
+                "--drive-phi",
+                str(float(base_cfg.drive_phi)),
+                "--drive-pattern",
+                str(base_cfg.drive_pattern),
+                "--drive-custom-weights",
+                str(base_cfg.drive_custom_weights),
+                "--drive-time-sampling",
+                str(base_cfg.drive_time_sampling),
+                "--drive-t0",
+                str(float(base_cfg.drive_t0)),
+            ]
+        )
+        if bool(base_cfg.drive_include_identity):
+            tokens.append("--drive-include-identity")
+    return tokens
 
 
 def _build_realtime_tokens(
@@ -2970,7 +3666,18 @@ def _build_realtime_tokens(
     run_tag: str,
     progress_json: Path | None = None,
     partial_payload_json: Path | None = None,
+    route_ctx: OptunaRouteContext | None = None,
 ) -> list[str]:
+    if _is_strict_qpu_faithful_profile(base_cfg.study_profile):
+        return _build_strict_qpu_faithful_realtime_tokens(
+            base_cfg=base_cfg,
+            params=params,
+            output_json=output_json,
+            run_tag=run_tag,
+            progress_json=progress_json,
+            partial_payload_json=partial_payload_json,
+        )
+    params = _apply_route_context_to_trial_params(params, route_ctx)
     horizon_steps, horizon_weights = _resolve_horizon_override(params)
     candidate_step_scales = _resolve_csv_override(
         explicit=params.candidate_step_scales,
@@ -3012,6 +3719,8 @@ def _build_realtime_tokens(
         "exact_v1",
         "--checkpoint-controller-reference-mode",
         "benchmark_exact",
+        "--checkpoint-controller-integrator-policy",
+        str(params.integrator_policy or "auto_euler_rk4"),
         "--checkpoint-controller-miss-threshold",
         str(float(params.miss_threshold)),
         "--checkpoint-controller-gain-ratio-threshold",
@@ -3053,6 +3762,17 @@ def _build_realtime_tokens(
             params.repair_retry_rescue_min_gain_ratio,
         ),
         ("--checkpoint-controller-append-margin-abs", params.append_margin_abs),
+        ("--checkpoint-controller-integrator-columnarity-threshold", params.integrator_columnarity_threshold),
+        ("--checkpoint-controller-integrator-curvature-threshold", params.integrator_curvature_threshold),
+        ("--checkpoint-controller-integrator-euler-fs-error-threshold", params.integrator_euler_fs_error_threshold),
+        ("--checkpoint-controller-integrator-condition-max", params.integrator_condition_max),
+        ("--checkpoint-controller-integrator-euler-min-time-fraction", params.integrator_euler_min_time_fraction),
+        ("--checkpoint-controller-integrator-euler-site-span-max", params.integrator_euler_site_span_max),
+        (
+            "--checkpoint-controller-integrator-euler-primary-density-span-max",
+            params.integrator_euler_primary_density_span_max,
+        ),
+        ("--checkpoint-controller-integrator-euler-energy-span-max", params.integrator_euler_energy_span_max),
         ("--checkpoint-controller-shortlist-fraction", params.shortlist_fraction),
         ("--checkpoint-controller-regularization-lambda", params.regularization_lambda),
         ("--checkpoint-controller-candidate-regularization-lambda", params.candidate_regularization_lambda),
@@ -3102,6 +3822,12 @@ def _build_realtime_tokens(
             params.progress_early_stop_primary_density_error_mean_max,
         ),
         ("--checkpoint-controller-progress-early-stop-energy-error-mean-max", params.progress_early_stop_energy_error_mean_max),
+        ("--checkpoint-controller-progress-early-stop-site-span-max", params.progress_early_stop_site_span_max),
+        (
+            "--checkpoint-controller-progress-early-stop-primary-density-span-max",
+            params.progress_early_stop_primary_density_span_max,
+        ),
+        ("--checkpoint-controller-progress-early-stop-energy-span-max", params.progress_early_stop_energy_span_max),
         ("--checkpoint-controller-prune-miss-threshold", params.prune_miss_threshold),
         ("--checkpoint-controller-prune-loss-threshold", params.prune_loss_threshold),
         ("--checkpoint-controller-prune-theta-block-tol", params.prune_theta_block_tol),
@@ -3110,6 +3836,13 @@ def _build_realtime_tokens(
             "--checkpoint-controller-prune-safe-miss-increase-tol",
             params.prune_safe_miss_increase_tol,
         ),
+        ("--checkpoint-controller-prune-schur-monotonicity-tol", params.prune_schur_monotonicity_tol),
+        ("--checkpoint-controller-prune-loss-norm-epsilon", params.prune_loss_norm_epsilon),
+        ("--checkpoint-controller-prune-differential-miss-tol", params.prune_differential_miss_tol),
+        ("--checkpoint-controller-prune-projection-trust-radius", params.prune_projection_trust_radius),
+        ("--checkpoint-controller-prune-projection-regularization", params.prune_projection_regularization),
+        ("--checkpoint-controller-prune-ray-distance-tol", params.prune_ray_distance_tol),
+        ("--checkpoint-controller-prune-shadow-score-increase-tol", params.prune_shadow_score_increase_tol),
     ]
     for flag, value in optional_float_flags:
         if value is not None:
@@ -3122,7 +3855,14 @@ def _build_realtime_tokens(
         ("--checkpoint-controller-confirm-compress-min-modes", params.confirm_compress_min_modes),
         ("--checkpoint-controller-confirm-compress-max-modes", params.confirm_compress_max_modes),
         ("--checkpoint-controller-progress-observable-window", params.progress_observable_window),
+        ("--checkpoint-controller-integrator-euler-observable-window", params.integrator_euler_observable_window),
         ("--checkpoint-controller-progress-early-stop-min-checkpoint", params.progress_early_stop_min_checkpoint),
+        ("--checkpoint-controller-prune-schur-ladder-local-radius", params.prune_schur_ladder_local_radius),
+        ("--checkpoint-controller-prune-projection-rounds", params.prune_projection_rounds),
+        ("--checkpoint-controller-prune-projection-max-active-runtime", params.prune_projection_max_active_runtime),
+        ("--checkpoint-controller-prune-shadow-horizon-steps", params.prune_shadow_horizon_steps),
+        ("--checkpoint-controller-prune-persistence-window", params.prune_persistence_window),
+        ("--checkpoint-controller-prune-persistence-required", params.prune_persistence_required),
         (
             "--checkpoint-controller-exact-v1-d-shape-outside-turn-below-floor-probe-stall-threshold",
             params.d_shape_outside_turn_below_floor_probe_stall_threshold,
@@ -3144,6 +3884,7 @@ def _build_realtime_tokens(
         ("--checkpoint-controller-exact-v1-repeat-reopen-mode", params.repeat_reopen_mode),
         ("--checkpoint-controller-exact-forecast-guardrail-mode", params.guardrail_mode),
         ("--checkpoint-controller-prune-mode", params.prune_mode),
+        ("--checkpoint-controller-prune-projection-mode", params.prune_projection_mode),
         ("--checkpoint-controller-exact-forecast-baseline-proposal-mode", params.baseline_proposal_mode),
         (
             "--checkpoint-controller-exact-forecast-primary-density-target-mode",
@@ -3182,6 +3923,18 @@ def _build_realtime_tokens(
         tokens.append("--checkpoint-controller-exact-v1-single-surface-commit-law")
     elif params.single_surface_commit_law is False:
         tokens.append("--no-checkpoint-controller-exact-v1-single-surface-commit-law")
+    if params.prune_appended_origin_bias_enabled is True:
+        tokens.append("--checkpoint-controller-prune-appended-origin-bias-enabled")
+    elif params.prune_appended_origin_bias_enabled is False:
+        tokens.append("--no-checkpoint-controller-prune-appended-origin-bias-enabled")
+    if params.prune_high_miss_differential_enabled is True:
+        tokens.append("--checkpoint-controller-prune-high-miss-differential-enabled")
+    elif params.prune_high_miss_differential_enabled is False:
+        tokens.append("--no-checkpoint-controller-prune-high-miss-differential-enabled")
+    if params.prune_shadow_enabled is True:
+        tokens.append("--checkpoint-controller-prune-shadow-enabled")
+    elif params.prune_shadow_enabled is False:
+        tokens.append("--no-checkpoint-controller-prune-shadow-enabled")
     tokens.append(f"--checkpoint-controller-exact-forecast-baseline-blend-weights={str(blend_weights)}")
     if gain_scales:
         tokens.append(
@@ -3237,12 +3990,547 @@ def _finite_metric(metrics: Mapping[str, Any], key: str) -> float | None:
     return numeric if math.isfinite(numeric) else None
 
 
+def _finite_1d_array_or_none(value: Any) -> np.ndarray | None:
+    if value is None:
+        return None
+    try:
+        arr = np.asarray(value, dtype=float).reshape(-1)
+    except Exception:
+        return None
+    if arr.size <= 0 or not bool(np.all(np.isfinite(arr))):
+        return None
+    return arr
+
+
+def _finite_2d_array_or_none(value: Any) -> np.ndarray | None:
+    if value is None:
+        return None
+    try:
+        arr = np.asarray(value, dtype=float)
+    except Exception:
+        return None
+    if arr.ndim != 2 or arr.shape[0] <= 0 or arr.shape[1] <= 0:
+        return None
+    if not bool(np.all(np.isfinite(arr))):
+        return None
+    return arr
+
+
+def _primary_observable_mode(
+    *,
+    payload: Mapping[str, Any],
+    analysis_metadata: Mapping[str, Any],
+    trajectory: Sequence[Mapping[str, Any]],
+) -> str:
+    for row in trajectory:
+        raw = row.get("primary_density_mode", None)
+        if raw not in {None, ""}:
+            return str(raw)
+    for container_key in ("summary", "reference", "route_config"):
+        container = payload.get(container_key, {})
+        if not isinstance(container, Mapping):
+            continue
+        for key in (
+            "primary_density_mode",
+            "final_primary_density_mode",
+            "observable_telemetry_primary_density_mode",
+        ):
+            raw = container.get(key, None)
+            if raw not in {None, ""}:
+                return str(raw)
+    raw_mode = analysis_metadata.get("primary_density_mode", None)
+    if raw_mode not in {None, ""}:
+        return str(raw_mode)
+    if analysis_metadata.get("pair_difference", None) is not None:
+        return "pair_difference"
+    return "primary_density"
+
+
+def _primary_observable_series_from_rows(
+    trajectory: Sequence[Mapping[str, Any]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    times: list[float] = []
+    ctrl: list[float] = []
+    exact: list[float] = []
+    if not trajectory:
+        return None
+    for row in trajectory:
+        if "primary_density" not in row or "primary_density_exact" not in row:
+            return None
+        time_raw = row.get("time", row.get("physical_time", None))
+        values = (time_raw, row.get("primary_density"), row.get("primary_density_exact"))
+        try:
+            time_value, ctrl_value, exact_value = (float(value) for value in values)
+        except Exception:
+            return None
+        if not all(math.isfinite(value) for value in (time_value, ctrl_value, exact_value)):
+            return None
+        times.append(float(time_value))
+        ctrl.append(float(ctrl_value))
+        exact.append(float(exact_value))
+    if not times:
+        return None
+    return (
+        np.asarray(times, dtype=float),
+        np.asarray(ctrl, dtype=float),
+        np.asarray(exact, dtype=float),
+    )
+
+
+def _primary_observable_series_from_raw_traces(
+    raw: Mapping[str, Any],
+    *,
+    ctrl_key: str,
+    exact_key: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    times = _finite_1d_array_or_none(raw.get("times", None))
+    ctrl = _finite_1d_array_or_none(raw.get(ctrl_key, None))
+    exact = _finite_1d_array_or_none(raw.get(exact_key, None))
+    if times is None or ctrl is None or exact is None:
+        return None
+    if times.size != ctrl.size or times.size != exact.size:
+        return None
+    return times, ctrl, exact
+
+
+def _staggered_from_site_matrix(site_occupations: np.ndarray) -> np.ndarray:
+    site_occ = np.asarray(site_occupations, dtype=float)
+    signs = np.asarray(
+        [1.0 if (idx % 2 == 0) else -1.0 for idx in range(int(site_occ.shape[1]))],
+        dtype=float,
+    )
+    return np.asarray((site_occ @ signs) / float(site_occ.shape[1]), dtype=float)
+
+
+def _primary_observable_series(
+    *,
+    payload: Mapping[str, Any],
+    analysis: Mapping[str, Any],
+    analysis_metadata: Mapping[str, Any],
+    trajectory: Sequence[Mapping[str, Any]],
+    pair: tuple[int, int] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, str, str] | None:
+    mode = _primary_observable_mode(
+        payload=payload,
+        analysis_metadata=analysis_metadata,
+        trajectory=trajectory,
+    )
+    direct = _primary_observable_series_from_rows(trajectory)
+    if direct is not None:
+        times, ctrl, exact = direct
+        return times, ctrl, exact, "primary_density", "trajectory.primary_density"
+
+    raw = analysis.get("raw_traces", {}) if isinstance(analysis.get("raw_traces", {}), Mapping) else {}
+    pair_traces = _primary_observable_series_from_raw_traces(
+        raw,
+        ctrl_key="pair_difference",
+        exact_key="pair_difference_exact",
+    )
+    if pair_traces is not None:
+        times, ctrl, exact = pair_traces
+        return times, ctrl, exact, "pair_difference", "analysis.raw_traces"
+
+    times = _finite_1d_array_or_none(raw.get("times", None))
+    site_occ = _finite_2d_array_or_none(raw.get("site_occupations", None))
+    site_occ_exact = _finite_2d_array_or_none(raw.get("site_occupations_exact", None))
+    if times is None or site_occ is None or site_occ_exact is None:
+        return None
+    if site_occ.shape != site_occ_exact.shape or int(site_occ.shape[0]) != int(times.size):
+        return None
+    if pair is not None:
+        left, right = int(pair[0]), int(pair[1])
+        if max(left, right) < int(site_occ.shape[1]):
+            ctrl = np.asarray(site_occ[:, left] - site_occ[:, right], dtype=float)
+            exact = np.asarray(site_occ_exact[:, left] - site_occ_exact[:, right], dtype=float)
+            return times, ctrl, exact, "pair_difference", "site_occupations.pair_fallback"
+    if str(mode).strip().lower() == "staggered":
+        return (
+            times,
+            _staggered_from_site_matrix(site_occ),
+            _staggered_from_site_matrix(site_occ_exact),
+            "staggered",
+            "site_occupations.staggered_fallback",
+        )
+    return None
+
+
+def _finite_or_nan(value: float) -> float:
+    return float(value) if math.isfinite(float(value)) else float("nan")
+
+
+def _primary_observable_metric_bundle(
+    *,
+    times: np.ndarray,
+    ctrl: np.ndarray,
+    exact: np.ndarray,
+    base_cfg: BaseRunConfig,
+    drive_omega: float | None,
+) -> dict[str, Any]:
+    times_arr = np.asarray(times, dtype=float).reshape(-1)
+    ctrl_arr = np.asarray(ctrl, dtype=float).reshape(-1)
+    exact_arr = np.asarray(exact, dtype=float).reshape(-1)
+    if (
+        times_arr.size == 0
+        or times_arr.size != ctrl_arr.size
+        or times_arr.size != exact_arr.size
+        or not bool(np.all(np.isfinite(times_arr)))
+        or not bool(np.all(np.isfinite(ctrl_arr)))
+        or not bool(np.all(np.isfinite(exact_arr)))
+    ):
+        return {
+            "primary_observable_num_samples": 0,
+            "primary_observable_mae": float("nan"),
+            "primary_observable_span_exact": float("nan"),
+            "primary_observable_mae_over_exact_span": float("nan"),
+            "primary_observable_corr": float("nan"),
+            "primary_observable_epsilon_osc": float("nan"),
+            "primary_observable_dominant_peak_abs_omega_error": float("nan"),
+            "primary_observable_spectrum_available": False,
+        }
+    err = np.asarray(ctrl_arr - exact_arr, dtype=float)
+    mae = float(np.mean(np.abs(err)))
+    span_exact = float(np.ptp(exact_arr))
+    corr = _finite_or_nan(_corrcoef(ctrl_arr, exact_arr))
+    epsilon = _finite_or_nan(_eps_osc(ctrl_arr, exact_arr))
+    peak_error = float("nan")
+    spectrum_available = False
+    if int(times_arr.size) >= 3:
+        try:
+            ctrl_spec = compute_one_sided_amplitude_spectrum(
+                times_arr,
+                ctrl_arr,
+                detrend=str(base_cfg.spectra_detrend),
+                window=str(base_cfg.spectra_window),
+                max_peaks=int(base_cfg.max_peaks),
+                drive_omega=drive_omega,
+                max_harmonic=int(base_cfg.max_harmonic),
+            )
+            exact_spec = compute_one_sided_amplitude_spectrum(
+                times_arr,
+                exact_arr,
+                detrend=str(base_cfg.spectra_detrend),
+                window=str(base_cfg.spectra_window),
+                max_peaks=int(base_cfg.max_peaks),
+                drive_omega=drive_omega,
+                max_harmonic=int(base_cfg.max_harmonic),
+            )
+            if ctrl_spec.top_peaks and exact_spec.top_peaks:
+                peak_error = float(
+                    abs(
+                        float(ctrl_spec.top_peaks[0]["omega"])
+                        - float(exact_spec.top_peaks[0]["omega"])
+                    )
+                )
+                spectrum_available = math.isfinite(float(peak_error))
+        except Exception:
+            peak_error = float("nan")
+            spectrum_available = False
+    return {
+        "primary_observable_num_samples": int(times_arr.size),
+        "primary_observable_mae": float(mae),
+        "primary_observable_span_exact": float(span_exact),
+        "primary_observable_mae_over_exact_span": float(mae / max(float(span_exact), 1.0e-12)),
+        "primary_observable_corr": corr,
+        "primary_observable_epsilon_osc": epsilon,
+        "primary_observable_dominant_peak_abs_omega_error": _finite_or_nan(peak_error),
+        "primary_observable_spectrum_available": bool(spectrum_available),
+    }
+
+
+def _prefixed_metric_bundle(prefix: str, metrics: Mapping[str, Any]) -> dict[str, Any]:
+    return {f"{prefix}{key}": value for key, value in metrics.items()}
+
+
+def _generic_exact_v1_signal_metric(
+    metrics: Mapping[str, Any],
+    name: str,
+    *,
+    objective_window: bool,
+) -> float | None:
+    objective_keys = {
+        "mae_over_exact_span": (
+            "objective_primary_observable_mae_over_exact_span",
+            "objective_pair_mae_over_exact_span",
+        ),
+        "corr": ("objective_primary_observable_corr", "objective_pair_corr"),
+        "epsilon_osc": (
+            "objective_primary_observable_epsilon_osc",
+            "objective_epsilon_osc_pair",
+        ),
+        "dominant_peak_abs_omega_error": (
+            "objective_primary_observable_dominant_peak_abs_omega_error",
+            "objective_dominant_peak_abs_omega_error",
+        ),
+    }
+    base_keys = {
+        "mae_over_exact_span": (
+            "primary_observable_mae_over_exact_span",
+            "pair_mae_over_exact_span",
+        ),
+        "corr": ("primary_observable_corr", "pair_corr"),
+        "epsilon_osc": ("primary_observable_epsilon_osc", "epsilon_osc_pair"),
+        "dominant_peak_abs_omega_error": (
+            "primary_observable_dominant_peak_abs_omega_error",
+            "dominant_peak_abs_omega_error",
+        ),
+    }
+    keys: list[str] = []
+    if bool(objective_window):
+        keys.extend(objective_keys.get(str(name), ()))
+    keys.extend(base_keys.get(str(name), ()))
+    for key in keys:
+        value = _finite_metric(metrics, key)
+        if value is not None:
+            return float(value)
+    return None
+
+
+def _strict_qpu_faithful_metrics_from_payload(
+    *,
+    payload: Mapping[str, Any],
+    base_cfg: BaseRunConfig,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    raw_trajectory = [dict(row) for row in payload.get("trajectory", []) if isinstance(row, Mapping)]
+    ledger = [dict(row) for row in payload.get("ledger", []) if isinstance(row, Mapping)]
+    decision_rows = ledger if ledger else raw_trajectory
+    trajectory = physical_trajectory_rows(raw_trajectory)
+    summary = dict(payload.get("summary", {})) if isinstance(payload.get("summary", {}), Mapping) else {}
+    reference = dict(payload.get("reference", {})) if isinstance(payload.get("reference", {}), Mapping) else {}
+    route_config = (
+        dict(payload.get("route_config", {}))
+        if isinstance(payload.get("route_config", {}), Mapping)
+        else {}
+    )
+    strict_flags = _strict_payload_flags(payload)
+    analysis_status = _strict_analysis_status(strict_flags)
+    recoverability_reference = _strict_recoverability_reference(strict_flags)
+    repair_counts = trajectory_repair_counts(raw_trajectory)
+    soft_fallback_counts = high_miss_no_admit_soft_fallback_counts(decision_rows)
+    high_miss_no_admit_counts = high_miss_no_admit_diagnostic_counts(decision_rows)
+    early_stop_raw = summary.get("early_stop_reason", payload.get("early_stop_reason"))
+    early_stop_reason = None if str(early_stop_raw).strip().lower() in {"", "none", "null"} else early_stop_raw
+    time_vals = [_as_finite_float_or_nan(row.get("time")) for row in trajectory]
+    final_time = _safe_last(time_vals)
+    full_horizon_fields = full_horizon_completion_fields(
+        raw_trajectory,
+        expected_t_final=float(base_cfg.t_final),
+        expected_row_count=int(base_cfg.num_times),
+        early_stop_reason=early_stop_reason,
+        stable_early_stop_accepted=_summary_declares_successful_stable_early_stop(summary),
+    )
+    rho_miss_vals = [_as_finite_float_or_nan(row.get("rho_miss")) for row in trajectory]
+    rho_real_vals = [_as_finite_float_or_nan(row.get("rho_real")) for row in trajectory]
+    rho_num_vals = [_as_finite_float_or_nan(row.get("rho_num")) for row in trajectory]
+    displacement_vals = [
+        _as_finite_float_or_nan(row.get("predicted_displacement")) for row in trajectory
+    ]
+    runtime_vals = [
+        _as_finite_float_or_nan(row.get("runtime_parameter_count")) for row in trajectory
+    ]
+    improvement_abs_vals = [
+        _as_finite_float_or_nan(row.get("selected_noisy_improvement_abs")) for row in trajectory
+    ]
+    improvement_ratio_vals = [
+        _as_finite_float_or_nan(row.get("selected_noisy_improvement_ratio")) for row in trajectory
+    ]
+    degraded_rows = [
+        row for row in decision_rows if row.get("degraded_reason", None) not in {None, ""}
+    ]
+    degraded_checkpoint_count = max(
+        int(summary.get("degraded_checkpoints", 0)),
+        int(len(degraded_rows)),
+    )
+    trajectory_count = int(len(trajectory))
+    strict_contract = strict_qpu_faithful_decision_contract(
+        summary=summary,
+        reference=reference,
+        decision_rows=decision_rows,
+    )
+    exact_decision_checkpoints = int(strict_contract.get("exact_decision_checkpoints", 0))
+    oracle_decision_checkpoints = int(strict_contract.get("oracle_decision_checkpoints", 0))
+    row_backend_purity_passed = bool(strict_contract.get("passed", False))
+    row_noise_modes = [
+        str(row.get("decision_noise_mode"))
+        for row in decision_rows
+        if row.get("decision_noise_mode", None) not in {None, ""}
+    ]
+    non_ideal_decision_noise_count = int(
+        sum(1 for mode in row_noise_modes if str(mode).strip().lower() != "ideal")
+    )
+    strict_fail_closed = bool(summary.get("strict_fail_closed", False))
+    qpu_expected = bool(summary.get("qpu_faithful_decisions_expected", True))
+    summary_qpu_passed = bool(summary.get("qpu_faithful_decisions_passed", True))
+    qpu_passed = bool(
+        summary_qpu_passed
+        and (not strict_fail_closed)
+        and exact_decision_checkpoints == 0
+        and row_backend_purity_passed
+        and non_ideal_decision_noise_count == 0
+    )
+    reference_mode = str(summary.get("reference_mode", reference.get("reference_mode", "off")))
+    reference_enabled = bool(summary.get("reference_enabled", reference.get("reference_enabled", False)))
+    decision_noise_mode = summary.get("decision_noise_mode")
+    if row_noise_modes:
+        unique_noise_modes = sorted(set(row_noise_modes))
+        decision_noise_mode = (
+            unique_noise_modes[0] if len(unique_noise_modes) == 1 else "mixed"
+        )
+    mean_rho_miss = _safe_mean(rho_miss_vals)
+    max_rho_miss = _safe_max(rho_miss_vals)
+    final_rho_miss = _safe_last(rho_miss_vals)
+    strict_degraded_fraction = float(degraded_checkpoint_count / max(trajectory_count, 1))
+    high_miss_no_admit_soft_fallback_count = int(
+        summary.get(
+            "high_miss_no_admit_soft_fallback_count",
+            soft_fallback_counts["high_miss_no_admit_soft_fallback_count"],
+        )
+    )
+    high_miss_no_admit_fraction = float(
+        summary.get(
+            "high_miss_no_admit_fraction",
+            high_miss_no_admit_counts["high_miss_no_admit_fraction"],
+        )
+    )
+    soft_fallback_fraction = float(high_miss_no_admit_soft_fallback_count / max(trajectory_count, 1))
+    finite_components = [
+        value
+        for value in (
+            mean_rho_miss,
+            0.25 * max_rho_miss if math.isfinite(max_rho_miss) else float("nan"),
+            0.10 * final_rho_miss if math.isfinite(final_rho_miss) else float("nan"),
+            0.50 * high_miss_no_admit_fraction,
+            0.25 * soft_fallback_fraction,
+            10.0 * strict_degraded_fraction,
+        )
+        if math.isfinite(float(value))
+    ]
+    strict_measured_degradation_score = (
+        float(sum(finite_components)) if finite_components else float("nan")
+    )
+    analysis: dict[str, Any] = {
+        "metadata": {
+            "analysis_status": analysis_status,
+            "analysis_skipped": True,
+            "analysis_skip_reason": (
+                "strict QPU-faithful profile scores measured telemetry only; exact "
+                "trajectory/spectra analysis is intentionally disabled"
+            ),
+            "recoverability_reference": dict(recoverability_reference),
+        },
+        "spectra": {},
+        "raw_traces": {},
+    }
+    metrics: dict[str, Any] = {
+        "strict_qpu_faithful": bool(strict_flags["strict_qpu_faithful"]),
+        "strict_qpu_hh": bool(strict_flags["strict_qpu_hh"]),
+        "strict_qpu_family": str(strict_flags["strict_qpu_family"]),
+        "decision_path_kind": summary.get("decision_path_kind", "strict_qpu_faithful_observable_v1"),
+        "trajectory_row_count": int(len(raw_trajectory)),
+        **repair_counts,
+        **full_horizon_fields,
+        "expected_trajectory_row_count": int(base_cfg.num_times),
+        "final_time": float(final_time),
+        "expected_t_final": float(base_cfg.t_final),
+        "trajectory_reached_final_time": bool(full_horizon_fields["full_horizon_reached_final_time"]),
+        "trajectory_reached_expected_rows": bool(
+            full_horizon_fields["full_horizon_reached_expected_rows"]
+        ),
+        "analysis_status": analysis_status,
+        "analysis_error": None,
+        "summary_status": summary.get("status", payload.get("status")),
+        "early_stop_reason": early_stop_reason,
+        "reference_mode": reference_mode,
+        "reference_enabled": bool(reference_enabled),
+        "decision_noise_mode": None if decision_noise_mode in {None, ""} else str(decision_noise_mode),
+        "qpu_faithful_decisions_expected": bool(qpu_expected),
+        "qpu_faithful_decisions_passed": bool(qpu_passed),
+        "strict_decision_contract_passed": bool(strict_contract.get("passed", False)),
+        "strict_decision_contract_violations": list(strict_contract.get("violations", [])),
+        "strict_fail_closed": bool(strict_fail_closed),
+        "strict_fail_closed_reason": summary.get("strict_fail_closed_reason"),
+        "exact_decision_checkpoints": int(exact_decision_checkpoints),
+        "oracle_decision_checkpoints": int(oracle_decision_checkpoints),
+        "decision_backend_counts": _string_histogram(
+            [row.get("decision_backend", None) for row in decision_rows]
+        ),
+        "decision_noise_mode_counts": _string_histogram(row_noise_modes),
+        "non_ideal_decision_noise_count": int(non_ideal_decision_noise_count),
+        "append_count": int(summary.get("append_count", 0)),
+        "prune_count": int(summary.get("prune_count", 0)),
+        "integrator_euler_count": int(summary.get("integrator_euler_count", 0)),
+        "integrator_rk4_count": int(summary.get("integrator_rk4_count", 0)),
+        "final_runtime_parameter_count": int(
+            summary.get(
+                "final_runtime_parameter_count",
+                int(_safe_last(runtime_vals)) if math.isfinite(_safe_last(runtime_vals)) else 0,
+            )
+        ),
+        "mean_runtime_parameter_count": _safe_mean(runtime_vals),
+        "high_miss_count": int(
+            summary.get("high_miss_count", high_miss_no_admit_counts["high_miss_count"])
+        ),
+        "high_miss_fraction": float(
+            summary.get("high_miss_fraction", high_miss_no_admit_counts["high_miss_fraction"])
+        ),
+        "high_miss_no_admit_count": int(
+            summary.get(
+                "high_miss_no_admit_count",
+                high_miss_no_admit_counts["high_miss_no_admit_count"],
+            )
+        ),
+        "high_miss_no_admit_fraction": high_miss_no_admit_fraction,
+        "high_miss_no_admit_reason_counts": dict(
+            summary.get(
+                "high_miss_no_admit_reason_counts",
+                high_miss_no_admit_counts["high_miss_no_admit_reason_counts"],
+            )
+        ),
+        "high_miss_no_admit_resolution_counts": dict(
+            summary.get(
+                "high_miss_no_admit_resolution_counts",
+                high_miss_no_admit_counts["high_miss_no_admit_resolution_counts"],
+            )
+        ),
+        "high_miss_no_admit_soft_fallback_count": int(high_miss_no_admit_soft_fallback_count),
+        "high_miss_no_admit_soft_fallback_fraction": float(soft_fallback_fraction),
+        "soft_fallback_reason_counts": dict(
+            summary.get(
+                "high_miss_no_admit_soft_fallback_reason_counts",
+                soft_fallback_counts["high_miss_no_admit_soft_fallback_reason_counts"],
+            )
+        ),
+        "mean_rho_miss": float(mean_rho_miss),
+        "max_rho_miss": float(max_rho_miss),
+        "final_rho_miss": float(final_rho_miss),
+        "mean_rho_real": _safe_mean(rho_real_vals),
+        "mean_rho_num": _safe_mean(rho_num_vals),
+        "max_predicted_displacement": _safe_max(displacement_vals),
+        "mean_predicted_displacement": _safe_mean(displacement_vals),
+        "strict_degraded_checkpoint_count": int(degraded_checkpoint_count),
+        "strict_degraded_fraction": float(strict_degraded_fraction),
+        "strict_degraded_reason_counts": _string_histogram(
+            [row.get("degraded_reason", None) for row in degraded_rows]
+        ),
+        "selected_noisy_improvement_abs_mean": _safe_mean(improvement_abs_vals),
+        "selected_noisy_improvement_abs_max": _safe_max(improvement_abs_vals),
+        "selected_noisy_improvement_ratio_mean": _safe_mean(improvement_ratio_vals),
+        "strict_measured_degradation_score": float(strict_measured_degradation_score),
+        "recoverability_reference": dict(recoverability_reference),
+    }
+    return analysis, metrics
+
+
 def _trial_metrics_from_payload(
     *,
     payload: Mapping[str, Any],
     output_json: Path,
     base_cfg: BaseRunConfig,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    strict_flags = _strict_payload_flags(payload)
+    if _is_strict_qpu_faithful_profile(base_cfg.study_profile) or bool(
+        strict_flags["strict_qpu_faithful"]
+    ):
+        return _strict_qpu_faithful_metrics_from_payload(payload=payload, base_cfg=base_cfg)
     loaded = load_trajectory_payload(output_json, time_key="time")
     pair = _resolved_pair(str(base_cfg.pair), num_sites=int(loaded.site_occupations.shape[1]))
     analysis = analyze_payload(
@@ -3333,8 +4621,10 @@ def _trial_metrics_from_payload(
         expected_t_final=float(expected_t_final),
         expected_row_count=int(expected_row_count),
         early_stop_reason=early_stop_reason,
+        stable_early_stop_accepted=_summary_declares_successful_stable_early_stop(summary),
     )
     metrics: dict[str, Any] = {
+        "generic_exact_v1_family_objective": _is_diagnostic_generic_exact_profile(str(base_cfg.study_profile)),
         "trajectory_row_count": int(len(raw_trajectory)),
         **repair_counts,
         **full_horizon_fields,
@@ -3353,6 +4643,8 @@ def _trial_metrics_from_payload(
         "compile_note": parameter_manifest.get("compile_note"),
         "append_count": int(summary.get("append_count", 0)),
         "prune_count": int(summary.get("prune_count", 0)),
+        "integrator_euler_count": int(summary.get("integrator_euler_count", 0)),
+        "integrator_rk4_count": int(summary.get("integrator_rk4_count", 0)),
         "high_miss_count": int(summary.get("high_miss_count", high_miss_no_admit_counts["high_miss_count"])),
         "high_miss_fraction": float(summary.get("high_miss_fraction", high_miss_no_admit_counts["high_miss_fraction"])),
         "high_miss_no_admit_count": int(
@@ -3546,6 +4838,59 @@ def _trial_metrics_from_payload(
             }
         )
 
+    primary_series = _primary_observable_series(
+        payload=payload,
+        analysis=analysis,
+        analysis_metadata=analysis_metadata,
+        trajectory=trajectory,
+        pair=pair,
+    )
+    if primary_series is not None:
+        primary_times, primary_ctrl, primary_exact, primary_name, primary_source = primary_series
+        primary_metrics = _primary_observable_metric_bundle(
+            times=primary_times,
+            ctrl=primary_ctrl,
+            exact=primary_exact,
+            base_cfg=base_cfg,
+            drive_omega=loaded.drive_omega,
+        )
+        metrics.update(
+            {
+                "primary_observable_name": str(primary_name),
+                "primary_observable_source": str(primary_source),
+                **primary_metrics,
+            }
+        )
+    else:
+        primary_times = primary_ctrl = primary_exact = None
+        metrics.update(
+            {
+                "primary_observable_name": None,
+                "primary_observable_source": None,
+                "primary_observable_num_samples": 0,
+                "primary_observable_mae": float("nan"),
+                "primary_observable_span_exact": float("nan"),
+                "primary_observable_mae_over_exact_span": float("nan"),
+                "primary_observable_corr": float("nan"),
+                "primary_observable_epsilon_osc": float("nan"),
+                "primary_observable_dominant_peak_abs_omega_error": float("nan"),
+                "primary_observable_spectrum_available": False,
+            }
+        )
+    analysis_metadata_out = (
+        dict(analysis.get("metadata", {})) if isinstance(analysis.get("metadata", {}), Mapping) else {}
+    )
+    analysis_metadata_out.update(
+        {
+            "primary_observable_name": metrics.get("primary_observable_name"),
+            "primary_observable_source": metrics.get("primary_observable_source"),
+            "primary_observable_spectrum_available": bool(
+                metrics.get("primary_observable_spectrum_available", False)
+            ),
+        }
+    )
+    analysis["metadata"] = analysis_metadata_out
+
     window_start = base_cfg.objective_window_start
     window_end = base_cfg.objective_window_end
     if window_start is not None or window_end is not None:
@@ -3611,29 +4956,43 @@ def _trial_metrics_from_payload(
                             )
                     except Exception:
                         pass
+        if primary_times is not None and primary_ctrl is not None and primary_exact is not None:
+            primary_times_arr = np.asarray(primary_times, dtype=float)
+            primary_mask = np.ones(primary_times_arr.shape, dtype=bool)
+            if window_start is not None:
+                primary_mask &= primary_times_arr >= float(window_start) - 1.0e-12
+            if window_end is not None:
+                primary_mask &= primary_times_arr <= float(window_end) + 1.0e-12
+            primary_indices = np.flatnonzero(primary_mask)
+            if primary_indices.size >= 2:
+                objective_primary_metrics = _primary_observable_metric_bundle(
+                    times=np.asarray(primary_times, dtype=float)[primary_indices],
+                    ctrl=np.asarray(primary_ctrl, dtype=float)[primary_indices],
+                    exact=np.asarray(primary_exact, dtype=float)[primary_indices],
+                    base_cfg=base_cfg,
+                    drive_omega=loaded.drive_omega,
+                )
+                metrics.update(_prefixed_metric_bundle("objective_", objective_primary_metrics))
     return analysis, metrics
 
 
-def _invalid_reasons(metrics: Mapping[str, Any], gates: ValidityGates | None = None) -> list[str]:
-    required = (
-        "pair_mae_over_exact_span",
-        "epsilon_osc_pair",
-        "dominant_peak_abs_omega_error",
-        "mean_abs_site_occupations_error",
-        "mean_abs_energy_total_error",
-        "min_fidelity_exact",
-        "final_runtime_parameter_count",
-    )
-    out: list[str] = []
-    for key in required:
-        if _finite_metric(metrics, key) is None:
-            out.append(f"missing_or_nonfinite:{key}")
+def _append_non_strict_horizon_and_gate_reasons(
+    out: list[str],
+    *,
+    metrics: Mapping[str, Any],
+    gates: ValidityGates | None,
+) -> None:
     early_stop_reason = metrics.get("early_stop_reason")
-    if early_stop_reason not in {None, "", "none", "None"}:
+    successful_stable_early_stop = bool(
+        metrics.get("full_horizon_gate_passed") is True
+        and metrics.get("full_horizon_successful_early_stop") is True
+        and str(metrics.get("full_horizon_completion_kind", "")) == "stable_early_stop"
+    )
+    if early_stop_reason not in {None, "", "none", "None"} and not successful_stable_early_stop:
         out.append(f"trajectory_early_stop:{early_stop_reason}")
-    if metrics.get("trajectory_reached_final_time") is False:
+    if metrics.get("trajectory_reached_final_time") is False and not successful_stable_early_stop:
         out.append("trajectory_incomplete:final_time")
-    if metrics.get("trajectory_reached_expected_rows") is False:
+    if metrics.get("trajectory_reached_expected_rows") is False and not successful_stable_early_stop:
         out.append("trajectory_incomplete:row_count")
     if metrics.get("full_horizon_gate_passed") is False:
         out.append(f"full_horizon_gate:{metrics.get('full_horizon_gate_reason', 'failed')}")
@@ -3673,10 +5032,137 @@ def _invalid_reasons(metrics: Mapping[str, Any], gates: ValidityGates | None = N
                 "above_gate:mean_total_occupation_abs_error>"
                 f"{float(gates.max_mean_total_occupation_abs_error):.6g}"
             )
+    if gates is not None and gates.max_primary_observable_mae_over_exact_span is not None:
+        rel_metric = _generic_exact_v1_signal_metric(
+            metrics,
+            "mae_over_exact_span",
+            objective_window=False,
+        )
+        if rel_metric is None:
+            out.append("missing_or_nonfinite:primary_observable_mae_over_exact_span")
+        elif float(rel_metric) > float(gates.max_primary_observable_mae_over_exact_span):
+            out.append(
+                "above_gate:primary_observable_mae_over_exact_span>"
+                f"{float(gates.max_primary_observable_mae_over_exact_span):.6g}"
+            )
+
+
+def _invalid_reasons(metrics: Mapping[str, Any], gates: ValidityGates | None = None) -> list[str]:
+    if bool(metrics.get("strict_qpu_faithful", False)):
+        out: list[str] = []
+        if metrics.get("qpu_faithful_decisions_expected") is not True:
+            out.append("strict_purity:qpu_faithful_decisions_not_expected")
+        if metrics.get("qpu_faithful_decisions_passed") is not True:
+            out.append("strict_purity:qpu_faithful_decisions_failed")
+        if metrics.get("strict_decision_contract_passed") is False:
+            for violation in metrics.get("strict_decision_contract_violations", []) or []:
+                out.append(f"strict_purity_contract:{violation}")
+        if gates is not None and gates.max_primary_observable_mae_over_exact_span is not None:
+            out.append("strict_purity:exact_span_gate_configured")
+        if bool(metrics.get("strict_fail_closed", False)):
+            reason = metrics.get("strict_fail_closed_reason", "unknown")
+            out.append(f"strict_fail_closed:{reason}")
+        exact_decisions = _finite_metric(metrics, "exact_decision_checkpoints")
+        if exact_decisions is not None and int(exact_decisions) > 0:
+            out.append(f"strict_purity:exact_decision_checkpoints>{int(exact_decisions)}")
+        if bool(metrics.get("reference_enabled", False)):
+            out.append("strict_purity:reference_enabled")
+        if str(metrics.get("reference_mode", "off")) != "off":
+            out.append(f"strict_purity:reference_mode={metrics.get('reference_mode')}")
+        non_ideal_noise = _finite_metric(metrics, "non_ideal_decision_noise_count")
+        if non_ideal_noise is not None and int(non_ideal_noise) > 0:
+            out.append(f"strict_purity:non_ideal_decision_noise>{int(non_ideal_noise)}")
+        if str(metrics.get("decision_noise_mode", "ideal")) != "ideal":
+            out.append(f"strict_purity:decision_noise_mode={metrics.get('decision_noise_mode')}")
+        early_stop_reason = metrics.get("early_stop_reason")
+        if early_stop_reason not in {None, "", "none", "None"}:
+            out.append(f"trajectory_early_stop:{early_stop_reason}")
+        if metrics.get("trajectory_reached_final_time") is False:
+            out.append("trajectory_incomplete:final_time")
+        if metrics.get("trajectory_reached_expected_rows") is False:
+            out.append("trajectory_incomplete:row_count")
+        if metrics.get("full_horizon_gate_passed") is False:
+            out.append(f"full_horizon_gate:{metrics.get('full_horizon_gate_reason', 'failed')}")
+        if not bool(metrics.get("strict_fail_closed", False)):
+            for key in (
+                "mean_rho_miss",
+                "max_rho_miss",
+                "strict_degraded_fraction",
+                "final_runtime_parameter_count",
+            ):
+                if _finite_metric(metrics, key) is None:
+                    out.append(f"missing_or_nonfinite:{key}")
+        degraded_count = _finite_metric(metrics, "strict_degraded_checkpoint_count")
+        if degraded_count is not None and int(degraded_count) > 0:
+            out.append(f"strict_degraded_checkpoints:{int(degraded_count)}")
+        return out
+
+    if bool(metrics.get("generic_exact_v1_family_objective", False)):
+        out: list[str] = []
+        if (
+            _generic_exact_v1_signal_metric(
+                metrics,
+                "mae_over_exact_span",
+                objective_window=False,
+            )
+            is None
+        ):
+            out.append("missing_or_nonfinite:primary_observable_mae_over_exact_span")
+        for key in (
+            "mean_abs_site_occupations_error",
+            "mean_abs_energy_total_error",
+            "min_fidelity_exact",
+            "final_runtime_parameter_count",
+        ):
+            if _finite_metric(metrics, key) is None:
+                out.append(f"missing_or_nonfinite:{key}")
+        _append_non_strict_horizon_and_gate_reasons(out, metrics=metrics, gates=gates)
+        return out
+
+    required = (
+        "pair_mae_over_exact_span",
+        "epsilon_osc_pair",
+        "dominant_peak_abs_omega_error",
+        "mean_abs_site_occupations_error",
+        "mean_abs_energy_total_error",
+        "min_fidelity_exact",
+        "final_runtime_parameter_count",
+    )
+    out: list[str] = []
+    for key in required:
+        if _finite_metric(metrics, key) is None:
+            out.append(f"missing_or_nonfinite:{key}")
+    _append_non_strict_horizon_and_gate_reasons(out, metrics=metrics, gates=gates)
     return out
 
 
 def _objective_value(metrics: Mapping[str, Any], weights: ObjectiveWeights) -> float:
+    if bool(metrics.get("strict_qpu_faithful", False)):
+        if bool(metrics.get("strict_fail_closed", False)) or metrics.get(
+            "qpu_faithful_decisions_passed"
+        ) is not True:
+            return float(_LARGE_OBJECTIVE)
+
+        def _strict_value_or_penalty(key: str) -> float:
+            value = _finite_metric(metrics, key)
+            return float(_LARGE_OBJECTIVE if value is None else value)
+
+        parts = [
+            _strict_value_or_penalty("strict_measured_degradation_score"),
+            0.25 * _strict_value_or_penalty("max_rho_miss"),
+            0.10 * _strict_value_or_penalty("mean_predicted_displacement"),
+            10.0 * _strict_value_or_penalty("strict_degraded_fraction"),
+            0.50 * _strict_value_or_penalty("high_miss_no_admit_fraction"),
+            0.25 * _strict_value_or_penalty("high_miss_no_admit_soft_fallback_fraction"),
+            float(weights.final_runtime_parameter_count)
+            * _strict_value_or_penalty("final_runtime_parameter_count"),
+            float(weights.append_count) * _strict_value_or_penalty("append_count"),
+            float(weights.prune_count) * _strict_value_or_penalty("prune_count"),
+            float(weights.rk4_count) * _strict_value_or_penalty("integrator_rk4_count"),
+        ]
+        total = float(sum(parts))
+        return total if math.isfinite(total) else float(_LARGE_OBJECTIVE)
+
     def _objective_metric_value(key: str) -> float | None:
         preferred = _finite_metric(metrics, f"objective_{key}")
         return preferred if preferred is not None else _finite_metric(metrics, key)
@@ -3684,6 +5170,55 @@ def _objective_value(metrics: Mapping[str, Any], weights: ObjectiveWeights) -> f
     def _value_or_penalty(key: str) -> float:
         value = _objective_metric_value(key)
         return float(_LARGE_OBJECTIVE if value is None else value)
+
+    if bool(metrics.get("generic_exact_v1_family_objective", False)):
+        signal_mae = _generic_exact_v1_signal_metric(
+            metrics,
+            "mae_over_exact_span",
+            objective_window=True,
+        )
+        min_fidelity = _objective_metric_value("min_fidelity_exact")
+        parts = [
+            float(weights.pair_mae_over_exact_span)
+            * float(_LARGE_OBJECTIVE if signal_mae is None else signal_mae),
+            float(weights.mean_abs_site_occupations_error)
+            * _value_or_penalty("mean_abs_site_occupations_error"),
+            float(weights.mean_abs_energy_total_error)
+            * _value_or_penalty("mean_abs_energy_total_error"),
+            float(weights.fidelity_defect) * float(max(0.0, 1.0 - float(min_fidelity)))
+            if min_fidelity is not None
+            else float(weights.fidelity_defect) * _LARGE_OBJECTIVE,
+            float(weights.final_runtime_parameter_count)
+            * _value_or_penalty("final_runtime_parameter_count"),
+            float(weights.append_count) * _value_or_penalty("append_count"),
+            float(weights.prune_count) * _value_or_penalty("prune_count"),
+            float(weights.rk4_count) * _value_or_penalty("integrator_rk4_count"),
+        ]
+        signal_corr = _generic_exact_v1_signal_metric(
+            metrics,
+            "corr",
+            objective_window=True,
+        )
+        if signal_corr is not None:
+            parts.append(
+                float(weights.pair_corr_defect) * float(max(0.0, 1.0 - float(signal_corr)))
+            )
+        signal_epsilon = _generic_exact_v1_signal_metric(
+            metrics,
+            "epsilon_osc",
+            objective_window=True,
+        )
+        if signal_epsilon is not None:
+            parts.append(float(weights.epsilon_osc_pair) * float(signal_epsilon))
+        signal_peak = _generic_exact_v1_signal_metric(
+            metrics,
+            "dominant_peak_abs_omega_error",
+            objective_window=True,
+        )
+        if signal_peak is not None:
+            parts.append(float(weights.dominant_peak_abs_omega_error) * float(signal_peak))
+        total = float(sum(parts))
+        return total if math.isfinite(total) else float(_LARGE_OBJECTIVE)
 
     pair_corr = _objective_metric_value("pair_corr")
     min_fidelity = _objective_metric_value("min_fidelity_exact")
@@ -3702,6 +5237,7 @@ def _objective_value(metrics: Mapping[str, Any], weights: ObjectiveWeights) -> f
         float(weights.final_runtime_parameter_count) * _value_or_penalty("final_runtime_parameter_count"),
         float(weights.append_count) * _value_or_penalty("append_count"),
         float(weights.prune_count) * _value_or_penalty("prune_count"),
+        float(weights.rk4_count) * _value_or_penalty("integrator_rk4_count"),
     ]
     total = float(sum(parts))
     return total if math.isfinite(total) else float(_LARGE_OBJECTIVE)
@@ -3731,7 +5267,9 @@ def _evaluate_trial(
     objective_weights: ObjectiveWeights,
     validity_gates: ValidityGates,
     output_dir: Path,
+    route_ctx: OptunaRouteContext | None = None,
 ) -> TrialObservation:
+    params = _apply_route_context_to_trial_params(params, route_ctx)
     started = time.time()
     trial_dir = output_dir / "trials" / f"trial_{int(trial_number):04d}"
     result_json = trial_dir / "result.json"
@@ -3748,6 +5286,7 @@ def _evaluate_trial(
         run_tag=f"trial_{int(trial_number):04d}",
         progress_json=trial_progress_json,
         partial_payload_json=trial_partial_payload_json,
+        route_ctx=route_ctx,
     )
     _write_json(
         trial_dir / "input_tokens.json",
@@ -3755,6 +5294,7 @@ def _evaluate_trial(
             "generated_utc": _now_utc(),
             "tokens": list(tokens),
             "params": asdict(params),
+            "route_context": None if route_ctx is None else asdict(route_ctx),
             "hidden_exact_v1_cfg_overrides": _hidden_exact_v1_cfg_overrides(params),
             "trial_progress_json": str(trial_progress_json),
             "trial_partial_payload_json": str(trial_partial_payload_json),
@@ -3770,7 +5310,9 @@ def _evaluate_trial(
         )
         _write_json(spectra_json, analysis)
         spectra_pdf_path: Path | None = None
-        if not bool(base_cfg.skip_spectra_pdf):
+        if not bool(base_cfg.skip_spectra_pdf) and not _is_strict_qpu_faithful_profile(
+            base_cfg.study_profile
+        ):
             render_spectrum_pdf(
                 analysis,
                 output_pdf=spectra_pdf,
@@ -3946,15 +5488,24 @@ def _run_study(
     )
     study = optuna.create_study(direction="minimize", sampler=sampler, study_name=str(tag))
     profile = str(base_cfg.study_profile)
+    route_ctx = _resolve_optuna_route_context(base_cfg)
     if bool(enqueue_baseline):
-        study.enqueue_trial(_trial_to_enqueue_params(_baseline_trial_params(profile=profile), profile=profile))
+        study.enqueue_trial(
+            _trial_to_enqueue_params(
+                _baseline_trial_params(profile=profile),
+                profile=profile,
+                route_ctx=route_ctx,
+            )
+        )
     for seed_params in _profile_seed_trials(profile=profile):
-        study.enqueue_trial(_trial_to_enqueue_params(seed_params, profile=profile))
+        study.enqueue_trial(
+            _trial_to_enqueue_params(seed_params, profile=profile, route_ctx=route_ctx)
+        )
 
     observations: list[TrialObservation] = []
     for step_idx in range(int(max(0, n_trials))):
         trial = study.ask()
-        params = _suggest_trial_params(trial, profile=profile)
+        params = _suggest_trial_params(trial, profile=profile, route_ctx=route_ctx)
         obs = _evaluate_trial(
             trial_number=int(trial.number),
             params=params,
@@ -3962,6 +5513,7 @@ def _run_study(
             objective_weights=objective_weights,
             validity_gates=validity_gates,
             output_dir=output_dir,
+            route_ctx=route_ctx,
         )
         for key, value in _observation_to_user_attrs(obs).items():
             trial.set_user_attr(str(key), value)
@@ -3995,7 +5547,11 @@ def _run_study(
         "pipeline": _PIPELINE_NAME,
         "tag": str(tag),
         "output_dir": str(output_dir),
-        "search_space": _search_space(profile=str(base_cfg.study_profile)),
+        "search_space": _apply_route_context_to_search_space(
+            _search_space(profile=str(base_cfg.study_profile)),
+            route_ctx,
+        ),
+        "route_context": None if route_ctx is None else asdict(route_ctx),
         "base_run_config": asdict(base_cfg),
         "objective_weights": asdict(objective_weights),
         "validity_gates": asdict(validity_gates),
@@ -4042,20 +5598,39 @@ def _run_study(
             y_key="final_runtime_parameter_count",
         ),
     }
+    if _is_strict_qpu_faithful_profile(base_cfg.study_profile):
+        observed_family = next(
+            (
+                str(row.get("metrics", {}).get("strict_qpu_family"))
+                for row in observation_rows
+                if isinstance(row.get("metrics", {}), Mapping)
+                and row.get("metrics", {}).get("strict_qpu_family") not in {None, ""}
+            ),
+            "hh" if _is_strict_qpu_hh_profile(base_cfg.study_profile) else "generic",
+        )
+        flags = {
+            "strict_qpu_faithful": True,
+            "strict_qpu_hh": observed_family == "hh",
+            "strict_qpu_family": observed_family,
+        }
+        payload["recoverability_reference"] = _strict_recoverability_reference(flags)
     return payload
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Optuna harness for HH adaptive realtime checkpoint-controller tuning."
+        description="Optuna harness for adaptive realtime checkpoint-controller tuning."
     )
     p.add_argument("--artifact-json", type=Path, required=True)
     p.add_argument(
         "--study-profile",
         choices=[
             "generic_l2_exact_v1",
+            _STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE,
+            _STRICT_QPU_HH_RECOVERABILITY_PROFILE,
             "append_prune_noharm_l2_v1",
             _APPEND_PRUNE_NARROW_PROFILE,
+            _APPEND_PRUNE_RECOVERABILITY_PROFILE,
             "high_amp_d_shape_v1",
             "high_amp_guarded_d_shape_v1",
             "high_amp_guarded_d_shape_live_v1",
@@ -4143,10 +5718,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--objective-weight-runtime-count", type=float, default=None)
     p.add_argument("--objective-weight-append-count", type=float, default=None)
     p.add_argument("--objective-weight-prune-count", type=float, default=None)
+    p.add_argument("--objective-weight-rk4-count", type=float, default=None)
     p.add_argument("--invalid-max-mean-energy-mae", type=float, default=None)
     p.add_argument("--invalid-max-final-energy-mae", type=float, default=None)
     p.add_argument("--invalid-min-fidelity", type=float, default=None)
     p.add_argument("--invalid-max-mean-total-occupation-mae", type=float, default=None)
+    p.add_argument("--invalid-max-primary-observable-mae-over-span", type=float, default=None)
     return p
 
 
@@ -4200,6 +5777,8 @@ __all__ = [
     "TrialObservation",
     "TrialParams",
     "ValidityGates",
+    "_STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE",
+    "_STRICT_QPU_HH_RECOVERABILITY_PROFILE",
     "_baseline_trial_params",
     "_build_realtime_tokens",
     "_invalid_reasons",

@@ -318,10 +318,8 @@ class RealtimeExactAuditHelper:
         if self.drive_config is None or self.drive_model is None:
             raise ValueError("Driven exact reference from drive_model requires drive_config and drive_model.")
         family_key = str(getattr(self.drive_model, "family_key", "")).strip().lower()
-        if family_key != "spin_boson":
-            raise ValueError(
-                f"Driven exact reference from drive_model currently supports only family 'spin_boson'; got {family_key!r}."
-            )
+        if not family_key:
+            raise ValueError("Driven exact reference from drive_model requires a non-empty family_key.")
         if self.times.size <= 0:
             return tuple()
         substeps = int(self.drive_config.exact_steps_multiplier)
@@ -513,11 +511,26 @@ class RealtimeExactAuditHelper:
         }
 
 
+def _strict_controller_exact_audit_reason(controller: Any) -> str | None:
+    if bool(getattr(controller, "strict_qpu_faithful", False)) or bool(
+        getattr(controller, "strict_qpu_hh", False)
+    ):
+        return "strict QPU-faithful controllers must not use exact-audit decision helpers"
+    if getattr(controller, "hmat", None) is None:
+        return "exact-audit helpers require a dense Hamiltonian matrix"
+    return None
+
+
 def build_exact_audit_helper_for_controller(
     controller: Any,
     *,
     exact_reference_cache: MutableMapping[str, object] | None = None,
 ) -> RealtimeExactAuditHelper:
+    strict_reason = _strict_controller_exact_audit_reason(controller)
+    if strict_reason is not None:
+        raise ValueError(
+            f"{strict_reason}; attach exact references only as post-run diagnostics."
+        )
     return RealtimeExactAuditHelper(
         h_poly=controller.h_poly,
         hmat=np.asarray(controller.hmat, dtype=complex),
@@ -1152,6 +1165,11 @@ def run_controller_with_exact_audit(
     ed_ground_exact_energy: float | None = None,
     ed_ground_exact_energy_source: str | None = None,
 ):
+    strict_reason = _strict_controller_exact_audit_reason(controller)
+    if strict_reason is not None:
+        raise ValueError(
+            f"{strict_reason}; attach exact references only as post-run diagnostics."
+        )
     helper = exact_helper or build_exact_audit_helper_for_controller(controller)
     observer = RealtimeExactAuditObserver(
         controller,

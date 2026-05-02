@@ -1,6 +1,6 @@
 \contentsline {section}{L=2 Noisy Surface Run Handoff}{5}{section*.2}%
 \contentsline {section}{{[}QPU{]} L=2 Winner Framing and Real QPU Settings (April 11, 2026)}{5}{section*.3}%
-\contentsline {subsection}{Two Front-Page Objects}{6}{section*.4}%
+\contentsline {subsection}{Two Front-Page Objects}{5}{section*.4}%
 \contentsline {subsection}{Current checkout state (cost vs energy)}{6}{section*.5}%
 \contentsline {subsection}{Raw HF-Start Direct ADAPT Table (\texttt {\textbar {}\textbackslash {}Delta\ E\textbar {}\textbackslash {}sim\ 10\^{}\{-4\}})}{6}{section*.6}%
 \contentsline {subsubsection}{Current native recovery note (April 9, 2026)}{8}{section*.7}%
@@ -8,17 +8,17 @@
 \contentsline {subsection}{Real QPU Deployment Anchor (April 5, 2026 Validated)}{10}{section*.9}%
 \contentsline {subsection}{Anchor Configuration}{10}{section*.10}%
 \contentsline {subsection}{Expected Performance}{10}{section*.11}%
-\contentsline {subsection}{Validation Results (April 5 Sweep)}{11}{section*.12}%
+\contentsline {subsection}{Validation Results (April 5 Sweep)}{10}{section*.12}%
 \contentsline {subsubsection}{Critical Finding}{11}{section*.13}%
 \contentsline {subsection}{What NOT to Change}{11}{section*.14}%
 \contentsline {subsection}{For Real QPU Deployment}{11}{section*.15}%
-\contentsline {subsection}{Companion Driven Candidate}{11}{section*.16}%
-\contentsline {subsubsection}{Current driven-controller headline metrics}{11}{section*.17}%
-\contentsline {subsubsection}{Leading QPU-facing pair}{12}{section*.18}%
+\contentsline {subsection}{Archival Driven Calibration (non-default)}{11}{section*.16}%
+\contentsline {subsubsection}{Historical driven-controller headline metrics}{11}{section*.17}%
+\contentsline {subsubsection}{Current QPU-facing anchors}{12}{section*.18}%
 \contentsline {section}{1. Parameter Manifest and Reader Contract}{12}{section*.19}%
 \contentsline {subsection}{1.1 Required parameter manifest}{12}{section*.20}%
 \contentsline {subsection}{1.2 Reader contract}{12}{section*.21}%
-\contentsline {subsubsection}{1.2.1 Quick notation glossary for adaptive and continuation sections}{13}{section*.22}%
+\contentsline {subsubsection}{1.2.1 Quick notation glossary for adaptive and continuation sections}{12}{section*.22}%
 \contentsline {subsubsection}{1.2.2 Quick parameter glossary for adaptive and continuation sections}{13}{section*.23}%
 \contentsline {subsection}{1.3 Non-negotiable representational conventions}{14}{section*.24}%
 \contentsline {subsubsection}{1.3.1 Internal Pauli alphabet}{14}{section*.25}%
@@ -28,7 +28,7 @@
 \contentsline {subsection}{1.4 Canonical mathematical anchors}{15}{section*.29}%
 \contentsline {section}{2. Ordering, Indexing, and Register Layout}{15}{section*.30}%
 \contentsline {subsection}{2.1 Site, spin, and mode indices}{15}{section*.31}%
-\contentsline {subsubsection}{2.1.1 Interleaved ordering}{15}{section*.32}%
+\contentsline {subsubsection}{2.1.1 Interleaved ordering}{16}{section*.32}%
 \contentsline {subsubsection}{2.1.2 Blocked ordering}{16}{section*.33}%
 \contentsline {subsection}{2.2 Pauli-word placement and basis-index extraction}{16}{section*.34}%
 \contentsline {subsection}{2.3 Full HH register layout}{16}{section*.35}%
@@ -46,195 +46,178 @@
 \contentsline {subsection}{4.4 Phonon vacuum}{18}{section*.47}%
 \contentsline {subsubsection}{4.4.1 Binary vacuum}{18}{section*.48}%
 \contentsline {subsubsection}{4.4.2 Unary vacuum}{18}{section*.49}%
-\contentsline {section}{5. Hubbard Hamiltonian by Explicit Substitution}{18}{section*.50}%
-\contentsline {subsection}{5.1 Kinetic term}{18}{section*.51}%
-\contentsline {subsection}{5.2 Onsite interaction}{19}{section*.52}%
-\contentsline {subsection}{5.3 Static potential term}{19}{section*.53}%
-\contentsline {subsection}{5.4 Fully substituted Hubbard Hamiltonian}{19}{section*.54}%
-\contentsline {section}{6. Hubbard-Holstein Hamiltonian by Explicit Substitution}{19}{section*.55}%
-\contentsline {subsection}{6.1 Phonon energy}{19}{section*.56}%
-\contentsline {subsubsection}{6.1.1 Unary explicit form}{20}{section*.57}%
-\contentsline {subsubsection}{6.1.2 Binary explicit form}{20}{section*.58}%
-\contentsline {subsection}{6.2 Electron-phonon coupling}{20}{section*.59}%
-\contentsline {subsubsection}{6.2.1 Unary explicit form}{20}{section*.60}%
-\contentsline {subsubsection}{6.2.2 Binary explicit form}{20}{section*.61}%
-\contentsline {subsection}{6.2.3 Worked Holstein-only reduction after Jordan-Wigner fermions and unary phonons}{20}{section*.62}%
-\contentsline {subsubsection}{6.2.3.1 Qubit indexing used}{21}{section*.63}%
-\contentsline {subsubsection}{6.2.3.2 Jordan-Wigner fermionic number operators}{21}{section*.64}%
-\contentsline {subsubsection}{6.2.3.3 Unary phonon ladder operators in Pauli form}{21}{section*.65}%
-\contentsline {subsubsection}{6.2.3.4 Explicit Holstein Hamiltonian in the qubit basis}{21}{section*.66}%
-\contentsline {paragraph}{(a) Phonon energy term}{21}{section*.67}%
-\contentsline {paragraph}{(b) Electron-phonon coupling term}{22}{section*.68}%
-\contentsline {paragraph}{Final Holstein Hamiltonian in JW + unary form}{22}{section*.69}%
-\contentsline {subsection}{6.3 Time-dependent density drive}{22}{section*.70}%
-\contentsline {subsubsection}{6.3.1 Generic density-drive waveform surface}{22}{section*.71}%
-\contentsline {subsection}{6.4 Two HH assembly surfaces}{22}{section*.72}%
-\contentsline {subsubsection}{6.4.1 Exact Hamiltonian surface}{22}{section*.73}%
-\contentsline {subsubsection}{6.4.2 Variational HH ansatz surface}{23}{section*.74}%
-\contentsline {subsection}{6.5 Fully substituted HH master form}{23}{section*.75}%
-\contentsline {section}{7. Reference States and Exact Sector ED}{23}{section*.76}%
-\contentsline {subsection}{7.1 Fermionic Hartree-Fock determinant}{23}{section*.77}%
-\contentsline {subsection}{7.2 Hubbard-Holstein reference state}{23}{section*.78}%
-\contentsline {subsection}{7.3 Exact HH sector basis}{23}{section*.79}%
-\contentsline {subsubsection}{7.3.1 Binary index map}{23}{section*.80}%
-\contentsline {subsubsection}{7.3.2 Unary index map}{23}{section*.81}%
-\contentsline {subsection}{7.4 Exact HH matrix elements}{23}{section*.82}%
-\contentsline {subsubsection}{7.4.1 Diagonal elements}{23}{section*.83}%
-\contentsline {subsubsection}{7.4.2 Hopping matrix elements}{24}{section*.84}%
-\contentsline {subsubsection}{7.4.3 Electron-phonon matrix elements}{24}{section*.85}%
-\contentsline {section}{8. Statevector Action, Expectation, and Exponential Primitives}{24}{section*.86}%
-\contentsline {subsection}{8.1 Basis-state primitive}{24}{section*.87}%
-\contentsline {subsection}{8.2 Explicit Pauli-word action}{24}{section*.88}%
-\contentsline {subsection}{8.3 Expectation values}{24}{section*.89}%
-\contentsline {subsection}{8.4 Pauli rotations}{24}{section*.90}%
-\contentsline {subsection}{8.5 Exponential of a Pauli polynomial}{25}{section*.91}%
-\contentsline {subsection}{8.6 Exact sector energy target}{25}{section*.92}%
-\contentsline {section}{9. Fixed VQE Ansatz Families}{25}{section*.93}%
-\contentsline {subsection}{9.1 Hubbard layerwise ansatz}{25}{section*.94}%
-\contentsline {subsection}{9.2 Hubbard excitation-based surface}{25}{section*.95}%
-\contentsline {subsection}{9.3 HH layerwise ansatz}{25}{section*.96}%
-\contentsline {subsection}{9.4 HH physical-termwise ansatz}{26}{section*.97}%
-\contentsline {subsection}{9.5 Reference-state and ansatz pairing principle}{26}{section*.98}%
-\contentsline {section}{10. Polaronic Operator Families}{26}{section*.99}%
-\contentsline {subsection}{10.1 Primitive polaronic ingredients}{26}{section*.100}%
-\contentsline {subsubsection}{10.1.1 Shifted density}{26}{section*.101}%
-\contentsline {subsubsection}{10.1.2 Phonon primitives \(P_i\) and \(x_i\)}{26}{section*.102}%
-\contentsline {subsubsection}{10.1.3 Local squeeze primitive}{26}{section*.103}%
-\contentsline {subsubsection}{10.1.4 Doublon primitive}{26}{section*.104}%
-\contentsline {subsubsection}{10.1.5 Even hopping channel}{26}{section*.105}%
-\contentsline {subsubsection}{10.1.6 Odd current channel}{27}{section*.106}%
-\contentsline {subsection}{10.2 Representative dressed channels}{27}{section*.107}%
-\contentsline {subsubsection}{10.2.1 Conditional displacement}{27}{section*.108}%
-\contentsline {subsubsection}{10.2.2 Doublon dressing}{27}{section*.109}%
-\contentsline {subsubsection}{10.2.3 Dressed hopping drag}{27}{section*.110}%
-\contentsline {subsubsection}{10.2.4 Odd-channel drag}{27}{section*.111}%
-\contentsline {subsubsection}{10.2.5 Second-order even channel}{27}{section*.112}%
-\contentsline {subsubsection}{10.2.6 Third-order odd current channel}{27}{section*.113}%
-\contentsline {subsubsection}{10.2.7 Fourth-order even hopping channel}{27}{section*.114}%
-\contentsline {subsubsection}{10.2.8 Bond-conditioned displacement and squeeze channels}{27}{section*.115}%
-\contentsline {subsubsection}{10.2.9 Local squeeze channels}{27}{section*.116}%
-\contentsline {subsubsection}{10.2.10 Extended cloud channels}{27}{section*.117}%
-\contentsline {subsubsection}{10.2.11 Doublon-translation and doublon-squeeze channels}{28}{section*.118}%
-\contentsline {subsection}{10.3 Pool-family map}{28}{section*.119}%
-\contentsline {subsubsection}{10.3.1 Compact displacement/squeeze macro families}{28}{section*.120}%
-\contentsline {section}{11. Adaptive Selection and Staged Continuation}{28}{section*.121}%
-\contentsline {subsection}{11.1 Cumulative phase construction for adaptive selection}{28}{section*.122}%
-\contentsline {subsection}{11.2 Phase 1}{28}{section*.123}%
-\contentsline {subsubsection}{11.2.1 Core signal, append position, and one-coordinate local model}{28}{section*.124}%
-\contentsline {subsubsection}{11.2.2 Gates, burdens, and feature ingredients}{29}{section*.125}%
-\contentsline {subsubsection}{11.2.3 Anticipated utility left and controller schedule}{29}{section*.126}%
-\contentsline {subsubsection}{11.2.4 Phase-local cost and structural burden definitions}{31}{section*.127}%
-\contentsline {subsubsection}{11.2.6 Position probing, trough detection, and effective selector}{32}{section*.128}%
-\contentsline {subsection}{11.3 Phase II}{32}{section*.129}%
-\contentsline {subsubsection}{11.3.1 Raw geometry, restored novelty, and auxiliary overlap window}{32}{section*.130}%
-\contentsline {subsubsection}{11.3.2 Shortlist rule}{33}{section*.131}%
-\contentsline {subsection}{11.4 Phase 3 reduced-window rerank and post-shortlist admission}{34}{section*.132}%
-\contentsline {subsubsection}{11.4.1 Reduced-window geometry, curvature, and trust-region gain}{34}{section*.133}%
-\contentsline {subsubsection}{11.4.2 Refit window, reduced geometry, and Phase-3 record family}{34}{section*.134}%
-\contentsline {subsubsection}{11.4.4 Reduced-plane geometric batch selection after shortlisting}{35}{section*.135}%
-\contentsline {subsection}{11.5 Post \(m_p\) Application Entails Windowed-Refitting}{36}{section*.136}%
-\contentsline {subsubsection}{11.5.1 Branch-local mature-scaffold pruning: permissibility, frozen-ablation ranking, and exact rollback}{37}{section*.137}%
-\contentsline {subsubsection}{11.5.2 Beam-adapt over scaffold alternatives: branch state, pruning, and effective selector}{38}{section*.138}%
-\contentsline {section}{12. SPSA and Optimizer Semantics}{41}{section*.139}%
-\contentsline {subsection}{12.1 SPSA schedules}{41}{section*.140}%
-\contentsline {subsection}{12.2 Two-point stochastic gradient}{41}{section*.141}%
-\contentsline {subsection}{12.3 Update and projection}{41}{section*.142}%
-\contentsline {subsection}{12.4 Repeat aggregation}{41}{section*.143}%
-\contentsline {subsection}{12.5 Return policy}{42}{section*.144}%
-\contentsline {subsection}{12.6 Surface note}{42}{section*.145}%
-\contentsline {section}{17A. Projective McLachlan Real-Time Dynamics and Exact-Forecast Checkpoint-Adaptive Snake Control}{42}{section*.146}%
-\contentsline {subsection}{17A.1 Fixed-scaffold projective McLachlan geometry}{42}{section*.147}%
-\contentsline {subsection}{17A.2 Piecewise-constant driven Hamiltonian on each checkpoint interval}{43}{section*.148}%
-\contentsline {subsection}{17A.3 Residual geometry and local inadequacy of the scaffold}{44}{section*.149}%
-\contentsline {subsection}{17A.4 Checkpoint-local decision surfaces and calmness gate}{44}{section*.150}%
-\contentsline {subsection}{17A.5 Position-aware append geometry and confirm-grade gain}{45}{section*.151}%
-\contentsline {subsection}{17A.6 Proposal family for within-scaffold motion}{46}{section*.152}%
-\contentsline {subsection}{17A.7 Tangent-secant forecast proposal and signed-energy-lead taper}{46}{section*.153}%
-\contentsline {subsection}{17A.8 Exact-forecast horizon score and exact-v1 admission law}{47}{section*.154}%
-\contentsline {paragraph}{Exact-forecast cost note.}{51}{section*.155}%
-\contentsline {subsection}{17A.9 Exact local prune law in the calm regime}{51}{section*.156}%
-\contentsline {subsection}{17A.10 Canonical piecewise-smooth law}{52}{section*.157}%
-\contentsline {paragraph}{Optional implemented extensions.}{53}{section*.158}%
-\contentsline {section}{17B. Projective McLachlan Real-Time Dynamics and Checkpoint-Adaptive Snake Control}{53}{section*.159}%
-\contentsline {subsection}{17B.1 Fixed-scaffold projective geometry}{53}{section*.160}%
-\contentsline {subsection}{17B.2 Checkpoint miss test and telemetry-driven controller outputs}{55}{section*.161}%
-\contentsline {subsection}{17B.4 Append broad screen over candidate-position records}{56}{section*.162}%
-\contentsline {subsection}{17B.5 Append confirm, compressed rerank, and exact commit}{57}{section*.163}%
-\contentsline {subsection}{17B.6 Local scaffold pruning and rollback}{58}{section*.164}%
-\contentsline {subsection}{17B.7 Future branch-level rollout and beam extension}{60}{section*.165}%
-\contentsline {section}{17C. Projective McLachlan Real-Time Geometry and Piecewise Beam-Adaptive Control}{60}{section*.166}%
-\contentsline {subsection}{17C.1 What problem is being solved?}{61}{section*.167}%
-\contentsline {subsection}{17C.2 Why projective Hilbert space is the right setting}{61}{section*.168}%
-\contentsline {subsection}{17C.3 The current manifold and its allowed velocities}{61}{section*.169}%
-\contentsline {subsection}{17C.6 Why the residual is the right local error quantity}{62}{section*.170}%
-\contentsline {subsection}{17C.7 The geometric projector behind the formulas}{63}{section*.171}%
-\contentsline {subsection}{17C.8 What a candidate generator really is}{63}{section*.172}%
-\contentsline {subsection}{17C.11 The unregularized geometric meaning}{64}{section*.173}%
-\contentsline {subsection}{17C.12 When should the ansatz adapt?}{64}{section*.174}%
-\contentsline {subsection}{17C.13 Which candidates should be admissible?}{64}{section*.175}%
-\contentsline {subsection}{17C.14 Two different residuals should be tracked}{65}{section*.176}%
-\contentsline {subsection}{17C.15 Why integrated residual is the right branch-pruning quantity}{65}{section*.177}%
-\contentsline {subsection}{17C.16 The branch objective}{66}{section*.178}%
-\contentsline {subsection}{17C.17 The full process, in one coherent sequence}{66}{section*.179}%
-\contentsline {subsection}{17C.18 One concise interpretation}{66}{section*.180}%
-\contentsline {subsection}{17C.19 Explicit symbolic--mathematical differences between the clean story and the current implementation}{66}{section*.181}%
-\contentsline {section}{18. Final Primitive-Closed Summary}{70}{section*.182}%
-\contentsline {section}{19. Data}{70}{section*.183}%
-\contentsline {subsection}{19.1 Matched novelty ablation}{70}{section*.184}%
-\contentsline {subsection}{19.2 Interpretation of the novelty ablation}{71}{section*.185}%
-\contentsline {subsection}{19.3 Pool-family redundancy}{71}{section*.186}%
-\contentsline {subsubsection}{19.3.1 Weak-coupling \(L=2\) class-prune redo}{72}{section*.187}%
-\contentsline {subsubsection}{19.3.2 Live four-run supervised status block}{73}{section*.188}%
-\contentsline {subsection}{19.4 Relation to live Phase-3 selector/pruning implementation}{75}{section*.189}%
-\contentsline {subsection}{19.5 Data provenance note}{75}{section*.190}%
-\contentsline {subsection}{19.6 Machine-agent redo note for the successful L=2 pruning session}{75}{section*.191}%
-\contentsline {subsection}{19.7 Direct noisy \texttt {backend\_scheduled} L=2 fastprobe note}{76}{section*.192}%
-\contentsline {subsection}{19.8 Fixed-scaffold compile-control scout note}{76}{section*.193}%
-\contentsline {subsection}{19.9 Heron transpile Pareto front and noisy replay for fixed L=2 scaffolds}{77}{section*.194}%
-\contentsline {section}{Appendix A. Drive, Exact Propagation, and Propagator Semantics}{78}{section*.195}%
-\contentsline {subsection}{A.1 Static drive labels and time-dependent coefficients}{78}{section*.196}%
-\contentsline {subsection}{A.2 Reference coefficient map}{78}{section*.197}%
-\contentsline {subsection}{A.3 Propagator surfaces}{79}{section*.198}%
-\contentsline {subsection}{A.4 Reference propagator versus reported trajectory propagator}{79}{section*.199}%
-\contentsline {subsubsection}{A.4.1 Static reference branch}{79}{section*.200}%
-\contentsline {subsubsection}{A.4.2 Drive-enabled reference branch}{79}{section*.201}%
-\contentsline {subsection}{A.5 Filtered exact manifold and subspace fidelity}{79}{section*.202}%
-\contentsline {subsection}{A.7 Branch-resolved observable contracts}{79}{section*.203}%
-\contentsline {subsection}{A.8 State import and handoff contract}{79}{section*.204}%
-\contentsline {subsection}{A.9 Highest-tier continuation surfaces}{79}{section*.205}%
-\contentsline {section}{Appendix B. Continuation and Handoff Contract}{80}{section*.206}%
-\contentsline {subsection}{B.1 Handoff state bundle}{80}{section*.207}%
-\contentsline {subsection}{B.2 Continuation block}{80}{section*.208}%
-\contentsline {subsection}{B.3 General handoff map}{80}{section*.209}%
-\contentsline {subsection}{B.4 Symmetry and tier-three payload note}{80}{section*.210}%
-\contentsline {subsection}{B.5 Historical warm/refine chain note}{80}{section*.211}%
-\contentsline {section}{Appendix C. Cross-Checks and Exact-Benchmark Contracts}{81}{section*.212}%
-\contentsline {subsection}{C.1 Trial matrix by problem family}{81}{section*.213}%
-\contentsline {subsection}{C.2 Auto-scaled parameter resolution}{81}{section*.214}%
-\contentsline {subsection}{C.3 Exact target and shared reference-state construction}{81}{section*.215}%
-\contentsline {subsection}{C.4 Per-trial energy and trajectory semantics}{81}{section*.216}%
-\contentsline {subsection}{C.5 Artifact contracts}{81}{section*.217}%
-\contentsline {subsection}{C.6 HH seed-surface preset and resource proxies}{81}{section*.218}%
-\contentsline {section}{Appendix D. Noise Validation, Symmetry-Mitigation, and Parity Contracts}{82}{section*.219}%
-\contentsline {subsection}{D.1 Filtered versus full exact targets}{82}{section*.220}%
-\contentsline {subsection}{D.2 Noisy-minus-ideal observable deltas}{82}{section*.221}%
-\contentsline {subsection}{D.3 Anchor parity gate}{82}{section*.222}%
-\contentsline {subsection}{D.4 Same-anchor paired comparison semantics}{82}{section*.223}%
-\contentsline {subsection}{D.5 Symmetry-mitigation mode surface}{82}{section*.224}%
-\contentsline {subsection}{D.6 Parameter manifest and provenance digest}{82}{section*.225}%
-\contentsline {section}{Appendix E. Spec-only or not-yet-formalized surfaces kept out of the main body}{83}{section*.226}%
-\contentsline {subsection}{E.1 Broader continuation-theory items}{83}{section*.227}%
-\contentsline {subsection}{E.2 Obsolete historical warm-start \(\to \) refine \(\to \) ADAPT \(\to \) replay path}{83}{section*.228}%
-\contentsline {subsection}{E.3 Drive-amplitude comparison path}{83}{section*.229}%
-\contentsline {subsection}{E.4 Appendix rule}{83}{section*.230}%
-\contentsline {section}{References}{83}{section*.231}%
-\contentsline {subsubsection}{Addendum (2026-04-04): manuscript-aligned direct HH ADAPT / \texttt {phase3\_v1} sweep notes}{84}{section*.232}%
-\contentsline {paragraph}{Current status on the new manuscript-aligned surface}{84}{section*.233}%
-\contentsline {paragraph}{Executed run families and outcomes}{84}{section*.234}%
-\contentsline {paragraph}{Good parameters versus bad parameters}{85}{section*.235}%
-\contentsline {paragraph}{Practical interpretation}{86}{section*.236}%
-\contentsline {paragraph}{2026-04-04 update: public-CLI runtime weights and reduced-pool sweeps}{86}{section*.237}%
-\contentsline {paragraph}{2026-04-04 update: completed reduced-pool \texttt {L=2/L=3} matrix}{87}{section*.238}%
-\contentsline {paragraph}{Appendix: raw HF-start direct ADAPT burdens versus historical post-processed / fixed-scaffold submissions}{89}{section*.239}%
-\contentsline {subparagraph}{A. Raw HF-start direct ADAPT / replay scaffold burden snapshots}{89}{section*.240}%
-\contentsline {subparagraph}{B. Historical post-processed or fixed-scaffold runtime submissions}{89}{section*.241}%
+\contentsline {subsection}{4.5 Bose-Hubbard ADAPT reference}{18}{section*.50}%
+\contentsline {section}{5. Hubbard Hamiltonian by Explicit Substitution}{19}{section*.51}%
+\contentsline {subsection}{5.1 Kinetic term}{19}{section*.52}%
+\contentsline {subsection}{5.2 Onsite interaction}{19}{section*.53}%
+\contentsline {subsection}{5.3 Static potential term}{19}{section*.54}%
+\contentsline {subsection}{5.4 Fully substituted Hubbard Hamiltonian}{19}{section*.55}%
+\contentsline {section}{6. Hubbard-Holstein Hamiltonian by Explicit Substitution}{19}{section*.56}%
+\contentsline {subsection}{6.1 Phonon energy}{20}{section*.57}%
+\contentsline {subsubsection}{6.1.1 Unary explicit form}{20}{section*.58}%
+\contentsline {subsubsection}{6.1.2 Binary explicit form}{20}{section*.59}%
+\contentsline {subsection}{6.2 Electron-phonon coupling}{20}{section*.60}%
+\contentsline {subsubsection}{6.2.1 Unary explicit form}{20}{section*.61}%
+\contentsline {subsubsection}{6.2.2 Binary explicit form}{20}{section*.62}%
+\contentsline {subsection}{6.2.3 Worked Holstein-only reduction after Jordan-Wigner fermions and unary phonons}{21}{section*.63}%
+\contentsline {subsubsection}{6.2.3.1 Qubit indexing used}{21}{section*.64}%
+\contentsline {subsubsection}{6.2.3.2 Jordan-Wigner fermionic number operators}{21}{section*.65}%
+\contentsline {subsubsection}{6.2.3.3 Unary phonon ladder operators in Pauli form}{21}{section*.66}%
+\contentsline {subsubsection}{6.2.3.4 Explicit Holstein Hamiltonian in the qubit basis}{22}{section*.67}%
+\contentsline {paragraph}{(a) Phonon energy term}{22}{section*.68}%
+\contentsline {paragraph}{(b) Electron-phonon coupling term}{22}{section*.69}%
+\contentsline {paragraph}{Final Holstein Hamiltonian in JW + unary form}{22}{section*.70}%
+\contentsline {subsection}{6.3 Time-dependent density drive}{22}{section*.71}%
+\contentsline {subsubsection}{6.3.1 Generic density-drive waveform surface}{23}{section*.72}%
+\contentsline {subsection}{6.4 Two HH assembly surfaces}{23}{section*.73}%
+\contentsline {subsubsection}{6.4.1 Exact Hamiltonian surface}{23}{section*.74}%
+\contentsline {subsubsection}{6.4.2 Variational HH ansatz surface}{23}{section*.75}%
+\contentsline {subsection}{6.5 Fully substituted HH master form}{23}{section*.76}%
+\contentsline {section}{7. Reference States and Exact Sector ED}{23}{section*.77}%
+\contentsline {subsection}{7.1 Fermionic Hartree-Fock determinant}{23}{section*.78}%
+\contentsline {subsection}{7.2 Hubbard-Holstein reference state}{23}{section*.79}%
+\contentsline {subsection}{7.3 Exact HH sector basis}{23}{section*.80}%
+\contentsline {subsubsection}{7.3.1 Binary index map}{23}{section*.81}%
+\contentsline {subsubsection}{7.3.2 Unary index map}{24}{section*.82}%
+\contentsline {subsection}{7.4 Exact HH matrix elements}{24}{section*.83}%
+\contentsline {subsubsection}{7.4.1 Diagonal elements}{24}{section*.84}%
+\contentsline {subsubsection}{7.4.2 Hopping matrix elements}{24}{section*.85}%
+\contentsline {subsubsection}{7.4.3 Electron-phonon matrix elements}{24}{section*.86}%
+\contentsline {section}{8. Statevector Action, Expectation, and Exponential Primitives}{24}{section*.87}%
+\contentsline {subsection}{8.1 Basis-state primitive}{24}{section*.88}%
+\contentsline {subsection}{8.2 Explicit Pauli-word action}{24}{section*.89}%
+\contentsline {subsection}{8.3 Expectation values}{24}{section*.90}%
+\contentsline {subsection}{8.4 Pauli rotations}{25}{section*.91}%
+\contentsline {subsection}{8.5 Exponential of a Pauli polynomial}{25}{section*.92}%
+\contentsline {subsection}{8.6 Exact sector energy target}{25}{section*.93}%
+\contentsline {section}{9. Fixed VQE Ansatz Families}{25}{section*.94}%
+\contentsline {subsection}{9.1 Hubbard layerwise ansatz}{25}{section*.95}%
+\contentsline {subsection}{9.2 Hubbard excitation-based surface}{26}{section*.96}%
+\contentsline {subsection}{9.3 HH layerwise ansatz}{26}{section*.97}%
+\contentsline {subsection}{9.4 HH physical-termwise ansatz}{26}{section*.98}%
+\contentsline {subsection}{9.5 Reference-state and ansatz pairing principle}{26}{section*.99}%
+\contentsline {section}{10. Polaronic Operator Families}{26}{section*.100}%
+\contentsline {subsection}{10.1 Primitive polaronic ingredients}{26}{section*.101}%
+\contentsline {subsubsection}{10.1.1 Shifted density}{26}{section*.102}%
+\contentsline {subsubsection}{10.1.2 Phonon primitives \(P_i\) and \(x_i\)}{27}{section*.103}%
+\contentsline {subsubsection}{10.1.3 Local squeeze primitive}{27}{section*.104}%
+\contentsline {subsubsection}{10.1.4 Doublon primitive}{27}{section*.105}%
+\contentsline {subsubsection}{10.1.5 Even hopping channel}{27}{section*.106}%
+\contentsline {subsubsection}{10.1.6 Odd current channel}{27}{section*.107}%
+\contentsline {subsection}{10.2 Representative dressed channels}{27}{section*.108}%
+\contentsline {subsubsection}{10.2.1 Conditional displacement}{27}{section*.109}%
+\contentsline {subsubsection}{10.2.2 Doublon dressing}{27}{section*.110}%
+\contentsline {subsubsection}{10.2.3 Dressed hopping drag}{27}{section*.111}%
+\contentsline {subsubsection}{10.2.4 Odd-channel drag}{27}{section*.112}%
+\contentsline {subsubsection}{10.2.5 Second-order even channel}{27}{section*.113}%
+\contentsline {subsubsection}{10.2.6 Third-order odd current channel}{27}{section*.114}%
+\contentsline {subsubsection}{10.2.7 Fourth-order even hopping channel}{27}{section*.115}%
+\contentsline {subsubsection}{10.2.8 Bond-conditioned displacement and squeeze channels}{28}{section*.116}%
+\contentsline {subsubsection}{10.2.9 Local squeeze channels}{28}{section*.117}%
+\contentsline {subsubsection}{10.2.10 Extended cloud channels}{28}{section*.118}%
+\contentsline {subsubsection}{10.2.11 Doublon-translation and doublon-squeeze channels}{28}{section*.119}%
+\contentsline {subsection}{10.3 Pool-family map}{28}{section*.120}%
+\contentsline {subsubsection}{10.3.1 Compact displacement/squeeze macro families}{28}{section*.121}%
+\contentsline {section}{11. Adaptive Selection and Staged Continuation}{28}{section*.122}%
+\contentsline {subsection}{11.1 Cumulative phase construction for adaptive selection}{28}{section*.123}%
+\contentsline {subsection}{11.2 Phase 1}{29}{section*.124}%
+\contentsline {subsubsection}{11.2.1 Core signal, append position, and one-coordinate local model}{29}{section*.125}%
+\contentsline {subsubsection}{11.2.2 Gates, burdens, and feature ingredients}{29}{section*.126}%
+\contentsline {subsubsection}{11.2.3 Anticipated utility left and controller schedule}{29}{section*.127}%
+\contentsline {subsubsection}{11.2.4 Phase-local cost and structural burden definitions}{32}{section*.128}%
+\contentsline {subsubsection}{11.2.5 Final Phase I Scoring}{33}{section*.129}%
+\contentsline {subsubsection}{11.2.6 Position probing, trough detection, and effective selector}{33}{section*.130}%
+\contentsline {subsection}{11.3 Phase II}{33}{section*.131}%
+\contentsline {subsubsection}{11.3.1 Raw geometry, restored novelty, and auxiliary overlap window}{33}{section*.132}%
+\contentsline {subsubsection}{11.3.2 Shortlist rule}{34}{section*.133}%
+\contentsline {subsection}{11.4 Phase 3 reduced-window rerank and post-shortlist admission}{35}{section*.134}%
+\contentsline {subsubsection}{11.4.1 Reduced-window geometry, curvature, and trust-region gain}{35}{section*.135}%
+\contentsline {subsubsection}{11.4.2 Refit window, reduced geometry, and Phase-3 record family}{35}{section*.136}%
+\contentsline {subsubsection}{11.4.3 Phase-3 rerank score and effective selector}{35}{section*.137}%
+\contentsline {subsubsection}{11.4.4 Reduced-plane geometric batch selection after shortlisting}{36}{section*.138}%
+\contentsline {subsubsection}{11.4.5 Planned size-aware Hamiltonian-agnostic Phase-3 policy optimization}{37}{section*.139}%
+\contentsline {subsection}{11.5 Post \(m_p\) Application Entails Windowed-Refitting}{39}{section*.140}%
+\contentsline {subsubsection}{11.5.1 Branch-local ADAPT prune-recoverability ladder: nomination, refit, and rollback}{39}{section*.141}%
+\contentsline {subsubsection}{11.5.2 Beam-adapt over scaffold alternatives: branch state, pruning, and effective selector}{44}{section*.142}%
+\contentsline {subsection}{11.6 Active HH pool surface and selected scaffold}{47}{section*.143}%
+\contentsline {section}{12. SPSA and Optimizer Semantics}{47}{section*.144}%
+\contentsline {subsection}{12.1 SPSA schedules}{47}{section*.145}%
+\contentsline {subsection}{12.2 Two-point stochastic gradient}{47}{section*.146}%
+\contentsline {subsection}{12.3 Update and projection}{47}{section*.147}%
+\contentsline {subsection}{12.4 Repeat aggregation}{47}{section*.148}%
+\contentsline {subsection}{12.5 Return policy}{48}{section*.149}%
+\contentsline {subsection}{12.6 Surface note}{48}{section*.150}%
+\contentsline {section}{17A. Projective McLachlan Real-Time Dynamics and Hybrid Checkpoint-Adaptive Snake Control}{48}{section*.151}%
+\contentsline {subsection}{17A.1 Fixed-scaffold projective McLachlan geometry}{48}{section*.152}%
+\contentsline {subsection}{17A.2 Driven Hamiltonian sampling and live TDVP right-hand side}{51}{section*.153}%
+\contentsline {subsection}{17A.3 Residual geometry and local inadequacy of the scaffold}{52}{section*.154}%
+\contentsline {subsection}{17A.4 Checkpoint-local decision surfaces and calmness gate}{53}{section*.155}%
+\contentsline {subsection}{17A.5 Position-aware append geometry and confirm-grade gain}{55}{section*.156}%
+\contentsline {subsection}{17A.6 Diagnostic proposal family for within-scaffold motion}{57}{section*.157}%
+\contentsline {subsection}{17A.7 Canonical append admission law without secant forecast}{58}{section*.158}%
+\contentsline {subsection}{17A.8 Retired secant-forecast slot}{58}{section*.159}%
+\contentsline {subsection}{17A.9 Compression-prune law with projection, shadow verification, and rollback}{59}{section*.160}%
+\contentsline {subsection}{17A.10 Canonical hybrid event map}{61}{section*.161}%
+\contentsline {section}{18. Final Primitive-Closed Summary}{63}{section*.162}%
+\contentsline {section}{19. Data}{63}{section*.163}%
+\contentsline {subsection}{19.1 Matched novelty ablation}{64}{section*.164}%
+\contentsline {subsection}{19.2 Interpretation of the novelty ablation}{64}{section*.165}%
+\contentsline {subsection}{19.3 Pool-family redundancy}{65}{section*.166}%
+\contentsline {subsubsection}{19.3.1 Weak-coupling \(L=2\) class-prune redo}{66}{section*.167}%
+\contentsline {subsubsection}{19.3.2 Live four-run supervised status block}{67}{section*.168}%
+\contentsline {subsection}{19.4 Relation to live Phase-3 selector/pruning implementation}{68}{section*.169}%
+\contentsline {subsection}{19.5 Data provenance note}{68}{section*.170}%
+\contentsline {subsection}{19.6 Machine-agent redo note for the successful L=2 pruning session}{69}{section*.171}%
+\contentsline {subsection}{19.7 Direct noisy \texttt {backend\_scheduled} L=2 fastprobe note}{69}{section*.172}%
+\contentsline {subsection}{19.8 Fixed-scaffold compile-control scout note}{70}{section*.173}%
+\contentsline {subsection}{19.9 Heron transpile Pareto front and noisy replay for fixed L=2 scaffolds}{70}{section*.174}%
+\contentsline {section}{Appendix A. Drive, Exact Propagation, and Propagator Semantics}{72}{section*.175}%
+\contentsline {subsection}{A.1 Static drive labels and time-dependent coefficients}{72}{section*.176}%
+\contentsline {subsection}{A.2 Reference coefficient map}{72}{section*.177}%
+\contentsline {subsection}{A.3 Propagator surfaces}{72}{section*.178}%
+\contentsline {subsection}{A.4 Reference propagator versus reported trajectory propagator}{72}{section*.179}%
+\contentsline {subsubsection}{A.4.1 Static reference branch}{72}{section*.180}%
+\contentsline {subsubsection}{A.4.2 Drive-enabled reference branch}{72}{section*.181}%
+\contentsline {subsection}{A.5 Filtered exact manifold and subspace fidelity}{72}{section*.182}%
+\contentsline {subsection}{A.7 Branch-resolved observable contracts}{73}{section*.183}%
+\contentsline {subsection}{A.8 State import and handoff contract}{73}{section*.184}%
+\contentsline {subsection}{A.9 Highest-tier continuation surfaces}{73}{section*.185}%
+\contentsline {section}{Appendix B. Continuation and Handoff Contract}{73}{section*.186}%
+\contentsline {subsection}{B.1 Handoff state bundle}{73}{section*.187}%
+\contentsline {subsection}{Appendix 17A-S. Archaic secant forecast and live-score diagnostic, non-canonical}{73}{section*.188}%
+\contentsline {subsubsection}{Appendix 17A-S.1 Archived predicted-conditional secant and recursive local-projective forecast}{74}{section*.189}%
+\contentsline {subsubsection}{Appendix 17A-S.2 Archived live checkpoint forecast score}{74}{section*.190}%
+\contentsline {subsection}{B.2 Continuation block}{77}{section*.191}%
+\contentsline {subsection}{B.3 General handoff map}{77}{section*.192}%
+\contentsline {subsection}{B.4 Symmetry and tier-three payload note}{77}{section*.193}%
+\contentsline {subsection}{B.5 Historical warm/refine chain note}{77}{section*.194}%
+\contentsline {section}{Appendix C. Cross-Checks and Exact-Benchmark Contracts}{77}{section*.195}%
+\contentsline {subsection}{C.1 Trial matrix by problem family}{77}{section*.196}%
+\contentsline {subsection}{C.2 Auto-scaled parameter resolution}{78}{section*.197}%
+\contentsline {subsection}{C.3 Exact target and shared reference-state construction}{78}{section*.198}%
+\contentsline {subsection}{C.4 Per-trial energy and trajectory semantics}{78}{section*.199}%
+\contentsline {subsection}{C.5 Artifact contracts}{78}{section*.200}%
+\contentsline {subsection}{C.6 HH seed-surface preset and resource proxies}{78}{section*.201}%
+\contentsline {section}{Appendix D. Noise Validation, Symmetry-Mitigation, and Parity Contracts}{78}{section*.202}%
+\contentsline {subsection}{D.1 Filtered versus full exact targets}{78}{section*.203}%
+\contentsline {subsection}{D.2 Noisy-minus-ideal observable deltas}{79}{section*.204}%
+\contentsline {subsection}{D.3 Anchor parity gate}{79}{section*.205}%
+\contentsline {subsection}{D.4 Same-anchor paired comparison semantics}{79}{section*.206}%
+\contentsline {subsection}{D.5 Symmetry-mitigation mode surface}{79}{section*.207}%
+\contentsline {subsection}{D.6 Parameter manifest and provenance digest}{79}{section*.208}%
+\contentsline {section}{Appendix E. Spec-only or not-yet-formalized surfaces kept out of the main body}{79}{section*.209}%
+\contentsline {subsection}{E.1 Broader continuation-theory items}{79}{section*.210}%
+\contentsline {subsection}{E.2 Obsolete historical warm-start \(\to \) refine \(\to \) ADAPT \(\to \) replay path}{80}{section*.211}%
+\contentsline {subsection}{E.3 Drive-amplitude comparison path}{80}{section*.212}%
+\contentsline {subsection}{E.4 Appendix rule}{80}{section*.213}%
+\contentsline {section}{References}{80}{section*.214}%
+\contentsline {subsubsection}{Addendum (2026-04-04): manuscript-aligned direct HH ADAPT / \texttt {phase3\_v1} sweep notes}{81}{section*.215}%
+\contentsline {paragraph}{Current status on the new manuscript-aligned surface}{81}{section*.216}%
+\contentsline {paragraph}{Executed run families and outcomes}{81}{section*.217}%
+\contentsline {paragraph}{Good parameters versus bad parameters}{82}{section*.218}%
+\contentsline {paragraph}{Practical interpretation}{82}{section*.219}%
+\contentsline {paragraph}{2026-04-04 update: public-CLI runtime weights and reduced-pool sweeps}{83}{section*.220}%
+\contentsline {paragraph}{2026-04-04 update: completed reduced-pool \texttt {L=2/L=3} matrix}{84}{section*.221}%
+\contentsline {paragraph}{Appendix: raw HF-start direct ADAPT burdens versus historical post-processed / fixed-scaffold submissions}{85}{section*.222}%
+\contentsline {subparagraph}{A. Raw HF-start direct ADAPT / replay scaffold burden snapshots}{85}{section*.223}%
+\contentsline {subparagraph}{B. Historical post-processed or fixed-scaffold runtime submissions}{86}{section*.224}%

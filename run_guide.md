@@ -4,6 +4,7 @@ This guide is consumed by AI coding agents.
 Editing contract:
 - Keep machine-parseable: use tables, code blocks, explicit paths.
 - Every artifact path must be relative to repo root.
+- Artifact path examples are handles for specific files/directories, not permission for recursive artifact scans.
 - Every command must be copy-pasteable from repo root.
 - Mark broken/historical items explicitly so agents skip them.
 - When adding new workflows, put them in the right tier (QPU > noisy sim > noiseless).
@@ -11,7 +12,7 @@ Editing contract:
 
 # HH Run Guide
 
-**Target system:** Hubbard–Holstein (HH), L=2, `t=1.0 U=4.0 g_ep=0.5 omega0=1.0 n_ph_max=1`, open boundary, blocked ordering, binary boson encoding. 6 qubits total (4 fermion + 2 phonon).
+**Target system:** Hubbard–Holstein (HH), L=2, `t=1.0 U=4.0 g_ep=0.5 omega0=1.0 n_ph_max=1`, open boundary, blocked ordering, binary boson encoding. 6 qubits total (4 fermion + 2 phonon). For documentation/reporting accuracy claims, keep this as the ADAPT working cutoff but default the external exact benchmark to `n_ph_max=3` unless a run explicitly states a different higher-cutoff convergence target.
 
 **Target QPU:** `ibm_marrakesh` (Heron r2, CZ-native, heavy-hex 156q).
 
@@ -29,6 +30,16 @@ Use this section first. Sections 1-6 remain the narrow Marrakesh 7-term line; th
 | projective McLachlan hybrid checkpoint-controller time dynamics | `python -m pipelines.time_dynamics.hh_realtime_from_adapt_artifact` | Chapter 17A artifact-seeded controller surface; no flag is static/no-drive, driven runs require `--enable-drive`, and default high-miss/no-admit resolution is `bounded_stay_advance`; `secant_lead*` artifacts are archival/non-default | definitive standard |
 | neutral family-aware artifact-seeded realtime module | `python -m pipelines.time_dynamics.realtime_from_adapt_artifact` | underlying generalized module path beneath the HH route; keep the HH entrypoint as the validated/default user-facing surface; current validated non-HH boundary is `spin_boson`, static/no-drive, with `benchmark_exact` allowed; non-HH drive remains unsupported | advanced / underlying |
 | HH L=2 t=8 Suzuki/controller/exact overlay report | `python -m pipelines.time_dynamics.hh_realtime_suzuki_overlay` | report-only control surface for the validated compile-audited t=8 controller artifact; overlays selected Suzuki orders, controller, and exact energy; reports state-at-time FakeMarrakesh compile costs and can export full Qiskit compiled circuits as QPY/JSONL | current HH L=2,n_ph_max=1 report |
+| HH L=2 t=8 exact-reference dynamics benchmark row | `python -m pipelines.time_dynamics.hh_exact_reference_benchmark` | benchmark-local extractor for the validated controller artifact's embedded exact trajectory; default case `hh_l2_t8_anchor_v1` emits `manifest.json`, `rows.json`, `summary.json`, and `reference/hh_l2_t8_anchor_v1.json`; classical reference-only row with hardware costs marked not applicable/null | current HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 Suzuki-2 dynamics benchmark row | `python -m pipelines.time_dynamics.hh_suzuki_benchmark` | benchmark-local wrapper around the Suzuki overlay; default case `hh_l2_t8_anchor_v1` uses order 2, 160 steps, JSON-only output, no compiled-circuit export, and emits `manifest.json`, `rows.json`, `summary.json`, plus raw overlay JSON | current HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 Suzuki-1/2 product-formula envelope benchmark row | `python -m pipelines.time_dynamics.hh_product_formula_envelope_benchmark` | benchmark-local wrapper around the Suzuki overlay; default case `hh_l2_t8_anchor_v1` runs orders 1 and 2 once on the validated 160-interval grid, uses exact benchmark metrics only for offline family selection, and emits `manifest.json`, `candidate_rows.json`, `rows.json`, `summary.json`, plus raw overlay JSON | current HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 qDRIFT randomized-product-formula benchmark row | `python -m pipelines.time_dynamics.hh_qdrift_benchmark` | benchmark-local qDRIFT/RPF row for default case `hh_l2_t8_anchor_v1`; uses the validated 160-interval grid with `samples_per_interval=16`, `rng_seed=7`, exact fields reporting-only, and emits `manifest.json`, `rows.json`, `summary.json`, plus raw qDRIFT JSON | current HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 fixed-manifold McLachlan benchmark row | `python -m pipelines.time_dynamics.hh_fixed_mclachlan_benchmark` | benchmark-local wrapper around `run_fixed_manifold_exact(...)`; default case `hh_l2_t8_anchor_v1` inherits the validated controller t grid/drive/compile defaults, emits `manifest.json`, `rows.json`, `summary.json`, and raw fixed-manifold JSON; exact-assisted diagnostic, not QPU-faithful | diagnostic HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 fixed-pVQD benchmark row | `python -m pipelines.time_dynamics.hh_fixed_pvqd_benchmark` | benchmark-local fixed-scaffold pVQD diagnostic; default case `hh_l2_t8_anchor_v1` reuses the fixed McLachlan anchor/scaffold setup, fits exact-step targets by overlap projection, emits `manifest.json`, `rows.json`, `summary.json`, and raw pVQD JSON; exact-assisted diagnostic, not QPU-faithful | diagnostic HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 adaptive-pVQD benchmark row | `python -m pipelines.time_dynamics.hh_adaptive_pvqd_benchmark` | benchmark-local adaptive pVQD diagnostic; default case `hh_l2_t8_anchor_v1` reuses the fixed-pVQD anchor/scaffold setup, evaluates replay-pool one-operator append/refit candidates under an overlap threshold, accepts only fixed-gain improvements, and emits `manifest.json`, `rows.json`, `summary.json`, plus raw adaptive pVQD JSON; exact-assisted diagnostic, not QPU-faithful | diagnostic HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 AVQDS(T) benchmark row | `python -m pipelines.time_dynamics.hh_avqds_t_benchmark` | benchmark-local target-assisted AVQDS(T) diagnostic; default case `hh_l2_t8_anchor_v1` reuses the fixed-pVQD exact-step target and adaptive-pVQD replay-pool/epoch-cost seams, applies one finite-difference tangent linear solve per interval, and emits `manifest.json`, `rows.json`, `summary.json`, plus raw AVQDS(T) JSON; exact-assisted diagnostic, not QPU-faithful | diagnostic HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 AVQDS benchmark row | `python -m pipelines.time_dynamics.hh_avqds_benchmark` | benchmark-local plain AVQDS row; default case `hh_l2_t8_anchor_v1` reuses fixed-pVQD anchor setup plus adaptive-pVQD replay-pool/epoch-cost seams, advances from the local Hamiltonian RHS of the current prepared scaffold, tests appends by RHS residual-ratio improvement, and emits `manifest.json`, `rows.json`, `summary.json`, plus raw AVQDS JSON; exact/reference fields are reporting-only; non-QPU-faithful | diagnostic HH L=2,n_ph_max=1 benchmark |
+| HH L=2 t=8 VFF-like exact-trained benchmark row | `python -m pipelines.time_dynamics.hh_vff_like_benchmark` | benchmark-local VFF-like statefit diagnostic; default case `hh_l2_t8_anchor_v1` fits sparse exact-state training labels on the fixed `pareto_lean_l2` scaffold, then uses deterministic piecewise-linear parameter interpolation for full-grid inference; emits `manifest.json`, `rows.json`, `summary.json`, plus raw VFF-like JSON; exact-trained diagnostic, not true VFF/LSVQC, not QPU-faithful | diagnostic HH L=2,n_ph_max=1 benchmark |
 | deterministic Math17A HH L=2,nph1 robustness matrix | `python -m pipelines.time_dynamics.hh_realtime_robustness_matrix` | fixed Stage 0/1 drive matrix, not Optuna; defaults to `bounded_stay_advance`; writes per-case realtime JSON, spectra JSON/PDF, progress/partial paths, and `summary.json`; Stage 2 is opt-in via `--stage2-mode if-miss` or `--stage2-mode all` | current HH L=2,n_ph_max=1 |
 | periodic oracle-retarget ADAPT/McLachlan diagnostic | `python -m pipelines.time_dynamics.hh_periodic_oracle_retarget_adapt` | cheating exact-target diagnostic; retargets the scaffold to `psi_exact(t_k)` on a schedule, then uses fixed-scaffold McLachlan between retargets | diagnostic |
 | staged HH compatibility workflow | `pipelines/hardcoded/hh_staged_noiseless.py` | historical wrapper | compatibility |
@@ -40,6 +51,99 @@ Use this section first. Sections 1-6 remain the narrow Marrakesh 7-term line; th
 | L=2 static realtime sweep | `python -m pipelines.time_dynamics.hh_l2_static_realtime_pareto_sweep` | use `-m`; writes `summary.json` + `progress.json` | current L=2-only |
 | L=2 driven realtime sweep | `python -m pipelines.time_dynamics.hh_l2_driven_realtime_pareto_sweep` | use `-m`; writes `summary.json` + `progress.json` + PNG | current L=2-only |
 | literal legacy shorthand | `bash pipelines/shell/run_drive_accurate.sh --L <L>` | legacy helper; script gate is `1e-7`, not AGENTS `1e-4` | legacy |
+
+## 0.1 Strict QPU-faithful realtime controller contract
+
+Use this section before editing or generalizing any McLachlan realtime route.
+Chapter 17A actions such as append, prune, stay, advance, RK4/Euler policy,
+candidate scoring, and McLachlan geometry are valid quantum-controller actions.
+The QPU-faithful constraint is that those decisions must be driven only by
+measurement-compatible observables of the prepared ansatz/circuit state.
+
+### Valid strict decision data
+
+Strict/controller code may use:
+
+- current/candidate circuit observable estimates;
+- McLachlan geometry terms estimated through the measurement/oracle interface;
+- energy, density, site occupation, spin-resolved occupation, doublon,
+  staggered density, and primary-density observables when estimated through the
+  same measurement-compatible interface;
+- `noise_mode=ideal` as a local infinite-shot observable oracle, provided it is
+  only a faster estimator of the same observables that shots/QPU execution would
+  estimate. A statevector simulator in this role is a prepared-circuit
+  observable estimator, not an exact target-state oracle.
+
+### Forbidden strict decision data
+
+Strict/QPU-faithful decision code must not use ED target-state information,
+exact target trajectories, or exact future error fields to choose actions. In
+particular, do not feed these into append/prune admission, stay/advance
+selection, integrator policy, step scaling, candidate scoring, or strict Optuna
+online feedback:
+
+- `decision_backend=exact`;
+- `exact_v1` action-selection logic;
+- `reference_mode=benchmark_exact` values read by decision code;
+- `state_at(...)` for exact target/reference trajectories;
+- `exact_step_forecast`;
+- exact audit helpers as controller decision backends;
+- exact future fields such as `forecast_*_fidelity_exact_next`,
+  `forecast_*_abs_energy_total_error_next`,
+  `forecast_*_abs_staggered_error_next`, or
+  `forecast_*_site_occupations_abs_error_max_next`.
+
+Strict runs must call `strict_qpu_faithful_decision_contract(...)` or an
+explicitly equivalent contract helper and must fail closed on contract
+violations. `--checkpoint-controller-reference-mode off` is the historical CLI
+name for the controller exact-input guard; `--checkpoint-controller-exact-input-mode off`
+is the clearer alias. Neither flag disables diagnostic exact benchmark plots.
+Use `--diagnostic-exact-reference-mode benchmark_exact` for post-run exact
+statevector benchmark overlays; this is the intended strict-run default.
+
+Minimum artifact acceptance fields for a strict HH run:
+
+```text
+summary.mode == oracle_v1
+summary.reference_mode == off                  # controller exact inputs are off
+summary.controller_reference_mode == off       # clearer mirror of the same guard
+summary.controller_exact_input_mode == off     # preferred field name for the same guard
+summary.diagnostic_exact_reference_mode == benchmark_exact
+summary.diagnostic_exact_reference_enabled == true
+summary.strict_qpu_hh == true
+summary.decision_backend == oracle
+summary.decision_data_flow in {ideal_observable_estimator, measurement_oracle}
+summary.uses_reference_for_decision == false
+summary.uses_future_exact_forecast_for_decision == false
+summary.strict_measurement_oracle_certified == true
+summary.exact_decision_checkpoints == 0
+summary.qpu_faithful_decisions_passed == true
+summary.strict_fail_closed == false
+```
+
+Exact benchmarking remains expected. Exact ED/reference curves may be computed
+in the same artifact or report as diagnostic side-channel data as long as there
+is no code path from those exact values into controller decisions or strict
+Optuna feedback. Valid diagnostic outputs include `energy_total_exact`,
+`site_occupations_exact`, `staggered_exact`, `doublon_exact`, `fidelity_exact`,
+controller-minus-exact plots, and exact spectra overlays. These fields should be
+interpreted as diagnostics even when `summary.controller_exact_input_mode == off`.
+Strict `oracle_v1` does not require finite shots: `noise_mode=ideal` is the
+cheap infinite-shot observable-estimator path, while `noise_mode=shots` is the
+finite-shot stress path.
+
+Current recovered HH strict/QPU-faithful reference artifacts:
+
+```text
+artifacts/agent_runs/20260424_hh_strict_qpu_driven_t8_ideal_obs_v1/result.json
+output/pdf/20260424_hh_strict_qpu_driven_t8_ideal_obs_v1_exact_reference_overlay.pdf
+```
+
+Treat `exact_v1 + benchmark_exact` runs, including older robustness-matrix
+anchors, as exact-assisted diagnostics unless tests prove exact data is fully
+separated from decision logic. Do not promote a new Hamiltonian family to the
+strict realtime path until boundary tests show exact target/reference data
+cannot feed controller decisions.
 
 Quick commands:
 
@@ -79,6 +183,68 @@ python -m pipelines.time_dynamics.hh_realtime_suzuki_overlay \
   --controller-json artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1/result.json \
   --trotter-steps 160 \
   --suzuki-orders 1,2
+
+# Benchmark-local exact-reference row for the validated t=8 anchor.
+# Extracts the existing exact trajectory; hardware costs are not applicable/null.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_exact_reference_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter4_exact_reference
+
+# Benchmark-local Suzuki-2 row for the validated t=8 anchor; JSON-only by default
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_suzuki_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter1_suzuki2
+
+# Benchmark-local Suzuki-1/2 product-formula envelope row for the validated t=8 anchor.
+# Exact benchmark metrics are used only for offline family selection, not controller decisions.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_product_formula_envelope_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter3_pf_envelope
+
+# Benchmark-local qDRIFT/RPF row for the validated t=8 anchor.
+# Deterministic fixed-seed qDRIFT: samples_per_interval=16, rng_seed=7.
+# Exact/reference fields are reporting-only; controller decisions are not modified.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_qdrift_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter5_qdrift
+
+# Benchmark-local fixed-manifold McLachlan row for the validated t=8 anchor.
+# This is exact-assisted diagnostic, not QPU-faithful.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_fixed_mclachlan_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter2_fixed_mclachlan
+
+# Benchmark-local fixed-pVQD row for the validated t=8 anchor.
+# This is exact-assisted diagnostic, not QPU-faithful.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_fixed_pvqd_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter6_fixed_pvqd
+
+# Benchmark-local adaptive-pVQD row for the validated t=8 anchor.
+# This is exact-assisted diagnostic, not QPU-faithful; append candidates come from the benchmark-local replay pool.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_adaptive_pvqd_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter7_adaptive_pvqd
+
+# Benchmark-local AVQDS(T) row for the validated t=8 anchor.
+# This is exact-assisted diagnostic, not QPU-faithful; append candidates come from the benchmark-local replay pool.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_avqds_t_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter8_avqds_t
+
+# Benchmark-local plain AVQDS row for the validated t=8 anchor.
+# Non-QPU-faithful benchmark-local dense-state row; exact/reference fields are reporting-only.
+# Step and append decisions use the local Hamiltonian RHS and RHS residual-ratio only, not exact next-step targets.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_avqds_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter9_avqds
+
+# Benchmark-local VFF-like exact-trained statefit row for the validated t=8 anchor.
+# Exact states are used only as sparse offline training labels; inference is linear parameter interpolation only.
+# This is not true VFF/LSVQC and is not QPU-faithful.
+PYTHONPATH=. python -m pipelines.time_dynamics.hh_vff_like_benchmark \
+  --case-id hh_l2_t8_anchor_v1 \
+  --output-dir artifacts/agent_runs/20260426_hh_td_benchmark_iter10_vff_like
 
 # Order-2-only overlay with full compiled Qiskit circuit exports
 python -m pipelines.time_dynamics.hh_realtime_suzuki_overlay \
@@ -144,6 +310,11 @@ python pipelines/static_adapt/adapt_pipeline.py \
   --use-reduced-winning-pool \
   --output-json artifacts/json/adapt_hh_L2_phase3_v1.json
 
+# The direct HH phase3_v1 controller route defaults to backend-aware compiled
+# marginal cost: --phase3-backend-cost-mode auto resolves to
+# transpile_single_v1 on FakeMarrakesh. Explicit --phase3-backend-cost-mode proxy
+# remains available for diagnostics, but is not the paper-facing controller default.
+
 # Current fixed-manifold exact compare
 python -m pipelines.time_dynamics.hh_fixed_manifold_mclachlan
 
@@ -167,6 +338,12 @@ Notes:
 - Current validated non-HH boundary on the neutral route: `spin_boson` only, static/no-drive only, with `benchmark_exact` allowed; non-HH `--enable-drive` remains unsupported.
 - `hh_realtime_from_adapt_artifact` compile audit flags are opt-in only: `--compile-audit-mode final_scaffold`, `--compile-audit-backend-name`, `--compile-audit-seed-transpiler`, `--compile-audit-optimization-level`, and `--compile-audit-preferred-fake-backends`. The audit is local-fake-only and does not instantiate IBM Runtime; non-`Fake*` backend names are resolved through installed local `Fake*` mapping/fallback only.
 - Useful compile-audited regression reference (do not regenerate unless asked): `artifacts/agent_runs/20260421_hh_l2_t8_good_trial_compile_audit_regression_v1/result.json` and `output/pdf/20260421_hh_l2_t8_good_trial_compile_audit_regression.pdf` cover HH `L=2`, `n_ph_max=1`, `t_final=8` on the Chapter 17A route with final-scaffold compile audit.
+- `hh_suzuki_benchmark.py` is benchmark-local and read-only relative to controller logic: it wraps `hh_realtime_suzuki_overlay.run_overlay(...)` with `suzuki_orders=(2,)`, `skip_pdf=True`, and `export_compiled_circuits=False` by default, then fails closed if the required `hardware_report_rows` scopes are absent. Exact/reference fields are row/report diagnostics only.
+- `hh_product_formula_envelope_benchmark.py` is benchmark-local and read-only relative to controller logic: it wraps `hh_realtime_suzuki_overlay.run_overlay(...)` once for Suzuki orders 1 and 2, then uses exact benchmark metrics only for offline family selection, not controller decisions.
+- `hh_qdrift_benchmark.py` is benchmark-local and read-only relative to controller logic: it rebuilds source context through overlay helpers, simulates deterministic qDRIFT/RPF with `samples_per_interval=16` and `rng_seed=7`, and uses exact fields only after trajectory energies are computed for reporting errors.
+- `hh_exact_reference_benchmark.py` is benchmark-local and read-only relative to controller logic: it extracts `energy_total_exact` and `reference.reference_method` from the validated source artifact, emits null hardware-cost fields, and does not call overlay/controller paths.
+- `hh_fixed_mclachlan_benchmark.py` is benchmark-local and read-only relative to controller logic: it calls `hh_fixed_manifold_mclachlan.run_fixed_manifold_exact(...)` as an exact-assisted diagnostic row, then compiles one representative fixed state scaffold for cost comparison.
+- `hh_fixed_pvqd_benchmark.py` is benchmark-local and read-only relative to controller logic: it keeps the scaffold fixed, uses exact interval propagation only as a diagnostic pVQD target, fits the next-step target by overlap projection, labels the row `diagnostic_exact_assisted=true` and `qpu_faithful=false`, and uses the same repeated fixed-scaffold horizon budget as fixed McLachlan.
 - Downstream note: `pipelines/time_dynamics/optimization/hh_realtime_optuna.py` and `pipelines/time_dynamics/hh_realtime_robustness_matrix.py` now consume the neutral route underneath, while HH-facing command compatibility remains intact.
 - `hh_realtime_robustness_matrix.py` is deterministic and HH-only (`L=2`, `n_ph_max=1`); it defaults to Stage 0/1 only, `t_final=8.0`, `num_times=161`, controller `exact_v1`, reference `benchmark_exact`, high-miss/no-admit policy `bounded_stay_advance`, append pool `match_replay`, and final-scaffold compile audit on `FakeMarrakesh` with local fake fallback. It does not run Optuna, noisy guardrails, scaffold adapters, or real QPU/Runtime. Internally it now validates/runs through the neutral artifact-seeded route, but its HH-facing provenance/command text remains intentionally compatible. Use `--controller-profile hh_l2_t8_anchor_v1` for the validated t=8 anchor knobs (`bounded_stay_advance`, `confirm_score_mode=exact_gain_ratio`, miss persistence `3:3`, `append_margin_abs=1e-5`, and profile drive-case `drive_t0=4.0` unless `--drive-t0` is explicit); use `--skip-spectra-pdf` when JSON summaries/spectra are sufficient. `--append-pool-family full_meta` is currently an explicit diagnostic/tuning mode only: JSON-only validation proved structural full_meta appends can occur, but admission scoring still needs tuning before promoting full_meta append into the production anchor profile.
 - `bounded_stay_advance` is the canonical default high-miss/no-admit policy. It does not relax append gates. When HighMiss is active and no append is admitted, it advances one physical `state_sample` on the current scaffold, leaves `repair_count` unchanged, and emits `high_miss_no_admit_soft_fallback*` telemetry plus the original strict no-admit reason.
@@ -220,9 +397,11 @@ Use this section when the objective is the repo's main scientific question: the 
 
 Unless a run says otherwise, interpret these ADAPT ground-state entries as **static / undriven**; the Gaussian-envelope onsite drive is a later time-dynamics stage, not part of the default ground-state solve.
 
+Default doc/report comparison for HH ADAPT: table `|\Delta E|` values are same-working-cutoff diagnostics unless the row explicitly says `external`. When writing docs prose about physical truncation accuracy at the canonical L=2 point, compare `E_ADAPT(n_ph_max=1)` against the independent exact sector with `n_ph_max=3`: `E_exact(1)=0.158667904125724`, `E_exact(3)=0.158439453796385`, so the best raw winner's external error is `2.8462856399e-04` even though its same-cutoff convergence error is `5.6178234645e-05`.
+
 | Role | Use this run / artifact | Result | Why it matters |
 | --- | --- | --- | --- |
-| Scientific cost-vs-energy oracle | `artifacts/agent_runs/20260409_hh_l2_hist81_legacy_current_compare_d16_v3/legacy_20260322/` | `|\Delta E|=5.6178234645e-05`, `81` 2Q, depth `151` | Best known raw-HF-start cost-vs-energy point; reproduced in the current checkout through the frozen legacy route. |
+| Scientific cost-vs-energy oracle | `artifacts/agent_runs/20260409_hh_l2_hist81_legacy_current_compare_d16_v3/legacy_20260322/` | same-cutoff `|\Delta E|=5.6178234645e-05`; external `n_ph_max=3` error `2.8462856399e-04`; `81` 2Q, depth `151` | Best known raw-HF-start cost-vs-energy point; reproduced in the current checkout through the frozen legacy route. |
 | Exact legacy command | `artifacts/agent_runs/20260409_hh_l2_hist81_legacy_current_compare_d16_v3/legacy_20260322/logs/command.sh` | same line as above | Use this when you need the exact command that reproduces the legacy oracle. |
 | Best current-route comparable replay | `artifacts/agent_runs/20260411_hh_l2_phase3_burden_sweep_v1/cases/raw_exact_compile_only/` | `|\Delta E|=5.7177318630e-05`, `163` 2Q, depth `450` | Best current-route cost-vs-energy replay found so far after the phase-3 raw-exact + burden audit. |
 | Legacy geometry isolation bundle | `artifacts/agent_runs/20260411_hh_l2_legacy_proxy_vs_exact_reduced_v1/json/summary.json` | both lanes stay at `|\Delta E|=5.6178234645e-05`, `81` 2Q, depth `151` | This is the cleanest proof that swapping legacy proxy-reduced Phase-3 geometry to current exact-reduced geometry does not, by itself, break the legacy oracle scaffold. |
@@ -755,6 +934,8 @@ exyz register order: [phonon1, phonon0, dn1, dn0, up1, up0]
 
 For new HH ADAPT work, use the direct ADAPT pipeline. On the direct CLI, omitting `--adapt-continuation-mode` now defaults to `phase3_v1`, which is the canonical current HH path.
 
+ADAPT's working Hamiltonian and JSON `exact_gs_energy` use the run's `--n-ph-max` unless code is explicitly changed. For docs and report prose, default to a second exact-sector comparison at higher phonon cutoff, currently `n_ph_max=3` for canonical L=2 HH, and label the original JSON error as same-cutoff convergence.
+
 Direct HH ADAPT now exposes the full phase-1 prune surface. `--phase1-prune-mode` selects `live`, `final`, or `both`, and the advanced `--phase1-prune-*` thresholds let you neutralize or widen the mature-prune controller without editing code. Keep the defaults for normal science runs; use the heavy example below only as a recoverability stress surface.
 
 ```bash
@@ -892,6 +1073,8 @@ The 5-op family is **not** faithfully executable through the current import/repl
 | `--adapt-reopt-policy` | choice | `append_only` | `append_only`, `full`, `windowed` |
 | `--adapt-continuation-mode` | choice | `phase3_v1` (direct CLI) | Direct ADAPT default is `phase3_v1`; `legacy`, `phase1_v1`, and `phase2_v1` are historical/compatibility modes. Staged wrappers keep `phase1_v1` as their compatibility default. |
 | `--phase1-prune-mode` | choice | `live` | Prune timing surface for direct HH ADAPT: live after admission, final checkpoint only, or both. |
+| `--phase3-backend-cost-mode` | choice | `auto` | For HH `phase3_v1`, `auto` resolves to backend-aware marginal compiled cost (`transpile_single_v1`) on FakeMarrakesh. Use explicit `proxy` only for diagnostics or fallback sweeps. |
+| `--phase3-backend-name` | str | `FakeMarrakesh` | Backend target for the compiled-cost selector. The cost uses classical transpilation metadata and does not increase QPU shot count. |
 | `--adapt-maxiter` | int | 300 | Inner optimizer maxiter |
 | `--adapt-seed` | int | 7 | RNG seed |
 

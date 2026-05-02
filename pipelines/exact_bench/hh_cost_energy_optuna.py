@@ -94,6 +94,106 @@ _CANONICAL_ADAPT_SCRIPT = "pipelines/static_adapt/adapt_pipeline.py"
 _COMPAT_ADAPT_MODULE = "pipelines.hardcoded.adapt_pipeline"
 _COMPAT_ADAPT_SCRIPT = "pipelines/hardcoded/adapt_pipeline.py"
 
+_MATURITY_SHORTLIST_FLAGS = frozenset({
+    "--phase1-shortlist-size",
+    "--phase2-shortlist-fraction",
+    "--phase2-shortlist-size",
+    "--phase1-maturity-cap-min",
+    "--phase1-maturity-cap-max",
+    "--phase2-maturity-cap-min",
+    "--phase2-maturity-cap-max",
+    "--phase3-maturity-cap-min",
+    "--phase3-maturity-cap-max",
+})
+_MATURITY_SHOT_FLAGS = frozenset({
+    "--phase-maturity-shot-min",
+    "--phase-maturity-shot-max",
+    "--phase1-maturity-shot-cap",
+    "--phase2-maturity-shot-cap",
+    "--phase3-maturity-shot-cap",
+})
+_PHASE_LIVE_FLAGS = frozenset({
+    "--phase-live-hysteresis-enabled",
+    "--phase-live-hysteresis-disabled",
+    "--phase2-null-nrem-high-threshold",
+    "--phase2-live-nrem-low-threshold",
+    "--phase3-null-nrem-high-threshold",
+    "--phase3-live-nrem-low-threshold",
+    "--phase2-hysteresis-steps",
+    "--phase3-hysteresis-steps",
+})
+_PRUNE_WITNESS_FLAGS = frozenset({
+    "--phase1-prune-amplitude-witness-required",
+    "--phase1-prune-amplitude-witness-optional",
+    "--phase1-prune-collapse-peak-abs-min",
+    "--phase1-prune-collapse-current-abs-max",
+    "--phase1-prune-collapse-ratio",
+    "--phase1-prune-collapse-min-abs-drop",
+    "--phase1-prune-collapse-min-observations",
+})
+
+_MATURITY_SHORTLIST_PROFILE_OPTIONS: dict[str, tuple[tuple[str, str | int | float | None], ...]] = {
+    "base": (),
+    "cap_ramp_narrow": (
+        ("--phase1-shortlist-size", 32),
+        ("--phase2-shortlist-fraction", 0.5),
+        ("--phase2-shortlist-size", 24),
+        ("--phase1-maturity-cap-min", 12),
+        ("--phase1-maturity-cap-max", 32),
+        ("--phase2-maturity-cap-min", 8),
+        ("--phase2-maturity-cap-max", 24),
+        ("--phase3-maturity-cap-min", 4),
+        ("--phase3-maturity-cap-max", 16),
+    ),
+    "cap_ramp_medium": (
+        ("--phase1-shortlist-size", 64),
+        ("--phase2-shortlist-fraction", 0.75),
+        ("--phase2-shortlist-size", 48),
+        ("--phase1-maturity-cap-min", 24),
+        ("--phase1-maturity-cap-max", 64),
+        ("--phase2-maturity-cap-min", 12),
+        ("--phase2-maturity-cap-max", 48),
+        ("--phase3-maturity-cap-min", 8),
+        ("--phase3-maturity-cap-max", 32),
+    ),
+}
+_MATURITY_SHOT_PROFILE_OPTIONS: dict[str, tuple[tuple[str, str | int | float | None], ...]] = {
+    "base": (),
+    "late_x2": (
+        ("--phase-maturity-shot-min", 1),
+        ("--phase-maturity-shot-max", 2),
+        ("--phase1-maturity-shot-cap", 2),
+        ("--phase2-maturity-shot-cap", 2),
+        ("--phase3-maturity-shot-cap", 2),
+    ),
+    "late_x4_phase23": (
+        ("--phase-maturity-shot-min", 1),
+        ("--phase-maturity-shot-max", 4),
+        ("--phase1-maturity-shot-cap", 2),
+        ("--phase2-maturity-shot-cap", 4),
+        ("--phase3-maturity-shot-cap", 4),
+    ),
+}
+_PRUNE_WITNESS_PROFILE_OPTIONS: dict[str, tuple[tuple[str, str | int | float | None], ...]] = {
+    "base": (),
+    "relaxed_required": (
+        ("--phase1-prune-amplitude-witness-required", None),
+        ("--phase1-prune-collapse-peak-abs-min", "5e-4"),
+        ("--phase1-prune-collapse-current-abs-max", "2e-3"),
+        ("--phase1-prune-collapse-ratio", 0.5),
+        ("--phase1-prune-collapse-min-abs-drop", "5e-4"),
+        ("--phase1-prune-collapse-min-observations", 2),
+    ),
+    "strict_required": (
+        ("--phase1-prune-amplitude-witness-required", None),
+        ("--phase1-prune-collapse-peak-abs-min", "2e-3"),
+        ("--phase1-prune-collapse-current-abs-max", "5e-4"),
+        ("--phase1-prune-collapse-ratio", 0.2),
+        ("--phase1-prune-collapse-min-abs-drop", "2e-3"),
+        ("--phase1-prune-collapse-min-observations", 4),
+    ),
+}
+
 
 @dataclass(frozen=True)
 class BasePreset:
@@ -117,6 +217,10 @@ class TrialParams:
     selection_cost_mode: str = "base"
     motif_mode: str = "base"
     phase1_prune_mode: str = "base"
+    maturity_shortlist_profile: str = "base"
+    maturity_shot_profile: str = "base"
+    phase_live_profile: str = "base"
+    prune_witness_profile: str = "base"
 
 
 @dataclass(frozen=True)
@@ -360,6 +464,40 @@ def _set_toggle_pair(args: Sequence[str], positive_flag: str, negative_flag: str
     return [*updated, str(positive_flag if enabled else negative_flag)]
 
 
+def _remove_options(args: Sequence[str], flags: Iterable[str]) -> list[str]:
+    out = list(str(x) for x in args)
+    for flag in sorted({str(x) for x in flags}):
+        out = _remove_option(out, flag)
+    return out
+
+
+def _apply_option_profile(
+    args: Sequence[str],
+    options: Sequence[tuple[str, str | int | float | None]],
+) -> list[str]:
+    out = list(str(x) for x in args)
+    for flag, value in options:
+        if value is None:
+            out = _remove_option(out, str(flag))
+            out = [*out, str(flag)]
+        else:
+            out = _set_option(out, str(flag), value)
+    return out
+
+
+def _profile_options(
+    profile_name: str,
+    mapping: Mapping[str, tuple[tuple[str, str | int | float | None], ...]],
+    *,
+    field_name: str,
+) -> tuple[tuple[str, str | int | float | None], ...]:
+    key = str(profile_name)
+    try:
+        return mapping[key]
+    except KeyError as exc:
+        raise ValueError(f"Unknown {field_name}: {key!r}") from exc
+
+
 @lru_cache(maxsize=None)
 def _supported_long_options(
     python_bin: str,
@@ -528,6 +666,10 @@ def _preset_param_space(base_preset: str) -> dict[str, list[Any]]:
             "selection_cost_mode": ["base", "proxy", "transpile_single_v1"],
             "motif_mode": ["base", "off"],
             "phase1_prune_mode": ["base", "off", "live"],
+            "maturity_shortlist_profile": ["base"],
+            "maturity_shot_profile": ["base"],
+            "phase_live_profile": ["base"],
+            "prune_witness_profile": ["base"],
         }
     return {
         "adapt_max_depth": [10, 16, 24, 40, 80, 160],
@@ -540,6 +682,10 @@ def _preset_param_space(base_preset: str) -> dict[str, list[Any]]:
         "selection_cost_mode": ["base", "proxy", "transpile_single_v1"],
         "motif_mode": ["base", "off", "legacy81"],
         "phase1_prune_mode": ["base", "off", "live"],
+        "maturity_shortlist_profile": ["base", "cap_ramp_narrow", "cap_ramp_medium"],
+        "maturity_shot_profile": ["base", "late_x2", "late_x4_phase23"],
+        "phase_live_profile": ["base", "keep_all", "phase3_early_null"],
+        "prune_witness_profile": ["base", "relaxed_required", "strict_required"],
     }
 
 
@@ -574,6 +720,10 @@ def _suggest_trial_params(
         selection_cost_mode=str(trial.suggest_categorical("selection_cost_mode", list(space["selection_cost_mode"]))),
         motif_mode=str(trial.suggest_categorical("motif_mode", list(space["motif_mode"]))),
         phase1_prune_mode=str(trial.suggest_categorical("phase1_prune_mode", list(space["phase1_prune_mode"]))),
+        maturity_shortlist_profile=str(trial.suggest_categorical("maturity_shortlist_profile", list(space["maturity_shortlist_profile"]))),
+        maturity_shot_profile=str(trial.suggest_categorical("maturity_shot_profile", list(space["maturity_shot_profile"]))),
+        phase_live_profile=str(trial.suggest_categorical("phase_live_profile", list(space["phase_live_profile"]))),
+        prune_witness_profile=str(trial.suggest_categorical("prune_witness_profile", list(space["prune_witness_profile"]))),
     )
 
 
@@ -595,6 +745,10 @@ def _build_distributions(
         "selection_cost_mode": optuna.distributions.CategoricalDistribution(list(space["selection_cost_mode"])),
         "motif_mode": optuna.distributions.CategoricalDistribution(list(space["motif_mode"])),
         "phase1_prune_mode": optuna.distributions.CategoricalDistribution(list(space["phase1_prune_mode"])),
+        "maturity_shortlist_profile": optuna.distributions.CategoricalDistribution(list(space["maturity_shortlist_profile"])),
+        "maturity_shot_profile": optuna.distributions.CategoricalDistribution(list(space["maturity_shot_profile"])),
+        "phase_live_profile": optuna.distributions.CategoricalDistribution(list(space["phase_live_profile"])),
+        "prune_witness_profile": optuna.distributions.CategoricalDistribution(list(space["prune_witness_profile"])),
     }
 
 
@@ -641,6 +795,61 @@ def _apply_trial_overrides(params: TrialParams, pipeline_args: Sequence[str]) ->
         args = _set_toggle_pair(args, "--phase1-prune-enabled", "--phase1-no-prune", True)
         if not is_legacy:
             args = _set_option(args, "--phase1-prune-mode", "live")
+
+    if not is_legacy:
+        maturity_shortlist_options = _profile_options(
+            params.maturity_shortlist_profile,
+            _MATURITY_SHORTLIST_PROFILE_OPTIONS,
+            field_name="maturity_shortlist_profile",
+        )
+        maturity_shot_options = _profile_options(
+            params.maturity_shot_profile,
+            _MATURITY_SHOT_PROFILE_OPTIONS,
+            field_name="maturity_shot_profile",
+        )
+        prune_witness_options = _profile_options(
+            params.prune_witness_profile,
+            _PRUNE_WITNESS_PROFILE_OPTIONS,
+            field_name="prune_witness_profile",
+        )
+        phase_live_profile = str(params.phase_live_profile)
+        if phase_live_profile not in {"base", "keep_all", "phase3_early_null"}:
+            raise ValueError(f"Unknown phase_live_profile: {phase_live_profile!r}")
+
+        if str(params.maturity_shortlist_profile) != "base":
+            args = _remove_options(args, _MATURITY_SHORTLIST_FLAGS)
+        args = _apply_option_profile(args, maturity_shortlist_options)
+
+        if str(params.maturity_shot_profile) != "base":
+            args = _remove_options(args, _MATURITY_SHOT_FLAGS)
+        args = _apply_option_profile(args, maturity_shot_options)
+
+        if phase_live_profile != "base":
+            args = _remove_options(args, _PHASE_LIVE_FLAGS)
+        if phase_live_profile == "keep_all":
+            args = _set_toggle_pair(
+                args,
+                "--phase-live-hysteresis-enabled",
+                "--phase-live-hysteresis-disabled",
+                False,
+            )
+        elif phase_live_profile == "phase3_early_null":
+            args = _set_toggle_pair(
+                args,
+                "--phase-live-hysteresis-enabled",
+                "--phase-live-hysteresis-disabled",
+                True,
+            )
+            args = _set_option(args, "--phase2-null-nrem-high-threshold", 0.0)
+            args = _set_option(args, "--phase2-live-nrem-low-threshold", 0.25)
+            args = _set_option(args, "--phase3-null-nrem-high-threshold", 0.75)
+            args = _set_option(args, "--phase3-live-nrem-low-threshold", 1.25)
+            args = _set_option(args, "--phase2-hysteresis-steps", 2)
+            args = _set_option(args, "--phase3-hysteresis-steps", 1)
+
+        if str(params.prune_witness_profile) != "base":
+            args = _remove_options(args, _PRUNE_WITNESS_FLAGS)
+        args = _apply_option_profile(args, prune_witness_options)
 
     existing_maxiter_raw = _get_option_value(args, "--adapt-maxiter")
     try:
@@ -689,6 +898,14 @@ def _effective_trial_params(params: TrialParams, dropped_args: Sequence[str]) ->
         effective["motif_mode"] = "inactive"
     if dropped.intersection({"--phase1-no-prune", "--phase1-prune-enabled", "--phase1-prune-mode"}):
         effective["phase1_prune_mode"] = "inactive"
+    if dropped.intersection(_MATURITY_SHORTLIST_FLAGS):
+        effective["maturity_shortlist_profile"] = "inactive"
+    if dropped.intersection(_MATURITY_SHOT_FLAGS):
+        effective["maturity_shot_profile"] = "inactive"
+    if dropped.intersection(_PHASE_LIVE_FLAGS):
+        effective["phase_live_profile"] = "inactive"
+    if dropped.intersection(_PRUNE_WITNESS_FLAGS):
+        effective["prune_witness_profile"] = "inactive"
     return effective
 
 
@@ -858,6 +1075,10 @@ _SEARCH_CONTROL_FLAGS = {
     "--phase1-no-prune",
     "--phase1-prune-enabled",
     "--phase1-prune-mode",
+    *_MATURITY_SHORTLIST_FLAGS,
+    *_MATURITY_SHOT_FLAGS,
+    *_PHASE_LIVE_FLAGS,
+    *_PRUNE_WITNESS_FLAGS,
 }
 
 

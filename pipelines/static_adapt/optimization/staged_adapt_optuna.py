@@ -74,6 +74,7 @@ class SearchSpaceConfig:
     batching_modes: tuple[str, ...]
     repeats_modes: tuple[str, ...]
     selection_cost_modes: tuple[str, ...]
+    phase1_prune_policies: tuple[str, ...]
     phase1_prune_modes: tuple[str, ...]
     inactive_dimensions: tuple[str, ...] = ()
 
@@ -102,6 +103,7 @@ class TrialParams:
     batching_mode: str = "base"
     repeats_mode: str = "base"
     selection_cost_mode: str = "base"
+    phase1_prune_policy: str = "base"
     phase1_prune_mode: str = "base"
 
 
@@ -556,6 +558,7 @@ def _baseline_trial_params(base_cfg: BaseRunConfig) -> TrialParams:
         batching_mode=("off" if "--phase2-no-batching" in args else "on" if "--phase2-enable-batching" in args else "on"),
         repeats_mode=("disable" if "--adapt-no-repeats" in args else "allow"),
         selection_cost_mode=str(_get_option_value(args, "--phase3-backend-cost-mode") or "proxy"),
+        phase1_prune_policy=str(_get_option_value(args, "--phase1-prune-policy") or "base"),
         phase1_prune_mode=(
             "off"
             if "--phase1-no-prune" in args
@@ -594,6 +597,7 @@ def _search_space(args: argparse.Namespace, base_params: TrialParams) -> SearchS
         batching_modes=tuple(str(x) for x in _space_with_baseline(_parse_csv(args.search_batching_modes), base_params.batching_mode)),
         repeats_modes=tuple(str(x) for x in _space_with_baseline(_parse_csv(args.search_repeats_modes), base_params.repeats_mode)),
         selection_cost_modes=tuple(str(x) for x in _space_with_baseline(_parse_csv(args.search_selection_cost_modes), base_params.selection_cost_mode)),
+        phase1_prune_policies=tuple(str(x) for x in _space_with_baseline(_parse_csv(args.search_phase1_prune_policies), base_params.phase1_prune_policy)),
         phase1_prune_modes=tuple(str(x) for x in _space_with_baseline(_parse_csv(args.search_phase1_prune_modes), base_params.phase1_prune_mode)),
         inactive_dimensions=(),
     )
@@ -623,6 +627,7 @@ def _params_fit_search_space(params: TrialParams, space: SearchSpaceConfig) -> b
         and params.batching_mode in space.batching_modes
         and params.repeats_mode in space.repeats_modes
         and params.selection_cost_mode in space.selection_cost_modes
+        and params.phase1_prune_policy in space.phase1_prune_policies
         and params.phase1_prune_mode in space.phase1_prune_modes
     )
 
@@ -652,6 +657,7 @@ def _build_distributions(space: SearchSpaceConfig) -> dict[str, Any]:
         "batching_mode": optuna.distributions.CategoricalDistribution(list(space.batching_modes)),
         "repeats_mode": optuna.distributions.CategoricalDistribution(list(space.repeats_modes)),
         "selection_cost_mode": optuna.distributions.CategoricalDistribution(list(space.selection_cost_modes)),
+        "phase1_prune_policy": optuna.distributions.CategoricalDistribution(list(space.phase1_prune_policies)),
         "phase1_prune_mode": optuna.distributions.CategoricalDistribution(list(space.phase1_prune_modes)),
     }
 
@@ -680,6 +686,7 @@ def _suggest_trial_params(trial: Any, space: SearchSpaceConfig) -> TrialParams:
         batching_mode=str(trial.suggest_categorical("batching_mode", list(space.batching_modes))),
         repeats_mode=str(trial.suggest_categorical("repeats_mode", list(space.repeats_modes))),
         selection_cost_mode=str(trial.suggest_categorical("selection_cost_mode", list(space.selection_cost_modes))),
+        phase1_prune_policy=str(trial.suggest_categorical("phase1_prune_policy", list(space.phase1_prune_policies))),
         phase1_prune_mode=str(trial.suggest_categorical("phase1_prune_mode", list(space.phase1_prune_modes))),
     )
 
@@ -724,11 +731,14 @@ def _apply_trial_overrides(params: TrialParams, pipeline_args: Sequence[str]) ->
         args = _remove_option(args, "--phase3-backend-optimization-level")
     elif params.selection_cost_mode == "transpile_single_v1":
         args = _set_option(args, "--phase3-backend-cost-mode", "transpile_single_v1")
-        args = _set_option(args, "--phase3-backend-name", "FakeNighthawk")
+        args = _set_option(args, "--phase3-backend-name", "FakeMarrakesh")
         args = _set_option(args, "--phase3-backend-transpile-seed", 7)
         args = _set_option(args, "--phase3-backend-optimization-level", 1)
     else:
         args = _set_option(args, "--phase3-backend-cost-mode", params.selection_cost_mode)
+
+    if params.phase1_prune_policy != "base":
+        args = _set_option(args, "--phase1-prune-policy", params.phase1_prune_policy)
 
     if params.phase1_prune_mode == "off":
         args = _set_toggle_pair(args, "--phase1-prune-enabled", "--phase1-no-prune", False)
@@ -1292,6 +1302,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--search-batching-modes", type=str, default="on,off")
     p.add_argument("--search-repeats-modes", type=str, default="allow,disable")
     p.add_argument("--search-selection-cost-modes", type=str, default="proxy,transpile_single_v1")
+    p.add_argument("--search-phase1-prune-policies", type=str, default="base,legacy_small_angle_v1,recoverability_ladder_v1")
     p.add_argument("--search-phase1-prune-modes", type=str, default="base,off,live")
     p.add_argument("pipeline_args", nargs=argparse.REMAINDER)
     return p

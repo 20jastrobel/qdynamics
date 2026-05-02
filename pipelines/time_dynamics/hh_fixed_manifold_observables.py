@@ -370,6 +370,27 @@ def _make_observable_spec(
     )
 
 
+def _normalize_selected_runtime_indices(
+    selected_runtime_indices: Sequence[int] | None,
+    *,
+    total_runtime: int,
+) -> tuple[int, ...]:
+    total = int(total_runtime)
+    if total <= 0:
+        raise ValueError("runtime selection requires at least one runtime rotation.")
+    if selected_runtime_indices is None:
+        return tuple(range(total))
+    out = tuple(sorted({int(idx) for idx in selected_runtime_indices}))
+    if not out:
+        raise ValueError("selected_runtime_indices must be nonempty when provided.")
+    bad = [int(idx) for idx in out if int(idx) < 0 or int(idx) >= total]
+    if bad:
+        raise ValueError(
+            f"selected_runtime_indices out of range for {total} rotations: {bad}."
+        )
+    return out
+
+
 def build_checkpoint_observable_plan_from_layout(
     layout: AnsatzParameterLayout,
     theta_runtime: Sequence[float],
@@ -379,6 +400,7 @@ def build_checkpoint_observable_plan_from_layout(
     drop_abs_tol: float = 1.0e-12,
     hermiticity_tol: float = 1.0e-10,
     max_observable_terms: int = 512,
+    selected_runtime_indices: Sequence[int] | None = None,
 ) -> CheckpointObservablePlan:
     theta_arr = np.asarray(theta_runtime, dtype=float).reshape(-1)
     if int(theta_arr.size) != int(layout.runtime_parameter_count):
@@ -388,6 +410,12 @@ def build_checkpoint_observable_plan_from_layout(
     rotations = flatten_runtime_rotations(layout)
     if not rotations:
         raise ValueError("Measured fixed-manifold runner requires at least one runtime rotation.")
+    selected_indices = _normalize_selected_runtime_indices(
+        selected_runtime_indices,
+        total_runtime=len(rotations),
+    )
+    selection_active = bool(tuple(selected_indices) != tuple(range(len(rotations))))
+    selected_rotations = tuple(rotations[int(idx)] for idx in selected_indices)
     nq = int(rotations[0].nq)
     h_nq, h_map = _poly_map_from_polynomial(h_poly, drop_abs_tol=float(drop_abs_tol))
     if int(h_nq) != int(nq):
@@ -436,21 +464,21 @@ def build_checkpoint_observable_plan_from_layout(
     zero_count = 0
     max_terms_any = 0
 
-    for idx in range(len(rotations)):
+    for runtime_idx in selected_indices:
         _, a_map = build_heisenberg_generator_map(
             rotations,
             theta_arr,
-            idx,
+            int(runtime_idx),
             drop_abs_tol=float(drop_abs_tol),
             hermiticity_tol=float(hermiticity_tol),
         )
         generator_maps.append(dict(a_map))
         gen_spec = _make_observable_spec(
-            name=f"A_{idx}",
+            name=f"A_{int(runtime_idx)}",
             kind="generator_mean",
             nq=int(nq),
             poly_map=a_map,
-            runtime_index=int(idx),
+            runtime_index=int(runtime_idx),
             runtime_pair=None,
             drop_abs_tol=float(drop_abs_tol),
             hermiticity_tol=float(hermiticity_tol),
@@ -467,11 +495,11 @@ def build_checkpoint_observable_plan_from_layout(
             hermiticity_tol=float(hermiticity_tol),
         )
         force_spec = _make_observable_spec(
-            name=f"AHsym_{idx}",
+            name=f"AHsym_{int(runtime_idx)}",
             kind="force_anticommutator",
             nq=int(nq),
             poly_map=force_map,
-            runtime_index=int(idx),
+            runtime_index=int(runtime_idx),
             runtime_pair=None,
             drop_abs_tol=float(drop_abs_tol),
             hermiticity_tol=float(hermiticity_tol),
@@ -481,21 +509,23 @@ def build_checkpoint_observable_plan_from_layout(
         zero_count += int(force_spec.is_zero)
         max_terms_any = max(int(max_terms_any), int(force_spec.term_count))
 
-    for i in range(len(rotations)):
-        for j in range(i + 1, len(rotations)):
+    for i in range(len(selected_rotations)):
+        for j in range(i + 1, len(selected_rotations)):
             pair_map = build_symmetrized_product_map(
                 generator_maps[i],
                 generator_maps[j],
                 drop_abs_tol=float(drop_abs_tol),
                 hermiticity_tol=float(hermiticity_tol),
             )
+            runtime_i = int(selected_indices[int(i)])
+            runtime_j = int(selected_indices[int(j)])
             pair_spec = _make_observable_spec(
-                name=f"AAsym_{i}_{j}",
+                name=f"AAsym_{runtime_i}_{runtime_j}",
                 kind="pair_anticommutator",
                 nq=int(nq),
                 poly_map=pair_map,
                 runtime_index=None,
-                runtime_pair=(int(i), int(j)),
+                runtime_pair=(runtime_i, runtime_j),
                 drop_abs_tol=float(drop_abs_tol),
                 hermiticity_tol=float(hermiticity_tol),
             )
@@ -515,17 +545,32 @@ def build_checkpoint_observable_plan_from_layout(
 
     return CheckpointObservablePlan(
         circuit=circuit,
-        runtime_rotations=tuple(rotations),
+        runtime_rotations=tuple(selected_rotations),
         energy=energy,
         variance_h2=variance_h2,
         generator_means=tuple(generator_means),
         pair_anticommutators=dict(pair_anticommutators),
         force_anticommutators=tuple(force_anticommutators),
         stats={
-            "runtime_parameter_count": int(len(rotations)),
+            "runtime_parameter_count": int(len(selected_rotations)),
+            "total_runtime_parameter_count": int(len(rotations)),
+            "observable_selection_mode": (
+                "runtime_subset" if bool(selection_active) else "full"
+            ),
+            "selected_runtime_parameter_count": int(len(selected_rotations)),
+            "selected_runtime_indices": [int(idx) for idx in selected_indices],
             "generator_mean_count": int(len(generator_means)),
             "pair_anticommutator_count": int(len(pair_anticommutators)),
             "force_anticommutator_count": int(len(force_anticommutators)),
+            "selected_generator_mean_count": int(len(generator_means)),
+            "selected_pair_anticommutator_count": int(len(pair_anticommutators)),
+            "selected_force_anticommutator_count": int(len(force_anticommutators)),
+            "selected_observable_count_total": int(
+                2
+                + len(generator_means)
+                + len(force_anticommutators)
+                + len(pair_anticommutators)
+            ),
             "zero_observable_count": int(zero_count),
             "max_generator_terms": int(max_generator_terms),
             "max_pair_terms": int(max_pair_terms),
@@ -544,6 +589,7 @@ def build_checkpoint_observable_plan(
     drop_abs_tol: float = 1.0e-12,
     hermiticity_tol: float = 1.0e-10,
     max_observable_terms: int = 512,
+    selected_runtime_indices: Sequence[int] | None = None,
 ) -> CheckpointObservablePlan:
     return build_checkpoint_observable_plan_from_layout(
         replay_context.base_layout,
@@ -553,6 +599,7 @@ def build_checkpoint_observable_plan(
         drop_abs_tol=float(drop_abs_tol),
         hermiticity_tol=float(hermiticity_tol),
         max_observable_terms=int(max_observable_terms),
+        selected_runtime_indices=selected_runtime_indices,
     )
 
 

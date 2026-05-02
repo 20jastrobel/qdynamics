@@ -281,6 +281,94 @@ def build_boson_chain_vacuum_statevector(
     return np.asarray(psi / norm, dtype=complex)
 
 
+def build_boson_chain_fock_statevector(
+    *,
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+    occupations: list[int] | tuple[int, ...],
+) -> np.ndarray:
+    """Return a product Fock state for a truncated boson chain."""
+
+    n_sites = int(num_sites)
+    occs = tuple(int(x) for x in occupations)
+    if len(occs) != n_sites:
+        raise ValueError(f"Expected {n_sites} boson occupations, got {len(occs)}.")
+    code_bits = _boson_code_bits(n_ph_max=int(n_ph_max), boson_encoding=str(boson_encoding))
+    qpb = int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding)))
+    basis_index = 0
+    for site, occ in enumerate(occs):
+        if occ < 0 or occ > int(n_ph_max):
+            raise ValueError(f"Boson occupation {occ} is outside [0, {int(n_ph_max)}].")
+        basis_index |= int(code_bits[int(occ)]) << int(site * qpb)
+    psi = np.zeros(1 << int(n_sites * qpb), dtype=complex)
+    psi[int(basis_index)] = 1.0 + 0.0j
+    return psi
+
+
+def boson_chain_legal_basis_indices(
+    *,
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+) -> np.ndarray:
+    """Return computational basis indices that encode valid local boson levels.
+
+    Binary encodings generally leave unused local codewords when ``n_ph_max+1``
+    is not a power of two. ADAPT statevectors may occupy those states unless a
+    route explicitly prevents or penalizes leakage, so this helper defines the
+    physical subspace used by diagnostics and exact-subspace comparisons.
+    """
+
+    n_sites = int(num_sites)
+    if n_sites < 1:
+        raise ValueError("num_sites must be positive")
+    qpb = int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding)))
+    code_bits = tuple(_boson_code_bits(n_ph_max=int(n_ph_max), boson_encoding=str(boson_encoding)))
+    indices: list[int] = []
+    for levels in np.ndindex(*([len(code_bits)] * n_sites)):
+        basis_index = 0
+        for site, level in enumerate(levels):
+            basis_index |= int(code_bits[int(level)]) << int(site * qpb)
+        indices.append(int(basis_index))
+    return np.asarray(sorted(indices), dtype=int)
+
+
+def boson_chain_legal_probability(
+    statevector: np.ndarray,
+    *,
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+) -> float:
+    """Return total probability mass inside the legal truncated boson subspace."""
+
+    psi = np.asarray(statevector, dtype=complex).reshape(-1)
+    expected_dim = 1 << int(int(num_sites) * int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding))))
+    if psi.shape[0] != expected_dim:
+        raise ValueError(f"Expected statevector dimension {expected_dim}, got {psi.shape[0]}.")
+    indices = boson_chain_legal_basis_indices(num_sites=int(num_sites), n_ph_max=int(n_ph_max), boson_encoding=str(boson_encoding))
+    prob = float(np.sum(np.abs(psi[indices]) ** 2).real)
+    return float(min(max(prob, 0.0), 1.0))
+
+
+def boson_chain_illegal_probability(
+    statevector: np.ndarray,
+    *,
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+) -> float:
+    """Return probability mass outside the legal truncated boson subspace."""
+
+    return float(1.0 - boson_chain_legal_probability(
+        statevector,
+        num_sites=int(num_sites),
+        n_ph_max=int(n_ph_max),
+        boson_encoding=str(boson_encoding),
+    ))
+
+
 def exact_ground_energy_boson_chain(
     h_poly: Any,
     *,
@@ -577,6 +665,10 @@ __all__ = [
     "build_bose_hubbard_hamiltonian",
     "build_bose_hubbard_hva_terms",
     "build_bose_hubbard_quadratures",
+    "boson_chain_illegal_probability",
+    "boson_chain_legal_basis_indices",
+    "boson_chain_legal_probability",
+    "build_boson_chain_fock_statevector",
     "build_boson_chain_vacuum_statevector",
     "build_harmonic_kerr_chain_blocks",
     "build_harmonic_kerr_chain_full_meta_terms",

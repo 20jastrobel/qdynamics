@@ -53,6 +53,7 @@ class SimpleScoreConfig:
     shot_ref: float = 1.0
     family_ref: float = 1.0
     lifetime_cost_mode: str = "off"
+    burden_floor: float = 0.25
     score_version: str = "simple_v1"
 
 
@@ -96,6 +97,7 @@ class FullScoreConfig:
     batch_near_degenerate_ratio: float = 0.9
     batch_rank_rel_tol: float = 1e-6
     batch_additivity_tol: float = 0.25
+    batch_selection_mode: str = "reduced_plane"
     duplicate_penalty_weight: float = 0.0
     compat_overlap_weight: float = 0.4
     compat_comm_weight: float = 0.2
@@ -112,7 +114,33 @@ class FullScoreConfig:
     ridge_growth_factor: float = 10.0
     ridge_max_steps: int = 12
     phase3_selector_geometry_mode: str = "reduced"
+    novelty_ablation_mode: str = "off"
+    phase3_window_relaxation_mode: str = "reduced"
+    burden_floor: float = 0.25
     score_version: str = "full_v2"
+
+
+OVERLAP_ORTHOGONAL_BENCHMARK_MAX = 0.15
+
+_VALID_PHASE2_BATCH_SELECTION_MODES = frozenset(
+    {
+        "reduced_plane",
+        "tetris_disjoint_benchmark",
+        "overlap_orthogonal_benchmark",
+        "ceo_commuting_benchmark",
+    }
+)
+
+
+def normalize_phase2_batch_selection_mode(raw_mode: Any) -> str:
+    """Normalize and validate the phase-2 batch selector mode."""
+    mode = "reduced_plane" if raw_mode is None else str(raw_mode).strip().lower()
+    if mode == "":
+        mode = "reduced_plane"
+    if mode not in _VALID_PHASE2_BATCH_SELECTION_MODES:
+        known = ", ".join(sorted(_VALID_PHASE2_BATCH_SELECTION_MODES))
+        raise ValueError(f"phase2_batch_selection_mode must be one of {{{known}}}.")
+    return str(mode)
 
 
 @dataclass(frozen=True)
@@ -338,6 +366,22 @@ def _compress_measurement_group_keys(group_keys: Iterable[str]) -> list[str]:
     return kept
 
 
+def compress_measurement_group_keys(group_keys: Iterable[str]) -> list[str]:
+    """Public wrapper for QWC measurement group compression.
+
+    Reporting/telemetry code uses this to share the exact basis-cover semantics
+    used by the selector measurement cache without depending on private names.
+    """
+
+    return _compress_measurement_group_keys(group_keys)
+
+
+def measurement_basis_key_covers(required_key: str, seen_key: str) -> bool:
+    """Public wrapper for selector measurement-basis reuse semantics."""
+
+    return _measurement_basis_key_covers(required_key, seen_key)
+
+
 def _measurement_group_keys_from_labels(labels: Sequence[str]) -> list[str]:
     active_labels = sorted(
         {str(lbl) for lbl in labels if _pauli_weight_exyz(str(lbl)) > 0},
@@ -449,7 +493,18 @@ def simple_v1_score(
         + float(cfg.lambda_measure) * (groups_new + shots_new + reuse_count_cost)
         + float(cfg.lambda_leak) * leakage_penalty
     )
-    return float(float(feat.g_abs) / float(1.0 + max(0.0, burden_total)))
+    denom = max(float(cfg.burden_floor), float(1.0 + burden_total))
+    return float(float(feat.g_abs) / float(denom))
+
+
+def normalize_signed(value: float, ref: float) -> float:
+    denom = float(ref)
+    value_f = float(value)
+    if not math.isfinite(value_f):
+        return 0.0
+    if not math.isfinite(denom) or denom <= 0.0:
+        return float(value_f)
+    return float(value_f / denom)
 
 
 def normalize(value: float, ref: float) -> float:
@@ -584,7 +639,7 @@ def lifetime_weight_components(
             "total": 0.0,
         }
     rem = float(useful_horizon)
-    compiled = rem * normalize(float(feat.depth_cost), float(cfg.depth_ref))
+    compiled = rem * normalize_signed(float(feat.depth_cost), float(cfg.depth_ref))
     measurement = rem * (
         normalize(float(feat.new_group_cost), float(cfg.group_ref))
         + normalize(float(feat.new_shot_cost), float(cfg.shot_ref))
@@ -610,7 +665,7 @@ def _cheap_burden_total(
 ) -> float:
     K = (
         1.0
-        + float(cfg.wD) * normalize(float(feat.depth_cost), float(cfg.depth_ref))
+        + float(cfg.wD) * normalize_signed(float(feat.depth_cost), float(cfg.depth_ref))
         + float(cfg.wG) * normalize(float(feat.new_group_cost), float(cfg.group_ref))
         + float(cfg.wC) * normalize(float(feat.new_shot_cost), float(cfg.shot_ref))
         + float(cfg.wP) * normalize(float(feat.opt_dim_cost), float(cfg.optdim_ref))
@@ -618,7 +673,7 @@ def _cheap_burden_total(
     )
     lifetime_components = lifetime_weight_components(feat, cfg)
     K = float(K + float(cfg.lifetime_weight) * float(lifetime_components.get("total", 0.0)))
-    return float(K)
+    return float(max(float(cfg.burden_floor), K))
 
 
 def _clip01(value: float) -> float:
@@ -634,6 +689,25 @@ def _phase_confidence_factor(
 ) -> float:
     denom = float(max(abs(float(g_abs)), float(eps)))
     return _clip01(1.0 - float(z_alpha) * float(max(0.0, sigma_hat)) / denom)
+
+
+def _novelty_disabled(cfg: FullScoreConfig, phase: str) -> bool:
+    mode = str(getattr(cfg, "novelty_ablation_mode", "off")).strip().lower()
+    phase_key = str(phase).strip().lower()
+    if mode in {"", "off", "none"}:
+        return False
+    if mode in {"all", "both"}:
+        return True
+    if phase_key in {"phase2", "p2", "raw"}:
+        return mode in {"no_phase2", "phase2_off", "phase2", "raw_off"}
+    if phase_key in {"phase3", "p3", "reduced"}:
+        return mode in {"no_phase3", "phase3_off", "phase3", "reduced_off"}
+    return False
+
+
+def _phase3_window_relaxation_disabled(cfg: FullScoreConfig) -> bool:
+    mode = str(getattr(cfg, "phase3_window_relaxation_mode", "reduced")).strip().lower()
+    return mode in {"off", "none", "raw", "disabled", "no_relaxation"}
 
 
 def phase2_raw_geometry_score(
@@ -658,7 +732,7 @@ def phase2_raw_geometry_score(
             if denom <= 0.0:
                 continue
             overlap_max = max(overlap_max, abs(float(q_val)) / denom)
-    raw_novelty = _clip01(1.0 - overlap_max)
+    raw_novelty = 1.0 if _novelty_disabled(cfg, "phase2") else _clip01(1.0 - overlap_max)
     confidence = _phase_confidence_factor(
         float(feat.g_abs),
         float(feat.sigma_hat),
@@ -792,7 +866,12 @@ def full_v2_score(
     if g_lcb <= 0.0:
         return 0.0, "nonpositive_gradient"
 
-    F_red_raw = feat.F_red if feat.F_red is not None else feat.F_raw
+    window_relaxation_disabled = _phase3_window_relaxation_disabled(cfg)
+    F_red_raw = (
+        (feat.F_raw if feat.F_raw is not None else feat.F_metric)
+        if window_relaxation_disabled
+        else (feat.F_red if feat.F_red is not None else feat.F_raw)
+    )
     if F_red_raw is None:
         if float(feat.F_metric) <= 0.0:
             return 0.0, "nonpositive_metric"
@@ -802,23 +881,35 @@ def full_v2_score(
         fallback_mode = "legacy_metric_path"
     else:
         h_eff = float(
-            feat.h_eff
-            if feat.h_eff is not None
-            else (feat.h_hat if feat.h_hat is not None else 0.0)
+            (feat.h_hat if feat.h_hat is not None else float(cfg.lambda_F) * float(F_red_raw))
+            if window_relaxation_disabled
+            else (
+                feat.h_eff
+                if feat.h_eff is not None
+                else (feat.h_hat if feat.h_hat is not None else 0.0)
+            )
         )
         F_red = float(max(float(F_red_raw), float(cfg.metric_floor)))
         novelty = 1.0 if feat.novelty is None else float(min(1.0, max(0.0, feat.novelty)))
-        if str(feat.curvature_mode).startswith("append_exact_metric_collapse") or novelty <= 0.0:
+        if _novelty_disabled(cfg, "phase3"):
+            novelty = 1.0
+        metric_collapse = str(feat.curvature_mode).startswith("append_exact_metric_collapse")
+        if (metric_collapse and not window_relaxation_disabled) or (
+            novelty <= 0.0 and not _novelty_disabled(cfg, "phase3")
+        ):
             return 0.0, "reduced_metric_collapse"
-        fallback_mode = (
-            "append_exact_reduced_path_ridge_grown"
-            if feat.ridge_used is not None and float(feat.ridge_used) > float(max(cfg.lambda_H, 0.0))
-            else (
-                "append_exact_empty_window"
-                if len(feat.refit_window_indices) == 0
-                else "append_exact_reduced_path"
+        if window_relaxation_disabled:
+            fallback_mode = "phase3_window_relaxation_disabled"
+        else:
+            fallback_mode = (
+                "append_exact_reduced_path_ridge_grown"
+                if feat.ridge_used is not None and float(feat.ridge_used) > float(max(cfg.lambda_H, 0.0))
+                else (
+                    "append_exact_empty_window"
+                    if len(feat.refit_window_indices) == 0
+                    else "append_exact_reduced_path"
+                )
             )
-        )
 
     delta_e = trust_region_drop(g_lcb, float(max(0.0, h_eff)), F_red, float(cfg.rho))
     if delta_e <= 0.0:
@@ -826,7 +917,7 @@ def full_v2_score(
 
     K = (
         1.0
-        + float(cfg.wD) * normalize(float(feat.depth_cost), float(cfg.depth_ref))
+        + float(cfg.wD) * normalize_signed(float(feat.depth_cost), float(cfg.depth_ref))
         + float(cfg.wG) * normalize(float(feat.new_group_cost), float(cfg.group_ref))
         + float(cfg.wC) * normalize(float(feat.new_shot_cost), float(cfg.shot_ref))
         + float(cfg.wP) * normalize(float(feat.opt_dim_cost), float(cfg.optdim_ref))
@@ -834,9 +925,10 @@ def full_v2_score(
     )
     lifetime_components = lifetime_weight_components(feat, cfg)
     K = float(K + float(cfg.lifetime_weight) * float(lifetime_components.get("total", 0.0)))
+    K = float(max(float(cfg.burden_floor), K))
     score = (
         math.exp(-float(cfg.eta_L) * float(feat.leakage_penalty))
-        * (float(novelty) ** float(cfg.gamma_N))
+        * ((1.0 if _novelty_disabled(cfg, "phase3") else float(novelty)) ** float(cfg.gamma_N))
         * float(delta_e)
         / float(K)
     )
@@ -1481,6 +1573,56 @@ def _polynomials_commute(term_a: Any, term_b: Any) -> bool:
             if not _pauli_strings_commute(lhs, rhs):
                 return False
     return True
+
+
+def _normalize_pauli_word_for_commutation(raw_word: Any) -> str | None:
+    word = str(raw_word).strip().lower().replace("i", "e")
+    if word == "" or any(ch not in {"e", "x", "y", "z"} for ch in word):
+        return None
+    return word
+
+
+def _record_pauli_words(record: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return candidate Pauli words carried by a shortlisted record.
+
+    The CEO benchmark selector intentionally rejects malformed non-leading
+    candidates instead of recomputing operator content from other sources.
+    """
+    term = record.get("candidate_term")
+    if term is None or not hasattr(term, "polynomial"):
+        return ()
+    try:
+        raw_words = _pauli_labels_from_term(term)
+    except Exception:
+        return ()
+    words: list[str] = []
+    for raw_word in raw_words:
+        word = _normalize_pauli_word_for_commutation(raw_word)
+        if word is None:
+            return ()
+        words.append(str(word))
+    return tuple(words)
+
+
+def _single_pauli_word_commutes(a_word: str, b_word: str) -> bool:
+    lhs = _normalize_pauli_word_for_commutation(a_word)
+    rhs = _normalize_pauli_word_for_commutation(b_word)
+    if lhs is None or rhs is None or len(lhs) != len(rhs):
+        return False
+    anticomm = 0
+    for a_ch, b_ch in zip(lhs, rhs):
+        if a_ch == "e" or b_ch == "e" or a_ch == b_ch:
+            continue
+        anticomm += 1
+    return bool((anticomm % 2) == 0)
+
+
+def _records_commute(record_a: Mapping[str, Any], record_b: Mapping[str, Any]) -> bool:
+    words_a = _record_pauli_words(record_a)
+    words_b = _record_pauli_words(record_b)
+    if not words_a or not words_b:
+        return False
+    return all(_single_pauli_word_commutes(lhs, rhs) for lhs in words_a for rhs in words_b)
 
 
 def build_full_candidate_features(
@@ -2143,6 +2285,481 @@ def reduced_plane_batch_select(
         }
         annotated.append(updated)
     return annotated, dict(batch_summary)
+
+
+def _batch_record_label(record: Mapping[str, Any]) -> str:
+    feat = record.get("feature")
+    if isinstance(feat, CandidateFeatures):
+        return str(feat.candidate_label)
+    if record.get("candidate_label") is not None:
+        return str(record.get("candidate_label"))
+    term = record.get("candidate_term")
+    if getattr(term, "label", None) is not None:
+        return str(getattr(term, "label"))
+    return ""
+
+
+def _batch_record_score(
+    record: Mapping[str, Any],
+    key: str,
+    default: float = float("-inf"),
+) -> float:
+    raw = record.get(key, default)
+    if raw is None:
+        return float(default)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _annotate_zero_batch_compatibility(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    joint_gain: float,
+) -> list[dict[str, Any]]:
+    annotated: list[dict[str, Any]] = []
+    for rec in records:
+        updated = dict(rec)
+        feat = updated.get("feature")
+        if isinstance(feat, CandidateFeatures):
+            updated["feature"] = _replace_feature(
+                feat,
+                compatibility_penalty_total=0.0,
+            )
+        updated["compatibility_penalty"] = {
+            "support_overlap": 0.0,
+            "noncommutation": 0.0,
+            "cross_curvature": 0.0,
+            "schedule": 0.0,
+            "measurement_mismatch": 0.0,
+            "total": 0.0,
+            "joint_gain": float(joint_gain),
+        }
+        annotated.append(updated)
+    return annotated
+
+
+def _overlap_sparse_row_norm(row: Mapping[str, float]) -> float:
+    return math.sqrt(float(sum(float(value) * float(value) for value in row.values())))
+
+
+def _operator_sparse_feature_row(term: Any) -> dict[str, float]:
+    """Return a sparse operator-row fallback without rebuilding candidate scores."""
+    if term is None or not hasattr(term, "polynomial"):
+        return {}
+    try:
+        poly_terms = list(term.polynomial.return_polynomial())
+    except Exception:
+        return {}
+    row: dict[str, float] = {}
+    for poly_term in poly_terms:
+        try:
+            label = str(poly_term.pw2strng())
+            coeff = complex(getattr(poly_term, "p_coeff", 1.0))
+        except Exception:
+            continue
+        if math.isfinite(float(coeff.real)) and float(coeff.real) != 0.0:
+            key = f"pauli_re:{label}"
+            row[key] = float(row.get(key, 0.0) + float(coeff.real))
+        if math.isfinite(float(coeff.imag)) and float(coeff.imag) != 0.0:
+            key = f"pauli_im:{label}"
+            row[key] = float(row.get(key, 0.0) + float(coeff.imag))
+    return {key: value for key, value in row.items() if float(value) != 0.0}
+
+
+def _overlap_feature_row(record: Mapping[str, Any]) -> dict[str, float] | None:
+    """Extract the existing candidate feature row used for benchmark overlap screening.
+
+    The preferred row is the persisted phase-2 curvature coupling vector
+    (``CandidateFeatures.b_hat`` / telemetry ``b_hat``).  At empty-window depths
+    that vector is legitimately absent, so the selector falls back to the
+    already-present candidate operator row rather than recomputing or rescoring
+    candidate features.
+    """
+    feat = record.get("feature")
+    raw_b_hat: Any = None
+    if isinstance(feat, CandidateFeatures):
+        raw_b_hat = feat.b_hat
+    elif isinstance(feat, Mapping):
+        raw_b_hat = feat.get("b_hat")
+    if isinstance(raw_b_hat, Sequence) and not isinstance(raw_b_hat, (str, bytes)):
+        row: dict[str, float] = {}
+        for idx, raw_value in enumerate(raw_b_hat):
+            try:
+                value = float(raw_value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value) and value != 0.0:
+                row[f"b_hat:{int(idx)}"] = float(value)
+        if _overlap_sparse_row_norm(row) > 0.0:
+            return row
+    row = _operator_sparse_feature_row(record.get("candidate_term"))
+    if _overlap_sparse_row_norm(row) > 0.0:
+        return row
+    return None
+
+
+def _normalized_sparse_feature_overlap(lhs: Mapping[str, float], rhs: Mapping[str, float]) -> float:
+    lhs_norm = _overlap_sparse_row_norm(lhs)
+    rhs_norm = _overlap_sparse_row_norm(rhs)
+    if lhs_norm <= 0.0 or rhs_norm <= 0.0:
+        return float("inf")
+    if len(lhs) <= len(rhs):
+        dot = sum(float(value) * float(rhs.get(key, 0.0)) for key, value in lhs.items())
+    else:
+        dot = sum(float(lhs.get(key, 0.0)) * float(value) for key, value in rhs.items())
+    return float(abs(dot) / (lhs_norm * rhs_norm))
+
+
+def ceo_commuting_batch_select(
+    ranked_records: Sequence[Mapping[str, Any]],
+    *,
+    cfg: FullScoreConfig,
+    tie_break_score_key: str = "phase2_raw_score",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Benchmark-only CEO-ADAPT-style conservative commuting batch selector."""
+    ranked = sorted([dict(rec) for rec in ranked_records], key=lambda rec: _batch_sort_key(rec, tie_break_score_key))
+    mode = "ceo_commuting_benchmark"
+    if not ranked:
+        return [], {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "empty_shortlist",
+            "shell_size": 0,
+            "selected_count": 0,
+            "rejected_noncommuting_count": 0,
+            "rejected_invalid_pauli_count": 0,
+            "joint_gain": 0.0,
+            "additivity_defect": 0.0,
+            "selected_labels": [],
+        }
+    top_score = _batch_record_score(ranked[0], "full_v2_score")
+    shell = [
+        dict(rec)
+        for rec in ranked
+        if _batch_record_score(rec, "full_v2_score") > 0.0
+        and _batch_record_score(rec, "full_v2_score") >= float(cfg.batch_near_degenerate_ratio) * float(top_score)
+    ]
+    target_count = int(max(1, min(int(max(1, cfg.batch_target_size)), int(max(1, cfg.batch_size_cap)))))
+    if not shell:
+        selected = [dict(ranked[0])]
+        joint_gain = float(max(0.0, _batch_record_score(selected[0], "full_v2_score", 0.0)))
+        annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+        return annotated, {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "nonpositive_shell",
+            "shell_size": 0,
+            "selected_count": 1,
+            "rejected_noncommuting_count": 0,
+            "rejected_invalid_pauli_count": 0,
+            "joint_gain": float(joint_gain),
+            "additivity_defect": 0.0,
+            "selected_labels": [_batch_record_label(rec) for rec in annotated],
+        }
+
+    selected: list[dict[str, Any]] = [dict(shell[0])]
+    selected_words: list[tuple[str, ...]] = []
+    top_words = _record_pauli_words(shell[0])
+    if not top_words:
+        rejected_invalid_pauli_count = sum(1 for rec in shell[1:] if not _record_pauli_words(rec))
+        joint_gain = float(max(0.0, _batch_record_score(selected[0], "full_v2_score", 0.0)))
+        annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+        return annotated, {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "top_invalid_pauli_fallback",
+            "shell_size": int(len(shell)),
+            "selected_count": 1,
+            "rejected_noncommuting_count": 0,
+            "rejected_invalid_pauli_count": int(rejected_invalid_pauli_count),
+            "joint_gain": float(joint_gain),
+            "additivity_defect": 0.0,
+            "selected_labels": [_batch_record_label(rec) for rec in annotated],
+        }
+    selected_words.append(tuple(top_words))
+
+    rejected_noncommuting_count = 0
+    rejected_invalid_pauli_count = 0
+    for rec in shell[1:]:
+        if len(selected) >= target_count:
+            break
+        words = _record_pauli_words(rec)
+        if not words:
+            rejected_invalid_pauli_count += 1
+            continue
+        commutes_with_selected = all(
+            _single_pauli_word_commutes(candidate_word, selected_word)
+            for candidate_word in words
+            for selected_record_words in selected_words
+            for selected_word in selected_record_words
+        )
+        if commutes_with_selected:
+            selected.append(dict(rec))
+            selected_words.append(tuple(words))
+        else:
+            rejected_noncommuting_count += 1
+
+    joint_gain = float(sum(max(0.0, _batch_record_score(rec, "full_v2_score", 0.0)) for rec in selected))
+    annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+    return annotated, {
+        "selection_mode": mode,
+        "selected": bool(len(annotated) > 1),
+        "reason": "hard_commuting_batch" if len(annotated) > 1 else "singleton_shell",
+        "shell_size": int(len(shell)),
+        "selected_count": int(len(annotated)),
+        "rejected_noncommuting_count": int(rejected_noncommuting_count),
+        "rejected_invalid_pauli_count": int(rejected_invalid_pauli_count),
+        "joint_gain": float(joint_gain),
+        "additivity_defect": 0.0,
+        "selected_labels": [_batch_record_label(rec) for rec in annotated],
+    }
+
+
+def overlap_orthogonal_batch_select(
+    ranked_records: Sequence[Mapping[str, Any]],
+    *,
+    cfg: FullScoreConfig,
+    tie_break_score_key: str = "phase2_raw_score",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Benchmark-only Overlap-ADAPT-style hard low-overlap batch selector."""
+    ranked = sorted([dict(rec) for rec in ranked_records], key=lambda rec: _batch_sort_key(rec, tie_break_score_key))
+    mode = "overlap_orthogonal_benchmark"
+    threshold = float(OVERLAP_ORTHOGONAL_BENCHMARK_MAX)
+    if not ranked:
+        return [], {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "empty_shortlist",
+            "shell_size": 0,
+            "selected_count": 0,
+            "rejected_overlap_count": 0,
+            "rejected_invalid_feature_count": 0,
+            "overlap_threshold": float(threshold),
+            "max_pairwise_overlap": 0.0,
+            "joint_gain": 0.0,
+            "additivity_defect": 0.0,
+            "selected_labels": [],
+        }
+    top_score = _batch_record_score(ranked[0], "full_v2_score")
+    shell = [
+        dict(rec)
+        for rec in ranked
+        if _batch_record_score(rec, "full_v2_score") > 0.0
+        and _batch_record_score(rec, "full_v2_score") >= float(cfg.batch_near_degenerate_ratio) * float(top_score)
+    ]
+    target_count = int(max(1, min(int(max(1, cfg.batch_target_size)), int(max(1, cfg.batch_size_cap)))))
+    if not shell:
+        selected = [dict(ranked[0])]
+        joint_gain = float(max(0.0, _batch_record_score(selected[0], "full_v2_score", 0.0)))
+        annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+        return annotated, {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "nonpositive_shell",
+            "shell_size": 0,
+            "selected_count": 1,
+            "rejected_overlap_count": 0,
+            "rejected_invalid_feature_count": 0,
+            "overlap_threshold": float(threshold),
+            "max_pairwise_overlap": 0.0,
+            "joint_gain": float(joint_gain),
+            "additivity_defect": 0.0,
+            "selected_labels": [_batch_record_label(rec) for rec in annotated],
+        }
+
+    selected: list[dict[str, Any]] = [dict(shell[0])]
+    selected_rows: list[dict[str, float]] = []
+    top_row = _overlap_feature_row(shell[0])
+    if top_row is None:
+        joint_gain = float(max(0.0, _batch_record_score(selected[0], "full_v2_score", 0.0)))
+        annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+        return annotated, {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "top_invalid_feature_fallback",
+            "shell_size": int(len(shell)),
+            "selected_count": 1,
+            "rejected_overlap_count": 0,
+            "rejected_invalid_feature_count": int(max(0, len(shell) - 1)),
+            "overlap_threshold": float(threshold),
+            "max_pairwise_overlap": 0.0,
+            "joint_gain": float(joint_gain),
+            "additivity_defect": 0.0,
+            "selected_labels": [_batch_record_label(rec) for rec in annotated],
+        }
+    selected_rows.append(dict(top_row))
+
+    rejected_overlap_count = 0
+    rejected_invalid_feature_count = 0
+    max_pairwise_overlap = 0.0
+    for rec in shell[1:]:
+        if len(selected) >= target_count:
+            break
+        row = _overlap_feature_row(rec)
+        if row is None:
+            rejected_invalid_feature_count += 1
+            continue
+        overlaps = [_normalized_sparse_feature_overlap(row, selected_row) for selected_row in selected_rows]
+        candidate_overlap = float(max(overlaps) if overlaps else 0.0)
+        if math.isfinite(candidate_overlap):
+            max_pairwise_overlap = float(max(max_pairwise_overlap, candidate_overlap))
+        if candidate_overlap < threshold:
+            selected.append(dict(rec))
+            selected_rows.append(dict(row))
+        else:
+            rejected_overlap_count += 1
+
+    joint_gain = float(sum(max(0.0, _batch_record_score(rec, "full_v2_score", 0.0)) for rec in selected))
+    annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+    return annotated, {
+        "selection_mode": mode,
+        "selected": bool(len(annotated) > 1),
+        "reason": "hard_overlap_orthogonal_batch" if len(annotated) > 1 else "singleton_shell",
+        "shell_size": int(len(shell)),
+        "selected_count": int(len(annotated)),
+        "rejected_overlap_count": int(rejected_overlap_count),
+        "rejected_invalid_feature_count": int(rejected_invalid_feature_count),
+        "overlap_threshold": float(threshold),
+        "max_pairwise_overlap": float(max_pairwise_overlap),
+        "joint_gain": float(joint_gain),
+        "additivity_defect": 0.0,
+        "selected_labels": [_batch_record_label(rec) for rec in annotated],
+    }
+
+
+def tetris_disjoint_batch_select(
+    ranked_records: Sequence[Mapping[str, Any]],
+    *,
+    cfg: FullScoreConfig,
+    tie_break_score_key: str = "phase2_raw_score",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Hard support-disjoint phase-2 batch selector for benchmark TETRIS rows."""
+    ranked = sorted([dict(rec) for rec in ranked_records], key=lambda rec: _batch_sort_key(rec, tie_break_score_key))
+    mode = "tetris_disjoint_benchmark"
+    if not ranked:
+        return [], {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "empty_shortlist",
+            "shell_size": 0,
+            "selected_count": 0,
+            "rejected_overlap_count": 0,
+            "joint_gain": 0.0,
+            "additivity_defect": 0.0,
+            "selected_labels": [],
+            "selected_support_sets": [],
+        }
+    top_score = _batch_record_score(ranked[0], "full_v2_score")
+    shell = [
+        dict(rec)
+        for rec in ranked
+        if _batch_record_score(rec, "full_v2_score") > 0.0
+        and _batch_record_score(rec, "full_v2_score") >= float(cfg.batch_near_degenerate_ratio) * float(top_score)
+    ]
+    target_count = int(max(1, min(int(max(1, cfg.batch_target_size)), int(max(1, cfg.batch_size_cap)))))
+    if not shell:
+        selected = [dict(ranked[0])]
+        joint_gain = float(max(0.0, _batch_record_score(selected[0], "full_v2_score", 0.0)))
+        annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+        support_sets = [sorted(int(x) for x in _support_set(rec.get("candidate_term"))) for rec in annotated]
+        return annotated, {
+            "selection_mode": mode,
+            "selected": False,
+            "reason": "nonpositive_shell",
+            "shell_size": 0,
+            "selected_count": 1,
+            "rejected_overlap_count": 0,
+            "joint_gain": float(joint_gain),
+            "additivity_defect": 0.0,
+            "selected_labels": [_batch_record_label(rec) for rec in annotated],
+            "selected_support_sets": support_sets,
+        }
+
+    selected: list[dict[str, Any]] = []
+    occupied_support: set[int] = set()
+    rejected_overlap_count = 0
+    for rec in shell:
+        support = _support_set(rec.get("candidate_term"))
+        if selected and bool(occupied_support & support):
+            rejected_overlap_count += 1
+            continue
+        selected.append(dict(rec))
+        occupied_support.update(int(x) for x in support)
+        if len(selected) >= target_count:
+            break
+    if not selected:
+        selected = [dict(shell[0])]
+    joint_gain = float(sum(max(0.0, _batch_record_score(rec, "full_v2_score", 0.0)) for rec in selected))
+    annotated = _annotate_zero_batch_compatibility(selected, joint_gain=joint_gain)
+    support_sets = [sorted(int(x) for x in _support_set(rec.get("candidate_term"))) for rec in annotated]
+    return annotated, {
+        "selection_mode": mode,
+        "selected": bool(len(annotated) > 1),
+        "reason": "hard_disjoint_batch" if len(annotated) > 1 else "singleton_shell",
+        "shell_size": int(len(shell)),
+        "selected_count": int(len(annotated)),
+        "rejected_overlap_count": int(rejected_overlap_count),
+        "joint_gain": float(joint_gain),
+        "additivity_defect": 0.0,
+        "selected_labels": [_batch_record_label(rec) for rec in annotated],
+        "selected_support_sets": support_sets,
+    }
+
+
+def select_phase2_batch_records(
+    ranked_records: Sequence[Mapping[str, Any]],
+    *,
+    cfg: FullScoreConfig,
+    selected_ops: Sequence[Any],
+    theta: np.ndarray,
+    psi_ref: np.ndarray,
+    psi_state: np.ndarray,
+    h_compiled: CompiledPolynomialAction,
+    novelty_oracle: Any,
+    curvature_oracle: Any,
+    compiled_cache: dict[str, CompiledPolynomialAction] | None = None,
+    pauli_action_cache: dict[str, Any] | None = None,
+    tie_break_score_key: str = "phase2_raw_score",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Dispatch phase-2 batch admission without branching in the ADAPT loop."""
+    mode = normalize_phase2_batch_selection_mode(getattr(cfg, "batch_selection_mode", "reduced_plane"))
+    if mode == "reduced_plane":
+        selected, summary = reduced_plane_batch_select(
+            ranked_records,
+            cfg=cfg,
+            selected_ops=selected_ops,
+            theta=theta,
+            psi_ref=psi_ref,
+            psi_state=psi_state,
+            h_compiled=h_compiled,
+            novelty_oracle=novelty_oracle,
+            curvature_oracle=curvature_oracle,
+            compiled_cache=compiled_cache,
+            pauli_action_cache=pauli_action_cache,
+            tie_break_score_key=tie_break_score_key,
+        )
+        return selected, {"selection_mode": mode, **dict(summary)}
+    if mode == "tetris_disjoint_benchmark":
+        return tetris_disjoint_batch_select(
+            ranked_records,
+            cfg=cfg,
+            tie_break_score_key=tie_break_score_key,
+        )
+    if mode == "overlap_orthogonal_benchmark":
+        return overlap_orthogonal_batch_select(
+            ranked_records,
+            cfg=cfg,
+            tie_break_score_key=tie_break_score_key,
+        )
+    if mode == "ceo_commuting_benchmark":
+        return ceo_commuting_batch_select(
+            ranked_records,
+            cfg=cfg,
+            tie_break_score_key=tie_break_score_key,
+        )
+    raise ValueError(f"Unsupported phase2 batch selection mode: {mode!r}")
 
 
 def greedy_batch_select(

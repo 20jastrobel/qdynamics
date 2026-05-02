@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 
 import numpy as np
+from matplotlib import pyplot as plt
 
 from pipelines.hardcoded.hh_time_dynamics_spectra import (
     _resolve_panel_plot_max_omega,
+    _set_wrapped_suptitle,
     analyze_payload,
     build_pair_difference_signal,
     build_site_fluctuation_signals,
@@ -123,6 +125,22 @@ def test_resolve_panel_plot_max_omega_uses_specific_overrides() -> None:
     assert resolved["error"] == 20.0
 
 
+def test_spectrum_page_title_wraps_long_run_names() -> None:
+    fig = plt.figure(figsize=(14.0, 13.0))
+    try:
+        long_title = (
+            "HH time-dynamics spectra | "
+            "20260424_hh_strict_qpu_driven_t8_ideal_obs_v1_with_a_deliberately_long_filename_"
+            "that_would_previously_clip_page_two_headers_result.json | hann window"
+        )
+        top = _set_wrapped_suptitle(fig, long_title, width=72)
+        assert fig._suptitle is not None
+        assert "\n" in fig._suptitle.get_text()
+        assert top < 0.955
+    finally:
+        plt.close(fig)
+
+
 def test_main_writes_json_and_png_for_controller_payload(tmp_path: Path) -> None:
     input_json = tmp_path / "synthetic_controller.json"
     _write_synthetic_controller_json(input_json, omega=1.5)
@@ -178,6 +196,35 @@ def test_load_and_analyze_payload_from_synthetic_json(tmp_path: Path) -> None:
     assert len(analysis["spectra"]["site_fluctuation_0"]["omega"]) > 10
     assert "energy_total" in analysis["spectra"]
     assert "staggered_error" in analysis["spectra"]
+
+
+def test_spectra_loader_treats_null_exact_series_as_unavailable(tmp_path: Path) -> None:
+    input_json = tmp_path / "strict_measured_controller.json"
+    _write_synthetic_controller_json(input_json, omega=2.0)
+    payload = json.loads(input_json.read_text(encoding="utf-8"))
+    for row in payload["trajectory"]:
+        row["energy_total_exact"] = None
+        row["site_occupations_exact"] = None
+        row["staggered_exact"] = None
+        row["doublon_exact"] = None
+    input_json.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = load_trajectory_payload(input_json, time_key="time")
+    analysis = analyze_payload(
+        loaded,
+        pair=(0, 1),
+        detrend="constant",
+        window="hann",
+        max_peaks=4,
+        max_harmonic=3,
+    )
+
+    assert loaded.energy_total is not None
+    assert loaded.energy_total_exact is None
+    assert loaded.site_occupations_exact is None
+    assert "energy_total" in analysis["spectra"]
+    assert "energy_total_error" not in analysis["spectra"]
+    assert "staggered_error" not in analysis["spectra"]
 
 
 def test_spectra_filters_duplicate_time_repair_event_rows(tmp_path: Path) -> None:

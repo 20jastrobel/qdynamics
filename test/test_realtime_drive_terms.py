@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,6 +12,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import pipelines.time_dynamics.hh_realtime_checkpoint_controller as controller_mod
+from pipelines.time_dynamics.hh_realtime_checkpoint_controller import (
+    RealtimeCheckpointController,
+)
+from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
+    build_controller_config,
+    build_drive_config,
+    build_oracle_config,
+)
 from pipelines.time_dynamics.realtime_drive_terms import (
     resolve_realtime_drive_model,
 )
@@ -57,6 +68,35 @@ def _driven_args(tmp_path: Path, *, drive_A: float = 0.6):
             "--enable-drive",
             "--drive-A",
             str(drive_A),
+            "--num-times",
+            "5",
+            "--t-final",
+            "0.2",
+        ]
+    )
+
+
+def _strict_driven_args(tmp_path: Path, *, drive_A: float = 0.6):
+    return build_parser().parse_args(
+        [
+            "--artifact-json",
+            str(_spin_boson_fixture_path()),
+            "--output-json",
+            str(tmp_path / "spin_boson_strict_drive_terms.json"),
+            "--checkpoint-controller-strict-qpu-faithful",
+            "--checkpoint-controller-mode",
+            "oracle_v1",
+            "--checkpoint-controller-reference-mode",
+            "off",
+            "--enable-drive",
+            "--drive-A",
+            str(drive_A),
+            "--drive-omega",
+            "1.7",
+            "--drive-tbar",
+            "1.0",
+            "--drive-phi",
+            "1.0",
             "--num-times",
             "5",
             "--t-final",
@@ -115,6 +155,67 @@ def test_spin_boson_drive_model_matches_static_dv_operator_and_observable(
     assert int(drive_model.drive_term_count) > 0
 
 
+def _adapter_drive_config(*, n_sites: int = 2, drive_A: float = 0.7):
+    return SimpleNamespace(
+        enabled=True,
+        n_sites=int(n_sites),
+        ordering="blocked",
+        drive_A=float(drive_A),
+        drive_omega=1.3,
+        drive_tbar=0.2,
+        drive_phi=0.4,
+        drive_pattern="staggered",
+        drive_custom_weights=None,
+        drive_include_identity=False,
+        drive_time_sampling="midpoint",
+        drive_t0=0.0,
+    )
+
+
+def _adapter_resolved_problem(family_key: str, *, n_sites: int = 2):
+    return SimpleNamespace(
+        family_key=str(family_key),
+        request=SimpleNamespace(
+            num_sites=int(n_sites),
+            ordering="blocked",
+            n_ph_max=1,
+            boson_encoding="binary",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("family_key", "operator_label"),
+    (
+        ("hubbard", "spinful_onsite_density"),
+        ("spinless_tv", "spinless_onsite_density"),
+        ("bose_hubbard", "boson_onsite_number"),
+    ),
+)
+def test_adapter_drive_dispatch_builds_nonzero_models(
+    family_key: str,
+    operator_label: str,
+) -> None:
+    drive_model = resolve_realtime_drive_model(
+        resolved_problem=_adapter_resolved_problem(family_key),
+        drive_config=_adapter_drive_config(),
+    )
+
+    assert drive_model.family_key == family_key
+    assert drive_model.operator_label == operator_label
+    assert drive_model.drive_A == pytest.approx(0.7)
+    assert int(drive_model.drive_term_count) > 0
+    assert abs(float(drive_model.coefficient_at(0.2))) > 1.0e-12
+
+
+def test_hh_drive_stays_on_legacy_controller_path_not_realtime_drive_model() -> None:
+    with pytest.raises(ValueError, match="no drive-term seam"):
+        resolve_realtime_drive_model(
+            resolved_problem=_adapter_resolved_problem("hh"),
+            drive_config=_adapter_drive_config(),
+        )
+
+
 def test_spin_boson_step_hamiltonian_matches_static_plus_drive_term(
     tmp_path: Path,
 ) -> None:
@@ -145,3 +246,61 @@ def test_spin_boson_step_hamiltonian_matches_static_plus_drive_term(
         assert int(step.drive_term_count) == expected_drive_terms
         assert _poly_coeff_map(step.h_poly) == _poly_coeff_map(expected_poly)
         assert np.allclose(np.asarray(step.hmat, dtype=complex), expected_hmat)
+
+
+def test_strict_spin_boson_drive_model_step_is_dense_matrix_free(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    seed = build_controller_seed_from_args(_driven_args(tmp_path, drive_A=0.6))
+    strict_args = _strict_driven_args(tmp_path, drive_A=0.6)
+    cfg = build_controller_config(strict_args)
+    oracle_cfg = build_oracle_config(strict_args)
+    request = seed.runtime_input.resolved_problem.request
+    strict_drive_config = build_drive_config(
+        strict_args,
+        n_sites=int(request.num_sites),
+        ordering=str(request.ordering),
+    )
+
+    def _raise_dense_hamiltonian(*args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("strict RealtimeDriveModel path materialized a dense Hamiltonian")
+
+    monkeypatch.setattr(controller_mod, "hamiltonian_matrix", _raise_dense_hamiltonian)
+    basis_ref = np.zeros_like(np.asarray(seed.replay_context.psi_ref, dtype=complex))
+    basis_ref[0] = 1.0
+    replay_context = dataclass_replace(seed.replay_context, psi_ref=basis_ref)
+    controller = RealtimeCheckpointController(
+        cfg=cfg,
+        replay_context=replay_context,
+        h_poly=seed.h_poly,
+        hmat=None,
+        psi_initial=np.asarray(seed.runtime_input.psi_initial, dtype=complex),
+        best_theta=np.asarray(seed.runtime_input.theta_runtime, dtype=float),
+        allow_repeats=bool(strict_args.allow_repeats),
+        t_final=float(strict_args.t_final),
+        num_times=int(strict_args.num_times),
+        drive_config=strict_drive_config,
+        oracle_base_config=oracle_cfg,
+        resolved_problem=seed.runtime_input.resolved_problem,
+        strict_qpu_faithful=True,
+        strict_qpu_hh=False,
+    )
+
+    drive_model = getattr(controller, "_drive_model", None)
+    assert controller.strict_qpu_faithful is True
+    assert controller.strict_qpu_hh is False
+    assert controller.hmat is None
+    assert drive_model is not None
+
+    sample_times = (0.0, 0.05, 0.1, 0.15, 0.2)
+    step = None
+    for time_value in sample_times:
+        if abs(float(drive_model.coefficient_at(controller._physical_time(float(time_value))))) > 1.0e-15:
+            step = controller._step_hamiltonian_artifacts(float(time_value))
+            break
+    assert step is not None
+    assert step.hmat.shape == (0, 0)
+    assert step.oracle_observable is not None
+    assert int(step.drive_term_count) == int(drive_model.drive_term_count)
+    assert int(step.drive_term_count) > 0

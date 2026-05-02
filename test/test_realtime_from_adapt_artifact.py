@@ -16,6 +16,7 @@ from pipelines.time_dynamics.realtime_from_adapt_artifact import (
     build_controller_bundle_from_args,
     build_controller_seed_from_args,
     build_parser,
+    finalize_controller_bundle_from_seed,
     main as realtime_main,
 )
 
@@ -50,6 +51,24 @@ def _spinless_tv_fixture_path() -> Path:
 
 def _harmonic_kerr_chain_fixture_path() -> Path:
     return REPO_ROOT / "test_support" / "fixtures" / "harmonic_kerr_chain_realtime_seed.json"
+
+
+def _strict_neutral_cli_args(tmp_path: Path, fixture_path: Path) -> list[str]:
+    return [
+        "--artifact-json",
+        str(fixture_path),
+        "--output-json",
+        str(tmp_path / f"{fixture_path.stem}_strict_realtime_out.json"),
+        "--checkpoint-controller-strict-qpu-faithful",
+        "--checkpoint-controller-mode",
+        "oracle_v1",
+        "--checkpoint-controller-reference-mode",
+        "off",
+        "--num-times",
+        "2",
+        "--t-final",
+        "0.05",
+    ]
 
 
 def _minimal_cli_args(tmp_path: Path) -> list[str]:
@@ -240,6 +259,13 @@ def _assert_spinful_lattice_benchmark_exact_payload(
     component_labels = [f"n_{site}" for site in range(num_sites)]
 
     assert payload["runtime_contract"]["problem_family"] == family_key
+    assert payload["runtime_contract"]["hamiltonian_capabilities"]["observable_kind"] == "spinful_lattice"
+    assert (
+        payload["runtime_contract"]["hamiltonian_capabilities"]["drive_operator_kind"]
+        == "spinful_lattice_density"
+    )
+    assert payload["hamiltonian_capabilities"]["observable_kind"] == "spinful_lattice"
+    assert "hamiltonian_capabilities" not in payload["route_config"]
     assert payload["route_config"]["drive_enabled"] is False
     assert payload["reference"]["reference_mode"] == "benchmark_exact"
     assert payload["reference"]["observable_family"] == family_key
@@ -388,6 +414,268 @@ def test_build_controller_seed_from_args_spin_boson_fixture_exposes_reusable_mat
     }
     assert seed.replay_context.append_pool_meta["append_pool_source"] == "replay_family_pool"
     assert seed.replay_context.append_family_terms_count == seed.replay_context.family_terms_count
+
+
+def test_build_controller_bundle_from_args_strict_spin_boson_accepts_non_basis_seed_prep(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _strict_neutral_cli_args(tmp_path, _spin_boson_fixture_path())
+    )
+
+    bundle = build_controller_bundle_from_args(args)
+    controller = bundle["controller"]
+    contract = controller._strict_state_prep_contract
+
+    assert bundle["runtime_input"].resolved_problem.family_key == "spin_boson"
+    assert bundle["exact_helper"] is None
+    assert controller.strict_qpu_faithful is True
+    assert controller.strict_qpu_hh is False
+    assert controller.hmat is None
+    assert contract["state_prep_kind"] == "non_basis_seed_ansatz_input"
+    assert contract["non_basis_ansatz_input_allowed"] is True
+    assert contract["prepared_state_reconstruction_passed"] is True
+    assert contract["ansatz_input_state"]["source"] == "spin_boson_uncoupled_ground"
+    assert contract["initial_state"]["source"] == "adapt_vqe"
+
+
+@pytest.mark.parametrize(
+    ("family_key", "fixture_path"),
+    [
+        ("hubbard", _hubbard_fixture_path()),
+        ("spinless_tv", _spinless_tv_fixture_path()),
+        ("bose_hubbard", _bose_hubbard_fixture_path()),
+    ],
+)
+def test_build_controller_seed_from_args_strict_neutral_uses_policy_and_no_dense_hmat(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    family_key: str,
+    fixture_path: Path,
+) -> None:
+    def _raise_dense_hamiltonian(*args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("strict neutral seed materialized a dense Hamiltonian")
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.hamiltonian_matrix",
+        _raise_dense_hamiltonian,
+    )
+    args = build_parser().parse_args(_strict_neutral_cli_args(tmp_path, fixture_path))
+
+    seed = build_controller_seed_from_args(args)
+
+    assert seed.runtime_input.resolved_problem.family_key == family_key
+    assert seed.cfg.mode == "oracle_v1"
+    assert seed.cfg.reference_mode == "off"
+    assert seed.oracle_config is not None
+    assert seed.hmat is None
+    assert seed.replay_context.append_family_info["requested"] == "match_replay"
+    assert seed.replay_context.append_family_info["uses_replay_pool"] is True
+    assert seed.replay_context.append_pool_meta["append_pool_source"] == "replay_family_pool"
+    assert seed.replay_context.append_family_terms_count == seed.replay_context.family_terms_count
+
+
+def test_finalize_controller_bundle_from_seed_passes_generic_strict_flag_and_skips_exact_helper(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _strict_neutral_cli_args(tmp_path, _hubbard_fixture_path())
+    )
+    seed = build_controller_seed_from_args(args)
+    captured: dict[str, object] = {}
+
+    class _FakeController:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self._drive_config = kwargs.get("drive_config")
+            self.resolved_problem = kwargs.get("resolved_problem")
+
+    def _raise_exact_helper(*args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("strict neutral route built an exact audit helper")
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.RealtimeCheckpointController",
+        _FakeController,
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.build_exact_audit_helper_for_controller",
+        _raise_exact_helper,
+    )
+
+    bundle = finalize_controller_bundle_from_seed(args, seed=seed)
+
+    assert bundle["exact_helper"] is None
+    assert bundle["strict_qpu_faithful"] is True
+    assert bundle["strict_qpu_hh"] is False
+    assert captured["hmat"] is None
+    assert captured["strict_qpu_faithful"] is True
+    assert captured["resolved_problem"].family_key == "hubbard"
+
+
+def test_realtime_from_adapt_artifact_strict_neutral_attaches_postrun_diagnostic_reference(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    output_json = tmp_path / "hubbard_strict_neutral_stub.json"
+    args_list = _strict_neutral_cli_args(tmp_path, _hubbard_fixture_path()) + [
+        "--output-json",
+        str(output_json),
+        "--run-tag",
+        "hubbard_strict_neutral_stub",
+    ]
+
+    class _FakeController:
+        def __init__(self, **kwargs):
+            self._drive_config = kwargs.get("drive_config")
+            self.resolved_problem = kwargs.get("resolved_problem")
+            self.h_poly = kwargs.get("h_poly")
+            self.hmat = kwargs.get("hmat")
+            self.psi_initial = kwargs.get("psi_initial")
+            self.times = [0.0]
+            self.strict_qpu_faithful = bool(kwargs.get("strict_qpu_faithful", False))
+            self.strict_qpu_hh = False
+
+        def run(self):
+            return SimpleNamespace(
+                summary={
+                    "mode": "oracle_v1",
+                    "status": "completed",
+                    "reference_mode": "off",
+                    "reference_enabled": False,
+                    "controller_reference_mode": "off",
+                    "controller_reference_enabled": False,
+                    "decision_backend": "oracle",
+                    "exact_decision_checkpoints": 0,
+                    "strict_qpu_faithful": True,
+                    "strict_qpu_hh": False,
+                    "strict_qpu_family": "hubbard",
+                    "decision_path_kind": "strict_qpu_faithful_observable_v1",
+                },
+                trajectory=[
+                    {
+                        "time": 0.0,
+                        "energy_total": 0.0,
+                        "observable_family": "hubbard",
+                    }
+                ],
+                ledger=[
+                    {
+                        "time": 0.0,
+                        "decision_backend": "oracle",
+                        "exact_decision_checkpoints": 0,
+                    }
+                ],
+                reference={"reference_mode": "off", "reference_enabled": False},
+            )
+
+    def _fake_attach_diagnostic_exact_reference(*, args, controller, result, **kwargs):
+        assert controller.strict_qpu_faithful is True
+        assert controller.hmat is None
+        summary = dict(result.summary)
+        summary["diagnostic_exact_reference_enabled"] = True
+        result.summary = summary
+        return result, {
+            "diagnostic_reference_mode": "benchmark_exact",
+            "diagnostic_reference_enabled": True,
+            "role": "diagnostic_exact_benchmark",
+            "feeds_controller_decisions": False,
+            "source": "stub_postrun_exact_reference",
+        }
+
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact.RealtimeCheckpointController",
+        _FakeController,
+    )
+    monkeypatch.setattr(
+        "pipelines.time_dynamics.realtime_from_adapt_artifact._attach_diagnostic_exact_reference",
+        _fake_attach_diagnostic_exact_reference,
+    )
+
+    exit_code = realtime_main(args_list)
+    payload = json.loads(output_json.read_text(encoding="utf-8"))
+
+    assert int(exit_code) == 0
+    assert payload["route_config"]["problem_family"] == "hubbard"
+    assert payload["route_config"]["strict_qpu_faithful"] is True
+    assert payload["route_config"]["strict_qpu_hh"] is False
+    assert payload["summary"]["reference_mode"] == "off"
+    assert payload["summary"]["decision_backend"] == "oracle"
+    assert payload["summary"]["exact_decision_checkpoints"] == 0
+    assert payload["summary"]["diagnostic_exact_reference_enabled"] is True
+    assert payload["summary"]["controller_exact_input_mode"] == "off"
+    assert payload["summary"]["uses_reference_for_decision"] is False
+    assert payload["summary"]["uses_future_exact_forecast_for_decision"] is False
+    assert payload["diagnostic_reference"]["feeds_controller_decisions"] is False
+    assert payload["diagnostic_reference"]["source"] == "stub_postrun_exact_reference"
+    assert payload["runtime_contract"]["problem_family"] == "hubbard"
+    assert payload["runtime_contract"]["controller_exact_input_mode"] == "off"
+    assert payload["runtime_contract"]["diagnostic_exact_reference_mode"] == "benchmark_exact"
+    assert payload["runtime_contract"]["uses_reference_for_decision"] is False
+    assert payload["runtime_contract"]["uses_future_exact_forecast_for_decision"] is False
+
+
+def test_strict_neutral_postrun_diagnostic_exact_reference_unmocked(
+    tmp_path: Path,
+) -> None:
+    from pipelines.time_dynamics.hh_realtime_from_adapt_artifact import (
+        _attach_diagnostic_exact_reference,
+    )
+
+    args = build_parser().parse_args(
+        _strict_neutral_cli_args(tmp_path, _hubbard_fixture_path())
+    )
+    bundle = build_controller_bundle_from_args(args)
+    controller = bundle["controller"]
+    snapshot = controller._observable_snapshot(controller.psi_initial)
+    result = SimpleNamespace(
+        summary={
+            "mode": "oracle_v1",
+            "status": "completed",
+            "reference_mode": "off",
+            "reference_enabled": False,
+            "decision_backend": "oracle",
+            "exact_decision_checkpoints": 0,
+            "strict_qpu_faithful": True,
+            "strict_qpu_hh": False,
+            "strict_qpu_family": "hubbard",
+            "decision_path_kind": "strict_qpu_faithful_observable_v1",
+        },
+        trajectory=[
+            {
+                "time": 0.0,
+                "energy_total": 0.0,
+                "energy_total_controller": 0.0,
+                **dict(snapshot),
+            }
+        ],
+        ledger=[
+            {
+                "time": 0.0,
+                "decision_backend": "oracle",
+                "exact_decision_checkpoints": 0,
+            }
+        ],
+        reference={"reference_mode": "off", "reference_enabled": False},
+    )
+
+    updated, diagnostic_reference = _attach_diagnostic_exact_reference(
+        args=args,
+        controller=controller,
+        result=result,
+    )
+
+    assert controller.strict_qpu_faithful is True
+    assert controller.hmat is None
+    assert diagnostic_reference is not None
+    assert diagnostic_reference["diagnostic_reference_enabled"] is True
+    assert diagnostic_reference["feeds_controller_decisions"] is False
+    assert updated.summary["controller_reference_mode"] == "off"
+    assert updated.summary["controller_reference_enabled"] is False
+    assert updated.summary["diagnostic_exact_reference_enabled"] is True
+    assert updated.trajectory[0]["diagnostic_exact_reference_enabled"] is True
+    assert math.isfinite(float(updated.trajectory[0]["energy_total_exact"]))
+    assert updated.ledger[0]["diagnostic_exact_reference_enabled"] is True
 
 
 def test_realtime_from_adapt_artifact_spin_boson_fixture_writes_static_output(
@@ -938,64 +1226,31 @@ def test_realtime_from_adapt_artifact_rejects_spinless_tv_benchmark_exact_with_n
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_bose_hubbard_reference_mode_off(
+@pytest.mark.parametrize(
+    ("family_key", "args_builder"),
+    [
+        ("bose_hubbard", _bose_hubbard_benchmark_exact_cli_args),
+        ("hubbard", _hubbard_benchmark_exact_cli_args),
+        ("ionic_hubbard", _ionic_hubbard_benchmark_exact_cli_args),
+        ("extended_hubbard", _extended_hubbard_benchmark_exact_cli_args),
+        ("ttprime_hubbard", _ttprime_hubbard_benchmark_exact_cli_args),
+    ],
+)
+def test_realtime_from_adapt_artifact_accepts_static_off_reference_mode_off(
     tmp_path: Path,
+    family_key: str,
+    args_builder,
 ) -> None:
     args = build_parser().parse_args(
-        _bose_hubbard_benchmark_exact_cli_args(tmp_path)
-        + ["--checkpoint-controller-reference-mode", "off"]
+        args_builder(tmp_path) + ["--checkpoint-controller-reference-mode", "off"]
     )
 
-    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
-        build_controller_bundle_from_args(args)
+    bundle = build_controller_bundle_from_args(args)
 
-
-def test_realtime_from_adapt_artifact_rejects_hubbard_reference_mode_off(
-    tmp_path: Path,
-) -> None:
-    args = build_parser().parse_args(
-        _hubbard_benchmark_exact_cli_args(tmp_path)
-        + ["--checkpoint-controller-reference-mode", "off"]
-    )
-
-    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
-        build_controller_bundle_from_args(args)
-
-
-def test_realtime_from_adapt_artifact_rejects_ionic_hubbard_reference_mode_off(
-    tmp_path: Path,
-) -> None:
-    args = build_parser().parse_args(
-        _ionic_hubbard_benchmark_exact_cli_args(tmp_path)
-        + ["--checkpoint-controller-reference-mode", "off"]
-    )
-
-    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
-        build_controller_bundle_from_args(args)
-
-
-def test_realtime_from_adapt_artifact_rejects_extended_hubbard_reference_mode_off(
-    tmp_path: Path,
-) -> None:
-    args = build_parser().parse_args(
-        _extended_hubbard_benchmark_exact_cli_args(tmp_path)
-        + ["--checkpoint-controller-reference-mode", "off"]
-    )
-
-    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
-        build_controller_bundle_from_args(args)
-
-
-def test_realtime_from_adapt_artifact_rejects_ttprime_hubbard_reference_mode_off(
-    tmp_path: Path,
-) -> None:
-    args = build_parser().parse_args(
-        _ttprime_hubbard_benchmark_exact_cli_args(tmp_path)
-        + ["--checkpoint-controller-reference-mode", "off"]
-    )
-
-    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
-        build_controller_bundle_from_args(args)
+    assert bundle["runtime_input"].resolved_problem.family_key == family_key
+    assert bundle["cfg"].mode == "off"
+    assert bundle["cfg"].reference_mode == "off"
+    assert bundle["exact_helper"] is None
 
 
 def test_realtime_from_adapt_artifact_rejects_harmonic_kerr_chain_benchmark_exact_with_non_auto_primary_density_mode(
@@ -1013,7 +1268,7 @@ def test_realtime_from_adapt_artifact_rejects_harmonic_kerr_chain_benchmark_exac
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_harmonic_kerr_chain_reference_mode_off(
+def test_realtime_from_adapt_artifact_accepts_harmonic_kerr_chain_static_off_reference_mode_off(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
@@ -1021,8 +1276,12 @@ def test_realtime_from_adapt_artifact_rejects_harmonic_kerr_chain_reference_mode
         + ["--checkpoint-controller-reference-mode", "off"]
     )
 
-    with pytest.raises(ValueError, match="reference-mode benchmark_exact|benchmark_exact"):
-        build_controller_bundle_from_args(args)
+    bundle = build_controller_bundle_from_args(args)
+
+    assert bundle["runtime_input"].resolved_problem.family_key == "harmonic_kerr_chain"
+    assert bundle["cfg"].mode == "off"
+    assert bundle["cfg"].reference_mode == "off"
+    assert bundle["exact_helper"] is None
 
 
 def test_build_controller_bundle_from_args_spin_boson_fixture_accepts_narrow_driven_neutral_route(
@@ -1343,25 +1602,30 @@ def test_build_controller_bundle_from_args_spinful_lattice_accepts_driven_exact_
 
     bundle = build_controller_bundle_from_args(args)
     controller = bundle["controller"]
-    drive_provider = getattr(controller, "_drive_coeff_provider_exyz", None)
+    drive_model = getattr(controller, "_drive_model", None)
 
     assert bundle["drive_config"] is not None
     assert bundle["exact_helper"] is not None
     assert controller.resolved_problem.family_key == family_key
-    assert getattr(controller, "_drive_model", None) is None
-    assert callable(drive_provider)
+    assert drive_model is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
+    assert str(drive_model.operator_label) == "spinful_onsite_density"
     assert getattr(controller, "_drive_aligned_density_active", False) is True
     assert str(getattr(controller, "_drive_aligned_density_label", "")).startswith(
         "drive_aligned_density"
     )
-    drive_map = dict(drive_provider(0.1))
+    drive_map = {
+        str(term.pw2strng()): float(complex(term.p_coeff).real)
+        for term in drive_model.drive_poly.return_polynomial()
+        if abs(complex(term.p_coeff)) > 1.0e-12
+    }
     assert set(drive_map) == {"eeez", "eeze", "ezee", "zeee"}
     assert drive_map["eeez"] == pytest.approx(drive_map["ezee"], abs=1.0e-12)
     assert drive_map["eeze"] == pytest.approx(drive_map["zeee"], abs=1.0e-12)
     assert drive_map["eeez"] == pytest.approx(-drive_map["eeze"], abs=1.0e-12)
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_bose_hubbard_benchmark_exact(
+def test_realtime_from_adapt_artifact_rejects_driven_bose_hubbard_benchmark_exact_without_exact_v1(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
@@ -1373,8 +1637,37 @@ def test_realtime_from_adapt_artifact_rejects_driven_bose_hubbard_benchmark_exac
         ]
     )
 
-    with pytest.raises(ValueError, match="bose_hubbard|enable-drive"):
+    with pytest.raises(ValueError, match="bose_hubbard|exact_v1"):
         build_controller_bundle_from_args(args)
+
+
+@pytest.mark.parametrize(
+    ("family_key", "args_builder"),
+    [
+        ("bose_hubbard", _bose_hubbard_benchmark_exact_cli_args),
+        ("harmonic_kerr_chain", _harmonic_kerr_chain_benchmark_exact_cli_args),
+    ],
+)
+def test_build_controller_bundle_from_args_boson_chain_accepts_driven_exact_v1_benchmark_exact_route(
+    tmp_path: Path,
+    family_key: str,
+    args_builder,
+) -> None:
+    args = build_parser().parse_args(
+        _spinful_driven_exact_v1_cli_args(tmp_path, args_builder, drive_A=0.6)
+    )
+
+    bundle = build_controller_bundle_from_args(args)
+    controller = bundle["controller"]
+    drive_model = getattr(controller, "_drive_model", None)
+
+    assert bundle["drive_config"] is not None
+    assert bundle["exact_helper"] is not None
+    assert controller.resolved_problem.family_key == family_key
+    assert drive_model is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
+    assert str(drive_model.operator_label) == "boson_onsite_number"
+    assert int(drive_model.drive_term_count) > 0
 
 
 def test_realtime_from_adapt_artifact_rejects_driven_hubbard_benchmark_exact(
@@ -1425,7 +1718,7 @@ def test_realtime_from_adapt_artifact_rejects_driven_extended_hubbard_benchmark_
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_benchmark_exact(
+def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_benchmark_exact_without_exact_v1(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
@@ -1437,11 +1730,11 @@ def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_benchmark_e
         ]
     )
 
-    with pytest.raises(ValueError, match="ttprime_hubbard|enable-drive"):
+    with pytest.raises(ValueError, match="ttprime_hubbard|exact_v1"):
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_exact_v1_as_deferred(
+def test_build_controller_bundle_from_args_ttprime_hubbard_accepts_driven_exact_v1_benchmark_exact_route(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
@@ -1452,11 +1745,28 @@ def test_realtime_from_adapt_artifact_rejects_driven_ttprime_hubbard_exact_v1_as
         )
     )
 
-    with pytest.raises(ValueError, match="ttprime_hubbard|deferred"):
-        build_controller_bundle_from_args(args)
+    bundle = build_controller_bundle_from_args(args)
+    controller = bundle["controller"]
+    drive_model = getattr(controller, "_drive_model", None)
+
+    assert bundle["drive_config"] is not None
+    assert bundle["exact_helper"] is not None
+    assert controller.resolved_problem.family_key == "ttprime_hubbard"
+    assert drive_model is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
+    assert str(drive_model.operator_label) == "spinful_onsite_density"
+    assert getattr(controller, "_drive_aligned_density_active", False) is True
+    drive_map = {
+        str(term.pw2strng()): float(complex(term.p_coeff).real)
+        for term in drive_model.drive_poly.return_polynomial()
+        if abs(complex(term.p_coeff)) > 1.0e-12
+    }
+    assert len(drive_map) == 6
+    assert any(coeff > 0.0 for coeff in drive_map.values())
+    assert any(coeff < 0.0 for coeff in drive_map.values())
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_spinless_tv_benchmark_exact(
+def test_realtime_from_adapt_artifact_rejects_driven_spinless_tv_benchmark_exact_without_exact_v1(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
@@ -1468,11 +1778,43 @@ def test_realtime_from_adapt_artifact_rejects_driven_spinless_tv_benchmark_exact
         ]
     )
 
-    with pytest.raises(ValueError, match="spinless_tv|enable-drive"):
+    with pytest.raises(ValueError, match="spinless_tv|exact_v1"):
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_spinless_tv_reference_mode_off(
+def test_build_controller_bundle_from_args_spinless_tv_accepts_driven_exact_v1_benchmark_exact_route(
+    tmp_path: Path,
+) -> None:
+    args = build_parser().parse_args(
+        _spinful_driven_exact_v1_cli_args(
+            tmp_path,
+            _spinless_tv_benchmark_exact_cli_args,
+            drive_A=0.6,
+        )
+    )
+
+    bundle = build_controller_bundle_from_args(args)
+    controller = bundle["controller"]
+    drive_model = getattr(controller, "_drive_model", None)
+
+    assert bundle["drive_config"] is not None
+    assert bundle["exact_helper"] is not None
+    assert controller.resolved_problem.family_key == "spinless_tv"
+    assert drive_model is not None
+    assert getattr(controller, "_drive_coeff_provider_exyz", None) is None
+    assert str(drive_model.operator_label) == "spinless_onsite_density"
+    drive_map = {
+        str(term.pw2strng()): float(complex(term.p_coeff).real)
+        for term in drive_model.drive_poly.return_polynomial()
+        if abs(complex(term.p_coeff)) > 1.0e-12
+    }
+    assert set(drive_map) == {"eeez", "eeze", "ezee", "zeee"}
+    assert drive_map["eeez"] == pytest.approx(drive_map["ezee"], abs=1.0e-12)
+    assert drive_map["eeze"] == pytest.approx(drive_map["zeee"], abs=1.0e-12)
+    assert drive_map["eeez"] == pytest.approx(-drive_map["eeze"], abs=1.0e-12)
+
+
+def test_realtime_from_adapt_artifact_accepts_spinless_tv_static_off_reference_mode_off(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
@@ -1480,8 +1822,12 @@ def test_realtime_from_adapt_artifact_rejects_spinless_tv_reference_mode_off(
         + ["--checkpoint-controller-reference-mode", "off"]
     )
 
-    with pytest.raises(ValueError, match="spinless_tv|benchmark_exact"):
-        build_controller_bundle_from_args(args)
+    bundle = build_controller_bundle_from_args(args)
+
+    assert bundle["runtime_input"].resolved_problem.family_key == "spinless_tv"
+    assert bundle["cfg"].mode == "off"
+    assert bundle["cfg"].reference_mode == "off"
+    assert bundle["exact_helper"] is None
 
 
 def test_realtime_from_adapt_artifact_rejects_bose_hubbard_exact_v1(
@@ -1813,7 +2159,7 @@ def test_realtime_from_adapt_artifact_rejects_spinless_tv_oracle_v1(
         build_controller_bundle_from_args(args)
 
 
-def test_realtime_from_adapt_artifact_rejects_driven_harmonic_kerr_chain_benchmark_exact(
+def test_realtime_from_adapt_artifact_rejects_driven_harmonic_kerr_chain_benchmark_exact_without_exact_v1(
     tmp_path: Path,
 ) -> None:
     args = build_parser().parse_args(
@@ -1825,7 +2171,7 @@ def test_realtime_from_adapt_artifact_rejects_driven_harmonic_kerr_chain_benchma
         ]
     )
 
-    with pytest.raises(ValueError, match="harmonic_kerr_chain|enable-drive"):
+    with pytest.raises(ValueError, match="harmonic_kerr_chain|exact_v1"):
         build_controller_bundle_from_args(args)
 
 

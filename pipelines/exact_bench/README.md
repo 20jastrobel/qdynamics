@@ -14,6 +14,7 @@ for benchmarking the hardcoded quantum algorithms.
 | File | Purpose |
 |------|---------|
 | `cross_check_suite.py` | Exact benchmark matrix across ansatz/VQE modes with JSON/PDF outputs |
+| `hh_static_ground_state_benchmark.py` | Static/no-drive HH ground-state matrix runner with normalized row/proxy sidecars |
 | `hh_noise_hardware_validation.py` | HH noisy/hardware-facing validation runner |
 | `hh_noise_robustness_seq_report.py` | Sequential HH robustness report workflow |
 | `benchmark_metrics_proxy.py` | Shared benchmark proxy metric utilities |

@@ -13,11 +13,21 @@ from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import Image as RLImage
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _OUTPUT_PDF = _REPO_ROOT / "output" / "pdf" / "phase3_fullstack_results_summary_20260420.pdf"
 _STABLE_OUTPUT_PDF = _REPO_ROOT / "output" / "pdf" / "phase3_fullstack_results_summary_latest.pdf"
+_FORMULA_IMAGE_DIR = _REPO_ROOT / "tmp" / "pdfs" / "phase3_fullstack_formula_images"
+
+
+"formula = {problem, label, latex_lines}"
+@dataclass(frozen=True)
+class HamiltonianFormulaSpec:
+    problem: str
+    label: str
+    latex_lines: tuple[str, ...]
 
 
 "entry = {problem, pool, continuation, exact, adapt, delta, depth, stop, artifact, command}"
@@ -34,6 +44,11 @@ class ResultEntry:
     artifact_path: Path
     source_label: str
     command_path: Path | None = None
+    compile_scout_path: Path | None = None
+    compiled_count_2q: int | None = None
+    compiled_depth: int | None = None
+    compiled_size: int | None = None
+    runtime_parameter_count: int | None = None
     route_note: str = ""
 
 
@@ -44,6 +59,48 @@ def _read_json(path: Path) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise TypeError(f"Expected JSON object at {path}, got {type(payload).__name__}.")
     return payload
+
+
+"compile_scout = adjacent_fake_marrakesh_compile_json(result)"
+def _compile_scout_path_for_result(path: Path) -> Path | None:
+    candidates = [
+        path.with_name("compile_scout_fake_marrakesh.json"),
+        path.with_name(f"{path.stem}_compile_scout_fake_marrakesh.json"),
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+"metrics = parse_compile_scout(compile_scout)"
+def _load_compile_metrics(path: Path) -> tuple[Path | None, int | None, int | None, int | None, int | None]:
+    compile_path = _compile_scout_path_for_result(path)
+    if compile_path is None:
+        return None, None, None, None, None
+    payload = _read_json(compile_path)
+    selected = payload.get("selected_backend", {})
+    logical = payload.get("logical_circuit", {})
+    if not isinstance(selected, dict):
+        selected = {}
+    if not isinstance(logical, dict):
+        logical = {}
+
+    def _maybe_int(value: Any) -> int | None:
+        try:
+            if value is None:
+                return None
+            return int(value)
+        except Exception:
+            return None
+
+    return (
+        compile_path,
+        _maybe_int(selected.get("compiled_count_2q")),
+        _maybe_int(selected.get("compiled_depth")),
+        _maybe_int(selected.get("compiled_size")),
+        _maybe_int(logical.get("runtime_parameter_count")),
+    )
 
 
 "entry = parse(payload, metadata)"
@@ -74,6 +131,7 @@ def _load_entry(
     stop_reason = str(adapt_block.get("stop_reason"))
     if exact_energy is None or adapt_energy is None:
         raise KeyError(f"Missing exact or adapt energy in {path}.")
+    compile_path, compiled_count_2q, compiled_depth, compiled_size, runtime_parameter_count = _load_compile_metrics(path)
     return ResultEntry(
         problem=problem,
         pool=pool,
@@ -86,6 +144,11 @@ def _load_entry(
         artifact_path=path,
         source_label=source_label,
         command_path=command_path,
+        compile_scout_path=compile_path,
+        compiled_count_2q=compiled_count_2q,
+        compiled_depth=compiled_depth,
+        compiled_size=compiled_size,
+        runtime_parameter_count=runtime_parameter_count,
         route_note=route_note,
     )
 
@@ -219,6 +282,194 @@ def _bullet(text: str, style: ParagraphStyle) -> Paragraph:
     return Paragraph("- " + escape(text), style)
 
 
+"specs = second_quantized_hamiltonian_formulae()"
+def _hamiltonian_formula_specs() -> list[HamiltonianFormulaSpec]:
+    return [
+        HamiltonianFormulaSpec(
+            problem="molecular_restricted_closed_shell",
+            label="Molecular restricted closed shell",
+            latex_lines=(
+                r"\hat H_{\mathrm{mol}}=E_{\mathrm{nuc}}I+\sum_{pq}h_{pq}\hat c_p^\dagger\hat c_q",
+                r"+\frac{1}{2}\sum_{pqrs}g_{pqrs}\hat c_p^\dagger\hat c_q^\dagger\hat c_s\hat c_r",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="hubbard",
+            label="Hubbard",
+            latex_lines=(
+                r"\hat H_{\mathrm{Hub}}=-t\sum_{\langle i,j\rangle,\sigma}(\hat c_{i\sigma}^\dagger\hat c_{j\sigma}+\mathrm{h.c.})",
+                r"+U\sum_i\hat n_{i\uparrow}\hat n_{i\downarrow}-\sum_{i,\sigma}v_i\hat n_{i\sigma}",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="hh",
+            label="Hubbard-Holstein",
+            latex_lines=(
+                r"\hat H_{\mathrm{HH}}=\hat H_{\mathrm{Hub}}+\omega_0\sum_i(\hat n_{b,i}+\frac{1}{2}I)",
+                r"+g\sum_i\hat x_i(\hat n_i-\bar n I),\quad \hat x_i=\hat b_i^\dagger+\hat b_i",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="ionic_hubbard",
+            label="Ionic Hubbard",
+            latex_lines=(
+                r"\hat H_{\mathrm{ionic}}=-t\sum_{\langle i,j\rangle,\sigma}(\hat c_{i\sigma}^\dagger\hat c_{j\sigma}+\mathrm{h.c.})",
+                r"+U\sum_i\hat n_{i\uparrow}\hat n_{i\downarrow}-\Delta\sum_{i,\sigma}(-1)^i\hat n_{i\sigma}",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="extended_hubbard",
+            label="Extended Hubbard",
+            latex_lines=(
+                r"\hat H_{\mathrm{ext}}=-t\sum_{\langle i,j\rangle,\sigma}(\hat c_{i\sigma}^\dagger\hat c_{j\sigma}+\mathrm{h.c.})",
+                r"+U\sum_i\hat n_{i\uparrow}\hat n_{i\downarrow}+V\sum_{\langle i,j\rangle}\hat n_i\hat n_j-\sum_i\mu_i\hat n_i",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="ttprime_hubbard",
+            label="t-t'-U Hubbard",
+            latex_lines=(
+                r"\hat H_{t,t',U}=-t\sum_{\langle i,j\rangle,\sigma}(\hat c_{i\sigma}^\dagger\hat c_{j\sigma}+\mathrm{h.c.})",
+                r"-t'\sum_{\langle\langle i,j\rangle\rangle,\sigma}(\hat c_{i\sigma}^\dagger\hat c_{j\sigma}+\mathrm{h.c.})+U\sum_i\hat n_{i\uparrow}\hat n_{i\downarrow}",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="spinless_tv",
+            label="Spinless t-V",
+            latex_lines=(
+                r"\hat H_{tV}=-t\sum_{\langle i,j\rangle}(\hat c_i^\dagger\hat c_j+\mathrm{h.c.})",
+                r"+V\sum_{\langle i,j\rangle}\hat n_i\hat n_j-\sum_i v_i\hat n_i",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="spin_boson",
+            label="Spin-boson / Rabi surrogate",
+            latex_lines=(
+                r"\hat H_{\mathrm{SB}}=-t(\hat c_g^\dagger\hat c_e+\hat c_e^\dagger\hat c_g)+\Delta(\hat n_e-\hat n_g)",
+                r"+\omega_0(\hat b^\dagger\hat b+\frac{1}{2}I)+u\hat x_b(\hat c_g^\dagger\hat c_e+\mathrm{h.c.})+g\hat x_b(\hat n_e-\hat n_g)",
+                r"\hat x_b=\hat b^\dagger+\hat b,\qquad \hat n_g+\hat n_e=I",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="bose_hubbard",
+            label="Bose-Hubbard",
+            latex_lines=(
+                r"\hat H_{\mathrm{BH}}=-t\sum_{\langle i,j\rangle}(\hat b_i^\dagger\hat b_j+\mathrm{h.c.})+\omega_0\sum_i(\hat n_i+\frac{1}{2}I)",
+                r"+\frac{U}{2}\sum_i\hat n_i(\hat n_i-I)+\Delta\sum_i(-1)^i\hat n_i",
+            ),
+        ),
+        HamiltonianFormulaSpec(
+            problem="harmonic_kerr_chain",
+            label="Harmonic Kerr chain",
+            latex_lines=(
+                r"\hat H_{\mathrm{HKC}}=\omega_0\sum_i(\hat n_i+\frac{1}{2}I)+\frac{U}{2}\sum_i\hat n_i(\hat n_i-I)",
+                r"-t\sum_{\langle i,j\rangle}\hat x_i\hat x_j+\Delta\sum_i\hat x_i,\quad \hat x_i=\hat b_i^\dagger+\hat b_i",
+            ),
+        ),
+    ]
+
+
+"path = render_formula_page(entries)"
+def _render_hamiltonian_formula_page(entries: list[ResultEntry]) -> Path:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    entry_by_problem = {entry.problem: entry for entry in entries}
+    specs_by_problem = {spec.problem: spec for spec in _hamiltonian_formula_specs()}
+    specs = [specs_by_problem[entry.problem] for entry in entries if entry.problem in specs_by_problem]
+
+    _FORMULA_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = _FORMULA_IMAGE_DIR / "second_quantized_hamiltonians.png"
+
+    fig = plt.figure(figsize=(10.1, 7.18), dpi=220)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_axis_off()
+    ax.text(
+        0.02,
+        0.965,
+        "Second-quantized Hamiltonians and current $|\\Delta E|$",
+        fontsize=13,
+        fontweight="bold",
+        va="top",
+    )
+    ax.text(
+        0.02,
+        0.925,
+        "Symbolic forms use the repo sign conventions for static-ADAPT Hamiltonian builders; $|\\Delta E|=|E_{\\mathrm{ADAPT}}-E_{\\mathrm{exact}}|$.",
+        fontsize=7.6,
+        va="top",
+        color="#333333",
+    )
+
+    cols = 2
+    rows = 5
+    lefts = [0.02, 0.51]
+    top = 0.89
+    bottom = 0.045
+    gap_y = 0.011
+    cell_w = 0.47
+    cell_h = (top - bottom - (rows - 1) * gap_y) / rows
+
+    for idx, spec in enumerate(specs):
+        col = idx // rows
+        row = idx % rows
+        if col >= cols:
+            break
+        x = lefts[col]
+        y = top - (row + 1) * cell_h - row * gap_y
+        ax.add_patch(
+            Rectangle(
+                (x, y),
+                cell_w,
+                cell_h,
+                linewidth=0.45,
+                edgecolor="#8a8f98",
+                facecolor="#f8fafc" if idx % 2 == 0 else "#ffffff",
+            )
+        )
+        entry = entry_by_problem[spec.problem]
+        ax.text(
+            x + 0.008,
+            y + cell_h - 0.018,
+            f"{spec.label}",
+            fontsize=8.2,
+            fontweight="bold",
+            va="top",
+            color="#111111",
+        )
+        ax.text(
+            x + cell_w - 0.008,
+            y + cell_h - 0.018,
+            f"$|\\Delta E|={_fmt_delta_table(entry.delta_e)}$",
+            fontsize=8.0,
+            fontweight="bold",
+            va="top",
+            ha="right",
+            color="#111111",
+        )
+        line_y = y + cell_h - 0.052
+        line_gap = 0.030 if len(spec.latex_lines) <= 2 else 0.025
+        fontsize = 7.6 if len(spec.latex_lines) <= 2 else 7.0
+        for line in spec.latex_lines:
+            ax.text(
+                x + 0.010,
+                line_y,
+                f"${line}$",
+                fontsize=fontsize,
+                va="top",
+                color="#111111",
+                clip_on=True,
+            )
+            line_y -= line_gap
+
+    fig.savefig(output_path, dpi=220, bbox_inches="tight", pad_inches=0.02)
+    plt.close(fig)
+    return output_path
+
+
 def _draw_footer(canvas: Canvas, _doc: SimpleDocTemplate) -> None:
     canvas.saveState()
     canvas.setFont("Helvetica", 7)
@@ -288,6 +539,7 @@ def _build_story(entries: list[ResultEntry]) -> list[Any]:
         "Primary entrypoint for new runs: python -m pipelines.static_adapt.adapt_pipeline. The hardcoded ADAPT wrapper remains compatibility-only.",
         "Continuation mode: phase3_v1 for every listed result.",
         "Primary metric: abs_dE = abs(E_ADAPT - E_exact). Lower is better.",
+        "Compiled circuit metrics: final saved scaffolds were post-hoc compile-scouted to FakeMarrakesh with seed_transpiler=7 and optimization_level=1; reported 2Q and circuit depth are backend/transpiler-dependent.",
         "Pool policy: full_meta for every non-HH problem; HH is listed on pareto_lean because that is the documented reduced winning HH reference.",
         "New improvements: generic beam rerun for extended_hubbard and ionic_hubbard; focused Optuna full_meta recovery for hubbard; 20260420 family Optuna recoveries for spin_boson, ttprime_hubbard, harmonic_kerr_chain, and spinless_tv. Bose_hubbard is listed from the current Optuna best but remains unresolved.",
         "Data source: artifact JSON files in artifacts/agent_runs/. Command scripts are listed when available.",
@@ -305,7 +557,9 @@ def _build_story(entries: list[ResultEntry]) -> list[Any]:
         "Exact",
         "ADAPT",
         "abs_dE",
-        "Depth",
+        "A depth",
+        "2Q",
+        "C depth",
         "Stop",
         "Source",
     ]]
@@ -318,6 +572,8 @@ def _build_story(entries: list[ResultEntry]) -> list[Any]:
             _fmt_energy_table(entry.adapt_energy),
             _fmt_delta_table(entry.delta_e),
             str(entry.depth),
+            "" if entry.compiled_count_2q is None else str(entry.compiled_count_2q),
+            "" if entry.compiled_depth is None else str(entry.compiled_depth),
             _p(entry.stop_reason, small),
             _p(entry.source_label, small),
         ])
@@ -325,7 +581,19 @@ def _build_story(entries: list[ResultEntry]) -> list[Any]:
     leaderboard = Table(
         table_rows,
         repeatRows=1,
-        colWidths=[0.35 * inch, 1.50 * inch, 0.78 * inch, 0.85 * inch, 0.85 * inch, 0.85 * inch, 0.42 * inch, 0.75 * inch, 3.20 * inch],
+        colWidths=[
+            0.32 * inch,
+            1.32 * inch,
+            0.68 * inch,
+            0.74 * inch,
+            0.74 * inch,
+            0.72 * inch,
+            0.56 * inch,
+            0.45 * inch,
+            0.55 * inch,
+            0.64 * inch,
+            2.78 * inch,
+        ],
     )
     leaderboard.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#d9e2f3")),
@@ -340,6 +608,11 @@ def _build_story(entries: list[ResultEntry]) -> list[Any]:
     ]))
     story.append(leaderboard)
     story.append(PageBreak())
+
+    formula_page = _render_hamiltonian_formula_page(entries)
+    story.append(RLImage(str(formula_page), width=10.08 * inch, height=7.16 * inch))
+    story.append(PageBreak())
+
     story.append(_p("Headline interpretation", heading))
     for line in [
         "The old Hubbard Hamiltonian has not regressed: uccsd still reaches abs_dE about 2.55e-9, and full_meta reaches abs_dE about 5.11e-15 once Optuna finds adequate route settings.",
@@ -359,10 +632,16 @@ def _build_story(entries: list[ResultEntry]) -> list[Any]:
             f"ADAPT energy: {_fmt(entry.adapt_energy)}",
             f"abs_dE: {_fmt(entry.delta_e)}",
             f"ansatz depth: {entry.depth}",
+            f"runtime parameter count: {entry.runtime_parameter_count if entry.runtime_parameter_count is not None else 'not recorded'}",
+            f"compiled 2Q gate count: {entry.compiled_count_2q if entry.compiled_count_2q is not None else 'not recorded'}",
+            f"compiled circuit depth: {entry.compiled_depth if entry.compiled_depth is not None else 'not recorded'}",
+            f"compiled circuit size: {entry.compiled_size if entry.compiled_size is not None else 'not recorded'}",
             f"stop reason: {entry.stop_reason}",
             f"source label: {entry.source_label}",
             f"artifact: {_rel(entry.artifact_path)}",
         ]
+        if entry.compile_scout_path is not None:
+            detail_lines.append(f"compile scout: {_rel(entry.compile_scout_path)}")
         if entry.command_path is not None:
             detail_lines.append(f"command script: {_rel(entry.command_path)}")
         if entry.route_note:
@@ -432,7 +711,11 @@ def _build_story(entries: list[ResultEntry]) -> list[Any]:
         story.append(_p(f"target_abs_dE: {_fmt(entry.delta_e)}", mono))
         story.append(_p(f"target_energy: {_fmt(entry.adapt_energy)}", mono))
         story.append(_p(f"exact_energy: {_fmt(entry.exact_energy)}", mono))
+        story.append(_p(f"compiled_2q_fake_marrakesh_seed7_opt1: {entry.compiled_count_2q}", mono))
+        story.append(_p(f"compiled_depth_fake_marrakesh_seed7_opt1: {entry.compiled_depth}", mono))
         story.append(_p(f"result_json: {_rel(entry.artifact_path)}", mono))
+        if entry.compile_scout_path is not None:
+            story.append(_p(f"compile_scout_json: {_rel(entry.compile_scout_path)}", mono))
         if entry.command_path is not None:
             story.append(_p(f"replay: bash {_rel(entry.command_path)}", mono))
         else:

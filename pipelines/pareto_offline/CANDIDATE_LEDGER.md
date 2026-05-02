@@ -3,7 +3,7 @@
 > Neutral Path B candidate ledger for recovery and replayability only. This file records
 > candidate bundles and paths; it does not declare winners.
 
-- Generated UTC: `2026-04-19T15:00:48Z`
+- Generated UTC: `2026-04-20T14:50:52Z`
 - Default refresh command: `python -m pipelines.pareto_offline --report ledger --output-markdown pipelines/pareto_offline/CANDIDATE_LEDGER.md`
 - Scope: `pipelines/pareto_offline/` proposal-lane bookkeeping only.
 

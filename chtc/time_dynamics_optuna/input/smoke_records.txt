@@ -1,0 +1,2 @@
+td_smoke_hubbard_A0p2_exact_v1
+td_smoke_hubbard_strict_qpu_faithful

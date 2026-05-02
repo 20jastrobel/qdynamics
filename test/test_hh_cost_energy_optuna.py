@@ -21,6 +21,7 @@ from pipelines.exact_bench.hh_cost_energy_optuna import (
     _compile_scout_path_for_artifact_dir,
     _compute_constraints,
     _extract_command_line_from_script,
+    _effective_trial_params,
     _filter_args_for_entrypoint,
     _lane_union_param_space,
     _objective_lexicographic,
@@ -154,6 +155,10 @@ def test_resolved_default_preset_space_is_current_route() -> None:
     space = _preset_param_space("resolved_default")
     assert space["selector_geometry_mode"] == ["base", "reduced", "raw_exact", "proxy_reduced"]
     assert "transpile_single_v1" in space["selection_cost_mode"]
+    assert space["maturity_shortlist_profile"] == ["base", "cap_ramp_narrow", "cap_ramp_medium"]
+    assert space["maturity_shot_profile"] == ["base", "late_x2", "late_x4_phase23"]
+    assert space["phase_live_profile"] == ["base", "keep_all", "phase3_early_null"]
+    assert space["prune_witness_profile"] == ["base", "relaxed_required", "strict_required"]
 
 
 def test_manual_resolved_default_preset_uses_static_adapt_entrypoint() -> None:
@@ -205,6 +210,10 @@ def test_legacy_lane_uses_legacy_search_space() -> None:
     assert "shortlist_pauli_children_v1" in space["runtime_split_mode"]
     assert "transpile_single_v1" in space["selection_cost_mode"]
     assert 32 in space["adapt_max_depth"]
+    assert space["maturity_shortlist_profile"] == ["base"]
+    assert space["maturity_shot_profile"] == ["base"]
+    assert space["phase_live_profile"] == ["base"]
+    assert space["prune_witness_profile"] == ["base"]
 
 
 def test_available_presets_for_lane_includes_resolved_default() -> None:
@@ -253,6 +262,10 @@ def test_legacy_trial_overrides_survive_entrypoint_filter() -> None:
     assert "--adapt-spsa-a" in filtered
     assert "--adapt-spsa-c" in filtered
     assert "--adapt-spsa-A" in filtered
+    assert "--phase1-maturity-cap-min" not in filtered
+    assert "--phase-maturity-shot-max" not in filtered
+    assert "--phase-live-hysteresis-enabled" not in filtered
+    assert "--phase1-prune-collapse-ratio" not in filtered
     assert dropped == []
 
 
@@ -268,6 +281,10 @@ def test_current_trial_overrides_force_spsa_even_from_powell_seed() -> None:
         selection_cost_mode="base",
         motif_mode="off",
         phase1_prune_mode="off",
+        maturity_shortlist_profile="cap_ramp_narrow",
+        maturity_shot_profile="late_x4_phase23",
+        phase_live_profile="phase3_early_null",
+        prune_witness_profile="strict_required",
     )
     overridden = _apply_trial_overrides(params, preset.pipeline_args)
     assert "--adapt-inner-optimizer" in overridden
@@ -279,6 +296,52 @@ def test_current_trial_overrides_force_spsa_even_from_powell_seed() -> None:
     assert "--phase3-runtime-split-mode" in overridden
     assert overridden[overridden.index("--phase3-runtime-split-mode") + 1] == "off"
     assert "shortlist_pauli_children_v1" not in overridden
+    assert overridden[overridden.index("--phase1-maturity-cap-min") + 1] == "12"
+    assert overridden[overridden.index("--phase3-maturity-cap-max") + 1] == "16"
+    assert overridden[overridden.index("--phase-maturity-shot-max") + 1] == "4"
+    assert overridden[overridden.index("--phase3-maturity-shot-cap") + 1] == "4"
+    assert "--phase-live-hysteresis-enabled" in overridden
+    assert "--phase-live-hysteresis-disabled" not in overridden
+    assert overridden[overridden.index("--phase3-null-nrem-high-threshold") + 1] == "0.75"
+    assert overridden[overridden.index("--phase3-hysteresis-steps") + 1] == "1"
+    assert overridden[overridden.index("--phase1-prune-collapse-ratio") + 1] == "0.2"
+    assert overridden[overridden.index("--phase1-prune-collapse-min-observations") + 1] == "4"
+
+
+def test_current_profiles_clear_seeded_conflicting_profile_flags() -> None:
+    params = TrialParams(
+        base_preset="resolved_default",
+        adapt_max_depth=24,
+        phase_live_profile="keep_all",
+        prune_witness_profile="relaxed_required",
+    )
+    overridden = _apply_trial_overrides(
+        params,
+        [
+            "--phase1-prune-amplitude-witness-optional",
+            "--phase-live-hysteresis-enabled",
+            "--phase3-null-nrem-high-threshold",
+            "0.9",
+            "--phase3-hysteresis-steps",
+            "7",
+        ],
+    )
+    assert "--phase1-prune-amplitude-witness-optional" not in overridden
+    assert "--phase1-prune-amplitude-witness-required" in overridden
+    assert "--phase-live-hysteresis-enabled" not in overridden
+    assert "--phase-live-hysteresis-disabled" in overridden
+    assert "--phase3-null-nrem-high-threshold" not in overridden
+    assert "--phase3-hysteresis-steps" not in overridden
+
+
+def test_unknown_current_profile_raises_value_error() -> None:
+    params = TrialParams(
+        base_preset="resolved_default",
+        adapt_max_depth=24,
+        maturity_shot_profile="typo",
+    )
+    with pytest.raises(ValueError, match="Unknown maturity_shot_profile"):
+        _apply_trial_overrides(params, [])
 
 
 def test_current_warm_start_params_normalize_archival_runtime_split_to_off() -> None:
@@ -289,7 +352,14 @@ def test_current_warm_start_params_normalize_archival_runtime_split_to_off() -> 
 def test_build_trial_command_uses_static_adapt_entrypoint_for_current_route(tmp_path: Path) -> None:
     command, dropped, env_overrides, effective = _build_trial_command(
         python_bin=sys.executable,
-        params=TrialParams(base_preset="resolved_default", adapt_max_depth=24),
+        params=TrialParams(
+            base_preset="resolved_default",
+            adapt_max_depth=24,
+            maturity_shortlist_profile="cap_ramp_medium",
+            maturity_shot_profile="late_x2",
+            phase_live_profile="keep_all",
+            prune_witness_profile="relaxed_required",
+        ),
         case_dir=tmp_path / "case",
     )
     assert command[:4] == [
@@ -301,6 +371,53 @@ def test_build_trial_command_uses_static_adapt_entrypoint_for_current_route(tmp_
     assert dropped == []
     assert env_overrides == ()
     assert effective["base_preset"] == "resolved_default"
+    assert effective["maturity_shortlist_profile"] == "cap_ramp_medium"
+    assert effective["maturity_shot_profile"] == "late_x2"
+    assert effective["phase_live_profile"] == "keep_all"
+    assert effective["prune_witness_profile"] == "relaxed_required"
+    assert "--phase1-maturity-cap-min" in command
+    assert command[command.index("--phase1-maturity-cap-min") + 1] == "24"
+    assert "--phase-maturity-shot-max" in command
+    assert command[command.index("--phase-maturity-shot-max") + 1] == "2"
+    assert "--phase-live-hysteresis-disabled" in command
+    assert "--phase1-prune-collapse-ratio" in command
+    assert command[command.index("--phase1-prune-collapse-ratio") + 1] == "0.5"
+
+
+def test_effective_trial_params_marks_dropped_maturity_profiles_inactive() -> None:
+    params = TrialParams(
+        base_preset="resolved_default",
+        adapt_max_depth=24,
+        maturity_shortlist_profile="cap_ramp_narrow",
+        maturity_shot_profile="late_x2",
+        phase_live_profile="phase3_early_null",
+        prune_witness_profile="strict_required",
+    )
+    effective = _effective_trial_params(
+        params,
+        [
+            "--phase1-maturity-cap-min",
+            "12",
+            "--phase-maturity-shot-max",
+            "4",
+            "--phase3-hysteresis-steps",
+            "1",
+            "--phase1-prune-collapse-ratio",
+            "0.2",
+        ],
+    )
+    assert effective["maturity_shortlist_profile"] == "inactive"
+    assert effective["maturity_shot_profile"] == "inactive"
+    assert effective["phase_live_profile"] == "inactive"
+    assert effective["prune_witness_profile"] == "inactive"
+    assert _compute_constraints(
+        abs_delta_e=5.0e-5,
+        epsilon_abs_delta_e=1.0e-4,
+        returncode=0,
+        compile_returncode=0,
+        compiled_count_2q=80,
+        dropped_search_flags=["--phase1-maturity-cap-min"],
+    ) == [0.0, 1.0]
 
 
 def test_legacy_warm_start_params_keep_shortlist_runtime_split() -> None:
