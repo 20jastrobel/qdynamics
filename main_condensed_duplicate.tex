@@ -575,6 +575,37 @@ Hubbard--Holstein & $0/5$ & $0/4$ & $180/585$ & $78/244$ \\
 \end{center}
 \end{widetext}
 
+The same selected Optuna rows also have trajectory-level convergence diagnostics. Table~\ref{tab:hamiltonian_specific_convergence} reports the exact-diagnostic energy and site-occupation errors accumulated over the $t=8$ trajectory. The initial energy mismatch is at roundoff for these rows, so the table focuses on final, mean, and maximum trajectory errors rather than reprinting the near-zero initial column.
+
+\begin{widetext}
+\inlinetablecaption{tab:hamiltonian_specific_convergence}{Hamiltonian-specific optimized trajectory convergence diagnostics for the selected Optuna rows in Fig.~\ref{fig:hamiltonian_generic_drive_overlay}. Energy and site errors are exact-diagnostic labels evaluated after the controller trajectory is produced.}
+\begin{center}
+\scriptsize
+\begin{ruledtabular}
+\begin{tabular}{lcccccc}
+Family & drive $A$ & trial & final $|\Delta E|$ & mean $|\Delta E|$ & max $|\Delta E|$ & final site err. \\
+\colrule
+Hubbard & $0.2$ & 0008 & $9.16\!\times\!10^{-6}$ & $7.86\!\times\!10^{-6}$ & $1.36\!\times\!10^{-5}$ & $1.94\!\times\!10^{-4}$ \\
+Hubbard & $0.6$ & 0017 & $7.27\!\times\!10^{-4}$ & $6.08\!\times\!10^{-4}$ & $1.04\!\times\!10^{-3}$ & $1.84\!\times\!10^{-3}$ \\
+Ionic Hubbard & $0.2$ & 0022 & $2.54\!\times\!10^{-4}$ & $4.89\!\times\!10^{-5}$ & $2.54\!\times\!10^{-4}$ & $7.27\!\times\!10^{-3}$ \\
+Ionic Hubbard & $0.6$ & 0015 & $9.19\!\times\!10^{-5}$ & $1.00\!\times\!10^{-4}$ & $2.12\!\times\!10^{-4}$ & $8.72\!\times\!10^{-4}$ \\
+Extended Hubbard & $0.2$ & 0000 & $3.84\!\times\!10^{-5}$ & $3.01\!\times\!10^{-5}$ & $3.95\!\times\!10^{-5}$ & $4.29\!\times\!10^{-5}$ \\
+Extended Hubbard & $0.6$ & 0003 & $1.01\!\times\!10^{-3}$ & $9.18\!\times\!10^{-4}$ & $1.52\!\times\!10^{-3}$ & $8.09\!\times\!10^{-3}$ \\
+Spinless $t$--$V$ & $0.2$ & 0008 & $8.58\!\times\!10^{-6}$ & $7.44\!\times\!10^{-6}$ & $8.58\!\times\!10^{-6}$ & $1.89\!\times\!10^{-5}$ \\
+Spinless $t$--$V$ & $0.6$ & 0015 & $7.45\!\times\!10^{-6}$ & $6.41\!\times\!10^{-6}$ & $7.91\!\times\!10^{-6}$ & $6.98\!\times\!10^{-6}$ \\
+Spin boson & $0.2$ & 0009 & $1.04\!\times\!10^{-7}$ & $5.08\!\times\!10^{-8}$ & $2.36\!\times\!10^{-7}$ & $1.82\!\times\!10^{-5}$ \\
+Spin boson & $0.6$ & 0009 & $9.36\!\times\!10^{-7}$ & $4.56\!\times\!10^{-7}$ & $2.13\!\times\!10^{-6}$ & $5.33\!\times\!10^{-5}$ \\
+Bose--Hubbard & $0.2$ & 0020 & $1.12\!\times\!10^{-6}$ & $9.64\!\times\!10^{-7}$ & $1.19\!\times\!10^{-6}$ & $2.97\!\times\!10^{-6}$ \\
+Bose--Hubbard & $0.6$ & 0008 & $9.56\!\times\!10^{-6}$ & $8.23\!\times\!10^{-6}$ & $1.01\!\times\!10^{-5}$ & $7.97\!\times\!10^{-6}$ \\
+Harmonic Kerr chain & $0.2$ & 0006 & $2.32\!\times\!10^{-7}$ & $3.02\!\times\!10^{-7}$ & $5.13\!\times\!10^{-7}$ & $2.77\!\times\!10^{-6}$ \\
+Harmonic Kerr chain & $0.6$ & 0006 & $3.60\!\times\!10^{-6}$ & $3.44\!\times\!10^{-6}$ & $4.92\!\times\!10^{-6}$ & $4.67\!\times\!10^{-6}$ \\
+Hubbard--Holstein & $0.2$ & 0006 & $1.67\!\times\!10^{-4}$ & $1.34\!\times\!10^{-4}$ & $1.67\!\times\!10^{-4}$ & $5.23\!\times\!10^{-3}$ \\
+Hubbard--Holstein & $0.6$ & 0020 & $2.20\!\times\!10^{-3}$ & $1.80\!\times\!10^{-3}$ & $2.25\!\times\!10^{-3}$ & $1.29\!\times\!10^{-2}$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{center}
+\end{widetext}
+
 \subsection{Spectral and cutoff validation}
 
 The final spectral diagnostic is a QSE/ED cutoff check rather than a claim that every driven spectrum scalar has already been post-processed. The local QSE basis reproduces the $\phmax=1$ exact ground level to roundoff and exposes the physically separate cutoff stress against $\phmax=4$.
