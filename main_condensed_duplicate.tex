@@ -84,6 +84,7 @@ Strong electron--phonon coupling combines electronic correlation with truncated 
 
 \maketitle
 
+
 \section{Introduction}
 
 \structlabel{Problem, Hamiltonian, importance of solving it}
@@ -132,59 +133,65 @@ We then send this selected resource-aware ansatz into a noise-regularized McLach
 \section{Part I: Static ADAPT controller}
 \label{sec:static_method}
 
-\subsection{Candidate--position records}
+\subsection{Three-phase generator-position ranking}
 
-Using the ansatz-structure convention above, a candidate--position record $r=(m,p)$ pairs a pool generator $A_m$ with an admissible insertion slot $p$ and proposes the inserted operator structure $\Oset_r^+=\Oset\oplus_p A_m$. For this record, let $U_{>p}$ denote the already-present circuit block to the left of the insertion point and define the dressed generator $\widetilde A_r=U_{>p}A_mU_{>p}^{\dagger}$. The projected candidate tangent is
-\begin{equation}
-d_r=-\ii \widetilde A_r\ket{\psi},
-\qquad
-\bar\tau_r=Q_{\psi}d_r,
-\qquad
-Q_{\psi}=I-\ket{\psi}\bra{\psi}.
-\label{eq:record_tangent}
-\end{equation}
-The controller ranks records by expected local improvement per resource burden.
-
-\subsection{Three-phase geometric and resource-aware ranking}
-
-A staged shortlist reduces the live record set before commit-grade evaluation. Phase 1 scores the broad candidate--position surface with cheap uncertainty and resource proxies, Phase 2 reranks the retained records with tangent novelty and curvature information, and Phase 3 applies the reduced-window geometry used for admission, batching, and beam continuation.
-
-Phase 1 is a cheap uncertainty-aware trust-region score. With gradient estimate $g_r=2\Re\langle\psi|H|d_r\rangle$, standard error $\sigma_r$, lower-confidence magnitude
-\begin{equation}
-g_{\rm lcb}(r)=\max\{|g_r|-z_{\alpha}\sigma_r,0\},
-\label{eq:lcb_gradient}
-\end{equation}
-Here $z_{\alpha}$ is the one-sided normal quantile fixing the lower-confidence level, $\sigma_r$ is the standard error of the gradient estimator for record $r$, and $|g_r|$ is the magnitude of the local gradient signal along the dressed tangent direction.
-Define also the regularized raw tangent scale $F_{\rm raw}(r)=\langle\bar\tau_r,\bar\tau_r\rangle+\eps_F$. The one-coordinate trust-region proxy is
-\begin{equation}
-\begin{split}
-\Delta E_{1,\TR}(r)={}&\max_{|\alpha|\le \rho/\sqrt{F_{\rm raw}(r)}} \\
-&\left[g_{\rm lcb}(r)|\alpha|-\frac12\lambda_FF_{\rm raw}(r)\alpha^2\right].
-\end{split}
-\label{eq:phase1_gain}
-\end{equation}
-The Phase-1 score is
-\begin{equation}
-S_1(r;t)=\frac{\Delta E_{1,\TR}(r)}{1+K_1(r;t)}.
-\label{eq:phase1_score}
-\end{equation}
-The denominator contains the dimensionless hardware-cost proxy $K_1(r;t)$, computed online from pre-run proxy rules and inexpensive pool metadata. It combines estimated two-qubit count, layout-sensitive two-qubit depth, new parameter cost, measurement-group or shot cost, and remaining-budget pressure. Each raw feature is centered and scaled over the live record family before weighting, so $K_1$ compares candidates within the current selector state as a relative selection pressure. Phase-2 and Phase-3 penalties $K_2$ and $K_3$ use the same cost families with phase-specific weights and more accurate estimates.
-
-The ambiguous proxies require explicit definition. Write
-$A_m=\sum_{\ell}a_{m\ell}P_{m\ell}$ and
-$\operatorname{supp}(P)=\{q:P_q\ne I\}$. For a Pauli exponential compiled by a CNOT ladder, the selector uses
+Contrary to traditional ADAPT, which appends a generator $A$ at the tail of the gate-sequence ansatz, SNAKE considers a window of available insertion points within the existing gate sequence, $U(\theta)$. The effect of inserting generator $A_m$ at position $p$ is equivalent to conjugation of $A_m$ by the ansatz gates that follow the insertion. That is, for a candidate--position record $r=(m,p)$,
 \begin{equation}
 \begin{aligned}
-\widehat C_{\twq}(r)
-&=\sum_{\ell}2\,[|\operatorname{supp}(P_{m\ell})|-1]_+,\\
-\widehat D_{\twq}(r)
-&=\sum_{\ell}2\,\operatorname{span}_{\mathcal L}
-\bigl(\operatorname{supp}(P_{m\ell})\bigr),
+[U(\theta)]_r^+\ket{\psi}
+&=U(\theta)\oplus_p A_m\ket{\psi},\\
+\tau_r
+&=U_{>p}A_mU_{>p}^{\dagger}\ket{\psi}\\
+&=\partial_\alpha\ket{\psi_r(\theta\oplus\alpha)}\big|_{\alpha=0} .
 \end{aligned}
-\label{eq:pauli_cost_proxy}
+\label{eq:candidate_position_tangent}
 \end{equation}
-where $\operatorname{span}_{\mathcal L}(S)$ is the number of edges in the shortest connected subgraph of the layout graph $\mathcal L$ containing $S$, and is zero for $|S|\le1$. The parameter proxy is the precomputed number of new free amplitudes, equal to one for a single inserted record in the default ansatz structure. For measurement burden, the gradient observable
-$O_r=i[H,\widetilde A_r]$ is partitioned into qubit-wise commuting groups $O_{r,b}=\sum_{\ell\in B_{r,b}}c_{r,b\ell}P_{r,b\ell}$. If $\mathcal B_r^{\rm new}$ denotes groups not already covered by measurement reuse, the shot proxy scales as
+In the limit $p=|U(\theta)|+1$, the insertion rule recovers traditional append-only ADAPT.
+
+Because subsequent candidate-scoring mechanisms can be expensive, we introduce a tripartite scoring mechanism that incrementally reduces the candidate set whilst increasing the shot burden. Briefly, Phase 1 scores the broad candidate--position surface with cheap uncertainty, hardware proxies, and a Fubini--Study trust region; Phase 2 reranks the retained record set using tangent novelty and curvature information; and Phase 3 applies the local reduced-window relaxation geometry used for final admission, batching, and beam continuation. Because shot cost increases with gate depth and live decision precision, we make shortlisting pressure iteration-dependent, with eventual retirement of expensive phases starting with Phase 3, followed by Phase 2, and finally algorithm termination by energy plateau or circuit-budget constraints.
+
+\subsubsection{Phase I}
+
+Phase 1 scoring takes the form
+\begin{equation}
+S_1(r;t)=\frac{\Delta E_1(r)}{1+K(r;t)} .
+\label{eq:phase1_score}
+\end{equation}
+Here $K(r;t)$ denotes the hardware cost of candidate $r$, and $\Delta E_1(r)$ is a shot-noise uncertainty-aware energy-gradient gain inside a Fubini--Study metric trust region:
+\begin{equation}
+\Delta E_1(r)=\max_{|\alpha|\le \rho/\sqrt{F(r)}}
+\left[g(r)|\alpha|-\frac{\lambda_FF_{\rm raw}(r)\alpha^2}{2}\right] .
+\label{eq:phase1_gain}
+\end{equation}
+The lower-confidence gradient estimate is
+\begin{equation}
+g(r)=\max\!\left\{|2\Re\langle\psi|H|U_{>p}A_mU_{>p}^{\dagger}\ket{\psi}\rangle|-z_{\alpha}\sigma_r,0\right\},
+\label{eq:lcb_gradient}
+\end{equation}
+where $\sigma_r$ is the standard error of the gradient estimator and $z_\alpha$ is the one-sided normal quantile fixing the lower-confidence level. The regularized raw tangent scale
+\begin{equation}
+\begin{aligned}
+F(r)&=\langle\bar\tau_r,\bar\tau_r\rangle+\eps_F,\\
+\bar\tau_r&=Q_\psi\tau_r,\\
+Q_\psi&=I-\ket{\psi}\bra{\psi} .
+\end{aligned}
+\label{eq:phase1_fubini_scale}
+\end{equation}
+defines a single-coordinate trust-region proxy. The Fubini--Study metric regularizes generator comparison based on state-space displacement, whereas traditional ADAPT scores can be biased by unit-parameter displacement.
+
+The hardware-cost penalty $K(r;t)$ is built from proxy rules and inexpensive pool metadata. It sums estimated two-qubit count, layout-sensitive two-qubit depth, new parameter cost, measurement-group or shot cost, and remaining-budget pressure. Each cost component is centered and scaled over the live record family before weighting, so candidate cost competition is closed at the current selector state.
+
+Consider the compiled generator $A_m=\sum_{\ell}a_{m\ell}P_{m\ell}$, where $P$ is a tensor product of Pauli matrices and identities. Define the Pauli support $S=\operatorname{supp}(P)=\{q:P_q\ne I\}$. For a Pauli exponential compiled by a CNOT ladder, the proxy two-qubit count is
+\begin{equation}
+\widehat C_{\twq}(r)=\sum_{\ell}2\,[|S_{m\ell}|-1]_+,
+\label{eq:pauli_2count_proxy}
+\end{equation}
+whereas the layout-aware two-qubit depth proxy is
+\begin{equation}
+\widehat D_{\twq}(r)=\sum_{\ell}2\,\operatorname{span}_{\mathcal L}\bigl(S_{m\ell}\bigr).
+\label{eq:pauli_2depth_proxy}
+\end{equation}
+Here $\operatorname{span}_{\mathcal L}(S)$ is the number of edges in the shortest connected subgraph of the qubit-hardware graph $\mathcal L=(V,E)$ containing $S$, and is zero for $|S|\le1$. The parameter proxy is the precomputed number of new free amplitudes for a generator. For measurement burden, the gradient observable $O_r=i[H,\widetilde A_r]$ is partitioned into qubit-wise commuting groups $O_{r,b}=\sum_{\ell\in B_{r,b}}c_{r,b\ell}P_{r,b\ell}$, where $\widetilde A_r=U_{>p}A_mU_{>p}^{\dagger}$ is only shorthand for the inserted, conjugated action. If $\mathcal B_r^{\rm new}$ denotes groups not already covered by measurement reuse, the shot proxy scales as
 \begin{equation}
 \widehat C_{\rm shot}(r)\propto
 \frac{1}{\sigma_\star^2}
@@ -194,88 +201,104 @@ $O_r=i[H,\widetilde A_r]$ is partitioned into qubit-wise commuting groups $O_{r,
 \right)^2,
 \label{eq:shot_cost_proxy}
 \end{equation}
-with $\sigma_\star$ the target standard error for the candidate-gradient estimate. Final reported resources are always obtained from the frozen compiler and measurement allocator; these proxies only rank live candidates.
-The controller-time thresholds, caps, and shot schedules that determine which scored records are actually retained are defined after the three phase scores.
+with $\sigma_\star$ the target standard error for the candidate-gradient estimate. Final reported resources are always obtained from the frozen compiler and measurement allocator; these proxies only rank live candidates. Candidates with sufficiently high Phase-1 score are shortlisted and scored using Phase 2.
 
-Phase 2 restores geometric discrimination by comparing the new tangent direction to an inherited overlap window $W_r$. With $|d_r^{(2)}\rangle=-\widetilde A_r^2|\psi\rangle$ and the same $g_r$, $\sigma_r$, and $z_\alpha$ used in Phase 1, define
-\begin{align*}
-\chi_r&=\operatorname{clip}\!\left(1-\frac{z_{\alpha}\sigma_r}{|g_r|+\eps_g},0,1\right),
-\\
-h_r&=2\Re\!\left(\langle d_r|H|d_r\rangle+\langle\psi|H|d_r^{(2)}\rangle\right),
-\\
-\Delta E^{\rm raw}_{\TR}(r)
-&=\max_{|\alpha|\le \rho/\sqrt{F_{\rm raw}(r)}}
-\Bigl[g_{\rm lcb}(r)|\alpha|\\
-&\hspace{1.1cm}
--\frac12\max(h_r,0)\alpha^2\Bigr].
-\end{align*}
-The Phase-2 novelty is the complement of the largest normalized tangent overlap in that window,
-\begin{equation*}
-\mathcal N_2(r;t)=1-\max_{j\in W_r}
-\frac{\left|\langle d_r|Q_\psi|\partial_{\theta_j}\psi\rangle\right|}
-{\sqrt{F_{\rm raw}(r)}
-\sqrt{\langle\partial_{\theta_j}\psi|Q_\psi|\partial_{\theta_j}\psi\rangle+\eps_F}} .
-\end{equation*}
-The Phase-2 score is then
+\subsubsection{Phase II}
+
+Typical ADAPT ignorance of ansatz-space expressibility can cause added operators that induce state shifts already expressible by simple coordinate refit. As such, introducing a reward for geometrically novel state-space directions improves convergence to the desired energy minimum. We denote the $[0,1]$-ranged geometrical novelty reward as $\mathcal N_2(r;t)$.
+
+The Phase-2 score is
 \begin{equation}
-S_2(r;t)=\frac{\Delta E^{\rm raw}_{\TR}(r)\,\chi_r\,\mathcal N_2(r;t)}{1+K_2(r;t)}.
+S_2(r;t)=\frac{\Delta E_2(r)\,\mathcal N_2(r;t)}{1+K_2(r;t)}.
 \label{eq:phase2_score}
 \end{equation}
-Thus $\chi_r$ suppresses poorly resolved gradients, $\Delta E^{\rm raw}_{\TR}$ is the curvature-corrected raw trust-region gain, and $\mathcal N_2$ penalizes directions already represented by nearby active tangents before the reduced-window Phase-3 rerank.
+The novelty factor uses an inherited overlap window $W_r$:
+\begin{equation}
+\mathcal N_2(r;t)=1-\max_{j\in W_r}
+\frac{\left|\langle\bar\tau_r|\bar\tau_j\rangle\right|}
+{\sqrt{F(r)}\sqrt{\langle\bar\tau_j,\bar\tau_j\rangle+\eps_F}} .
+\label{eq:phase2_novelty}
+\end{equation}
+We then use the second-order energy estimate
+\begin{equation}
+\Delta E_2(r)=\max_{|\alpha|\le \rho/\sqrt{F(r)}}
+\left[g(r)|\alpha|-\frac{h_r\alpha^2}{2}\right],
+\label{eq:phase2_gain}
+\end{equation}
+where
+\begin{equation}
+\begin{aligned}
+h_r&=2\Re\!\left((\partial_\alpha\langle\psi|)H(\partial_\alpha\ket{\psi})
++\langle\psi|H|\partial_\alpha^2\psi\rangle\right),\\
+\partial_\alpha^2\ket{\psi}
+&=-(U_{>p}A_mU_{>p}^{\dagger})^2\ket{\psi} .
+\end{aligned}
+\label{eq:phase2_curvature}
+\end{equation}
+Here $g(r)$ is cached from Phase 1. Phase 2 therefore keeps Phase-1 uncertainty and resource control but adds curvature and a direct penalty for tangent directions already spanned by nearby active coordinates.
+
+\subsubsection{Phase III}
 
 Phase 3 performs reduced-window reranking. The candidate is inserted locally, a reduced refit window $W_r$ is opened, and the local quadratic model
 \begin{equation}
 \begin{split}
 E(\alpha,\delta\theta_{W_r};r)\approx{}&E_0+g_r\alpha+\frac12h_r\alpha^2 \\
-&+\alpha b_r^{\top}\delta\theta_{W_r} \\
-&+\frac12\delta\theta_{W_r}^{\top}H_{W_r}\delta\theta_{W_r}
+&+\alpha b_r^{\top}\delta\theta_{W_r}+\frac12\delta\theta_{W_r}^{\top}H_{W_r}\delta\theta_{W_r}
 \end{split}
 \label{eq:local_quadratic}
 \end{equation}
-where $b_r$ and $H_{W_r}$ are the mixed and window Hessian blocks of the local model. Unlike the pairwise Phase-2 novelty, Phase 3 uses the inherited window as a reduced span. For $j,k\in W_r$, set $\bar\tau_j=Q_\psi\partial_{\theta_j}\ket{\psi}$ and
-\begin{align*}
-(Q_r)_{jk}&=\Re\langle\bar\tau_j,\bar\tau_k\rangle,
-\qquad
-(q_r)_j=\Re\langle\bar\tau_j,\bar\tau_r\rangle,\\
-\mathbf R_r&=\frac12(H_{W_r}+H_{W_r}^{\top})+\lambda_H I .
-\end{align*}
-The window-relaxed quantities are
-\begin{align*}
-\widetilde h_r&=h_r-b_r^{\top}\mathbf R_r^{-1}b_r,\\
-F_r^{\rm red}&=F_{\rm raw}(r)-2q_r^{\top}\mathbf R_r^{-1}b_r\\
-&\quad
-+b_r^{\top}\mathbf R_r^{-1}Q_r\mathbf R_r^{-1}b_r,\\
-F_{r,{\rm safe}}^{\rm red}&=\max\{F_r^{\rm red},\eps_{\rm red}\},\\
-q_r^{\rm red}&=q_r-Q_r\mathbf R_r^{-1}b_r,\\
-z_r&=\frac{(q_r^{\rm red})^{\top}(Q_r+\eps_{\rm nov}I)^{-1}q_r^{\rm red}}
-{F_{r,{\rm safe}}^{\rm red}},\\
-\mathcal N_3(r;t)&=\operatorname{clip}_{[0,1]}(1-z_r),
-\qquad \eps_{\rm red},\eps_{\rm nov}>0 .
-\end{align*}
-The authoritative single-record score is
+is used. We eliminate the window variables $\delta\theta_W$ to produce a Schur-complemented one-dimensional model based on candidate parameter $\alpha$.
+
+Let $b_r$ and $H_{W_r}$ be the mixed vector and window Hessian block of the local model,
 \begin{equation}
-\begin{split}
-S_3(r;t)={}&\frac{\Delta E_{\TR}(r)\,\chi_r\,\mathcal N_3(r;t)}{1+K_3(r;t)} \\
-&+\beta_{\rm motif}S_{\rm motif}(r)-\beta_{\rm dup}D_{\rm dup}(r),
-\end{split}
-\label{eq:phase3_score}
+(b_r)_j=\left.\frac{\partial^2 E}{\partial\alpha\,\partial(\delta\theta_j)}\right|_0,
+\qquad
+(H_W)_{jk}=\left.\frac{\partial^2 E}{\partial(\delta\theta_j)\,\partial(\delta\theta_k)}\right|_0,
+\label{eq:phase3_window_blocks}
 \end{equation}
-where
+for $j,k\in W_r$. To predict the refit response after generator insertion, measure the window-tangent Gram matrix $(Q_r)_{jk}=\Re\langle\bar\tau_j,\bar\tau_k\rangle$ and the candidate-window overlap $(q_r)_j=\Re\langle\bar\tau_j,\bar\tau_r\rangle$, and regularize the window Hessian by
+\begin{equation}
+\mathbf R_r=\frac12(H_{W_r}+H_{W_r}^{\top})+\lambda_H I .
+\label{eq:phase3_regularized_window}
+\end{equation}
+The regularized Schur-complement relaxed curvature is
+\begin{equation}
+\widetilde h_r=h_r-b_r^{\top}\mathbf R_r^{-1}b_r,
+\label{eq:phase3_relaxed_curvature}
+\end{equation}
+and the Fubini--Study norm of the candidate after subtracting state-space displacement due to window relaxation is
+\begin{equation}
+F_{\rm red}=F(r)-2q_r^{\top}\mathbf R_r^{-1}b_r+b_r^{\top}\mathbf R_r^{-1}Q_r\mathbf R_r^{-1}b_r .
+\label{eq:phase3_reduced_fubini}
+\end{equation}
+The relaxed overlap after refit is $q_r^{\rm red}=q_r-Q_r\mathbf R_r^{-1}b_r$, which motivates the geometrical novelty factor post-window refit:
+\begin{equation}
+\mathcal N_3(r;t)=1-\frac{(q_r^{\rm red})^{\top}(Q_r+\eps_{\rm nov}I)^{-1}q_r^{\rm red}}
+{F_{\rm red}+\eps_F},
+\qquad \mathcal N_3\in[0,1] .
+\label{eq:phase3_novelty}
+\end{equation}
+Then
 \begin{equation}
 \Delta E_{\TR}(r)=
-\max_{|\alpha|\le \rho/\sqrt{F_{r,{\rm safe}}^{\rm red}}}
-\left[g_{\rm lcb}(r)|\alpha|-\frac12\max(\widetilde h_r,0)\alpha^2\right].
+\max_{|\alpha|\le \rho/\sqrt{F_{\rm red}+\eps_F}}
+\left[g(r)|\alpha|-\frac{\widetilde h_r\alpha^2}{2}\right],
 \label{eq:phase3_gain}
 \end{equation}
-The motif and duplication terms are implementation-facing covariates; the primitive invariant is the reduced-window gain per cost.
+and consequently the authoritative single-record score is
+\begin{equation}
+S_3(r;t)=\frac{\Delta E_{\TR}(r)\,\mathcal N_3(r;t)}{1+K_3(r;t)} .
+\label{eq:phase3_score}
+\end{equation}
 
-\subsection{Controller pressure and structural actions}
+\subsection{Iteration-Dependent Gate-Selection \& Other Features}
 
 The three scores above are evaluated at a fixed selector state; the controller then uses ansatz maturity to decide how much evidence and search breadth an admission deserves. A useful-runway forecast estimates how many profitable insertions remain under the live depth, shot, and parameter budgets. Early in the run, the controller keeps broader shortlists, wider local refit windows, lower insertion pressure, and beam alternatives. As the runway is exhausted, shot requests rise only where they preserve a live decision, shortlist thresholds tighten, shortlist widths contract, and the scoring pipeline retires expensive phases in the order Phase 3 then Phase 2. Appendix~\ref{app:static_controller_details} gives the explicit telemetry, SNR-floor, shortlist, and live-mask formulas.
 
 Near-degenerate, geometrically compatible records may be admitted as a batch. The controller first applies a cheap proxy screen for joint insertability, support overlap, commutation, layout scheduling, and measurement reuse, and then evaluates reduced-plane batch gain. This treats batching as a geometric action over a multi-gradient admission rule. When a near-degenerate shell remains split across alternatives, beam continuation retains a small set of ansatz candidates, deduplicates them by ansatz identity and rounded amplitudes, and prunes them by energy, accumulated selector value, resource burden, and ansatz size.
 
 Mature ansatz structures are also pruned. A coordinate becomes eligible after age, cooldown, and stability tests are satisfied. In addition to small-current-amplitude coordinates, the prune pass explicitly nominates amplitude-collapse candidates: coordinates that were once materially large at launch or after early relaxation and whose recent amplitudes are low and stable. Deletion is accepted after a local refit shows small energy regression, small state jump, and sufficient resource recovery. Stopping is triggered by budget saturation, vanishing projected gradients, or a plateau in validated energy decrease.
+
 
 \section{Part II: McLachlan dynamics}
 \label{sec:dynamics_method}
@@ -521,6 +544,37 @@ AVQDS-style tangent benchmark & $+1.61\!\times\!10^{-2}$ & $+1.49\!\times\!10^{-
 \label{fig:hh_l2_dynamics_time_traces}
 \end{figure*}
 
+
+A separate Hamiltonian-specific Optuna sweep tested whether the same time-dynamics machinery could be wired across the non-HH families in the registry. These rows are not used to inflate the main HH claim; they are included as a breadth and scaling sanity check. The plotted artifact is the Hamiltonian-family drive overlay in Fig.~\ref{fig:hamiltonian_generic_drive_overlay}, and Table~\ref{tab:hamiltonian_specific_dynamics} reports the selected low- and high-drive runs.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[page=2,width=0.95\textwidth]{output/pdf/20260429_time_dynamics_hamiltonian_generic_drive_overlay.pdf}
+\caption{Representative page from the Hamiltonian-generic driven-dynamics overlay from the April 29 sweep. The full multipage artifact contains all eight wired families; each panel uses the family-specific optimized row recorded in the manifest \nolinkurl{output/pdf/20260429_time_dynamics_hamiltonian_generic_drive_overlay.manifest.json}. The figure is a breadth check across wired Hamiltonian families, not a replacement for the HH $L=2$ benchmark table.}
+\label{fig:hamiltonian_generic_drive_overlay}
+\end{figure*}
+
+\begin{widetext}
+\inlinetablecaption{tab:hamiltonian_specific_dynamics}{Hamiltonian-specific optimized dynamics rows used by Fig.~\ref{fig:hamiltonian_generic_drive_overlay}. Low drive is $A=0.2$ and high drive is $A=0.6$. Actions are append/prune counts. Compiled costs are posthoc FakeMarrakesh audits when serialized; pending means the run artifact did not serialize the compile audit.}
+\begin{center}
+\small
+\begin{ruledtabular}
+\begin{tabular}{lcccc}
+Family & low-drive actions & high-drive actions & low $N_{\twq}/D_{\rm circ}$ & high $N_{\twq}/D_{\rm circ}$ \\
+\colrule
+Hubbard & $0/0$ & $0/3$ & pending & pending \\
+Ionic Hubbard & $2/1$ & $1/0$ & $48/138$ & $43/124$ \\
+Extended Hubbard & $0/0$ & $1/0$ & $76/229$ & $76/229$ \\
+Spinless $t$--$V$ & $1/0$ & $1/0$ & $2/11$ & $2/11$ \\
+Spin boson & $0/0$ & $0/0$ & $994/2997$ & $994/2997$ \\
+Bose--Hubbard & $0/0$ & $0/0$ & $2246/7299$ & $2246/7299$ \\
+Harmonic Kerr chain & $0/0$ & $0/0$ & $686/2244$ & $686/2244$ \\
+Hubbard--Holstein & $0/5$ & $0/4$ & pending & pending \\
+\end{tabular}
+\end{ruledtabular}
+\end{center}
+\end{widetext}
+
 \subsection{Spectral and cutoff validation}
 
 The final spectral diagnostic is a QSE/ED cutoff check rather than a claim that every driven spectrum scalar has already been post-processed. The local QSE basis reproduces the $\phmax=1$ exact ground level to roundoff and exposes the physically separate cutoff stress against $\phmax=4$.
@@ -582,7 +636,7 @@ From the repository root, the key report artifacts used here are:
 \item the cost/shot-tuned policy trial: HH $L=2$, $\phmax=1$ Optuna trial 0016;
 \item the QSE spectral validation bundle: \nolinkurl{artifacts/agent_runs/20260503_qse_spectra_plots_best_pool_percent_v1/}.
 \end{itemize}
-Comparator rows are read from \texttt{Benchmark.md}, whose commands regenerate the product-formula, qDRIFT, fixed-McLachlan, pVQD, and AVQDS benchmark rows for the same HH $L=2$, $t=8$ anchor.
+Comparator rows are read from \texttt{Benchmark.md}, whose commands regenerate the product-formula, qDRIFT, fixed-McLachlan, pVQD, and AVQDS benchmark rows for the same HH $L=2$, $t=8$ anchor. Each listed run directory contains machine-readable JSON outputs and \texttt{logs/command.sh}, which record the command-line options, backend target, and provenance needed to regenerate the reported rows.
 
 \section{Limitations and Future Work}
 \label{sec:limitations_future}
@@ -603,8 +657,8 @@ The main remaining dynamics limitation is strict measurement-oracle certificatio
 I thank the PHYS 765 course staff for the project structure and feedback, Jacopo Simoni, Gabrille Riva, and Yuan Ping for broader scientific framing and feedback, and the University of Wisconsin--Madison computing environment for local development and artifact generation.
 \end{acknowledgments}
 
-\section*{Contribution statement}
-Jake Strobel and Moh Kashani performed the PHYS 765 repository integration, final-project runs, artifact curation, and report assembly. Jacopo Simoni, Gabrille Riva, and Yuan Ping contributed broader scientific framing and feedback for the research direction.
+\section*{Author contribution statement}
+Jake Strobel wrote the report, integrated the repository artifacts into the final manuscript, and assembled the reported ADAPT, McLachlan, product-formula, QSE/ED, and resource-accounting evidence. Moh Kashani contributed shot-cost context, ran H$_2$O exploratory calculations, and ran $L=2$ to $L=3$ scaling checks; those contributions informed the project background and scaling expectations, but the H$_2$O run is not used as a reported result row in this manuscript.
 
 \clearpage
 \appendix

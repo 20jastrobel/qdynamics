@@ -1,0 +1,193 @@
+{
+  "included": [
+    {
+      "family": "Hubbard",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_hubbard_A0p2_t8_dt321_prune_recoverability_eulerfix_v1/run/trials/trial_0008/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_hubbard_A0p6_t8_dt321_prune_recoverability_eulerfix_v1/run/trials/trial_0017/result.json",
+      "low_note": "eulerfix best site-MAE trial; no-prune RK4-only",
+      "high_note": "eulerfix prune-recoverability best trial",
+      "compile_low": {
+        "2q": "pending",
+        "depth": "pending",
+        "size": "pending",
+        "backend": "FakeMarrakesh",
+        "source": "compile_audit_off_not_serialized"
+      },
+      "compile_high": {
+        "2q": "pending",
+        "depth": "pending",
+        "size": "pending",
+        "backend": "FakeMarrakesh",
+        "source": "compile_audit_off_not_serialized"
+      },
+      "low_append": 0,
+      "low_prune": 0,
+      "high_append": 0,
+      "high_prune": 3
+    },
+    {
+      "family": "Ionic Hubbard",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_ionic_hubbard_A0p2_t8_dt321_append_prune_v2/run/trials/trial_0022/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_ionic_hubbard_A0p6_t8_dt321_append_prune_v2/run/trials/trial_0015/result.json",
+      "compile_low": {
+        "2q": 48,
+        "depth": 138,
+        "size": 218,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "compile_high": {
+        "2q": 43,
+        "depth": 124,
+        "size": 200,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "low_append": 2,
+      "low_prune": 1,
+      "high_append": 1,
+      "high_prune": 0
+    },
+    {
+      "family": "Extended Hubbard",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_extended_hubbard_A0p2_t8_dt321_append_prune_v2/run/trials/trial_0000/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_extended_hubbard_A0p6_t8_dt321_append_prune_v2/run/trials/trial_0003/result.json",
+      "compile_low": {
+        "2q": 76,
+        "depth": 229,
+        "size": 307,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "compile_high": {
+        "2q": 76,
+        "depth": 229,
+        "size": 307,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "low_append": 0,
+      "low_prune": 0,
+      "high_append": 1,
+      "high_prune": 0
+    },
+    {
+      "family": "Spinless TV",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_spinless_tv_A0p2_t8_dt321_append_prune_v2/run/trials/trial_0008/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_spinless_tv_A0p6_t8_dt321_append_prune_v2/run/trials/trial_0015/result.json",
+      "compile_low": {
+        "2q": 2,
+        "depth": 11,
+        "size": 20,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "compile_high": {
+        "2q": 2,
+        "depth": 11,
+        "size": 20,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "low_append": 1,
+      "low_prune": 0,
+      "high_append": 1,
+      "high_prune": 0
+    },
+    {
+      "family": "Spin Boson",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_spin_boson_A0p2_t8_dt321_append_prune_v2/run/trials/trial_0009/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_spin_boson_A0p6_t8_dt321_append_prune_v2/run/trials/trial_0009/result.json",
+      "compile_low": {
+        "2q": 994,
+        "depth": 2997,
+        "size": 4254,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "compile_high": {
+        "2q": 994,
+        "depth": 2997,
+        "size": 4254,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "low_append": 0,
+      "low_prune": 0,
+      "high_append": 0,
+      "high_prune": 0
+    },
+    {
+      "family": "Bose Hubbard",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_bose_hubbard_A0p2_t8_dt321_append_prune_v2/run/trials/trial_0020/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_bose_hubbard_A0p6_t8_dt321_append_prune_v2/run/trials/trial_0008/result.json",
+      "compile_low": {
+        "2q": 2246,
+        "depth": 7299,
+        "size": 9766,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "compile_high": {
+        "2q": 2246,
+        "depth": 7299,
+        "size": 9766,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "low_append": 0,
+      "low_prune": 0,
+      "high_append": 0,
+      "high_prune": 0
+    },
+    {
+      "family": "Harmonic Kerr Chain",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_harmonic_kerr_chain_A0p2_t8_dt321_append_prune_v2/run/trials/trial_0006/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_harmonic_kerr_chain_A0p6_t8_dt321_append_prune_v2/run/trials/trial_0006/result.json",
+      "compile_low": {
+        "2q": 686,
+        "depth": 2244,
+        "size": 3118,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "compile_high": {
+        "2q": 686,
+        "depth": 2244,
+        "size": 3118,
+        "backend": "FakeMarrakesh",
+        "source": "posthoc_reconstructed_final_scaffold"
+      },
+      "low_append": 0,
+      "low_prune": 0,
+      "high_append": 0,
+      "high_prune": 0
+    },
+    {
+      "family": "Hubbard-Holstein",
+      "low": "raw_outputs/chtc_time_dynamics_optuna/td_hh_goodseed_A0p2_t8_dt321_prune_recoverability_eulerfix_v1/run/trials/trial_0006/result.json",
+      "high": "raw_outputs/chtc_time_dynamics_optuna/td_hh_goodseed_A0p6_t8_dt321_prune_recoverability_eulerfix_v1/run/trials/trial_0020/result.json",
+      "low_note": "eulerfix prune-recoverability best trial",
+      "high_note": "eulerfix prune-recoverability best trial",
+      "compile_low": {
+        "2q": "pending",
+        "depth": "pending",
+        "size": "pending",
+        "backend": "FakeMarrakesh",
+        "source": "compile_audit_off_not_serialized"
+      },
+      "compile_high": {
+        "2q": "pending",
+        "depth": "pending",
+        "size": "pending",
+        "backend": "FakeMarrakesh",
+        "source": "compile_audit_off_not_serialized"
+      },
+      "low_append": 0,
+      "low_prune": 5,
+      "high_append": 0,
+      "high_prune": 4
+    }
+  ],
+  "skipped_missing": []
+}
