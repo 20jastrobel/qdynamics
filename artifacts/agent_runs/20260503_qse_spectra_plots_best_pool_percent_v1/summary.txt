@@ -1,0 +1,7 @@
+Generated simplified ED-vs-best-pool spectrum plots with percent gap error:
+- artifacts/agent_runs/20260503_qse_spectra_plots_best_pool_percent_v1/hh_qse_best_pool_absolute_levels.png
+- artifacts/agent_runs/20260503_qse_spectra_plots_best_pool_percent_v1/hh_qse_best_pool_gaps.png
+- artifacts/agent_runs/20260503_qse_spectra_plots_best_pool_percent_v1/hh_qse_best_pool_nearest_gap_percent_errors_ed4_levels_1_to_6.png
+
+Best pool plotted: QSE ADAPT+H / selected_adapt_blocks_plus_ham.
+Percent error plot omits ED4 ground index 0 because the reference gap is zero.

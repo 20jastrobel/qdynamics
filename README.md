@@ -2,6 +2,60 @@
 
 This path is the canonical repository onboarding document.
 
+## PHYS 765 final-project quickstart
+
+**Problem.** This repository studies geometry- and cost-aware ADAPT ansatz
+construction and checkpoint McLachlan dynamics for small mixed
+fermion--boson Hubbard--Holstein instances. The final report is
+`main_condensed_duplicate.pdf`; the editable source is
+`main_condensed_duplicate.tex`.
+
+**Install.**
+
+Tested with Python 3.11 on Linux/macOS. Rebuilding the PDF also requires a
+local LaTeX installation with `latexmk`.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+**Regenerate the key final-project artifacts.** The report uses generated JSON
+artifacts rather than hand-entered data. The exact commands executed in this
+checkout are stored under each artifact's `logs/` directory.
+
+The Canvas submission PDF is `output/pdf/Phys765_Final_Report_Strobel.pdf`.
+
+```bash
+# Static HH L=2 table used in the report.
+bash artifacts/agent_runs/20260504_phys765_static_paper_l2_v1/logs/command.sh
+
+# Regenerated HH L=2, t=8 checkpoint-controller dynamics anchor.
+bash artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/logs/command.sh
+
+# Rebuild the report PDF.
+latexmk -pdf -interaction=nonstopmode -halt-on-error \
+  -jobname=main_condensed_duplicate main_condensed_duplicate.tex
+```
+
+**Data provenance.** Static rows are generated locally from exact-benchmark
+HH problem definitions and FakeMarrakesh compile audits in
+`artifacts/agent_runs/20260504_phys765_static_paper_l2_v1/`. The regenerated
+dynamics anchor is in
+`artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/`.
+Comparator dynamics rows are documented in `Benchmark.md`; their command block
+regenerates the exact-reference, Suzuki/product-formula, qDRIFT,
+fixed-McLachlan, pVQD, and AVQDS controls for the same HH `L=2`, `t=8`
+anchor.
+
+**Validation checks.** The final report includes (i) static comparisons against
+fixed VQE and ADAPT-style competitors, (ii) a driven-dynamics comparison
+against product-formula and variational-dynamics baselines, (iii) a QSE/ED
+cutoff cross-check, and (iv) finite-shot smoke accounting for the May 4
+cost/shot-tuned policy trial.
+
 ## Active checkout snapshot (2026-04-21)
 
 This README reflects the active non-archived toolchain in this repository:

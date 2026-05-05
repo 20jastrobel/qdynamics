@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/pipelines/exact_bench/hh_static_paper_l2_benchmark.py", line 776, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/pipelines/exact_bench/hh_static_paper_l2_benchmark.py", line 759, in main
+    result = build_paper_l2_benchmark(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/pipelines/exact_bench/hh_static_paper_l2_benchmark.py", line 678, in build_paper_l2_benchmark
+    rows, source_rows_path, row_source = _resolve_rows(Path(input_rows) if input_rows is not None else None, output_path)
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/pipelines/exact_bench/hh_static_paper_l2_benchmark.py", line 591, in _resolve_rows
+    rows_path = Path(result["rows_path"])
+                     ~~~~~~^^^^^^^^^^^^^
+KeyError: 'rows_path'

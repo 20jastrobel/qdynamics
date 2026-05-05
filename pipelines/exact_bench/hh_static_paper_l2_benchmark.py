@@ -588,7 +588,10 @@ def _resolve_rows(input_rows: Path | None, output_dir: Path) -> tuple[list[dict[
         output_dir=raw_dir,
         case_ids=DEFAULT_L2_CASE_IDS,
     )
-    rows_path = Path(result["rows_path"])
+    rows_path_raw = result.get("rows_path", result.get("rows_json"))
+    if rows_path_raw is None:
+        raise KeyError("static benchmark result did not expose rows_path or rows_json")
+    rows_path = Path(rows_path_raw)
     rows = _read_json(rows_path)
     return [dict(row) for row in rows], rows_path, "regenerated_static_l2"
 
