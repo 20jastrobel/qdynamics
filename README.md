@@ -7,8 +7,10 @@ This path is the canonical repository onboarding document.
 **Problem.** This repository studies geometry- and cost-aware ADAPT ansatz
 construction and checkpoint McLachlan dynamics for small mixed
 fermion--boson Hubbard--Holstein instances. The final report is
-`main_condensed_duplicate.pdf`; the editable source is
-`main_condensed_duplicate.tex`.
+`main_condensed_duplicate.pdf`, the Canvas submission PDF is
+`output/pdf/Phys765_Final_Report_Strobel.pdf`, and the editable source is
+`main_condensed_duplicate.tex`. The release/tag URL is
+`https://github.com/20jastrobel/Project-765/releases/tag/phys765-final-2026`.
 
 **Install.**
 
@@ -26,14 +28,15 @@ python -m pip install -r requirements.txt
 artifacts rather than hand-entered data. The exact commands executed in this
 checkout are stored under each artifact's `logs/` directory.
 
-The Canvas submission PDF is `output/pdf/Phys765_Final_Report_Strobel.pdf`.
-
 ```bash
 # Static HH L=2 table used in the report.
 bash artifacts/agent_runs/20260504_phys765_static_paper_l2_v1/logs/command.sh
 
 # Regenerated HH L=2, t=8 checkpoint-controller dynamics anchor.
 bash artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/logs/command.sh
+
+# QSE/ED spectral-validation plots used in the report.
+python pipelines/reporting/plot_phys765_qse_spectra.py
 
 # Rebuild the report PDF.
 latexmk -pdf -interaction=nonstopmode -halt-on-error \

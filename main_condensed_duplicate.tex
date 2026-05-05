@@ -72,15 +72,12 @@
 \title{Geometry- and Cost-Aware ADAPT and McLachlan Dynamics for Mixed Fermion--Boson Hamiltonians}
 
 \author{Jake Strobel}
-\author{Jacopo Simoni}
-\author{Gabrille Riva}
-\author{Yuan Ping}
 \affiliation{University of Wisconsin--Madison}
 
-\date{\today}
+\date{May 4, 2026}
 
 \begin{abstract}
-Strong electron--phonon coupling combines electronic correlation with truncated bosonic lattice motion, producing mixed fermion--boson Hilbert spaces whose informative dynamics can appear on few-site instances while compiled two-qubit depth, Pauli measurement burden, and variational refit cost remain severe. A geometry- and cost-aware ADAPT controller is developed for ground-state ansatz construction, together with a checkpoint-adaptive McLachlan propagation rule for driven real-time simulation. The static stage ranks candidate-position-generator pairs by Fubini--Study trust-region gain, tangent-space novelty, Schur-complemented reduced-window reranking, and compiled-circuit depths, while batching compatible generators, ablating archaic directions, and employing parallel circuit-branching during early-stage degenerate scoring. The resultant Pareto-efficient ansatz is then treated as a McLachlan tangent manifold, whose coordinates are propagated via regularized projective solve, while checkpoint-local append and ablation gates are evaluated from residual miss, Schur-complement tangent gain, and deletion tests. The final-project evidence is intentionally bounded but reproducible: at the Hubbard--Holstein $L=2$, $\phmax=1$ static point, the best regenerated ADAPT row reaches $|\Delta E|=7.01\times10^{-5}$ with 69 compiled two-qubit gates and circuit depth 163 on the FakeMarrakesh target. A regenerated driven $t=8$ HH anchor compares checkpoint McLachlan control with fixed-ansatz McLachlan, pVQD/AVQDS-style controls, Suzuki/product-formula, and qDRIFT baselines using exact diagonalization only as a diagnostic side channel. The full-stack conclusion is therefore not that the small system is hard classically, but that mixed fermion--boson useful simulations require the accuracy--depth--shot accounting to be tied together from ansatz selection through compiled circuits and measurement work.
+Strong electron--phonon coupling combines electronic correlation with truncated bosonic lattice motion, producing mixed fermion--boson Hilbert spaces whose informative dynamics can appear on few-site instances while compiled two-qubit depth, Pauli measurement burden, and variational refit cost remain severe. A geometry- and cost-aware ADAPT controller is developed for ground-state ansatz construction, together with a checkpoint-adaptive McLachlan propagation rule for driven real-time simulation. The static stage ranks candidate-position-generator pairs by Fubini--Study trust-region gain, tangent-space novelty, Schur-complemented reduced-window reranking, and compiled-circuit depths, while batching compatible generators, ablating archaic directions, and employing parallel circuit-branching during early-stage degenerate scoring. The resultant selected resource-aware ansatz is then treated as a McLachlan tangent manifold, whose coordinates are propagated via regularized projective solve, while checkpoint-local append and ablation gates are evaluated from residual miss, Schur-complement tangent gain, and deletion tests. The final-project evidence is intentionally bounded but reproducible: at the Hubbard--Holstein $L=2$, $\phmax=1$ static point, the best regenerated ADAPT row reaches $|\Delta E|=7.01\times10^{-5}$ with 69 compiled two-qubit gates and circuit depth 163 on the FakeMarrakesh target. A regenerated driven $t=8$ HH anchor compares checkpoint McLachlan control with fixed-ansatz McLachlan, pVQD/AVQDS-style controls, Suzuki/product-formula, and qDRIFT baselines using exact diagonalization only as a diagnostic side channel. The full-stack conclusion is therefore not that the small system is hard classically, but that mixed fermion--boson useful simulations require the accuracy--depth--shot accounting to be tied together from ansatz selection through compiled circuits and measurement work.
 \end{abstract}
 
 \maketitle
@@ -90,7 +87,7 @@ Strong electron--phonon coupling combines electronic correlation with truncated 
 \structlabel{Problem, Hamiltonian, importance of solving it}
 Hamiltonians consisting of a fermionic, bosonic, and fermion--boson-correlation sector are used to model materials. Often material scientists are interested in observable quantities such as energy, site occupation, density response, spectral peaks, and how those quantities shift under phonon coupling or an external drive. These quantities are classically expensive in different ways: exact diagonalization scales exponentially in the fermion and boson register size, sign-problem Monte Carlo can become exponentially costly in the inverse temperature and system size, and tensor-network methods trade accuracy against a bond dimension that can grow rapidly with entanglement. Consequently, significant efforts have investigated quantum computational simulation algorithms, such as ADAPT-VQE for ground states, Suzuki--Trotter formulas for real-time evolution, McLachlan/TDVP propagation for variational dynamics, and Quantum Subspace Expansion for spectral information. Here $N$ denotes lattice sites or orbitals, $d$ the local truncated bosonic dimension, $N_{\rm params}$ the active variational coordinates, $|\mathcal G|$ the candidate operator-pool size, and $|\mathcal H|$ the Pauli-term or grouped-measurement size.
 
-Despite complexity advantage in the asymptotic story, quantum algorithms are currently hindered by NISQ compatibility constraints--that is, the fermion--boson strong correlation engenders two-qubit entanglers, which produce orders-of-magnitude more error than single-qubit gates. Because each gate propagates compounding errors and qubits have limited coherence lifetimes, circuit depth can likewise bottleneck accuracy. Lastly, shot count introduces measurement noise and runtime. That these algorithms are approximations helps define a Pareto-front surface: one curve is algorithm approximation error, generally improved by expressivity, and the other is hardware error, generally worsened by depth and measurement burden.
+Despite the asymptotic motivation for quantum simulation, quantum algorithms are currently hindered by NISQ compatibility constraints--that is, the fermion--boson strong correlation engenders two-qubit entanglers, which produce orders-of-magnitude more error than single-qubit gates. Because each gate propagates compounding errors and qubits have limited coherence lifetimes, circuit depth can likewise bottleneck accuracy. Lastly, shot count introduces measurement noise and runtime. That these algorithms are approximations helps define a Pareto-front surface: one curve is algorithm approximation error, generally improved by expressivity, and the other is hardware error, generally worsened by depth and measurement burden.
 
 The many-body Hamiltonians considered admit the general form,
 \begin{align}
@@ -106,9 +103,11 @@ H_{fb}&=\sum_{\mu}X_\mu F_\mu[c^\dagger,c]
 where $c_p^\dagger,c_p$ and $b_\mu^\dagger,b_\mu$ are respectively fermionic and truncated bosonic operators. Here $n_p=c_p^\dagger c_p$, $X_\mu=b_\mu^\dagger+b_\mu$, and $P_\mu=\ii(b_\mu^\dagger-b_\mu)$. The fermionic operators $F_\mu$ and $G_\mu$ may be local densities, bond operators, molecular vibronic couplings, or longer-range electron--phonon terms; $H_b^{\rm nl}$ covers anharmonic or boson--boson interactions when present. Driven results then apply a Gaussian-envelope sinusoidal onsite-density pump, with waveform and site profile specified in Appendix~\ref{app:hamiltonian_families}. Eq.~\ref{eq:general_fb_terms} admits considered limiting cases such as Hubbard, Hubbard--Holstein, spinless, bosonic, spin-boson/Rabi, molecular electronic, and vibronic benchmark Hamiltonians, found in the same appendix. Lattice/orbital sites are mapped to qubits, and operators are mapped to Pauli strings, with the specific encodings found in Appendix~\ref{app:encodings}.
 
 \structlabel{Current solution strategies}
-The current class of NISQ-compatible algorithms revolve around the Rayleigh--Ritz objective,
+The central class of NISQ-compatible ground-state algorithms revolves around the Rayleigh--Ritz objective,
 \begin{equation}
-E(\theta)=\min_\theta\bra{\psi_{\rm ref}}U^\dagger(\theta)H_{\stat}U(\theta)\ket{\psi_{\rm ref}}\ge E_{\ex},
+E(\theta)=\bra{\psi_{\rm ref}}U^\dagger(\theta)H_{\stat}U(\theta)\ket{\psi_{\rm ref}},
+\qquad
+\min_\theta E(\theta)\ge E_{\ex},
 \end{equation}
 where $\ket{\psi_{\rm ref}}$ is typically a Hartree--Fock--phonon-vacuum state such as $\ket{0101\cdots}_F\otimes\ket{0\cdots0}_B$, and $U(\theta)$ is built from Pauli-polynomial generators selected from a fixed operator list $\mathcal A$. The ansatz gate sequence can be either fixed in advance (VQE), or iteratively grown by an ADAPT objective that selects high-energy-gradient directions from $\mathcal A$~\cite{Grimsley2019,Tang2021,Yordanov2021,Feniou2023,Anastasiou2024,Ramoa2025}.
 
@@ -124,7 +123,7 @@ Finally, the general non-commutativity of selected operators indicates there is 
 \structlabel{Solution strategy}
 As such, we advance the ADAPT algorithm by amending the objective from simple energy gradient to a mixed score down-biasing high-percentile two-qubit gate, circuit-depth, and shot-proxy generators, whilst promoting those that introduce linearly independent state-space directions. We extend the energy gradient to account for confidence intervals due to generator-shot variance, and use the Fubini--Study metric to rule out misleading biases based off parameter rate as opposed to state-space displacement. Furthermore, we enable a parameter-refit window of already appended generators, along with Schur-complement reranking, pruning, batching/TETRIS-like admission, beam continuation, and insertion.
 
-We then send this Pareto-efficient ansatz into a noise-regularized McLachlan real-time dynamics algorithm, which uses local time checkpoints to append generators when residual miss and normalized Schur tangent gain are large, employs ablation under calm regimes such as small realized numerical residuals, uses Euler propagation in calm regions, and saves RK4 for turbulent regions and early time such that propagated ODE approximation errors are minimized whilst respecting shot-cost tradeoffs.
+We then send this selected resource-aware ansatz into a noise-regularized McLachlan real-time dynamics algorithm, which uses local time checkpoints to append generators when residual miss and normalized Schur tangent gain are large, employs ablation under calm regimes such as small realized numerical residuals, uses Euler propagation in calm regions, and saves RK4 for turbulent regions and early time such that propagated ODE approximation errors are minimized whilst respecting shot-cost tradeoffs.
 
 
 
@@ -416,7 +415,7 @@ Static tables report $|\Delta E|=|E_{\rm alg}-E_{\ex}|$, compiled circuit depth,
 
 \subsection{Static results}
 
-\structlabel{Static results}Table~\ref{tab:static_claims} compares the regenerated $L=2$, $\phmax=1$ Hubbard--Holstein static benchmark rows. The point is deliberately modest: the resource-adaptive ADAPT-family rows are not the lowest-depth circuits, but they are the rows in this local table that reach chemical-scale ground-state accuracy at moderate FakeMarrakesh cost. The regeneration command and manifest are stored in the May 4 static artifact bundle.
+\structlabel{Static results}Table~\ref{tab:static_claims} compares the regenerated $L=2$, $\phmax=1$ Hubbard--Holstein static benchmark rows. The point is deliberately modest: the full ADAPT-family row is not the lowest-depth circuit, but it is the lightest local row in this table that reaches $10^{-4}$-level same-cutoff error at a moderate FakeMarrakesh cost. The regeneration command and manifest are stored in the May 4 static artifact bundle.
 
 \begin{widetext}
 \inlinetablecaption{tab:static_claims}{HH $L=2$ static/no-drive benchmark at $U=4$, $g=0.5$, $\omega_0=1$, $\phmax=1$. Rows are local regenerated evidence for the final-project report, not a claim of large-size median behavior.}
@@ -475,7 +474,7 @@ The operative static conclusion is not that every score factor changes the selec
 \small
 \begin{ruledtabular}
 \begin{tabular}{lccccc}
-Method & mean $|\Delta E(t)|$ & final $|\Delta E|$ & max $|\Delta E|$ & $D_{\twq}^{\rm tot}$ & status \\
+Method & mean $|\Delta E(t)|$ & final $|\Delta E|$ & max $|\Delta E|$ & $D_{\rm circ}^{\rm tot}$ & status \\
 \colrule
 exact diagonalization reference & $0$ & $0$ & $0$ & -- & reference \\
 checkpoint McLachlan controller & $5.05\!\times\!10^{-3}$ & $7.30\!\times\!10^{-3}$ & $9.10\!\times\!10^{-3}$ & $29440$ & regenerated local-geometry route \\
@@ -490,7 +489,7 @@ AVQDS-style tangent benchmark & $2.11\!\times\!10^{-2}$ & $2.23\!\times\!10^{-2}
 \end{center}
 \end{widetext}
 
-The best product-formula envelope is stronger on this tiny driven energy metric and at lower full-horizon depth. The checkpoint McLachlan row is still useful because it beats fixed-ansatz McLachlan and pVQD/AVQDS-style variational controls while tying the variational-control story to a compiled ansatz circuit and measurement-compatible accounting. Thus the honest full-stack conclusion is not simultaneous domination; it is that the algorithmic control surface, circuit compilation, and measurement accounting must be reported together.
+The best product-formula envelope is stronger on this tiny driven energy metric and at lower full-horizon depth. The checkpoint McLachlan row is still useful because it beats fixed-ansatz McLachlan and pVQD/AVQDS-style variational controls while tying the variational-control story to a compiled ansatz circuit and measurement-compatible accounting. In this regenerated anchor, append and prune do not fire, so the evidence isolates the checkpoint solve and integrator policy on the selected ansatz structure rather than a trajectory with confirmed live structural edits. Thus the honest full-stack conclusion is not simultaneous domination; it is that the algorithmic control surface, circuit compilation, and measurement accounting must be reported together.
 
 \begin{widetext}
 \inlinetablecaption{tab:dyn_ablation_matrix}{Dynamics validation checks relative to the regenerated checkpoint controller. Positive error deltas indicate worse accuracy than the regenerated controller; negative depth deltas indicate a cheaper full-horizon circuit budget.}
@@ -498,7 +497,7 @@ The best product-formula envelope is stronger on this tiny driven energy metric 
 \small
 \begin{ruledtabular}
 \begin{tabular}{lccccl}
-Variant & $\Delta\overline{|\Delta E|}$ & $\Delta |\Delta E|_{\rm final}$ & $\Delta D_{\twq}^{\rm tot}$ & evidence & interpretation \\
+Variant & $\Delta\overline{|\Delta E|}$ & $\Delta |\Delta E|_{\rm final}$ & $\Delta D_{\rm circ}^{\rm tot}$ & evidence & interpretation \\
 \colrule
 regenerated checkpoint controller & $0$ & $0$ & $0$ & rerun & reference row \\
 fixed ansatz McLachlan & $+1.58\!\times\!10^{-2}$ & $+1.49\!\times\!10^{-2}$ & $-5280$ & ledger & cheaper but less accurate \\
@@ -562,9 +561,9 @@ That finite-shot smoke is deliberately a sanity check, not the benchmark shot bu
 
 The driven table shows the same resource coupling in time evolution. The optimized product-formula envelope has the better small-system energy metric and lower serial full-horizon depth, while the checkpoint McLachlan route is the variational-control row that connects the selected ansatz, tangent residuals, compiled circuit audit, and measurement-compatible controller quantities. Thus the stack-level conclusion is a trade surface, not a single-winner claim.
 
-For reproduction, the repository release target is
+For reproduction, the repository release is
 \begin{center}
-\url{https://github.com/20jastrobel/Project-765}.
+\url{https://github.com/20jastrobel/Project-765/releases/tag/phys765-final-2026}.
 \end{center}
 From the repository root, the key report artifacts used here are:
 \begin{itemize}
@@ -593,7 +592,7 @@ The main remaining dynamics limitation is strict measurement-oracle certificatio
 \structlabel{Summary}A geometry- and cost-aware ADAPT controller constructs ground-state ansatzes from candidate--position records, ranks insertions by staged trust-region and reduced-window geometry under explicit resource penalties, and continues the resulting manifold through regularized McLachlan dynamics with checkpoint-local stay, append, and prune actions. With fixed Hamiltonian-generic controller parameters, the method is evaluated against ADAPT, projected variational dynamics, adaptive variational dynamics, and product-formula baselines on static, dynamical, and spectral metrics, giving a single observable-accuracy--resource comparison for resource-limited mixed fermion--boson simulation.
 
 \begin{acknowledgments}
-I thank the PHYS 765 course staff for the project structure and feedback, and the University of Wisconsin--Madison computing environment for local development and artifact generation.
+I thank the PHYS 765 course staff for the project structure and feedback, Jacopo Simoni, Gabrille Riva, and Yuan Ping for broader scientific framing and feedback, and the University of Wisconsin--Madison computing environment for local development and artifact generation.
 \end{acknowledgments}
 
 \section*{Contribution statement}
