@@ -436,7 +436,7 @@ At each checkpoint the controller chooses one lane: append for a confirmed high-
 
 The numerical comparison uses a two-site Hubbard--Holstein model with $U=4$, $g=0.5$, $\omega_0=1$, binary phonons, $\phmax=1$, Jordan--Wigner fermions, and six logical qubits. Circuit costs are compiled to the FakeMarrakesh heavy-hex target. Exact diagonalization is used only to score the prepared state or trajectory after the controller has made its decisions.
 
-Static tables report $|\Delta E|=|E_{\rm alg}-E_{\ex}|$, compiled circuit depth, compiled two-qubit count, and, when available, a nominal selector-work proxy. That proxy counts controller decision work; it is not a calibrated physical hardware shot budget. Dynamics tables report mean, final, and maximum energy error over the $t=8$ driven trajectory, together with the serial full-horizon compiled depth.
+Static tables report $|\Delta E|=|E_{\rm alg}-E_{\ex}|$, compiled circuit depth, and compiled two-qubit count. Dynamics tables report mean, final, and maximum energy error over the $t=8$ driven trajectory, together with the serial full-horizon compiled depth.
 
 \subsection{Static results}
 
@@ -446,48 +446,48 @@ Table~\ref{tab:static_claims} compares fixed and adaptive ground-state ansatz ch
 \inlinetablecaption{tab:static_claims}{HH $L=2$ static/no-drive benchmark at $U=4$, $g=0.5$, $\omega_0=1$, $\phmax=1$. The table compares accuracy with compiled circuit cost on the same Hamiltonian, encoding, and backend target.}
 \begin{center}
 \begin{ruledtabular}
-\begin{tabular}{lccccc}
-Method & $|\Delta E|$ & $D_{\rm circ}$ & $N_{\twq}$ & selector work proxy & status \\
+\begin{tabular}{lcccc}
+Method & $|\Delta E|$ & $D_{\rm circ}$ & $N_{\twq}$ & status \\
 \colrule
-fixed termwise VQE & $3.10\!\times\!10^{-3}$ & $100$ & $50$ & -- & optimizer-suspect diagnostic \\
-append-only ADAPT limit & $3.28\!\times\!10^{-1}$ & $70$ & $44$ & -- & wrong-basin diagnostic \\
-qubit/QEB-ADAPT & $4.43$ & $13$ & $8$ & -- & compact but wrong basin \\
-TETRIS/CEO-style ADAPT & $3.28\!\times\!10^{-1}$ & $298$ & $122$ & -- & wrong-basin diagnostic \\
-resource-adaptive ansatz, $\phi_{\rm gen}^{\star}$ & $7.01\!\times\!10^{-5}$ & $163$ & $69$ & -- & best static row \\
-SPSA cost/shot-tuned ansatz & $7.41\!\times\!10^{-5}$ & $244$ & $78$ & $30$ & QPU-facing policy trial \\
+fixed termwise VQE & $3.10\!\times\!10^{-3}$ & $100$ & $50$ & optimizer-suspect diagnostic \\
+append-only ADAPT limit & $3.28\!\times\!10^{-1}$ & $70$ & $44$ & wrong-basin diagnostic \\
+qubit/QEB-ADAPT & $4.43$ & $13$ & $8$ & compact but wrong basin \\
+TETRIS/CEO-style ADAPT & $3.28\!\times\!10^{-1}$ & $298$ & $122$ & wrong-basin diagnostic \\
+resource-adaptive ansatz, $\phi_{\rm gen}^{\star}$ & $7.01\!\times\!10^{-5}$ & $163$ & $69$ & best static row \\
+SPSA cost-tuned ansatz & $7.41\!\times\!10^{-5}$ & $244$ & $78$ & QPU-facing policy trial \\
 \end{tabular}
 \end{ruledtabular}
 \end{center}
 \end{widetext}
 
-The SPSA cost/shot-tuned row is included because it carries the selector-work proxy and a finite-shot smoke follow-on. Its same-cutoff $|\Delta E|$ is $7.41\times10^{-5}$, and its external $\phmax=4$ diagnostic error is $3.03\times10^{-4}$, of which $2.29\times10^{-4}$ is cutoff stress alone.
+The SPSA cost-tuned row is included because it carries a finite-shot smoke follow-on. Its same-cutoff $|\Delta E|$ is $7.41\times10^{-5}$, and its external $\phmax=4$ diagnostic error is $3.03\times10^{-4}$, of which $2.29\times10^{-4}$ is cutoff stress alone.
 
-The static ablation matrix is a mechanism check, not a large held-out sweep. Each row disables one controller ingredient and reports the paired change relative to the corresponding full-controller run. Positive $\Delta|\Delta E|$ means the disabled variant is less accurate; positive $\Delta N_{\twq}$ or $\Delta D_{\rm circ}$ means the disabled variant is more expensive after compilation. The final column, $S_{\rm ctrl}^{\rm proxy}$, is nominal selector work accumulated during controller decisions and is separate from calibrated physical hardware shots.
+The static ablation matrix is a mechanism check, not a large held-out sweep. Each row disables one controller ingredient and reports the paired change relative to the corresponding full-controller run. Positive $\Delta|\Delta E|$ means the disabled variant is less accurate; positive $\Delta N_{\twq}$ or $\Delta D_{\rm circ}$ means the disabled variant is more expensive after compilation.
 
 \begin{widetext}
-\inlinetablecaption{tab:ablation_matrix}{Static-controller ablations. Entries are mean paired changes from small matched $L=2$ mechanism checks. $N_{\twq}$ is compiled two-qubit gate count, $D_{\rm circ}$ is compiled circuit depth, and $S_{\rm ctrl}^{\rm proxy}$ is nominal selector-work proxy. Daggered rows use targeted follow-up pilots.}
+\inlinetablecaption{tab:ablation_matrix}{Static-controller ablations. Entries are mean paired changes from small matched $L=2$ mechanism checks. $N_{\twq}$ is compiled two-qubit gate count and $D_{\rm circ}$ is compiled circuit depth. Daggered rows use targeted follow-up pilots.}
 \begin{center}
 \begin{ruledtabular}
-\begin{tabular}{p{0.36\textwidth}cccc}
-Variant & mean $\Delta|\Delta E|$ & mean $\Delta N_{\twq}$ & mean $\Delta D_{\rm circ}$ & mean $\Delta S_{\rm ctrl}^{\rm proxy}$ \\
+\begin{tabular}{p{0.42\textwidth}ccc}
+Variant & mean $\Delta|\Delta E|$ & mean $\Delta N_{\twq}$ & mean $\Delta D_{\rm circ}$ \\
 \colrule
-no hardware cost $K$ & $-4.92\!\times\!10^{-8}$ & $+30.3$ & $+122.3$ & $0$ \\
-no tangent novelty factors $(\mathcal N_2,\mathcal N_3)$ & $+2.64\!\times\!10^{-4}$ & $+21.3$ & $+97.7$ & $0$ \\
-no Phase-2 tangent novelty $\mathcal N_2$ & $-4.92\!\times\!10^{-8}$ & $+30.3$ & $+122.3$ & $0$ \\
-no Phase-3 reduced-window geometry factor $\mathcal N_3/\Delta^{\rm red}$ & $+2.64\!\times\!10^{-4}$ & $-9.3$ & $-26.0$ & $0$ \\
-Phase-1+2-only route; no Phase 3 & $+9.43\!\times\!10^{-6}$ & $-27.7$ & $-117.0$ & $0$ \\
-Phase-1-only route; no Phase 2/3 & $+9.61\!\times\!10^{-5}$ & $-52.7$ & $-139.3$ & $0$ \\
-append-only refit; no active local window$^\dagger$ & $+6.33\!\times\!10^{-2}$ & $-37.0$ & $-142.0$ & $0$ \\
-no static pruning$^\dagger$ & $+2.39\!\times\!10^{-5}$ & $+60.7$ & $+220.3$ & $+770.0$ \\
-no batching & $+1.65\!\times\!10^{-4}$ & $+2.0$ & $+30.0$ & $0$ \\
-no beam continuation & $+9.43\!\times\!10^{-5}$ & $-65.7$ & $-216.0$ & $0$ \\
-append-only ADAPT limit & $+2.35\!\times\!10^{-2}$ & $-48.3$ & $-148.7$ & $0$ \\
+no hardware cost $K$ & $-4.92\!\times\!10^{-8}$ & $+30.3$ & $+122.3$ \\
+no tangent novelty factors $(\mathcal N_2,\mathcal N_3)$ & $+2.64\!\times\!10^{-4}$ & $+21.3$ & $+97.7$ \\
+no Phase-2 tangent novelty $\mathcal N_2$ & $-4.92\!\times\!10^{-8}$ & $+30.3$ & $+122.3$ \\
+no Phase-3 reduced-window geometry factor $\mathcal N_3/\Delta^{\rm red}$ & $+2.64\!\times\!10^{-4}$ & $-9.3$ & $-26.0$ \\
+Phase-1+2-only route; no Phase 3 & $+9.43\!\times\!10^{-6}$ & $-27.7$ & $-117.0$ \\
+Phase-1-only route; no Phase 2/3 & $+9.61\!\times\!10^{-5}$ & $-52.7$ & $-139.3$ \\
+append-only refit; no active local window$^\dagger$ & $+6.33\!\times\!10^{-2}$ & $-37.0$ & $-142.0$ \\
+no static pruning$^\dagger$ & $+2.39\!\times\!10^{-5}$ & $+60.7$ & $+220.3$ \\
+no batching & $+1.65\!\times\!10^{-4}$ & $+2.0$ & $+30.0$ \\
+no beam continuation & $+9.43\!\times\!10^{-5}$ & $-65.7$ & $-216.0$ \\
+append-only ADAPT limit & $+2.35\!\times\!10^{-2}$ & $-48.3$ & $-148.7$ \\
 \end{tabular}
 \end{ruledtabular}
 \end{center}
 \end{widetext}
 
-The operative static conclusion is not that every score factor changes the selected circuit with equal force. Rather, hardware cost and tangent novelty are small-but-real selection pressures in this pilot, while active local-window refit, beam continuation, and the later Phase-3 geometry are the mechanisms that prevent the ansatz search from falling back into the wrong basin. The old ``shot'' entries should be read as selector-work proxies only.
+The operative static conclusion is not that every score factor changes the selected circuit with equal force. Rather, hardware cost and tangent novelty are small-but-real selection pressures in this pilot, while active local-window refit, beam continuation, and the later Phase-3 geometry are the mechanisms that prevent the ansatz search from falling back into the wrong basin.
 
 \subsection{Dynamics results}
 
@@ -549,27 +549,27 @@ A separate Hamiltonian-specific Optuna sweep tested whether the same time-dynami
 
 \begin{figure*}[t]
 \centering
-\includegraphics[page=2,width=0.95\textwidth]{output/pdf/20260429_time_dynamics_hamiltonian_generic_drive_overlay.pdf}
-\caption{Representative page from the Hamiltonian-generic driven-dynamics overlay from the April 29 sweep. The full multipage artifact contains all eight wired families; each panel uses the family-specific optimized row recorded in the manifest \nolinkurl{output/pdf/20260429_time_dynamics_hamiltonian_generic_drive_overlay.manifest.json}. The figure is a breadth check across wired Hamiltonian families, not a replacement for the HH $L=2$ benchmark table.}
+\includegraphics[page=4,width=0.95\textwidth]{output/pdf/20260429_time_dynamics_hamiltonian_generic_drive_overlay.pdf}
+\caption{Representative completed-compile page from the Hamiltonian-generic driven-dynamics overlay from the April 29 sweep. The full multipage artifact contains all eight wired families; each panel uses the family-specific optimized row recorded in the manifest \nolinkurl{output/pdf/20260429_time_dynamics_hamiltonian_generic_drive_overlay.manifest.json}. The figure is a breadth check across wired Hamiltonian families, not a replacement for the HH $L=2$ benchmark table.}
 \label{fig:hamiltonian_generic_drive_overlay}
 \end{figure*}
 
 \begin{widetext}
-\inlinetablecaption{tab:hamiltonian_specific_dynamics}{Hamiltonian-specific optimized dynamics rows used by Fig.~\ref{fig:hamiltonian_generic_drive_overlay}. Low drive is $A=0.2$ and high drive is $A=0.6$. Actions are append/prune counts. Compiled costs are posthoc FakeMarrakesh audits when serialized; pending means the run artifact did not serialize the compile audit.}
+\inlinetablecaption{tab:hamiltonian_specific_dynamics}{Hamiltonian-specific optimized dynamics rows used by Fig.~\ref{fig:hamiltonian_generic_drive_overlay}. Low drive is $A=0.2$ and high drive is $A=0.6$. Actions are append/prune counts. Compiled costs are available family compile audits, reported as native two-qubit count / circuit depth.}
 \begin{center}
 \small
 \begin{ruledtabular}
 \begin{tabular}{lcccc}
 Family & low-drive actions & high-drive actions & low $N_{\twq}/D_{\rm circ}$ & high $N_{\twq}/D_{\rm circ}$ \\
 \colrule
-Hubbard & $0/0$ & $0/3$ & pending & pending \\
+Hubbard & $0/0$ & $0/3$ & $64/251$ & $64/251$ \\
 Ionic Hubbard & $2/1$ & $1/0$ & $48/138$ & $43/124$ \\
 Extended Hubbard & $0/0$ & $1/0$ & $76/229$ & $76/229$ \\
 Spinless $t$--$V$ & $1/0$ & $1/0$ & $2/11$ & $2/11$ \\
 Spin boson & $0/0$ & $0/0$ & $994/2997$ & $994/2997$ \\
 Bose--Hubbard & $0/0$ & $0/0$ & $2246/7299$ & $2246/7299$ \\
 Harmonic Kerr chain & $0/0$ & $0/0$ & $686/2244$ & $686/2244$ \\
-Hubbard--Holstein & $0/5$ & $0/4$ & pending & pending \\
+Hubbard--Holstein & $0/5$ & $0/4$ & $180/585$ & $78/244$ \\
 \end{tabular}
 \end{ruledtabular}
 \end{center}
@@ -614,14 +614,15 @@ ED4 level & absolute gap error & percent gap error \\
 \end{ruledtabular}
 \end{center}
 
+
 \section{Full-Stack Impact / Resource Implications}
 \label{sec:full_stack_impact}
 
-The full-stack impact of this project is that the ansatz-selection rule cannot be separated from the compiled resource story. At the small HH $L=2$, $\phmax=1$ point, the best static ADAPT row uses six logical qubits and compiles to 69 two-qubit gates at depth 163 on FakeMarrakesh. The SPSA cost/shot-tuned policy trial uses the same six logical qubits and compiles to 78 two-qubit gates at depth 244; its finite-shot smoke run placed those six logical qubits on physical qubits $[14,18,12,10,13,11]$ of a 156-qubit heavy-hex target.
+The stack-level lesson is that qubit count alone is the wrong cost variable for this project. In the HH ADAPT scaling check, increasing the lattice from $L=2$ to $L=3$ raises the logical register only from 6 to 9 qubits, but the statevector dimension grows from 64 to 512, the ADAPT pool from 11 to 30 candidates, selected ADAPT depth from 16 to 40, optimizer evaluations from 20,308 to 185,715, and observed wall time from 9.70 s to 143.83 s. Thus the practical cost growth comes from the combined Hilbert-space, pool-search, and reoptimization burden, not from the bare number of qubits.
 
-That finite-shot smoke is deliberately a sanity check, not the benchmark shot budget. It used 8192 shots per measured Pauli term over 16 evaluated observable terms, giving roughly $1.31\times10^5$ raw term shots for that one measurement pass. The sampled finite-shot energy error was $5.43\times10^{-2}$ at this shot level, while the exact-statevector same-cutoff error of the same ansatz was $7.41\times10^{-5}$. Thus the resource implication is concrete: state-preparation quality alone is insufficient; useful quantum-processor simulation of electron--phonon systems needs the measurement allocator and shot schedule to be optimized at the same time as the circuit structure.
+The circuit and implementation audits tell the same story. In a separate HH implementation-cost check, backend-aware transpilation on FakeSherbrooke increased native two-qubit gates from 220 at $L=2$ to 814 at $L=3$, and routed depth from 596 to 2469. The pyLIQTR resource estimate gave $T$-count 2884 at $L=2$ and 10403 at $L=3$, with approximate $T$-depth increasing from 2323 to 8787. A Stim compatibility check also fails on the direct ADAPT circuits because their Pauli-rotation synthesis still contains arbitrary $R_z$ rotations. Therefore the same ansatz is simultaneously a NISQ routing problem and, after rotation synthesis, a fault-tolerant non-Clifford resource problem.
 
-The driven table shows the same resource coupling in time evolution. The optimized product-formula envelope has the better small-system energy metric and lower serial full-horizon depth, while the checkpoint McLachlan route is the variational-control row that connects the selected ansatz, tangent residuals, compiled circuit audit, and measurement-compatible controller quantities. Thus the stack-level conclusion is a trade surface, not a single-winner claim.
+Measurement cost is the other full-stack bottleneck. For the common HH Hamiltonian at $L=2$, the grouped energy-estimation model contains 16 non-identity Pauli terms in 4 qubit-wise commuting groups and gives about $3.03\times10^6$ shots for mHa-scale precision. At $L=3$, the corresponding HH measurement estimate is already of order $10^7$ shots for the same precision scale. Consequently, useful electron--phonon simulation will require not only lower-depth ansatz construction, but also measurement grouping, variance reduction, and fewer repeated objective evaluations during ADAPT growth and refit.
 
 For reproduction, the repository release is
 \begin{center}
@@ -633,7 +634,7 @@ From the repository root, the key report artifacts used here are:
 \item the static rerun command: \nolinkurl{artifacts/agent_runs/20260504_phys765_static_paper_l2_v1/logs/command.sh};
 \item dynamics-anchor artifacts: \nolinkurl{artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/};
 \item the dynamics rerun command: \nolinkurl{artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/logs/command.sh};
-\item the cost/shot-tuned policy trial: HH $L=2$, $\phmax=1$ Optuna trial 0016;
+\item the cost-tuned policy trial: HH $L=2$, $\phmax=1$ Optuna trial 0016;
 \item the QSE spectral validation bundle: \nolinkurl{artifacts/agent_runs/20260503_qse_spectra_plots_best_pool_percent_v1/}.
 \end{itemize}
 Comparator rows are read from \texttt{Benchmark.md}, whose commands regenerate the product-formula, qDRIFT, fixed-McLachlan, pVQD, and AVQDS benchmark rows for the same HH $L=2$, $t=8$ anchor. Each listed run directory contains machine-readable JSON outputs and \texttt{logs/command.sh}, which record the command-line options, backend target, and provenance needed to regenerate the reported rows.
@@ -655,7 +656,7 @@ A geometry- and cost-aware ADAPT controller constructs ground-state ansatzes fro
 
 
 \section*{Author contribution statement}
-Jake Strobel wrote the report, integrated the repository artifacts into the final manuscript, and assembled the reported ADAPT, McLachlan, product-formula, QSE/ED, and resource-accounting evidence. Moh Kashani contributed shot-cost context, ran H$_2$O exploratory calculations, and ran $L=2$ to $L=3$ scaling checks; those contributions informed the project background and scaling expectations, but the H$_2$O run is not used as a reported result row in this manuscript.
+Jake Strobel wrote the report, integrated the repository artifacts into the final manuscript, and assembled the reported ADAPT, McLachlan, product-formula, QSE/ED, and resource-accounting evidence. Moh Kashani contributed the H$_2$O FCI/active-space ADAPT and backend-compilation checks, the HH $L=2$ to $L=3$ scaling checks, and the pyLIQTR/Stim implementation-cost diagnostics used to sharpen the resource-estimation discussion.
 
 \clearpage
 \appendix
