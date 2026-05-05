@@ -17,6 +17,7 @@
 \usepackage{mathtools}
 \usepackage{xcolor}
 \usepackage{hyperref}
+\hypersetup{hidelinks}
 
 \newcommand{\structlabel}[1]{\noindent\mbox{\textit{#1.}}~}
 \newcommand{\Oset}{\mathcal{O}}
@@ -78,7 +79,7 @@
 \date{May 4, 2026}
 
 \begin{abstract}
-Strong electron--phonon coupling combines electronic correlation with truncated bosonic lattice motion, producing mixed fermion--boson Hilbert spaces whose informative dynamics can appear on few-site instances while compiled two-qubit depth, Pauli measurement burden, and variational refit cost remain severe. A geometry- and cost-aware ADAPT controller is developed for ground-state ansatz construction, together with a checkpoint-adaptive McLachlan propagation rule for driven real-time simulation. The static stage ranks candidate-position-generator pairs by Fubini--Study trust-region gain, tangent-space novelty, Schur-complemented reduced-window reranking, and compiled-circuit depths, while batching compatible generators, ablating archaic directions, and employing parallel circuit-branching during early-stage degenerate scoring. The resultant selected resource-aware ansatz is then treated as a McLachlan tangent manifold, whose coordinates are propagated via regularized projective solve, while checkpoint-local append and ablation gates are evaluated from residual miss, Schur-complement tangent gain, and deletion tests. The final-project evidence is intentionally bounded but reproducible: at the Hubbard--Holstein $L=2$, $\phmax=1$ static point, the best regenerated ADAPT row reaches $|\Delta E|=7.01\times10^{-5}$ with 69 compiled two-qubit gates and circuit depth 163 on the FakeMarrakesh target. A regenerated driven $t=8$ HH anchor compares checkpoint McLachlan control with fixed-ansatz McLachlan, pVQD/AVQDS-style controls, Suzuki/product-formula, and qDRIFT baselines using exact diagonalization only as a diagnostic side channel. The full-stack conclusion is therefore not that the small system is hard classically, but that mixed fermion--boson useful simulations require the accuracy--depth--shot accounting to be tied together from ansatz selection through compiled circuits and measurement work.
+Strong electron--phonon coupling combines electronic correlation with truncated bosonic lattice motion, producing mixed fermion--boson Hilbert spaces whose informative dynamics can appear on few-site instances while compiled two-qubit depth, Pauli measurement burden, and variational refit cost remain severe. A geometry- and cost-aware ADAPT controller is developed for ground-state ansatz construction, together with a checkpoint-adaptive McLachlan propagation rule for driven real-time simulation. The static stage ranks candidate-position-generator pairs by Fubini--Study trust-region gain, tangent-space novelty, Schur-complemented reduced-window reranking, and compiled-circuit depths, while batching compatible generators, ablating archaic directions, and employing parallel circuit-branching during early-stage degenerate scoring. The resultant selected resource-aware ansatz is then treated as a McLachlan tangent manifold, whose coordinates are propagated via regularized projective solve, while checkpoint-local append and ablation gates are evaluated from residual miss, Schur-complement tangent gain, and deletion tests. The evidence is intentionally bounded but reproducible: at the Hubbard--Holstein $L=2$, $\phmax=1$ static point, the best ADAPT row reaches $|\Delta E|=7.01\times10^{-5}$ with 69 compiled two-qubit gates and circuit depth 163 on the FakeMarrakesh target. A driven $t=8$ HH benchmark compares checkpoint McLachlan control with fixed-ansatz McLachlan, pVQD/AVQDS-style controls, Suzuki/product-formula, and qDRIFT baselines using exact diagonalization only as a diagnostic side channel. The full-stack conclusion is therefore not that the small system is hard classically, but that mixed fermion--boson useful simulations require the accuracy--depth--shot accounting to be tied together from ansatz selection through compiled circuits and measurement work.
 \end{abstract}
 
 \maketitle
@@ -410,16 +411,16 @@ At each checkpoint the controller chooses one lane: append for a confirmed high-
 \label{sec:results}
 \label{sec:benchmarks}
 
-All reported rows use fixed controller parameters $\phi_{\rm gen}^{\star}$ unless a row is explicitly named as a baseline or diagnostic. The default Hubbard--Holstein configuration uses Jordan--Wigner fermions, binary phonons, the register layout $[\mathcal F\mid\mathcal P_0\mid\cdots\mid\mathcal P_{L-1}]$, and circuits transpiled to IBM Marrakesh or the local FakeMarrakesh proxy, a 156-qubit Heron r2 heavy-hex backend. At the small sizes studied here, backend and encoding changes are treated as resource-sensitivity checks rather than independent physics claims.
+The numerical comparison uses a two-site Hubbard--Holstein model with $U=4$, $g=0.5$, $\omega_0=1$, binary phonons, $\phmax=1$, Jordan--Wigner fermions, and six logical qubits. Circuit costs are compiled to the FakeMarrakesh heavy-hex target. Exact diagonalization is used only to score the prepared state or trajectory after the controller has made its decisions.
 
-Static tables report $|\Delta E|=|E_{\rm alg}-E_{\ex}|$, compiled circuit depth, compiled two-qubit count, and the available controller measurement-work proxy. The proxy is not a calibrated physical shot budget. Dynamics tables use exact diagonalization as a diagnostic side channel and report energy-time errors plus full-horizon compiled depth when those rows are available.
+Static tables report $|\Delta E|=|E_{\rm alg}-E_{\ex}|$, compiled circuit depth, compiled two-qubit count, and, when available, a nominal selector-work proxy. That proxy counts controller decision work; it is not a calibrated physical hardware shot budget. Dynamics tables report mean, final, and maximum energy error over the $t=8$ driven trajectory, together with the serial full-horizon compiled depth.
 
 \subsection{Static results}
 
-\structlabel{Static results}Table~\ref{tab:static_claims} compares the regenerated $L=2$, $\phmax=1$ Hubbard--Holstein static benchmark rows. The point is deliberately modest: the full ADAPT-family row is not the lowest-depth circuit, but it is the lightest local row in this table that reaches $10^{-4}$-level same-cutoff error at a moderate FakeMarrakesh cost. The regeneration command and manifest are stored in the May 4 static artifact bundle.
+\structlabel{Static results}Table~\ref{tab:static_claims} compares fixed and adaptive ground-state ansatz choices on the same HH point. The point is deliberately modest: the full ADAPT-family row is not the lowest-depth circuit, but it is the lightest row in this table that reaches $10^{-4}$-level same-cutoff error at a moderate FakeMarrakesh cost. This is a local small-system comparison, not a claim that the ordering has already been proved at large $L$.
 
 \begin{widetext}
-\inlinetablecaption{tab:static_claims}{HH $L=2$ static/no-drive benchmark at $U=4$, $g=0.5$, $\omega_0=1$, $\phmax=1$. Rows are local regenerated evidence for the final-project report, not a claim of large-size median behavior.}
+\inlinetablecaption{tab:static_claims}{HH $L=2$ static/no-drive benchmark at $U=4$, $g=0.5$, $\omega_0=1$, $\phmax=1$. The table compares accuracy with compiled circuit cost on the same Hamiltonian, encoding, and backend target.}
 \begin{center}
 \begin{ruledtabular}
 \begin{tabular}{lccccc}
@@ -429,19 +430,19 @@ fixed termwise VQE & $3.10\!\times\!10^{-3}$ & $100$ & $50$ & -- & optimizer-sus
 append-only ADAPT limit & $3.28\!\times\!10^{-1}$ & $70$ & $44$ & -- & wrong-basin diagnostic \\
 qubit/QEB-ADAPT & $4.43$ & $13$ & $8$ & -- & compact but wrong basin \\
 TETRIS/CEO-style ADAPT & $3.28\!\times\!10^{-1}$ & $298$ & $122$ & -- & wrong-basin diagnostic \\
-resource-adaptive ansatz, $\phi_{\rm gen}^{\star}$ & $7.01\!\times\!10^{-5}$ & $163$ & $69$ & -- & best local static row \\
+resource-adaptive ansatz, $\phi_{\rm gen}^{\star}$ & $7.01\!\times\!10^{-5}$ & $163$ & $69$ & -- & best static row \\
 SPSA cost/shot-tuned ansatz & $7.41\!\times\!10^{-5}$ & $244$ & $78$ & $30$ & QPU-facing policy trial \\
 \end{tabular}
 \end{ruledtabular}
 \end{center}
 \end{widetext}
 
-The SPSA policy row is the best May 4 cost/shot-tuned policy trial. It is included because it carries the controller measurement-work proxy and a finite-shot smoke follow-on. Its same-cutoff $|\Delta E|$ is $7.41\times10^{-5}$, and its external $\phmax=4$ diagnostic error is $3.03\times10^{-4}$, of which $2.29\times10^{-4}$ is cutoff stress alone.
+The SPSA cost/shot-tuned row is included because it carries the selector-work proxy and a finite-shot smoke follow-on. Its same-cutoff $|\Delta E|$ is $7.41\times10^{-5}$, and its external $\phmax=4$ diagnostic error is $3.03\times10^{-4}$, of which $2.29\times10^{-4}$ is cutoff stress alone.
 
-The static ablation matrix is retained as bounded local pilot evidence rather than final held-out median evidence. The final column is the cumulative live-controller nominal selector-work proxy $S_{\rm ctrl}^{\rm proxy}$ from native online controller-event telemetry: it counts cache-missed or cache-topup nominal selector shots over live Phase-1/2/3 decision events, including shortlist, rerank, beam, batch, prune, and rollback work when those events influence the live policy. It is separate from calibrated physical hardware shots.
+The static ablation matrix is a mechanism check, not a large held-out sweep. Each row disables one controller ingredient and reports the paired change relative to the corresponding full-controller run. Positive $\Delta|\Delta E|$ means the disabled variant is less accurate; positive $\Delta N_{\twq}$ or $\Delta D_{\rm circ}$ means the disabled variant is more expensive after compilation. The final column, $S_{\rm ctrl}^{\rm proxy}$, is nominal selector work accumulated during controller decisions and is separate from calibrated physical hardware shots.
 
 \begin{widetext}
-\inlinetablecaption{tab:ablation_matrix}{Static-controller ablations. Entries are mean paired changes from local pilots. $N_{\twq}$ is compiled two-qubit gate count, $D_{\rm circ}$ is compiled circuit depth, and $S_{\rm ctrl}^{\rm proxy}$ is live-controller nominal selector-work proxy. Daggered rows use targeted follow-up pilots.}
+\inlinetablecaption{tab:ablation_matrix}{Static-controller ablations. Entries are mean paired changes from small matched $L=2$ mechanism checks. $N_{\twq}$ is compiled two-qubit gate count, $D_{\rm circ}$ is compiled circuit depth, and $S_{\rm ctrl}^{\rm proxy}$ is nominal selector-work proxy. Daggered rows use targeted follow-up pilots.}
 \begin{center}
 \begin{ruledtabular}
 \begin{tabular}{p{0.36\textwidth}cccc}
@@ -463,11 +464,11 @@ append-only ADAPT limit & $+2.35\!\times\!10^{-2}$ & $-48.3$ & $-148.7$ & $0$ \\
 \end{center}
 \end{widetext}
 
-The operative static conclusion is not that every score factor changes the selected circuit with equal force. Rather, hardware cost and tangent novelty are small-but-real selection pressures in this local pilot, while active local-window refit, beam continuation, and the later Phase-3 geometry are the mechanisms that prevent the route from falling back into the wrong basin. The old ``shot'' entries should be read as selector-work proxies only.
+The operative static conclusion is not that every score factor changes the selected circuit with equal force. Rather, hardware cost and tangent novelty are small-but-real selection pressures in this pilot, while active local-window refit, beam continuation, and the later Phase-3 geometry are the mechanisms that prevent the ansatz search from falling back into the wrong basin. The old ``shot'' entries should be read as selector-work proxies only.
 
 \subsection{Dynamics results}
 
-\structlabel{Dynamics results}Table~\ref{tab:dyn_claims} compares the regenerated checkpoint controller with fixed-ansatz McLachlan, product-formula, randomized product-formula, pVQD, adaptive pVQD, and AVQDS-style baselines. The checkpoint-controller row is freshly regenerated from the May 4 static ansatz artifact using local prepared-state McLachlan geometry and diagnostic exact overlays that do not feed controller decisions. The comparator rows are the validated HH $L=2$, $t=8$ benchmark rows summarized in \texttt{Benchmark.md}.
+\structlabel{Dynamics results}Table~\ref{tab:dyn_claims} compares checkpoint McLachlan propagation with fixed-ansatz McLachlan, product-formula, randomized product-formula, pVQD, adaptive pVQD, and AVQDS-style baselines on the same HH $L=2$, $t=8$ driven trajectory. The checkpoint-controller row uses local prepared-state McLachlan geometry; exact trajectories are used only afterward as diagnostic overlays and error labels.
 
 \begin{widetext}
 \inlinetablecaption{tab:dyn_claims}{Driven-dynamics benchmark for HH $L=2$, $t=8$. Energy errors are exact-diagnostic side-channel errors; full-horizon depth is the serial compiled-depth cost over the 160-interval trajectory.}
@@ -478,7 +479,7 @@ The operative static conclusion is not that every score factor changes the selec
 Method & mean $|\Delta E(t)|$ & final $|\Delta E|$ & max $|\Delta E|$ & $D_{\rm circ}^{\rm tot}$ & status \\
 \colrule
 exact diagonalization reference & $0$ & $0$ & $0$ & -- & reference \\
-checkpoint McLachlan controller & $5.05\!\times\!10^{-3}$ & $7.30\!\times\!10^{-3}$ & $9.10\!\times\!10^{-3}$ & $29440$ & regenerated local-geometry route \\
+checkpoint McLachlan controller & $5.05\!\times\!10^{-3}$ & $7.30\!\times\!10^{-3}$ & $9.10\!\times\!10^{-3}$ & $29440$ & local-geometry route \\
 fixed-ansatz McLachlan/TDVP & $2.09\!\times\!10^{-2}$ & $2.22\!\times\!10^{-2}$ & $3.04\!\times\!10^{-2}$ & $24160$ & limiting case \\
 optimized Suzuki/product-formula envelope & $1.15\!\times\!10^{-3}$ & $3.18\!\times\!10^{-4}$ & $2.13\!\times\!10^{-3}$ & $18988$ & explicit baseline \\
 qDRIFT / randomized product formulas & $1.54$ & $2.76$ & $3.00$ & $6590$ & randomized baseline \\
@@ -490,22 +491,22 @@ AVQDS-style tangent benchmark & $2.11\!\times\!10^{-2}$ & $2.23\!\times\!10^{-2}
 \end{center}
 \end{widetext}
 
-The best product-formula envelope is stronger on this tiny driven energy metric and at lower full-horizon depth. The checkpoint McLachlan row is still useful because it beats fixed-ansatz McLachlan and pVQD/AVQDS-style variational controls while tying the variational-control story to a compiled ansatz circuit and measurement-compatible accounting. In this regenerated anchor, append and prune do not fire, so the evidence isolates the checkpoint solve and integrator policy on the selected ansatz structure rather than a trajectory with confirmed live structural edits. Thus the honest full-stack conclusion is not simultaneous domination; it is that the algorithmic control surface, circuit compilation, and measurement accounting must be reported together.
+The best product-formula envelope is stronger on this tiny driven energy metric and at lower full-horizon depth. The checkpoint McLachlan row is still useful because it beats fixed-ansatz McLachlan and pVQD/AVQDS-style variational controls while tying the variational-control story to a compiled ansatz circuit and measurement-compatible accounting. In this reported driven anchor, append and prune do not fire, so the evidence isolates the checkpoint solve and integrator policy on the selected ansatz structure rather than a trajectory with confirmed live structural edits. Thus the honest full-stack conclusion is not simultaneous domination; it is that the algorithmic control surface, circuit compilation, and measurement accounting must be reported together.
 
 \begin{widetext}
-\inlinetablecaption{tab:dyn_ablation_matrix}{Dynamics validation checks relative to the regenerated checkpoint controller. Positive error deltas indicate worse accuracy than the regenerated controller; negative depth deltas indicate a cheaper full-horizon circuit budget.}
+\inlinetablecaption{tab:dyn_ablation_matrix}{Dynamics validation checks relative to the checkpoint controller. Positive error deltas indicate worse accuracy than the checkpoint controller; negative depth deltas indicate a cheaper full-horizon circuit budget.}
 \begin{center}
 \small
 \begin{ruledtabular}
 \begin{tabular}{lccccl}
 Variant & $\Delta\overline{|\Delta E|}$ & $\Delta |\Delta E|_{\rm final}$ & $\Delta D_{\rm circ}^{\rm tot}$ & evidence & interpretation \\
 \colrule
-regenerated checkpoint controller & $0$ & $0$ & $0$ & rerun & reference row \\
-fixed ansatz McLachlan & $+1.58\!\times\!10^{-2}$ & $+1.49\!\times\!10^{-2}$ & $-5280$ & ledger & cheaper but less accurate \\
-product-formula envelope & $-3.90\!\times\!10^{-3}$ & $-6.98\!\times\!10^{-3}$ & $-10452$ & ledger & best tiny-system energy route \\
-qDRIFT, 16 samples/interval & $+1.53$ & $+2.75$ & $-22850$ & ledger & low-budget stochastic diagnostic \\
-fixed pVQD & $+1.61\!\times\!10^{-2}$ & $+1.50\!\times\!10^{-2}$ & $-5280$ & ledger & projection baseline \\
-AVQDS-style tangent benchmark & $+1.61\!\times\!10^{-2}$ & $+1.49\!\times\!10^{-2}$ & $-5280$ & ledger & adaptive variational baseline \\
+checkpoint McLachlan controller & $0$ & $0$ & $0$ & direct run & reference row \\
+fixed ansatz McLachlan & $+1.58\!\times\!10^{-2}$ & $+1.49\!\times\!10^{-2}$ & $-5280$ & matched baseline & cheaper but less accurate \\
+product-formula envelope & $-3.90\!\times\!10^{-3}$ & $-6.98\!\times\!10^{-3}$ & $-10452$ & matched baseline & best tiny-system energy route \\
+qDRIFT, 16 samples/interval & $+1.53$ & $+2.75$ & $-22850$ & matched baseline & low-budget stochastic diagnostic \\
+fixed pVQD & $+1.61\!\times\!10^{-2}$ & $+1.50\!\times\!10^{-2}$ & $-5280$ & matched baseline & projection baseline \\
+AVQDS-style tangent benchmark & $+1.61\!\times\!10^{-2}$ & $+1.49\!\times\!10^{-2}$ & $-5280$ & matched baseline & adaptive variational baseline \\
 \end{tabular}
 \end{ruledtabular}
 \end{center}
@@ -516,20 +517,26 @@ AVQDS-style tangent benchmark & $+1.61\!\times\!10^{-2}$ & $+1.49\!\times\!10^{-
 \includegraphics[width=0.48\textwidth]{artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/plots/hh_l2_may4_total_energy_overlay.pdf}
 \hfill
 \includegraphics[width=0.48\textwidth]{artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/plots/hh_l2_may4_site_occupations_overlay.pdf}
-\caption{Driven HH $L=2$ trajectory diagnostics from the regenerated May 4 checkpoint McLachlan run. Left: total-energy trace against the exact diagnostic overlay. Right: site occupations against the exact diagnostic overlay. Exact curves are diagnostic outputs only and do not feed the controller decisions.}
+\caption{Driven HH $L=2$ trajectory diagnostics for the checkpoint McLachlan run. Left: total-energy trace against the exact diagnostic overlay. Right: site occupations against the exact diagnostic overlay. Exact curves are diagnostic outputs only and do not feed the controller decisions.}
 \label{fig:hh_l2_dynamics_time_traces}
 \end{figure*}
 
 \subsection{Spectral and cutoff validation}
 
-The final spectral diagnostic uses the QSE/ED cutoff artifacts rather than pretending that every dynamics spectrum scalar has already been post-processed. The local QSE basis reproduces the $\phmax=1$ exact ground level to roundoff and exposes the physically separate cutoff stress against $\phmax=4$.
+The final spectral diagnostic is a QSE/ED cutoff check rather than a claim that every driven spectrum scalar has already been post-processed. The local QSE basis reproduces the $\phmax=1$ exact ground level to roundoff and exposes the physically separate cutoff stress against $\phmax=4$.
 \begin{equation}
 A_{n_i}(\omega;g)=
 \left|\sum_j w_j\left(\langle n_i(t_j;g)\rangle-\bar n_i(g)\right)
 \ee^{\ii\omega t_j}\right|^2 .
 \label{eq:site_occupation_spectrum}
 \end{equation}
-For the HH $L=2$ QSE/ED check, $E_{\rm ED}^{\phmax=1}=0.15866790412572485$, $E_{\rm ED}^{\phmax=4}=0.1584393792872322$, and the cutoff ground-state shift is $2.285\times10^{-4}$. The QSE ground level is $0.15866790412572745$, giving a same-cutoff error of $2.61\times10^{-15}$.
+For the HH $L=2$ QSE/ED check,
+\begin{align*}
+E_{\rm ED}^{(\phmax=1)}&=0.15866790412572485,\\
+E_{\rm ED}^{(\phmax=4)}&=0.1584393792872322,\\
+E_{\rm QSE}^{(\phmax=1)}&=0.15866790412572745 .
+\end{align*}
+Thus the same-cutoff QSE error is $2.61\times10^{-15}$, while the phonon-cutoff ground-state shift is $2.285\times10^{-4}$.
 
 \begin{figure}[t]
 \centering
@@ -556,7 +563,7 @@ ED4 level & absolute gap error & percent gap error \\
 \section{Full-Stack Impact / Resource Implications}
 \label{sec:full_stack_impact}
 
-The full-stack impact of this project is that the ansatz-selection rule cannot be separated from the compiled resource story. At the small HH $L=2$, $\phmax=1$ point, the best regenerated static ADAPT row uses six logical qubits and compiles to 69 two-qubit gates at depth 163 on FakeMarrakesh. The newer SPSA cost/shot-tuned policy trial uses the same six logical qubits and compiles to 78 two-qubit gates at depth 244; its finite-shot smoke run placed those six logical qubits on physical qubits $[14,18,12,10,13,11]$ of a 156-qubit heavy-hex target.
+The full-stack impact of this project is that the ansatz-selection rule cannot be separated from the compiled resource story. At the small HH $L=2$, $\phmax=1$ point, the best static ADAPT row uses six logical qubits and compiles to 69 two-qubit gates at depth 163 on FakeMarrakesh. The SPSA cost/shot-tuned policy trial uses the same six logical qubits and compiles to 78 two-qubit gates at depth 244; its finite-shot smoke run placed those six logical qubits on physical qubits $[14,18,12,10,13,11]$ of a 156-qubit heavy-hex target.
 
 That finite-shot smoke is deliberately a sanity check, not the benchmark shot budget. It used 8192 shots per measured Pauli term over 16 evaluated observable terms, giving roughly $1.31\times10^5$ raw term shots for that one measurement pass. The sampled finite-shot energy error was $5.43\times10^{-2}$ at this shot level, while the exact-statevector same-cutoff error of the same ansatz was $7.41\times10^{-5}$. Thus the resource implication is concrete: state-preparation quality alone is insufficient; useful quantum-processor simulation of electron--phonon systems needs the measurement allocator and shot schedule to be optimized at the same time as the circuit structure.
 
@@ -568,11 +575,11 @@ For reproduction, the repository release is
 \end{center}
 From the repository root, the key report artifacts used here are:
 \begin{itemize}
-\item regenerated static rows: \nolinkurl{artifacts/agent_runs/20260504_phys765_static_paper_l2_v1/};
+\item static-row artifacts: \nolinkurl{artifacts/agent_runs/20260504_phys765_static_paper_l2_v1/};
 \item the static rerun command: \nolinkurl{artifacts/agent_runs/20260504_phys765_static_paper_l2_v1/logs/command.sh};
-\item regenerated dynamics anchor: \nolinkurl{artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/};
+\item dynamics-anchor artifacts: \nolinkurl{artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/};
 \item the dynamics rerun command: \nolinkurl{artifacts/agent_runs/20260504_phys765_dynamics_exactv1_anchor_v1/logs/command.sh};
-\item the cost/shot-tuned policy trial: May 4 HH $L=2$, $\phmax=1$ Optuna trial 0016;
+\item the cost/shot-tuned policy trial: HH $L=2$, $\phmax=1$ Optuna trial 0016;
 \item the QSE spectral validation bundle: \nolinkurl{artifacts/agent_runs/20260503_qse_spectra_plots_best_pool_percent_v1/}.
 \end{itemize}
 Comparator rows are read from \texttt{Benchmark.md}, whose commands regenerate the product-formula, qDRIFT, fixed-McLachlan, pVQD, and AVQDS benchmark rows for the same HH $L=2$, $t=8$ anchor.
@@ -580,9 +587,9 @@ Comparator rows are read from \texttt{Benchmark.md}, whose commands regenerate t
 \section{Limitations and Future Work}
 \label{sec:limitations_future}
 
-The reported workflow uses compiled circuits, finite-shot smoke accounting, and analytic or exact-diagnostic side channels on small mixed fermion--boson benchmarks. Cutoff stress remains visible in the Hubbard--Holstein sweep because increasing $\phmax$ improves physical representability while enlarging the bosonic factor that the selector and measurement allocator must traverse. Full calibrated-noise, mitigation, and real-hardware sweeps belong to the hardware validation workflow, and larger held-out Hamiltonian families require the same fixed-policy reproduction contract before replacing the local-pilot rows.
+The reported workflow uses compiled circuits, finite-shot smoke accounting, and analytic or exact-diagnostic side channels on small mixed fermion--boson benchmarks. Cutoff stress remains visible in the Hubbard--Holstein sweep because increasing $\phmax$ improves physical representability while enlarging the bosonic factor that the selector and measurement allocator must traverse. Full calibrated-noise, mitigation, and real-hardware sweeps belong to the hardware validation workflow, and larger held-out Hamiltonian families require the same fixed-policy reproduction contract before replacing the small-system rows.
 
-The main remaining dynamics limitation is strict measurement-oracle certification. The regenerated checkpoint row uses local prepared-state geometry with exact references kept diagnostic, but it is not promoted as a fully certified shot-based hardware run. The next validation step is therefore an oracle-v1 or finite-shot rerun that emits calibrated shot budgets for append, prune, and measurement allocation decisions.
+The main remaining dynamics limitation is strict measurement-oracle certification. The checkpoint row uses local prepared-state geometry with exact references kept diagnostic, but it is not promoted as a fully certified shot-based hardware run. The next validation step is therefore an oracle-v1 or finite-shot rerun that emits calibrated shot budgets for append, prune, and measurement allocation decisions.
 
 \section{Discussion and conclusion}
 \label{sec:discussion}
@@ -1037,14 +1044,14 @@ The benchmark suite is stratified by Hamiltonian family, size, coupling, phonon 
 \begin{table*}[t]
 \small
 \setlength{\tabcolsep}{4pt}
-\caption{Benchmark suite used by the final-project report. Static counts list regenerated local rows; dynamic counts list recorded overlay or ledger rows used for evidence.}
+\caption{Benchmark suite used by the final-project report. Static counts list local rows; dynamic counts list recorded overlay or baseline rows used for evidence.}
 \label{tab:benchmark_suite}
 \begin{ruledtabular}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.17\textwidth}p{0.33\textwidth}ccp{0.23\textwidth}@{}}
 Family & Representative parameters & Static & Dynamic & Held-out stress tests \\
 \colrule
 Hubbard / extended Hubbard & $L=2$, $U/t\in\{0.5,4\}$, optional $V/t$ controls & local controls & recorded overlay & strong $U/t$, boundary changes \\
-Hubbard--Holstein & $L=2$, $g/t\in\{0.2,0.5\}$, $\omega_0/t=1$, $\phmax\in\{1,4\}$ diagnostic & 38 L2 rows & HH $t=8$ ledger & larger cutoff and off-resonant drive \\
+Hubbard--Holstein & $L=2$, $g/t\in\{0.2,0.5\}$, $\omega_0/t=1$, $\phmax\in\{1,4\}$ diagnostic & 38 L2 rows & HH $t=8$ baselines & larger cutoff and off-resonant drive \\
 Spinless / bosonic controls & spinless $t$--$V$, Bose--Hubbard, harmonic/Kerr & registry support & recorded overlay & high occupation cutoff \\
 Spin-boson controls & generalized Rabi-like mode with density drive & registry support & recorded overlay & drive-amplitude sensitivity \\
 Molecular electronic/vibronic & restricted closed-shell and H$_2$-like vibronic prototypes & registry support & not promoted & displaced surfaces / multiple modes \\
