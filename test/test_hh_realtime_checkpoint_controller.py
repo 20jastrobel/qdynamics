@@ -2186,6 +2186,59 @@ def test_realtime_controller_euler_observable_gate_fails_closed_without_rows() -
 
 
 
+def test_realtime_controller_auto_integrator_allows_calm_euler_despite_noisy_vector_curvature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
+    controller = RealtimeCheckpointController(
+        cfg=RealtimeCheckpointConfig(
+            mode="exact_v1",
+            reference_mode="off",
+            integrator_policy="auto_euler_rk4",
+            miss_threshold=2.0,
+            integrator_columnarity_threshold=0.99,
+            integrator_curvature_threshold=0.01,
+            integrator_euler_fs_error_threshold=1.0e-9,
+            integrator_euler_min_time_fraction=0.0,
+        ),
+        replay_context=replay_context,
+        h_poly=h_poly,
+        hmat=hmat,
+        psi_initial=psi_initial,
+        best_theta=[0.2],
+        allow_repeats=False,
+        t_final=0.2,
+        num_times=3,
+    )
+    baseline = _baseline_geometry_payload(controller)
+    theta_dot = np.asarray(baseline["theta_dot_step"], dtype=float).reshape(-1)
+
+    def _same_as_euler(**kwargs):
+        theta0 = np.asarray(kwargs["theta_runtime"], dtype=float).reshape(-1)
+        dt = float(kwargs["time_stop"]) - float(kwargs["time_start"])
+        return theta0 + dt * theta_dot, theta_dot
+
+    monkeypatch.setattr(controller, "_integrator_vector_diagnostics", lambda _theta_dot: (0.0, 10.0))
+    monkeypatch.setattr(controller, "_rk4_integrate_theta_one_step", _same_as_euler)
+
+    _, _, diagnostics = controller._integrate_theta_one_step(
+        checkpoint_index=1,
+        time_start=0.1,
+        time_stop=0.2,
+        executor=controller.current_executor,
+        layout=controller.current_layout,
+        theta_runtime=controller.current_theta,
+        baseline=baseline,
+        planning_audit=controller._planning_audit,
+        scaffold_labels=controller._current_scaffold_labels(),
+    )
+
+    assert diagnostics["integrator_geometry_gate_pass"] is False
+    assert diagnostics["integrator_euler_error_pass"] is True
+    assert diagnostics["integrator_euler_observable_gate_pass"] is True
+    assert diagnostics["integrator_used"] == "euler"
+
+
 def test_realtime_controller_auto_integrator_blocks_euler_until_observables_are_calm() -> None:
     replay_context, h_poly, hmat, psi_initial = _toy_context(theta_x=0.2)
     controller = RealtimeCheckpointController(

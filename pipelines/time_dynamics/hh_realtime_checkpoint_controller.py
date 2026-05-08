@@ -1430,9 +1430,11 @@ class RealtimeCheckpointController:
         append_pool_meta = dict(
             self.replay_context.pool_meta if raw_append_pool_meta is None else raw_append_pool_meta
         )
-        if not bool(append_pool_meta.get("candidate_pool_complete", True)):
+        if bool(getattr(cfg, "append_enabled", True)) and not bool(
+            append_pool_meta.get("candidate_pool_complete", True)
+        ):
             raise ValueError(
-                "checkpoint controller requires a complete append candidate family pool; "
+                "checkpoint controller requires a complete append candidate family pool when append is enabled; "
                 f"incomplete append pool source={append_pool_meta.get('append_pool_source', 'unknown')} "
                 f"reason={append_pool_meta.get('incomplete_reason', 'unknown')}."
             )
@@ -10201,10 +10203,18 @@ class RealtimeCheckpointController:
         if policy == "rk4":
             diagnostics["integrator_used"] = "rk4"
             return theta_next_rk4, theta_dot_rk4, diagnostics
-        use_euler = bool(
+        geometry_gate_pass = bool(
             float(columnarity) >= float(getattr(self.cfg, "integrator_columnarity_threshold", 0.80))
             and float(curvature) <= float(getattr(self.cfg, "integrator_curvature_threshold", 0.10))
-            and float(diagnostics["integrator_euler_fs_error"]) <= float(getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3))
+        )
+        euler_error_pass = bool(
+            float(diagnostics["integrator_euler_fs_error"])
+            <= float(getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3))
+        )
+        diagnostics["integrator_geometry_gate_pass"] = bool(geometry_gate_pass)
+        diagnostics["integrator_euler_error_pass"] = bool(euler_error_pass)
+        use_euler = bool(
+            bool(euler_error_pass)
             and bool(condition_pass)
             and bool(rho_miss_pass)
             and bool(euler_time_gate_pass)
@@ -10398,10 +10408,18 @@ class RealtimeCheckpointController:
         if policy == "rk4":
             diagnostics["integrator_used"] = "rk4"
             return theta_next_rk4, theta_dot_rk4, diagnostics
-        use_euler = bool(
+        geometry_gate_pass = bool(
             float(columnarity) >= float(getattr(self.cfg, "integrator_columnarity_threshold", 0.80))
             and float(curvature) <= float(getattr(self.cfg, "integrator_curvature_threshold", 0.10))
-            and float(diagnostics["integrator_euler_fs_error"]) <= float(getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3))
+        )
+        euler_error_pass = bool(
+            float(diagnostics["integrator_euler_fs_error"])
+            <= float(getattr(self.cfg, "integrator_euler_fs_error_threshold", 1.0e-3))
+        )
+        diagnostics["integrator_geometry_gate_pass"] = bool(geometry_gate_pass)
+        diagnostics["integrator_euler_error_pass"] = bool(euler_error_pass)
+        use_euler = bool(
+            bool(euler_error_pass)
             and bool(condition_pass)
             and bool(rho_miss_pass)
             and bool(euler_time_gate_pass)
@@ -10422,6 +10440,8 @@ class RealtimeCheckpointController:
             "integrator_euler_fs_error": None,
             "integrator_condition_number": None,
             "integrator_condition_pass": None,
+            "integrator_geometry_gate_pass": None,
+            "integrator_euler_error_pass": None,
             "integrator_rho_miss_pass": None,
             "integrator_time_fraction": None,
             "integrator_euler_min_time_fraction": float(
@@ -10510,6 +10530,45 @@ class RealtimeCheckpointController:
             self.replay_context.pool_meta if raw_append_pool_meta is None else raw_append_pool_meta
         )
         dynamic_ham_full_meta: dict[str, Any] = {"dynamic_ham_full_active": False}
+        if not bool(getattr(self.cfg, "append_enabled", True)):
+            self._last_candidate_pool_diagnostics = {
+                "append_enabled": False,
+                "append_disabled_reason": "checkpoint_controller_append_enabled_false",
+                "replay_family_requested": str(self.replay_context.family_info.get("requested", "")),
+                "replay_family_resolved": str(self.replay_context.family_info.get("resolved", "")),
+                "replay_family_resolution_source": str(
+                    self.replay_context.family_info.get("resolution_source", "")
+                ),
+                "replay_family_fallback_used": bool(
+                    self.replay_context.family_info.get("fallback_used", False)
+                ),
+                "append_family_requested": str(append_info.get("requested", "match_replay")),
+                "append_family_resolved": str(append_info.get("resolved", "")),
+                "append_family_resolution_source": str(
+                    append_info.get("resolution_source", "")
+                ),
+                "append_family_fallback_used": bool(append_info.get("fallback_used", False)),
+                "append_uses_replay_pool": bool(append_info.get("uses_replay_pool", False)),
+                "family_pool_sizes": {
+                    "replay_family_pool_count": int(len(self.replay_context.family_pool)),
+                    "append_family_pool_count": int(len(append_pool_terms)),
+                    "replay_terms_count": int(len(self.replay_context.replay_terms)),
+                    "current_source_label_count": int(len(self._current_source_labels())),
+                    "available_candidate_count": 0,
+                    "repeated_candidate_count": 0,
+                    "repeated_suppressed_count": 0,
+                    "repeated_allowed_count": 0,
+                },
+                "candidate_pool_complete": bool(append_meta.get("candidate_pool_complete", True)),
+                "candidate_pool_incomplete_reason": append_meta.get("incomplete_reason", None),
+                "candidate_label_samples": [],
+                "current_source_label_samples": sorted(str(x) for x in self._current_source_labels())[:8],
+                "repeated_label_samples": [],
+                "repeat_reopen_reason": None,
+                "allow_repeats": bool(self.allow_repeats),
+                **dict(dynamic_ham_full_meta),
+            }
+            return []
         dynamic_ham_full = self._driven_spinful_hamiltonian_flow_candidate(
             time_start=time_start,
             time_stop=time_stop,
@@ -10715,6 +10774,8 @@ class RealtimeCheckpointController:
         return []
 
     def _candidate_positions(self) -> list[int]:
+        if not bool(getattr(self.cfg, "append_enabled", True)):
+            return []
         logical_count = int(self.current_layout.logical_parameter_count)
         active_window = range(max(0, logical_count - self._cfg_int("active_window_size")), logical_count)
         return allowed_positions(
@@ -17247,6 +17308,7 @@ class RealtimeCheckpointController:
                 "exact_forecast_guardrail_mode": str(
                     getattr(self.cfg, "exact_forecast_guardrail_mode", "off")
                 ),
+                "append_enabled": bool(getattr(self.cfg, "append_enabled", True)),
                 "append_no_harm_guard_enabled": bool(
                     getattr(self.cfg, "append_no_harm_guard_enabled", True)
                 ),

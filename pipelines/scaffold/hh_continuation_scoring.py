@@ -116,8 +116,14 @@ class FullScoreConfig:
     phase3_selector_geometry_mode: str = "reduced"
     novelty_ablation_mode: str = "off"
     phase3_window_relaxation_mode: str = "reduced"
+    auxiliary_score_mode: str = "tie_break_only"
     burden_floor: float = 0.25
     score_version: str = "full_v2"
+
+
+PHASE3_CANONICAL_SCORE_FORMULA = "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY = "tie_break_only"
+PHASE3_AUXILIARY_SCORE_ABLATION_ADDITIVE = "ablation_additive"
 
 
 OVERLAP_ORTHOGONAL_BENCHMARK_MAX = 0.15
@@ -141,6 +147,25 @@ def normalize_phase2_batch_selection_mode(raw_mode: Any) -> str:
         known = ", ".join(sorted(_VALID_PHASE2_BATCH_SELECTION_MODES))
         raise ValueError(f"phase2_batch_selection_mode must be one of {{{known}}}.")
     return str(mode)
+
+
+def normalize_phase3_auxiliary_score_mode(raw_mode: Any) -> str:
+    """Normalize the Phase3 auxiliary-score mode.
+
+    The canonical/default selector keeps motif, duplicate, family-role, and
+    proposal-prior terms out of the primary score.  The additive path remains
+    available only as an explicit ablation/diagnostic mode.
+    """
+    mode = (
+        PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY
+        if raw_mode is None
+        else str(raw_mode).strip().lower()
+    )
+    if mode in {"", "none", "off", "canonical", "tie_break", "tie-break", "tie_break_only"}:
+        return PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY
+    if mode in {"ablation", "additive", "ablation_additive", "legacy_additive"}:
+        return PHASE3_AUXILIARY_SCORE_ABLATION_ADDITIVE
+    return PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY
 
 
 @dataclass(frozen=True)
@@ -851,20 +876,105 @@ def phase3_cheap_ratio_v1(
     }
 
 
-def full_v2_score(
+def _phase3_auxiliary_tie_break_components(
     feat: CandidateFeatures,
     cfg: FullScoreConfig,
-) -> tuple[float, str]:
+) -> dict[str, float]:
+    motif_tie_break = float(cfg.motif_bonus_weight) * float(max(0.0, feat.motif_bonus))
+    duplicate_tie_break = -float(cfg.duplicate_penalty_weight) * float(
+        max(0.0, feat.phase3_duplicate_penalty)
+    )
+    return {
+        "motif_tie_break_score": float(motif_tie_break),
+        "duplicate_tie_break_score": float(duplicate_tie_break),
+        "phase3_tie_break_score": float(motif_tie_break + duplicate_tie_break),
+    }
+
+
+def phase3_canonical_score_components(
+    feat: CandidateFeatures,
+    cfg: FullScoreConfig,
+) -> dict[str, Any]:
+    """Return canonical Phase3 primary-score components for a candidate.
+
+    Canonical static Phase3 scoring is physics-first:
+
+        S3_primary = DeltaE_TR * confidence_factor * N3 / (1 + K3)
+
+    In this repo ``_cheap_burden_total()`` already returns the full
+    ``1 + K3`` denominator, so this helper never adds another leading one.
+    Auxiliary motif/duplicate terms are reported separately and only affect the
+    returned selector score when ``auxiliary_score_mode='ablation_additive'``.
+    """
+    auxiliary_mode = normalize_phase3_auxiliary_score_mode(
+        getattr(cfg, "auxiliary_score_mode", PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY)
+    )
+    tie_components = _phase3_auxiliary_tie_break_components(feat, cfg)
+    denominator = float(_cheap_burden_total(feat, cfg))
+    confidence = _phase_confidence_factor(
+        float(feat.g_abs),
+        float(feat.sigma_hat),
+        z_alpha=float(cfg.z_alpha),
+    )
+    base: dict[str, Any] = {
+        "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
+        "phase3_canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
+        "auxiliary_score_mode": str(auxiliary_mode),
+        "phase3_auxiliary_score_mode": str(auxiliary_mode),
+        "confidence_factor": float(confidence),
+        "phase3_confidence_factor": float(confidence),
+        "delta_e_tr": 0.0,
+        "DeltaE_TR": 0.0,
+        "N3": 0.0,
+        "n3": 0.0,
+        "K3": float(denominator - 1.0),
+        "k3": float(denominator - 1.0),
+        "denominator_1_plus_K3": float(denominator),
+        "phase3_denominator_1_plus_K3": float(denominator),
+        "leakage_factor": 0.0,
+        "phase3_leakage_factor": 0.0,
+        "phase3_primary_score": 0.0,
+        "primary_score": 0.0,
+        "phase3_tie_break_score": float(tie_components["phase3_tie_break_score"]),
+        "tie_break_score": float(tie_components["phase3_tie_break_score"]),
+        "motif_tie_break_score": float(tie_components["motif_tie_break_score"]),
+        "duplicate_tie_break_score": float(tie_components["duplicate_tie_break_score"]),
+        "fallback_mode": "unknown",
+        "eligible": False,
+        "block_reason": None,
+    }
     if (not bool(feat.stage_gate_open)) or (not bool(feat.leakage_gate_open)):
-        return float("-inf"), "blocked_stage_or_leakage_gate"
+        return {
+            **base,
+            "phase3_primary_score": float("-inf"),
+            "primary_score": float("-inf"),
+            "fallback_mode": "blocked_stage_or_leakage_gate",
+            "block_reason": "blocked_stage_or_leakage_gate",
+        }
     if not bool(feat.compile_gate_open):
-        return float("-inf"), "compile_gate_closed"
+        return {
+            **base,
+            "phase3_primary_score": float("-inf"),
+            "primary_score": float("-inf"),
+            "fallback_mode": "compile_gate_closed",
+            "block_reason": "compile_gate_closed",
+        }
     if float(feat.leakage_penalty) > float(cfg.leakage_cap):
-        return float("-inf"), "leakage_cap"
+        return {
+            **base,
+            "phase3_primary_score": float("-inf"),
+            "primary_score": float("-inf"),
+            "fallback_mode": "leakage_cap",
+            "block_reason": "leakage_cap",
+        }
 
     g_lcb = max(float(feat.g_abs) - float(cfg.z_alpha) * float(max(0.0, feat.sigma_hat)), 0.0)
     if g_lcb <= 0.0:
-        return 0.0, "nonpositive_gradient"
+        return {
+            **base,
+            "fallback_mode": "nonpositive_gradient",
+            "block_reason": "nonpositive_gradient",
+        }
 
     window_relaxation_disabled = _phase3_window_relaxation_disabled(cfg)
     F_red_raw = (
@@ -874,9 +984,18 @@ def full_v2_score(
     )
     if F_red_raw is None:
         if float(feat.F_metric) <= 0.0:
-            return 0.0, "nonpositive_metric"
+            return {
+                **base,
+                "fallback_mode": "nonpositive_metric",
+                "block_reason": "nonpositive_metric",
+            }
         F_red = float(max(float(feat.F_metric), float(cfg.metric_floor)))
-        h_eff = float(max(0.0, feat.h_hat if feat.h_hat is not None else float(cfg.lambda_F) * float(feat.F_metric)))
+        h_eff = float(
+            max(
+                0.0,
+                feat.h_hat if feat.h_hat is not None else float(cfg.lambda_F) * float(feat.F_metric),
+            )
+        )
         novelty = 1.0 if feat.novelty is None else min(max(float(feat.novelty), 0.0), 1.0)
         fallback_mode = "legacy_metric_path"
     else:
@@ -897,7 +1016,11 @@ def full_v2_score(
         if (metric_collapse and not window_relaxation_disabled) or (
             novelty <= 0.0 and not _novelty_disabled(cfg, "phase3")
         ):
-            return 0.0, "reduced_metric_collapse"
+            return {
+                **base,
+                "fallback_mode": "reduced_metric_collapse",
+                "block_reason": "reduced_metric_collapse",
+            }
         if window_relaxation_disabled:
             fallback_mode = "phase3_window_relaxation_disabled"
         else:
@@ -911,29 +1034,59 @@ def full_v2_score(
                 )
             )
 
-    delta_e = trust_region_drop(g_lcb, float(max(0.0, h_eff)), F_red, float(cfg.rho))
+    delta_e = float(trust_region_drop(g_lcb, float(max(0.0, h_eff)), F_red, float(cfg.rho)))
     if delta_e <= 0.0:
-        return 0.0, fallback_mode
+        return {
+            **base,
+            "fallback_mode": str(fallback_mode),
+            "block_reason": "nonpositive_delta_e_tr",
+        }
 
-    K = (
-        1.0
-        + float(cfg.wD) * normalize_signed(float(feat.depth_cost), float(cfg.depth_ref))
-        + float(cfg.wG) * normalize(float(feat.new_group_cost), float(cfg.group_ref))
-        + float(cfg.wC) * normalize(float(feat.new_shot_cost), float(cfg.shot_ref))
-        + float(cfg.wP) * normalize(float(feat.opt_dim_cost), float(cfg.optdim_ref))
-        + float(cfg.wc) * normalize(float(feat.reuse_count_cost), float(cfg.reuse_ref))
+    novelty_factor = float(
+        (1.0 if _novelty_disabled(cfg, "phase3") else float(novelty)) ** float(cfg.gamma_N)
     )
-    lifetime_components = lifetime_weight_components(feat, cfg)
-    K = float(K + float(cfg.lifetime_weight) * float(lifetime_components.get("total", 0.0)))
-    K = float(max(float(cfg.burden_floor), K))
-    score = (
-        math.exp(-float(cfg.eta_L) * float(feat.leakage_penalty))
-        * ((1.0 if _novelty_disabled(cfg, "phase3") else float(novelty)) ** float(cfg.gamma_N))
-        * float(delta_e)
-        / float(K)
+    leakage_factor = float(math.exp(-float(cfg.eta_L) * float(feat.leakage_penalty)))
+    primary_score = float(
+        float(delta_e)
+        * float(confidence)
+        * float(novelty_factor)
+        / max(float(denominator), float(cfg.cheap_score_eps))
     )
-    score += float(cfg.motif_bonus_weight) * float(max(0.0, feat.motif_bonus))
-    return float(score), str(fallback_mode)
+    return {
+        **base,
+        "delta_e_tr": float(delta_e),
+        "DeltaE_TR": float(delta_e),
+        "N3": float(novelty_factor),
+        "n3": float(novelty_factor),
+        "leakage_factor": float(leakage_factor),
+        "phase3_leakage_factor": float(leakage_factor),
+        "phase3_primary_score": float(primary_score),
+        "primary_score": float(primary_score),
+        "fallback_mode": str(fallback_mode),
+        "eligible": True,
+        "block_reason": None,
+    }
+
+
+def _full_v2_score_from_components(components: Mapping[str, Any]) -> float:
+    primary_score = float(components.get("phase3_primary_score", 0.0))
+    auxiliary_mode = normalize_phase3_auxiliary_score_mode(
+        components.get("phase3_auxiliary_score_mode", components.get("auxiliary_score_mode"))
+    )
+    if (
+        str(auxiliary_mode) == PHASE3_AUXILIARY_SCORE_ABLATION_ADDITIVE
+        and math.isfinite(float(primary_score))
+    ):
+        primary_score = float(primary_score) + float(components.get("phase3_tie_break_score", 0.0))
+    return float(primary_score)
+
+
+def full_v2_score(
+    feat: CandidateFeatures,
+    cfg: FullScoreConfig,
+) -> tuple[float, str]:
+    components = phase3_canonical_score_components(feat, cfg)
+    return float(_full_v2_score_from_components(components)), str(components.get("fallback_mode", "unknown"))
 
 
 def rescore_candidate_feature(
@@ -951,8 +1104,10 @@ def rescore_candidate_feature(
     geometry from statevectors. It only reuses the persisted scalar fields on
     ``CandidateFeatures`` plus the supplied ``FullScoreConfig``.
     """
-    full_score, fallback_mode = full_v2_score(feat, cfg)
-    phase3_burden_total = float(_cheap_burden_total(feat, cfg))
+    canonical_components = phase3_canonical_score_components(feat, cfg)
+    full_score = float(_full_v2_score_from_components(canonical_components))
+    fallback_mode = str(canonical_components.get("fallback_mode", "unknown"))
+    phase3_burden_total = float(canonical_components.get("denominator_1_plus_K3", _cheap_burden_total(feat, cfg)))
 
     selector_mode = (
         str(selector_geometry_mode).strip().lower()
@@ -1001,6 +1156,12 @@ def rescore_candidate_feature(
         "full_v2_score": float(full_score),
         "full_v2_fallback_mode": str(fallback_mode),
         "phase3_burden_total": float(phase3_burden_total),
+        "phase3_primary_score": float(canonical_components.get("phase3_primary_score", full_score)),
+        "phase3_tie_break_score": float(canonical_components.get("phase3_tie_break_score", 0.0)),
+        "phase3_auxiliary_score_mode": str(
+            canonical_components.get("phase3_auxiliary_score_mode", PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY)
+        ),
+        "phase3_canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
         "phase2_raw_score": (None if raw_score_value is None else float(raw_score_value)),
         "phase2_raw_available": bool(raw_score_available),
         "phase2_raw_recomputed": bool(raw_score_recomputed),
@@ -1713,11 +1874,18 @@ def build_full_candidate_features(
         lifetime_cost_mode=str(cfg.lifetime_cost_mode),
         remaining_evaluations_proxy_mode=str(cfg.remaining_evaluations_proxy_mode),
     )
-    score, fallback_mode = full_v2_score(feat, cfg)
+    canonical_components = phase3_canonical_score_components(feat, cfg)
+    score = float(_full_v2_score_from_components(canonical_components))
+    fallback_mode = str(canonical_components.get("fallback_mode", "unknown"))
     selector_geometry_mode = str(getattr(cfg, "phase3_selector_geometry_mode", "reduced")).strip().lower()
     if selector_geometry_mode not in {"reduced", "raw_exact"}:
         selector_geometry_mode = "reduced"
-    phase3_burden_total = float(_cheap_burden_total(feat, cfg))
+    phase3_burden_total = float(canonical_components.get("denominator_1_plus_K3", _cheap_burden_total(feat, cfg)))
+    phase3_primary_score = float(canonical_components.get("phase3_primary_score", score))
+    phase3_tie_break_score = float(canonical_components.get("phase3_tie_break_score", 0.0))
+    phase3_auxiliary_score_mode = str(
+        canonical_components.get("phase3_auxiliary_score_mode", PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY)
+    )
     selector_score = float(score)
     selector_burden = float(phase3_burden_total)
     if selector_geometry_mode == "raw_exact":
@@ -1730,20 +1898,38 @@ def build_full_candidate_features(
         "phase2_raw_novelty": float(feat.phase2_raw_novelty or 0.0),
         "phase3_reduced_score": float(score),
         "phase3_reduced_novelty": float(feat.novelty if feat.novelty is not None else 1.0),
+        "phase3_delta_e_tr": float(canonical_components.get("delta_e_tr", 0.0)),
+        "DeltaE_TR": float(canonical_components.get("DeltaE_TR", 0.0)),
+        "phase3_confidence_factor": float(canonical_components.get("confidence_factor", 1.0)),
+        "confidence_factor": float(canonical_components.get("confidence_factor", 1.0)),
+        "phase3_N3": float(canonical_components.get("N3", 0.0)),
+        "N3": float(canonical_components.get("N3", 0.0)),
+        "phase3_K3": float(canonical_components.get("K3", 0.0)),
+        "K3": float(canonical_components.get("K3", 0.0)),
+        "phase3_denominator_1_plus_K3": float(canonical_components.get("denominator_1_plus_K3", phase3_burden_total)),
+        "denominator_1_plus_K3": float(canonical_components.get("denominator_1_plus_K3", phase3_burden_total)),
+        "phase3_leakage_factor": float(canonical_components.get("leakage_factor", 0.0)),
+        "phase3_primary_score": float(phase3_primary_score),
+        "phase3_tie_break_score": float(phase3_tie_break_score),
+        "phase3_motif_tie_break_score": float(canonical_components.get("motif_tie_break_score", 0.0)),
+        "phase3_duplicate_tie_break_score": float(canonical_components.get("duplicate_tie_break_score", 0.0)),
         "selector_score": float(selector_score),
     }
     phase_cost_components = {
         **dict(feat.phase_cost_components),
         "phase2_burden_total": float(feat.phase2_burden_total or 0.0),
         "phase3_burden_total": float(phase3_burden_total),
+        "phase3_denominator_1_plus_K3": float(phase3_burden_total),
     }
     return _replace_feature(
         feat,
         full_v2_score=float(score),
+        phase3_primary_score=float(phase3_primary_score),
+        phase3_tie_break_score=float(phase3_tie_break_score),
+        phase3_auxiliary_score_mode=str(phase3_auxiliary_score_mode),
+        phase3_canonical_score_formula=PHASE3_CANONICAL_SCORE_FORMULA,
         phase3_reduced_novelty=float(feat.novelty if feat.novelty is not None else 1.0),
-        phase3_reduced_trust_gain=float(
-            trust_region_drop(float(max(0.0, feat.g_lcb)), float(max(0.0, feat.h_eff or 0.0)), float(max(feat.F_red or feat.F_metric, cfg.metric_floor)), float(cfg.rho))
-        ),
+        phase3_reduced_trust_gain=float(canonical_components.get("delta_e_tr", 0.0)),
         phase3_burden_total=float(phase3_burden_total),
         selector_score=float(selector_score),
         selector_burden=float(selector_burden),

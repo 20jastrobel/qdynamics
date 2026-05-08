@@ -139,6 +139,7 @@ from pipelines.scaffold.hh_continuation_scoring import (
     CompatibilityPenaltyOracle,
     FullScoreConfig,
     MeasurementCacheAudit,
+    PHASE3_CANONICAL_SCORE_FORMULA,
     Phase2CurvatureOracle,
     Phase1CompileCostOracle,
     Phase2NoveltyOracle,
@@ -168,6 +169,17 @@ from pipelines.scaffold.hh_continuation_pruning import (
 from pipelines.static_adapt.hh_backend_compile_oracle import (
     BackendCompileConfig,
     BackendCompileOracle,
+)
+from pipelines.static_adapt.resume_scaffold import (
+    ResumeScaffoldSource,
+    assert_no_secret_cli_values,
+    build_credential_audit,
+    build_resume_import_summary,
+    digest_jsonable,
+    load_static_resume_source,
+    match_resume_scaffold_to_pool,
+    run_resume_compile_smoke,
+    validate_static_hh_resume_source,
 )
 from pipelines.static_adapt.selector_measurement_proxy import (
     ControllerMeasurementWorkAccumulator,
@@ -1031,6 +1043,17 @@ def _run_hardcoded_adapt_vqe(
     disable_hh_seed: bool = False,
     psi_ref_override: np.ndarray | None = None,
     adapt_ref_json: Path | None = None,
+    adapt_resume_scaffold_json: Path | None = None,
+    adapt_resume_mode: str = "scaffold_v1",
+    adapt_resume_source: ResumeScaffoldSource | None = None,
+    adapt_resume_import_summary: Mapping[str, Any] | None = None,
+    adapt_resume_compile_smoke_result: Mapping[str, Any] | None = None,
+    adapt_segment_id: str | None = None,
+    adapt_segment_target_depth: int | None = None,
+    adapt_segment_max_new_admissions: int | None = None,
+    adapt_segment_wallclock_cap_s: float | None = None,
+    adapt_resume_compile_smoke: str = "auto",
+    adapt_resume_smoke_backend: str = "FakeMarrakesh",
     adapt_gradient_parity_check: bool = False,
     adapt_state_backend: str = "compiled",
     adapt_reopt_policy: str = "append_only",
@@ -1236,6 +1259,36 @@ def _run_hardcoded_adapt_vqe(
     adapt_window_topk_val = int(adapt_window_topk)
     adapt_full_refit_every_val = int(adapt_full_refit_every)
     adapt_final_full_refit_val = bool(adapt_final_full_refit)
+    structural_resume_loaded = adapt_resume_source is not None
+    adapt_resume_mode_key = str(adapt_resume_mode).strip().lower()
+    if adapt_resume_mode_key != "scaffold_v1":
+        raise ValueError("adapt_resume_mode must be 'scaffold_v1'.")
+    if adapt_ref_json is not None and adapt_resume_scaffold_json is not None:
+        raise ValueError("--adapt-ref-json and --adapt-resume-scaffold-json are mutually exclusive.")
+    adapt_segment_target_depth_val = (
+        None if adapt_segment_target_depth is None else int(adapt_segment_target_depth)
+    )
+    if adapt_segment_target_depth_val is not None and adapt_segment_target_depth_val < 0:
+        raise ValueError("adapt_segment_target_depth must be >= 0 when provided.")
+    adapt_segment_max_new_admissions_val = (
+        None if adapt_segment_max_new_admissions is None else int(adapt_segment_max_new_admissions)
+    )
+    if adapt_segment_max_new_admissions_val is not None and adapt_segment_max_new_admissions_val < 0:
+        raise ValueError("adapt_segment_max_new_admissions must be >= 0 when provided.")
+    adapt_segment_wallclock_cap_s_val = (
+        None if adapt_segment_wallclock_cap_s is None else float(adapt_segment_wallclock_cap_s)
+    )
+    if (
+        adapt_segment_wallclock_cap_s_val is not None
+        and (
+            not math.isfinite(adapt_segment_wallclock_cap_s_val)
+            or adapt_segment_wallclock_cap_s_val < 0.0
+        )
+    ):
+        raise ValueError("adapt_segment_wallclock_cap_s must be finite and >= 0 when provided.")
+    adapt_resume_compile_smoke_key = str(adapt_resume_compile_smoke).strip().lower()
+    if adapt_resume_compile_smoke_key not in {"required", "auto", "off"}:
+        raise ValueError("adapt_resume_compile_smoke must be one of {'required','auto','off'}.")
     phase1_shortlist_size_val = int(phase1_shortlist_size)
     phase3_tie_beam_score_ratio_val = float(phase3_tie_beam_score_ratio)
     if (not math.isfinite(phase3_tie_beam_score_ratio_val)) or phase3_tie_beam_score_ratio_val <= 0.0:
@@ -1257,6 +1310,12 @@ def _run_hardcoded_adapt_vqe(
         raise ValueError("phase3_tie_beam_min_depth_left must be >= 0.")
     phase2_batch_selection_mode_key = normalize_phase2_batch_selection_mode(
         phase2_batch_selection_mode
+    )
+    phase2_batch_target_size_requested = int(phase2_batch_target_size)
+    phase2_batch_size_cap_requested = int(phase2_batch_size_cap)
+    phase2_batch_size_cap_effective = int(max(1, phase2_batch_size_cap_requested))
+    phase2_batch_target_size_effective = int(
+        min(max(1, phase2_batch_target_size_requested), phase2_batch_size_cap_effective)
     )
     if adapt_window_size_val < 1:
         raise ValueError("adapt_window_size must be >= 1.")
@@ -2664,8 +2723,8 @@ def _run_hardcoded_adapt_vqe(
         shortlist_size=int(max(1, phase2_shortlist_size_val)),
         phase2_frontier_ratio=float(max(0.0, min(1.0, phase2_frontier_ratio))),
         phase3_frontier_ratio=float(max(0.0, min(1.0, phase3_frontier_ratio))),
-        batch_target_size=int(max(1, phase2_batch_target_size)),
-        batch_size_cap=int(max(1, phase2_batch_size_cap)),
+        batch_target_size=int(phase2_batch_target_size_effective),
+        batch_size_cap=int(phase2_batch_size_cap_effective),
         batch_near_degenerate_ratio=float(max(0.0, min(1.0, phase2_batch_near_degenerate_ratio))),
         batch_rank_rel_tol=float(max(0.0, phase2_batch_rank_rel_tol)),
         batch_additivity_tol=float(max(0.0, phase2_batch_additivity_tol)),
@@ -2675,6 +2734,7 @@ def _run_hardcoded_adapt_vqe(
         compat_curv_weight=float(max(0.0, phase2_compat_curv_weight)),
         compat_sched_weight=float(max(0.0, phase2_compat_sched_weight)),
         compat_measure_weight=float(max(0.0, phase2_compat_measure_weight)),
+        auxiliary_score_mode="tie_break_only",
         lifetime_cost_mode=(
             str(phase3_lifetime_cost_mode_key)
             if phase3_enabled and str(phase3_lifetime_cost_mode_key) != "off"
@@ -2701,6 +2761,70 @@ def _run_hardcoded_adapt_vqe(
         parameter_count=int(theta.size),
         reason="pre_seed_state",
     )
+    resume_pool_match_payload: dict[str, Any] | None = None
+    resume_boundary_refit_meta: dict[str, Any] = {
+        "schema_version": "resume_boundary_refit_v1",
+        "required": bool(structural_resume_loaded),
+        "executed": False,
+        "stage": "before_first_new_admission",
+        "skipped_reason": None if structural_resume_loaded else "not_structural_resume",
+        "no_credentials_serialized": True,
+    }
+    adapt_resume_import_summary_payload = (
+        dict(adapt_resume_import_summary)
+        if isinstance(adapt_resume_import_summary, Mapping)
+        else (
+            dict(adapt_resume_source.import_summary)
+            if adapt_resume_source is not None and isinstance(adapt_resume_source.import_summary, Mapping)
+            else None
+        )
+    )
+    if structural_resume_loaded:
+        resume_match = match_resume_scaffold_to_pool(
+            adapt_resume_source,
+            pool=pool,
+            build_selected_layout=_build_selected_layout,
+        )
+        selected_ops = list(resume_match.selected_ops)
+        selected_layout = resume_match.selected_layout
+        theta = np.asarray(resume_match.theta_runtime, dtype=float).reshape(-1)
+        selected_executor = (
+            _build_compiled_executor(selected_ops)
+            if adapt_state_backend_key == "compiled" and selected_ops
+            else None
+        )
+        selection_counts = np.zeros(len(pool), dtype=np.int64)
+        for idx_selected in resume_match.selected_pool_indices:
+            idx_i = int(idx_selected)
+            if 0 <= idx_i < int(selection_counts.size):
+                selection_counts[idx_i] += 1
+                if not allow_repeats:
+                    available_indices.discard(idx_i)
+        if adapt_resume_import_summary_payload is None:
+            adapt_resume_import_summary_payload = build_resume_import_summary(adapt_resume_source)
+        adapt_ref_base_depth = int(
+            adapt_resume_import_summary_payload.get(
+                "source_ansatz_depth",
+                len(selected_ops),
+            )
+        )
+        resume_pool_match_payload = dict(resume_match.validation)
+        resume_boundary_refit_meta["source_ansatz_depth"] = int(adapt_ref_base_depth)
+        resume_boundary_refit_meta["source_runtime_parameter_count"] = int(theta.size)
+        resume_boundary_refit_meta["source_operator_count"] = int(len(selected_ops))
+        if phase2_enabled:
+            phase2_optimizer_memory = phase2_memory_adapter.unavailable(
+                method=str(adapt_inner_optimizer_key),
+                parameter_count=int(theta.size),
+                reason="resume_scaffold_boundary_refit_pending",
+            )
+        _ai_log(
+            "hardcoded_adapt_resume_scaffold_seeded",
+            source=str(adapt_resume_source.artifact_json),
+            source_ansatz_depth=int(adapt_ref_base_depth),
+            operator_count=int(len(selected_ops)),
+            runtime_parameter_count=int(theta.size),
+        )
 
     def _controller_snapshot_dict(snapshot: Any | None) -> dict[str, Any] | None:
         if snapshot is None:
@@ -2769,21 +2893,32 @@ def _run_hardcoded_adapt_vqe(
 
     def _phase3_selector_tie_break_score_key() -> str:
         return (
+            "phase3_tie_break_score"
+            if bool(phase3_enabled)
+            else "phase2_raw_score"
+        )
+
+    def _phase3_selector_secondary_geometry_score_key() -> str:
+        return (
             "full_v2_score"
             if bool(phase3_enabled) and str(phase3_selector_geometry_mode_key) == "raw_exact"
             else "phase2_raw_score"
         )
 
-    def _phase3_record_sort_key(record: Mapping[str, Any]) -> tuple[float, float, int, int]:
+    def _phase3_record_sort_key(record: Mapping[str, Any]) -> tuple[float, float, float, int, int]:
         primary_score = record.get(_phase3_selector_score_key(), float("-inf"))
         if primary_score is None:
             primary_score = float("-inf")
         tie_score = record.get(_phase3_selector_tie_break_score_key(), float("-inf"))
         if tie_score is None:
             tie_score = float("-inf")
+        secondary_score = record.get(_phase3_selector_secondary_geometry_score_key(), float("-inf"))
+        if secondary_score is None:
+            secondary_score = float("-inf")
         return (
             -float(primary_score),
             -float(tie_score),
+            -float(secondary_score),
             int(record.get("candidate_pool_index", -1)),
             int(record.get("position_id", -1)),
         )
@@ -2825,6 +2960,14 @@ def _run_hardcoded_adapt_vqe(
                         "phase2_raw_score": float(updated["feature"].phase2_raw_score or updated.get("phase2_raw_score", float("-inf"))),
                         "full_v2_score": float(updated["feature"].full_v2_score or updated.get("full_v2_score", float("-inf"))),
                         "selector_score": float(updated["feature"].selector_score or updated.get("selector_score", float("-inf"))),
+                        "phase3_primary_score": (
+                            float(updated["feature"].phase3_primary_score)
+                            if updated["feature"].phase3_primary_score is not None
+                            else None
+                        ),
+                        "phase3_tie_break_score": float(updated["feature"].phase3_tie_break_score),
+                        "phase3_auxiliary_score_mode": str(updated["feature"].phase3_auxiliary_score_mode),
+                        "phase3_canonical_score_formula": str(updated["feature"].phase3_canonical_score_formula),
                     }
                 )
             out.append(updated)
@@ -3114,6 +3257,8 @@ def _run_hardcoded_adapt_vqe(
         records: Sequence[Mapping[str, Any]] | None,
         depth_value: int | None = None,
         shot_phase: str | None = None,
+        work_scope: str | None = None,
+        scope_qualifiers: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         if accumulator is None:
             return None
@@ -3140,6 +3285,8 @@ def _run_hardcoded_adapt_vqe(
             records_with_group_keys=int(records_with_group_keys),
             depth=None if depth_value is None else int(depth_value),
             shot_phase=shot_phase_name,
+            work_scope=work_scope,
+            scope_qualifiers=scope_qualifiers,
         )
 
     def _controller_terminal_phase(
@@ -5272,10 +5419,202 @@ def _run_hardcoded_adapt_vqe(
         drop_plateau_hits = 0
         eps_energy_low_streak = 0
 
+        def _run_resume_boundary_refit_if_needed() -> None:
+            nonlocal theta, energy_current, nfev_total, phase2_optimizer_memory, selected_executor
+            if not structural_resume_loaded:
+                return
+            if len(selected_ops) <= 0:
+                raise ValueError("Structural resume boundary refit requires a non-empty scaffold.")
+            if int(theta.size) != int(selected_layout.runtime_parameter_count):
+                raise ValueError("Structural resume theta/layout mismatch before boundary refit.")
+            if adapt_state_backend_key == "compiled" and selected_executor is None:
+                selected_executor = _build_compiled_executor(selected_ops)
+            energy_before_refit = float(energy_current)
+            theta_before_refit = np.asarray(theta, dtype=float).reshape(-1).copy()
+            resume_boundary_refit_meta.update(
+                {
+                    "required": True,
+                    "executed": False,
+                    "skipped_reason": None,
+                    "active_runtime_count": int(theta_before_refit.size),
+                    "active_logical_count": int(selected_layout.logical_parameter_count),
+                    "optimizer": str(adapt_inner_optimizer_key),
+                    "energy_before": float(energy_before_refit),
+                    "theta_before_digest": digest_jsonable(
+                        [float(x) for x in theta_before_refit.tolist()]
+                    ),
+                    "operator_labels_digest": digest_jsonable(
+                        [str(op.label) for op in selected_ops]
+                    ),
+                }
+            )
+            _ai_log(
+                "hardcoded_adapt_resume_boundary_refit_start",
+                active_runtime_count=int(theta_before_refit.size),
+                active_logical_count=int(selected_layout.logical_parameter_count),
+                energy_before=float(energy_before_refit),
+            )
+            opt_t0 = time.perf_counter()
+            cobyla_last_hb_t = opt_t0
+            cobyla_nfev_so_far = 0
+            cobyla_best_fun = float("inf")
+
+            def _obj_resume_refit(x: np.ndarray) -> float:
+                nonlocal cobyla_last_hb_t, cobyla_nfev_so_far, cobyla_best_fun
+                energy_obj_val = _evaluate_selected_energy_objective(
+                    ops_now=selected_ops,
+                    theta_now=np.asarray(x, dtype=float),
+                    executor_now=selected_executor,
+                    parameter_layout_now=selected_layout,
+                    objective_stage="resume_boundary_refit",
+                    depth_marker=int(len(selected_ops)),
+                )
+                if adapt_inner_optimizer_key in {"COBYLA", "POWELL"}:
+                    cobyla_nfev_so_far += 1
+                    if energy_obj_val < cobyla_best_fun:
+                        cobyla_best_fun = float(energy_obj_val)
+                    now = time.perf_counter()
+                    if (now - cobyla_last_hb_t) >= float(adapt_spsa_progress_every_s):
+                        _ai_log(
+                            "hardcoded_adapt_scipy_heartbeat",
+                            stage="resume_boundary_refit",
+                            opt_method=str(adapt_inner_optimizer_key),
+                            nfev_opt_so_far=int(cobyla_nfev_so_far),
+                            best_fun=float(cobyla_best_fun),
+                            elapsed_opt_s=float(now - opt_t0),
+                        )
+                        cobyla_last_hb_t = now
+                return float(energy_obj_val)
+
+            if int(theta_before_refit.size) == 0:
+                resume_boundary_refit_meta.update(
+                    {
+                        "executed": True,
+                        "accepted": True,
+                        "rollback": False,
+                        "energy_after": float(energy_before_refit),
+                        "nfev": 0,
+                        "nit": 0,
+                        "opt_success": True,
+                        "opt_message": "empty_theta_noop",
+                    }
+                )
+                return
+
+            if adapt_inner_optimizer_key == "SPSA":
+                active_memory = None
+                optimizer_memory_reused = False
+                optimizer_memory_source = "unavailable"
+                if phase2_enabled:
+                    active_memory = phase2_memory_adapter.select_active(
+                        phase2_optimizer_memory,
+                        active_indices=list(range(int(theta_before_refit.size))),
+                        source="adapt.resume_boundary_refit.active_subset",
+                    )
+                    optimizer_memory_reused = bool(active_memory.get("reused", False))
+                    optimizer_memory_source = str(active_memory.get("source", "unavailable"))
+                result_refit = spsa_minimize(
+                    fun=_obj_resume_refit,
+                    x0=theta_before_refit,
+                    maxiter=int(maxiter),
+                    seed=int(seed) + 700000 + int(theta_before_refit.size),
+                    a=float(adapt_spsa_a),
+                    c=float(adapt_spsa_c),
+                    alpha=float(adapt_spsa_alpha),
+                    gamma=float(adapt_spsa_gamma),
+                    A=float(adapt_spsa_A),
+                    bounds=None,
+                    project="none",
+                    eval_repeats=int(adapt_spsa_eval_repeats),
+                    eval_agg=str(adapt_spsa_eval_agg_key),
+                    avg_last=int(adapt_spsa_avg_last),
+                    memory=(dict(active_memory) if isinstance(active_memory, Mapping) else None),
+                    refresh_every=0,
+                    precondition_mode=("diag_rms_grad" if phase2_enabled else "none"),
+                )
+            else:
+                optimizer_memory_reused = False
+                optimizer_memory_source = "non_spsa"
+                if scipy_minimize is None:
+                    raise RuntimeError(
+                        f"SciPy minimize is unavailable for {adapt_inner_optimizer_key} resume boundary refit."
+                    )
+                result_refit = scipy_minimize(
+                    _obj_resume_refit,
+                    theta_before_refit,
+                    method=str(adapt_inner_optimizer_key),
+                    options=_scipy_inner_options(int(maxiter)),
+                )
+
+            refit_energy = float(result_refit.fun)
+            refit_theta = _canonicalize_runtime_theta_for_selected_layout(
+                np.asarray(result_refit.x, dtype=float),
+                selected_layout,
+            )
+            refit_nfev = int(getattr(result_refit, "nfev", 0))
+            refit_nit = int(getattr(result_refit, "nit", 0))
+            accepted = bool(
+                float(refit_energy) <= float(energy_before_refit) + float(adapt_rollback_tolerance_val)
+            )
+            rollback = not bool(accepted)
+            if accepted:
+                theta = np.asarray(refit_theta, dtype=float)
+                energy_current = float(refit_energy)
+                if phase2_enabled and adapt_inner_optimizer_key == "SPSA":
+                    phase2_optimizer_memory = phase2_memory_adapter.merge_active(
+                        phase2_optimizer_memory,
+                        active_indices=list(range(int(theta.size))),
+                        active_state=phase2_memory_adapter.from_result(
+                            result_refit,
+                            method=str(adapt_inner_optimizer_key),
+                            parameter_count=int(theta.size),
+                            source="adapt.resume_boundary_refit.result",
+                        ),
+                        source="adapt.resume_boundary_refit.merge",
+                    )
+            else:
+                theta = np.asarray(theta_before_refit, dtype=float)
+                energy_current = float(energy_before_refit)
+            nfev_total += int(refit_nfev)
+            resume_boundary_refit_meta.update(
+                {
+                    "executed": True,
+                    "energy_after": float(refit_energy),
+                    "accepted": bool(accepted),
+                    "rollback": bool(rollback),
+                    "nfev": int(refit_nfev),
+                    "nit": int(refit_nit),
+                    "opt_success": bool(getattr(result_refit, "success", False)),
+                    "opt_message": str(getattr(result_refit, "message", "")),
+                    "optimizer_memory_reused": bool(optimizer_memory_reused),
+                    "optimizer_memory_source": str(optimizer_memory_source),
+                    "theta_after_digest": digest_jsonable(
+                        [float(x) for x in np.asarray(theta, dtype=float).reshape(-1).tolist()]
+                    ),
+                    "elapsed_s": float(time.perf_counter() - opt_t0),
+                    "no_credentials_serialized": True,
+                }
+            )
+            _ai_log(
+                "hardcoded_adapt_resume_boundary_refit_done",
+                energy_before=float(energy_before_refit),
+                energy_after=float(refit_energy),
+                accepted=bool(accepted),
+                rollback=bool(rollback),
+                nfev=int(refit_nfev),
+            )
+
+        _run_resume_boundary_refit_if_needed()
+
         # HH preconditioning: optimize a compact boson-quadrature e-ph seed block
         # before greedy ADAPT selection. This helps avoid the weak-coupling basin
         # when g is moderate/strong.
-        if (not bool(disable_hh_seed)) and str(problem_key) == "hh" and abs(float(g_ep)) > 1e-15:
+        if (
+            (not structural_resume_loaded)
+            and (not bool(disable_hh_seed))
+            and str(problem_key) == "hh"
+            and abs(float(g_ep)) > 1e-15
+        ):
             n_sites = int(num_sites)
             boson_bits = n_sites * int(boson_qubits_per_site(int(n_ph_max), str(boson_encoding)))
             seed_indices: list[int] = []
@@ -5467,7 +5806,11 @@ def _run_hardcoded_adapt_vqe(
                 reason="post_seed_memory_resize",
             )
 
-        if phase3_enabled and isinstance(phase3_input_motif_library, Mapping):
+        if (
+            (not structural_resume_loaded)
+            and phase3_enabled
+            and isinstance(phase3_input_motif_library, Mapping)
+        ):
             motif_seed_records = select_tiled_generators_from_library(
                 motif_library=phase3_input_motif_library,
                 registry_by_label=pool_generator_registry,
@@ -5542,6 +5885,67 @@ def _run_hardcoded_adapt_vqe(
                     seeded_labels=[str(x) for x in seeded_labels_now],
                     source_tag=str(phase3_motif_usage.get("source_tag")),
                 )
+
+        segment_start_depth = int(len(selected_ops))
+        segment_start_runtime_parameter_count = int(theta.size)
+        segment_new_admissions_count = 0
+        segment_cap_truncated_batch = False
+        segment_start_t = time.perf_counter()
+        max_depth_effective = int(max_depth)
+        segment_initial_stop_reason: str | None = None
+        if adapt_segment_target_depth_val is not None:
+            remaining_by_target = int(adapt_segment_target_depth_val) - int(len(selected_ops))
+            if remaining_by_target <= 0:
+                max_depth_effective = 0
+                segment_initial_stop_reason = "segment_target_depth"
+            else:
+                max_depth_effective = min(int(max_depth_effective), int(remaining_by_target))
+        if adapt_segment_max_new_admissions_val is not None:
+            if int(adapt_segment_max_new_admissions_val) <= 0:
+                max_depth_effective = 0
+                segment_initial_stop_reason = segment_initial_stop_reason or "segment_max_new_admissions"
+            else:
+                max_depth_effective = min(
+                    int(max_depth_effective),
+                    int(adapt_segment_max_new_admissions_val),
+                )
+        if (
+            adapt_segment_wallclock_cap_s_val is not None
+            and float(adapt_segment_wallclock_cap_s_val) <= 0.0
+        ):
+            max_depth_effective = 0
+            segment_initial_stop_reason = segment_initial_stop_reason or "segment_wallclock_cap"
+        if segment_initial_stop_reason is not None:
+            stop_reason = str(segment_initial_stop_reason)
+        _ai_log(
+            "hardcoded_adapt_segment_controls_resolved",
+            segment_id=(None if adapt_segment_id in {None, ""} else str(adapt_segment_id)),
+            start_depth=int(segment_start_depth),
+            requested_max_depth=int(max_depth),
+            effective_max_depth=int(max_depth_effective),
+            target_depth=adapt_segment_target_depth_val,
+            max_new_admissions=adapt_segment_max_new_admissions_val,
+            wallclock_cap_s=adapt_segment_wallclock_cap_s_val,
+            initial_stop_reason=segment_initial_stop_reason,
+        )
+
+        def _segment_loop_stop_reason() -> str | None:
+            if (
+                adapt_segment_target_depth_val is not None
+                and int(len(selected_ops)) >= int(adapt_segment_target_depth_val)
+            ):
+                return "segment_target_depth"
+            if (
+                adapt_segment_max_new_admissions_val is not None
+                and int(segment_new_admissions_count) >= int(adapt_segment_max_new_admissions_val)
+            ):
+                return "segment_max_new_admissions"
+            if (
+                adapt_segment_wallclock_cap_s_val is not None
+                and float(time.perf_counter() - segment_start_t) >= float(adapt_segment_wallclock_cap_s_val)
+            ):
+                return "segment_wallclock_cap"
+            return None
 
         phase1_prune_metadata_state, phase1_prune_first_seen_steps = _initialize_prune_metadata_state(
             labels_now=[str(op.label) for op in selected_ops],
@@ -5761,6 +6165,18 @@ def _run_hardcoded_adapt_vqe(
                     float(_feat_get("selector_score"))
                     if _feat_get("selector_score") is not None
                     else None
+                ),
+                "phase3_primary_score": (
+                    float(_feat_get("phase3_primary_score"))
+                    if _feat_get("phase3_primary_score") is not None
+                    else None
+                ),
+                "phase3_tie_break_score": float(_feat_get("phase3_tie_break_score", 0.0) or 0.0),
+                "phase3_auxiliary_score_mode": str(
+                    _feat_get("phase3_auxiliary_score_mode", "tie_break_only")
+                ),
+                "phase3_canonical_score_formula": str(
+                    _feat_get("phase3_canonical_score_formula", PHASE3_CANONICAL_SCORE_FORMULA)
                 ),
                 "selector_geometry_mode": str(_feat_get("selector_geometry_mode", "reduced")),
                 "shadow_legacy_geometry_debug": (
@@ -6179,6 +6595,17 @@ def _run_hardcoded_adapt_vqe(
                     "shadow_legacy_max_depth": int(phase3_shadow_legacy_max_depth_val),
                     "parent_collapse_debug_max_depth": int(phase3_parent_collapse_debug_max_depth_val),
                     "selector_score_key": str(_phase3_selector_score_key()),
+                    "primary_selector_score_key": str(_phase3_selector_score_key()),
+                    "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
+                    "secondary_geometry_score_key": str(_phase3_selector_secondary_geometry_score_key()),
+                    "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
+                    "auxiliary_terms_primary_mode": str(
+                        getattr(phase2_score_cfg, "auxiliary_score_mode", "tie_break_only")
+                    ),
+                    "batch_target_size_requested": int(phase2_batch_target_size_requested),
+                    "batch_target_size_effective": int(phase2_score_cfg.batch_target_size),
+                    "batch_size_cap_requested": int(phase2_batch_size_cap_requested),
+                    "batch_size_cap_effective": int(phase2_score_cfg.batch_size_cap),
                     "leakage_cap": float(getattr(phase2_score_cfg, "leakage_cap", 0.0)),
                     "motif_bonus_weight": float(getattr(phase2_score_cfg, "motif_bonus_weight", 0.0)),
                     "duplicate_penalty_weight": float(
@@ -6759,6 +7186,7 @@ def _run_hardcoded_adapt_vqe(
         ) -> _BranchStepScratch:
             nonlocal beam_nfev_total
 
+            branch_scope_qualifiers = {"branch": int(branch.branch_id)}
             executor = _get_beam_executor(branch.selected_ops)
             psi_current_local = _prepare_selected_state(
                 ops_now=list(branch.selected_ops),
@@ -7140,6 +7568,7 @@ def _run_hardcoded_adapt_vqe(
                 ),
                 records=phase1_records_local,
                 depth_value=int(depth + 1),
+                scope_qualifiers=branch_scope_qualifiers,
             )
             phase1_shortlisted_records_local = _phase_shortlist_with_legacy_hook(
                 phase1_records_local,
@@ -7447,6 +7876,14 @@ def _run_hardcoded_adapt_vqe(
                             "phase2_raw_score": float(feat_full.phase2_raw_score or float("-inf")),
                             "full_v2_score": float(feat_full.full_v2_score or float("-inf")),
                             "selector_score": float(feat_full.selector_score or float("-inf")),
+                            "phase3_primary_score": (
+                                float(feat_full.phase3_primary_score)
+                                if feat_full.phase3_primary_score is not None
+                                else None
+                            ),
+                            "phase3_tie_break_score": float(feat_full.phase3_tie_break_score),
+                            "phase3_auxiliary_score_mode": str(feat_full.phase3_auxiliary_score_mode),
+                            "phase3_canonical_score_formula": str(feat_full.phase3_canonical_score_formula),
                             "candidate_pool_index": int(feat_full.candidate_pool_index),
                             "position_id": int(feat_full.position_id),
                             "candidate_term": candidate_term,
@@ -7740,6 +8177,7 @@ def _run_hardcoded_adapt_vqe(
                     event_kind="phase2_rerank_records",
                     records=full_records,
                     depth_value=int(depth + 1),
+                    scope_qualifiers=branch_scope_qualifiers,
                 )
                 phase2_shortlisted_records_local = _phase_shortlist_with_legacy_hook(
                     full_records,
@@ -7774,6 +8212,7 @@ def _run_hardcoded_adapt_vqe(
                         event_kind="phase3_reduced_geometry_rerank",
                         records=phase2_shortlisted_records_local,
                         depth_value=int(depth + 1),
+                        scope_qualifiers=branch_scope_qualifiers,
                     )
                 phase2_last_shortlist_records_local = _candidate_feature_rows(full_records)
                 admission_source_records_local = (
@@ -7840,6 +8279,7 @@ def _run_hardcoded_adapt_vqe(
                         event_kind="batch_union_scoring",
                         records=retained_records_local,
                         depth_value=int(depth + 1),
+                        scope_qualifiers=branch_scope_qualifiers,
                     )
                 admission_selector_score_key_local = (
                     _phase3_selector_score_key() if phase3_live_now_local else "phase2_raw_score"
@@ -8066,6 +8506,92 @@ def _run_hardcoded_adapt_vqe(
                             )
                         ]
                     else:
+                        if not bool(eps_grad_termination_enabled):
+                            selection_mode_local = "eps_grad_suppressed_continue"
+                            candidate_plans = [
+                                replace(plan, selection_mode=str(selection_mode_local))
+                                for plan in candidate_plans
+                            ]
+                            _ai_log(
+                                "hardcoded_adapt_beam_eps_grad_termination_suppressed",
+                                depth=int(depth + 1),
+                                max_grad=float(max_grad_local),
+                                eps_grad=float(eps_grad),
+                                fallback_attempted=True,
+                                fallback_best_probe_delta_e=float(fallback_best_probe_delta_e_local),
+                                finite_angle_min_improvement=float(finite_angle_min_improvement),
+                                continuation_mode=str(continuation_mode),
+                                problem=str(problem_key),
+                            )
+                        else:
+                            return _BranchStepScratch(
+                                energy_current=energy_current_local,
+                                psi_current=np.asarray(psi_current_local, dtype=complex),
+                                hpsi_current=np.asarray(hpsi_current_local, dtype=complex),
+                                gradients=np.asarray(gradients_local, dtype=float),
+                                grad_magnitudes=np.asarray(grad_magnitudes_local, dtype=float),
+                                max_grad=float(max_grad_local),
+                                gradient_eval_elapsed_s=float(gradient_eval_elapsed_s_local),
+                                append_position=int(append_position_local),
+                                best_idx=int(best_idx_local),
+                                selected_position=int(selected_position_local),
+                                selection_mode="eps_grad",
+                                stage_name=str(stage_name_local),
+                                phase1_feature_selected=phase1_feature_selected_local,
+                                phase1_stage_transition_reason=str(phase1_stage_transition_reason_local),
+                                phase1_stage_now=str(phase1_stage_now_local),
+                                phase1_stage_after_transition=phase1_stage_local,
+                                phase1_last_probe_reason=str(phase1_last_probe_reason_local),
+                                phase1_last_positions_considered=list(phase1_last_positions_considered_local),
+                                phase1_last_trough_detected=bool(phase1_last_trough_detected_local),
+                                phase1_last_trough_probe_triggered=bool(phase1_last_trough_probe_triggered_local),
+                                phase1_last_selected_score=phase1_last_selected_score_local,
+                                phase1_last_retained_records=[dict(x) for x in phase1_last_retained_records_local],
+                                phase2_last_shortlist_records=[dict(x) for x in phase2_last_shortlist_records_local],
+                                phase2_last_geometric_shortlist_records=[
+                                    dict(x) for x in phase2_last_geometric_shortlist_records_local
+                                ],
+                                phase2_last_retained_shortlist_records=[
+                                    dict(x) for x in phase2_last_retained_shortlist_records_local
+                                ],
+                                phase2_last_admitted_records=[dict(x) for x in phase2_last_admitted_records_local],
+                                phase2_last_batch_selected=bool(phase2_last_batch_selected_local),
+                                phase2_last_batch_penalty_total=float(phase2_last_batch_penalty_total_local),
+                                phase2_last_optimizer_memory_reused=False,
+                                phase2_last_optimizer_memory_source="unavailable",
+                                phase2_last_shortlist_eval_records=[dict(x) for x in phase2_last_shortlist_eval_records_local],
+                                phase1_residual_opened=bool(phase1_residual_opened_local),
+                                available_indices_after_transition=set(available_indices_local),
+                                phase1_stage_events_after_transition=[dict(x) for x in phase1_stage_events_local],
+                                controller_measurement_work_after_eval=controller_work_local.clone(),
+                                controller_measurement_work_step_proxy=controller_work_local.summary_since(
+                                    controller_work_step_start_local,
+                                    include_events=False,
+                                ),
+                                phase3_runtime_split_summary_after_eval=copy.deepcopy(phase3_runtime_split_summary_local),
+                                proposals=[],
+                                stop_reason="eps_grad",
+                                fallback_scan_size=int(fallback_scan_size_local),
+                                fallback_best_probe_delta_e=fallback_best_probe_delta_e_local,
+                                fallback_best_probe_theta=fallback_best_probe_theta_local,
+                            )
+                else:
+                    if not bool(eps_grad_termination_enabled):
+                        selection_mode_local = "eps_grad_suppressed_continue"
+                        candidate_plans = [
+                            replace(plan, selection_mode=str(selection_mode_local))
+                            for plan in candidate_plans
+                        ]
+                        _ai_log(
+                            "hardcoded_adapt_beam_eps_grad_termination_suppressed",
+                            depth=int(depth + 1),
+                            max_grad=float(max_grad_local),
+                            eps_grad=float(eps_grad),
+                            fallback_attempted=False,
+                            continuation_mode=str(continuation_mode),
+                            problem=str(problem_key),
+                        )
+                    else:
                         return _BranchStepScratch(
                             energy_current=energy_current_local,
                             psi_current=np.asarray(psi_current_local, dtype=complex),
@@ -8113,62 +8639,10 @@ def _run_hardcoded_adapt_vqe(
                             phase3_runtime_split_summary_after_eval=copy.deepcopy(phase3_runtime_split_summary_local),
                             proposals=[],
                             stop_reason="eps_grad",
-                            fallback_scan_size=int(fallback_scan_size_local),
-                            fallback_best_probe_delta_e=fallback_best_probe_delta_e_local,
-                            fallback_best_probe_theta=fallback_best_probe_theta_local,
+                            fallback_scan_size=0,
+                            fallback_best_probe_delta_e=None,
+                            fallback_best_probe_theta=None,
                         )
-                else:
-                    return _BranchStepScratch(
-                        energy_current=energy_current_local,
-                        psi_current=np.asarray(psi_current_local, dtype=complex),
-                        hpsi_current=np.asarray(hpsi_current_local, dtype=complex),
-                        gradients=np.asarray(gradients_local, dtype=float),
-                        grad_magnitudes=np.asarray(grad_magnitudes_local, dtype=float),
-                        max_grad=float(max_grad_local),
-                        gradient_eval_elapsed_s=float(gradient_eval_elapsed_s_local),
-                        append_position=int(append_position_local),
-                        best_idx=int(best_idx_local),
-                        selected_position=int(selected_position_local),
-                        selection_mode="eps_grad",
-                        stage_name=str(stage_name_local),
-                        phase1_feature_selected=phase1_feature_selected_local,
-                        phase1_stage_transition_reason=str(phase1_stage_transition_reason_local),
-                        phase1_stage_now=str(phase1_stage_now_local),
-                        phase1_stage_after_transition=phase1_stage_local,
-                        phase1_last_probe_reason=str(phase1_last_probe_reason_local),
-                        phase1_last_positions_considered=list(phase1_last_positions_considered_local),
-                        phase1_last_trough_detected=bool(phase1_last_trough_detected_local),
-                        phase1_last_trough_probe_triggered=bool(phase1_last_trough_probe_triggered_local),
-                        phase1_last_selected_score=phase1_last_selected_score_local,
-                        phase1_last_retained_records=[dict(x) for x in phase1_last_retained_records_local],
-                        phase2_last_shortlist_records=[dict(x) for x in phase2_last_shortlist_records_local],
-                        phase2_last_geometric_shortlist_records=[
-                            dict(x) for x in phase2_last_geometric_shortlist_records_local
-                        ],
-                        phase2_last_retained_shortlist_records=[
-                            dict(x) for x in phase2_last_retained_shortlist_records_local
-                        ],
-                        phase2_last_admitted_records=[dict(x) for x in phase2_last_admitted_records_local],
-                        phase2_last_batch_selected=bool(phase2_last_batch_selected_local),
-                        phase2_last_batch_penalty_total=float(phase2_last_batch_penalty_total_local),
-                        phase2_last_optimizer_memory_reused=False,
-                        phase2_last_optimizer_memory_source="unavailable",
-                        phase2_last_shortlist_eval_records=[dict(x) for x in phase2_last_shortlist_eval_records_local],
-                        phase1_residual_opened=bool(phase1_residual_opened_local),
-                        available_indices_after_transition=set(available_indices_local),
-                        phase1_stage_events_after_transition=[dict(x) for x in phase1_stage_events_local],
-                        controller_measurement_work_after_eval=controller_work_local.clone(),
-                        controller_measurement_work_step_proxy=controller_work_local.summary_since(
-                            controller_work_step_start_local,
-                            include_events=False,
-                        ),
-                        phase3_runtime_split_summary_after_eval=copy.deepcopy(phase3_runtime_split_summary_local),
-                        proposals=[],
-                        stop_reason="eps_grad",
-                        fallback_scan_size=0,
-                        fallback_best_probe_delta_e=None,
-                        fallback_best_probe_theta=None,
-                    )
 
             if _selector_debug_enabled_for_depth(int(depth + 1)):
                 _ai_log(
@@ -9119,7 +9593,18 @@ def _run_hardcoded_adapt_vqe(
             )
             frontier: list[_BeamBranchState] = [root_branch]
             terminals: list[_BeamBranchState] = []
-            for depth in range(int(max_depth)):
+            for depth in range(int(max_depth_effective)):
+                segment_stop_now = _segment_loop_stop_reason()
+                if segment_stop_now is not None:
+                    stop_reason = str(segment_stop_now)
+                    _ai_log(
+                        "hardcoded_adapt_segment_stop_before_beam_round",
+                        reason=str(segment_stop_now),
+                        depth=int(depth + 1),
+                        current_depth=int(len(selected_ops)),
+                        new_admissions=int(segment_new_admissions_count),
+                    )
+                    break
                 if not frontier:
                     break
                 child_frontier: list[_BeamBranchState] = []
@@ -9428,8 +9913,23 @@ def _run_hardcoded_adapt_vqe(
                 str(k): int(v) for k, v in winner_branch.phase1_prune_first_seen_steps.items()
             }
             prune_summary = copy.deepcopy(winner_branch.phase1_last_prune_summary)
+            segment_new_admissions_count = max(
+                0,
+                int(len(selected_ops)) - int(segment_start_depth),
+            )
 
-        for depth in ([] if bool(beam_policy.beam_enabled) else range(int(max_depth))):
+        for depth in ([] if bool(beam_policy.beam_enabled) else range(int(max_depth_effective))):
+            segment_stop_now = _segment_loop_stop_reason()
+            if segment_stop_now is not None:
+                stop_reason = str(segment_stop_now)
+                _ai_log(
+                    "hardcoded_adapt_segment_stop_before_scoring",
+                    reason=str(segment_stop_now),
+                    depth=int(depth + 1),
+                    current_depth=int(len(selected_ops)),
+                    new_admissions=int(segment_new_admissions_count),
+                )
+                break
             iter_t0 = time.perf_counter()
             controller_work_step_start = int(controller_measurement_work.event_count())
 
@@ -10228,6 +10728,14 @@ def _run_hardcoded_adapt_vqe(
                                 "phase2_raw_score": float(feat_full.phase2_raw_score or float("-inf")),
                                 "full_v2_score": float(feat_full.full_v2_score or float("-inf")),
                                 "selector_score": float(feat_full.selector_score or float("-inf")),
+                                "phase3_primary_score": (
+                                    float(feat_full.phase3_primary_score)
+                                    if feat_full.phase3_primary_score is not None
+                                    else None
+                                ),
+                                "phase3_tie_break_score": float(feat_full.phase3_tie_break_score),
+                                "phase3_auxiliary_score_mode": str(feat_full.phase3_auxiliary_score_mode),
+                                "phase3_canonical_score_formula": str(feat_full.phase3_canonical_score_formula),
                                 "candidate_pool_index": int(feat_full.candidate_pool_index),
                                 "position_id": int(feat_full.position_id),
                                 "candidate_term": candidate_term,
@@ -10804,7 +11312,9 @@ def _run_hardcoded_adapt_vqe(
                         admission_source_records
                     )
                     if full_records:
+                        phase2_batch_scoring_attempted = False
                         if bool(phase2_enable_batching) and str(stage_name) == "core":
+                            phase2_batch_scoring_attempted = True
                             if phase3_live_now:
                                 batch_source_records = (
                                     phase3_shortlisted_records
@@ -10854,8 +11364,49 @@ def _run_hardcoded_adapt_vqe(
                             phase2_selected_records,
                             key=(_phase3_record_sort_key if phase3_live_now else _phase2_record_sort_key),
                         )
+                        segment_remaining_slots = int(len(phase2_selected_records))
+                        if adapt_segment_target_depth_val is not None:
+                            segment_remaining_slots = min(
+                                int(segment_remaining_slots),
+                                max(0, int(adapt_segment_target_depth_val) - int(len(selected_ops))),
+                            )
+                        if adapt_segment_max_new_admissions_val is not None:
+                            segment_remaining_slots = min(
+                                int(segment_remaining_slots),
+                                max(
+                                    0,
+                                    int(adapt_segment_max_new_admissions_val)
+                                    - int(segment_new_admissions_count),
+                                ),
+                            )
+                        if segment_remaining_slots <= 0:
+                            stop_reason = (
+                                "segment_target_depth"
+                                if adapt_segment_target_depth_val is not None
+                                and int(len(selected_ops)) >= int(adapt_segment_target_depth_val)
+                                else "segment_max_new_admissions"
+                            )
+                            _ai_log(
+                                "hardcoded_adapt_segment_stop_after_scoring_before_admission",
+                                reason=str(stop_reason),
+                                current_depth=int(len(selected_ops)),
+                                new_admissions=int(segment_new_admissions_count),
+                            )
+                            break
+                        if int(segment_remaining_slots) < int(len(phase2_selected_records)):
+                            segment_cap_truncated_batch = True
+                            phase2_selected_records = [
+                                dict(row)
+                                for row in phase2_selected_records[: int(segment_remaining_slots)]
+                            ]
+                            _ai_log(
+                                "hardcoded_adapt_segment_truncated_batch",
+                                remaining_slots=int(segment_remaining_slots),
+                                target_depth=adapt_segment_target_depth_val,
+                                max_new_admissions=adapt_segment_max_new_admissions_val,
+                            )
                         phase2_last_batch_selected = bool(len(phase2_selected_records) > 1)
-                        if bool(phase2_last_batch_selected):
+                        if bool(phase2_batch_scoring_attempted):
                             _record_controller_work_for_records(
                                 controller_measurement_work,
                                 snapshot=controller_snapshot,
@@ -12143,6 +12694,18 @@ def _run_hardcoded_adapt_vqe(
             if adapt_inner_optimizer_key == "SPSA":
                 history_row["spsa_params"] = dict(adapt_spsa_params)
             history.append(history_row)
+            if not bool(structural_rollback):
+                committed_new = int(len(selected_batch_labels)) if selected_batch_labels else 1
+                segment_new_admissions_count += int(committed_new)
+                history[-1]["segment_new_admissions_committed"] = int(committed_new)
+                history[-1]["segment_new_admissions_total"] = int(segment_new_admissions_count)
+                history[-1]["segment_id"] = (
+                    None if adapt_segment_id in {None, ""} else str(adapt_segment_id)
+                )
+                history[-1]["segment_cap_truncated_batch"] = bool(segment_cap_truncated_batch)
+            else:
+                history[-1]["segment_new_admissions_committed"] = 0
+                history[-1]["segment_new_admissions_total"] = int(segment_new_admissions_count)
             if phase1_enabled and not bool(structural_rollback):
                 phase1_stage.record_admission(
                     selector_step=int(depth + 1),
@@ -13698,6 +14261,30 @@ def _run_hardcoded_adapt_vqe(
                     )
                 ),
                 "score_version": str(phase2_score_cfg.score_version),
+                "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
+                "primary_selector_score_key": str(_phase3_selector_score_key()),
+                "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
+                "secondary_geometry_score_key": str(_phase3_selector_secondary_geometry_score_key()),
+                "auxiliary_terms_primary_mode": str(
+                    getattr(phase2_score_cfg, "auxiliary_score_mode", "tie_break_only")
+                ),
+                "batch_target_size_requested": int(phase2_batch_target_size_requested),
+                "batch_target_size_effective": int(phase2_score_cfg.batch_target_size),
+                "batch_size_cap_requested": int(phase2_batch_size_cap_requested),
+                "batch_size_cap_effective": int(phase2_score_cfg.batch_size_cap),
+                "score_config": {
+                    "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
+                    "primary_selector_score_key": str(_phase3_selector_score_key()),
+                    "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
+                    "secondary_geometry_score_key": str(_phase3_selector_secondary_geometry_score_key()),
+                    "auxiliary_terms_primary_mode": str(
+                        getattr(phase2_score_cfg, "auxiliary_score_mode", "tie_break_only")
+                    ),
+                    "batch_target_size_requested": int(phase2_batch_target_size_requested),
+                    "batch_target_size_effective": int(phase2_score_cfg.batch_target_size),
+                    "batch_size_cap_requested": int(phase2_batch_size_cap_requested),
+                    "batch_size_cap_effective": int(phase2_score_cfg.batch_size_cap),
+                },
                 "batch_selected": bool(phase2_last_batch_selected),
                 "compatibility_penalty_total": float(phase2_last_batch_penalty_total),
                 "selected_operator_labels": list(selected_operator_labels),
@@ -13984,11 +14571,22 @@ def _run_hardcoded_adapt_vqe(
                         "leakage_cap": float(phase2_score_cfg.leakage_cap),
                         "motif_bonus_weight": float(phase2_score_cfg.motif_bonus_weight),
                         "duplicate_penalty_weight": float(phase2_score_cfg.duplicate_penalty_weight),
+                        "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
+                        "primary_selector_score_key": str(_phase3_selector_score_key()),
+                        "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
+                        "secondary_geometry_score_key": str(_phase3_selector_secondary_geometry_score_key()),
+                        "auxiliary_terms_primary_mode": str(
+                            getattr(phase2_score_cfg, "auxiliary_score_mode", "tie_break_only")
+                        ),
                         "frontier_ratio": float(phase2_score_cfg.phase2_frontier_ratio),
                         "phase3_frontier_ratio": float(phase2_score_cfg.phase3_frontier_ratio),
                         "batch_selection_mode": str(phase2_score_cfg.batch_selection_mode),
                         "batch_target_size": int(phase2_score_cfg.batch_target_size),
+                        "batch_target_size_requested": int(phase2_batch_target_size_requested),
+                        "batch_target_size_effective": int(phase2_score_cfg.batch_target_size),
                         "batch_size_cap": int(phase2_score_cfg.batch_size_cap),
+                        "batch_size_cap_requested": int(phase2_batch_size_cap_requested),
+                        "batch_size_cap_effective": int(phase2_score_cfg.batch_size_cap),
                         "batch_near_degenerate_ratio": float(phase2_score_cfg.batch_near_degenerate_ratio),
                         "batch_rank_rel_tol": float(phase2_score_cfg.batch_rank_rel_tol),
                         "batch_additivity_tol": float(phase2_score_cfg.batch_additivity_tol),
@@ -14075,6 +14673,58 @@ def _run_hardcoded_adapt_vqe(
         continuation_payload["controller_measurement_work_summary"] = dict(
             controller_measurement_work_summary
         )
+        adapt_resume_import_payload_final = (
+            dict(adapt_resume_import_summary_payload)
+            if isinstance(adapt_resume_import_summary_payload, Mapping)
+            else None
+        )
+        if adapt_resume_import_payload_final is not None and isinstance(resume_pool_match_payload, Mapping):
+            validation_block = dict(adapt_resume_import_payload_final.get("validation", {}))
+            validation_block["pool_match"] = dict(resume_pool_match_payload)
+            validation_block["boundary_refit_required"] = True
+            validation_block["controller_state_reinitialized"] = True
+            adapt_resume_import_payload_final["validation"] = validation_block
+            adapt_resume_import_payload_final["no_credentials_serialized"] = True
+        adapt_segment_payload = {
+            "schema_version": "static_hh_adapt_segment_v1",
+            "segment_id": (None if adapt_segment_id in {None, ""} else str(adapt_segment_id)),
+            "resume_enabled": bool(structural_resume_loaded),
+            "resume_mode": str(adapt_resume_mode_key),
+            "base_depth": int(segment_start_depth),
+            "base_runtime_parameter_count": int(segment_start_runtime_parameter_count),
+            "final_depth": int(len(selected_ops)),
+            "final_runtime_parameter_count": int(theta.size),
+            "target_depth": (
+                None
+                if adapt_segment_target_depth_val is None
+                else int(adapt_segment_target_depth_val)
+            ),
+            "max_new_admissions": (
+                None
+                if adapt_segment_max_new_admissions_val is None
+                else int(adapt_segment_max_new_admissions_val)
+            ),
+            "wallclock_cap_s": (
+                None
+                if adapt_segment_wallclock_cap_s_val is None
+                else float(adapt_segment_wallclock_cap_s_val)
+            ),
+            "new_admission_records": int(segment_new_admissions_count),
+            "segment_cap_truncated_batch": bool(segment_cap_truncated_batch),
+            "stop_reason": str(stop_reason),
+            "boundary_refit_executed": bool(resume_boundary_refit_meta.get("executed", False)),
+            "compile_smoke": (
+                dict(adapt_resume_compile_smoke_result)
+                if isinstance(adapt_resume_compile_smoke_result, Mapping)
+                else None
+            ),
+            "no_credentials_serialized": True,
+        }
+        credential_audit_payload = build_credential_audit()
+        continuation_payload["resume_boundary_refit"] = dict(resume_boundary_refit_meta)
+        continuation_payload["adapt_segment"] = dict(adapt_segment_payload)
+        if adapt_resume_import_payload_final is not None:
+            continuation_payload["resume_import"] = dict(adapt_resume_import_payload_final)
 
         payload = {
             "success": True,
@@ -14277,6 +14927,14 @@ def _run_hardcoded_adapt_vqe(
             "history": history,
             "controller_measurement_work_summary": dict(controller_measurement_work_summary),
             "final_full_refit": dict(final_full_refit_meta),
+            "resume_boundary_refit": dict(resume_boundary_refit_meta),
+            "adapt_resume_import": (
+                dict(adapt_resume_import_payload_final)
+                if isinstance(adapt_resume_import_payload_final, Mapping)
+                else None
+            ),
+            "adapt_segment": dict(adapt_segment_payload),
+            "credential_audit": dict(credential_audit_payload),
             "continuation_mode": str(continuation_mode),
             "elapsed_s": float(elapsed),
             "hf_bitstring_qn_to_q0": str(hf_bits),
@@ -14521,6 +15179,35 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         adapt_gradient_parity_rtol=_ADAPT_GRADIENT_PARITY_RTOL,
     )
     args = parser.parse_args(argv)
+    if args.adapt_ref_json is not None and args.adapt_resume_scaffold_json is not None:
+        parser.error("--adapt-ref-json and --adapt-resume-scaffold-json are mutually exclusive.")
+    try:
+        assert_no_secret_cli_values(vars(args))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.adapt_segment_target_depth is not None and int(args.adapt_segment_target_depth) < 0:
+        parser.error("--adapt-segment-target-depth must be >= 0.")
+    if (
+        args.adapt_segment_max_new_admissions is not None
+        and int(args.adapt_segment_max_new_admissions) < 0
+    ):
+        parser.error("--adapt-segment-max-new-admissions must be >= 0.")
+    if (
+        args.adapt_segment_wallclock_cap_s is not None
+        and float(args.adapt_segment_wallclock_cap_s) < 0.0
+    ):
+        parser.error("--adapt-segment-wallclock-cap-s must be >= 0.")
+    resume_runtime_requested = bool(
+        args.adapt_resume_scaffold_json is not None
+        and (
+            str(getattr(args, "phase3_oracle_gradient_mode", "off")).strip().lower() == "runtime"
+            or str(getattr(args, "final_noise_audit_mode", "off")).strip().lower() == "runtime"
+        )
+    )
+    if resume_runtime_requested and str(args.adapt_resume_compile_smoke).strip().lower() == "off":
+        parser.error(
+            "--adapt-resume-compile-smoke=off is not allowed for structural resume with Runtime/QPU modes."
+        )
     if (
         str(args.phase3_runtime_split_mode).strip().lower() != "off"
         and not bool(getattr(args, "allow_archival_phase3_runtime_split", False))
@@ -14583,7 +15270,90 @@ def main(argv: Sequence[str] | None = None) -> None:
     ansatz_input_state_for_adapt: np.ndarray | None = None
     ansatz_input_state_source = "hf"
     ansatz_input_state_kind: str | None = "reference_state"
-    if args.adapt_ref_json is not None:
+    resolved_main_cli_configs = _resolve_main_cli_configs(
+        args,
+        problem=str(problem_key),
+        continuation_mode_resolver=_resolve_cli_adapt_continuation_mode,
+        phase3_config_cls=Phase3OracleGradientConfig,
+        phase3_resolver=_resolve_phase3_oracle_gradient_config,
+        phase3_validator=_validate_phase3_oracle_gradient_config,
+        final_audit_config_cls=FinalNoiseAuditConfig,
+        final_audit_resolver=_resolve_final_noise_audit_config,
+        final_audit_validator=_validate_final_noise_audit_config,
+    )
+    cli_adapt_continuation_mode = str(resolved_main_cli_configs.continuation_mode)
+    phase3_oracle_gradient_config = resolved_main_cli_configs.phase3_oracle_gradient_config
+    final_noise_audit_config = resolved_main_cli_configs.final_noise_audit_config
+    adapt_resume_source: ResumeScaffoldSource | None = None
+    adapt_resume_import_summary: dict[str, Any] | None = None
+    adapt_resume_compile_smoke_payload: dict[str, Any] | None = None
+    if args.adapt_resume_scaffold_json is not None:
+        adapt_resume_source = load_static_resume_source(
+            Path(args.adapt_resume_scaffold_json),
+            loader_mode="replay_family",
+        )
+        resume_validation = validate_static_hh_resume_source(
+            adapt_resume_source,
+            args=args,
+            continuation_mode=str(cli_adapt_continuation_mode),
+        )
+        adapt_resume_import_summary = build_resume_import_summary(
+            adapt_resume_source,
+            validation=resume_validation,
+        )
+        adapt_ref_base_depth = int(
+            adapt_resume_import_summary.get(
+                "source_ansatz_depth",
+                len(adapt_resume_source.runtime_input.selected_terms),
+            )
+        )
+        psi_ref_override_for_adapt = np.asarray(
+            adapt_resume_source.runtime_input.psi_ref,
+            dtype=complex,
+        ).reshape(-1)
+        ansatz_input_state_for_adapt = np.asarray(
+            adapt_resume_source.runtime_input.psi_ref,
+            dtype=complex,
+        ).reshape(-1)
+        ansatz_payload = adapt_resume_source.payload.get("ansatz_input_state", {})
+        ansatz_input_state_source = "adapt_resume_scaffold_json"
+        if isinstance(ansatz_payload, Mapping):
+            ansatz_input_state_source = str(
+                ansatz_payload.get("source", "adapt_resume_scaffold_json")
+            )
+            raw_kind = ansatz_payload.get("handoff_state_kind", "reference_state")
+            ansatz_input_state_kind = None if raw_kind in {None, ""} else str(raw_kind)
+        smoke_result = run_resume_compile_smoke(
+            adapt_resume_source,
+            mode=str(args.adapt_resume_compile_smoke),
+            backend_name=str(args.adapt_resume_smoke_backend),
+            seed_transpiler=int(args.phase3_backend_transpile_seed),
+            optimization_level=int(args.phase3_backend_optimization_level),
+        )
+        adapt_resume_compile_smoke_payload = smoke_result.to_payload()
+        resume_runtime_requested = bool(
+            str(getattr(args, "phase3_oracle_gradient_mode", "off")).strip().lower() == "runtime"
+            or str(getattr(args, "final_noise_audit_mode", "off")).strip().lower() == "runtime"
+        )
+        smoke_must_pass = bool(
+            str(args.adapt_resume_compile_smoke).strip().lower() == "required"
+            or (
+                str(args.adapt_resume_compile_smoke).strip().lower() == "auto"
+                and resume_runtime_requested
+            )
+        )
+        if smoke_must_pass and not bool(smoke_result.success):
+            raise RuntimeError(
+                "Required structural-resume compile smoke failed: "
+                f"{smoke_result.error or 'no compiled backend selected'}"
+            )
+        _ai_log(
+            "hardcoded_adapt_resume_scaffold_json_loaded",
+            path=str(Path(args.adapt_resume_scaffold_json)),
+            adapt_ref_base_depth=int(adapt_ref_base_depth),
+            compile_smoke=adapt_resume_compile_smoke_payload,
+        )
+    elif args.adapt_ref_json is not None:
         psi_ref_override_for_adapt, adapt_ref_meta = _load_adapt_initial_state(
             Path(args.adapt_ref_json),
             int(nq_total),
@@ -14620,21 +15390,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         ansatz_input_state_source = str(resolved_problem.reference_state.source_label)
         ansatz_input_state_kind = str(resolved_problem.reference_state.state_kind)
 
-
-    resolved_main_cli_configs = _resolve_main_cli_configs(
-        args,
-        problem=str(problem_key),
-        continuation_mode_resolver=_resolve_cli_adapt_continuation_mode,
-        phase3_config_cls=Phase3OracleGradientConfig,
-        phase3_resolver=_resolve_phase3_oracle_gradient_config,
-        phase3_validator=_validate_phase3_oracle_gradient_config,
-        final_audit_config_cls=FinalNoiseAuditConfig,
-        final_audit_resolver=_resolve_final_noise_audit_config,
-        final_audit_validator=_validate_final_noise_audit_config,
-    )
-    cli_adapt_continuation_mode = str(resolved_main_cli_configs.continuation_mode)
-    phase3_oracle_gradient_config = resolved_main_cli_configs.phase3_oracle_gradient_config
-    final_noise_audit_config = resolved_main_cli_configs.final_noise_audit_config
 
     # Sector-filtered exact ground state:
     # the resolved problem context owns the comparison-space / sector semantics.
@@ -14691,18 +15446,26 @@ def main(argv: Sequence[str] | None = None) -> None:
     # 2) Run ADAPT-VQE
     adapt_payload: dict[str, Any]
     try:
+        adapt_kwargs = _build_run_hardcoded_adapt_vqe_kwargs(
+            args,
+            h_poly=h_poly,
+            resolved_problem_context=resolved_problem,
+            cli_adapt_continuation_mode=str(cli_adapt_continuation_mode),
+            adapt_ref_base_depth=int(adapt_ref_base_depth),
+            psi_ref_override=psi_ref_override_for_adapt,
+            exact_gs_override=float(gs_energy_exact),
+            phase3_oracle_gradient_config=phase3_oracle_gradient_config,
+            final_noise_audit_config=final_noise_audit_config,
+        )
+        adapt_kwargs.update(
+            {
+                "adapt_resume_source": adapt_resume_source,
+                "adapt_resume_import_summary": adapt_resume_import_summary,
+                "adapt_resume_compile_smoke_result": adapt_resume_compile_smoke_payload,
+            }
+        )
         adapt_payload, psi_adapt = _run_hardcoded_adapt_vqe(
-            **_build_run_hardcoded_adapt_vqe_kwargs(
-                args,
-                h_poly=h_poly,
-                resolved_problem_context=resolved_problem,
-                cli_adapt_continuation_mode=str(cli_adapt_continuation_mode),
-                adapt_ref_base_depth=int(adapt_ref_base_depth),
-                psi_ref_override=psi_ref_override_for_adapt,
-                exact_gs_override=float(gs_energy_exact),
-                phase3_oracle_gradient_config=phase3_oracle_gradient_config,
-                final_noise_audit_config=final_noise_audit_config,
-            )
+            **adapt_kwargs
         )
     except Exception as exc:
         _ai_log("hardcoded_adapt_vqe_failed", L=int(args.L), error=str(exc))

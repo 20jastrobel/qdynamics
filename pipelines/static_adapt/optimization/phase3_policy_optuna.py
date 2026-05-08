@@ -37,7 +37,10 @@ from pipelines.static_adapt.builders.problem_setup import (
 )
 from pipelines.scaffold.hh_continuation_motifs import load_selected_logical_library_from_payload
 from pipelines.static_adapt.output_artifacts import extract_adapt_energy_metrics
-from pipelines.static_adapt.selector_measurement_proxy import controller_proxy_from_adapt_payload
+from pipelines.static_adapt.selector_measurement_proxy import (
+    controller_proxy_from_adapt_payload,
+    validate_controller_proxy_for_shot_objective,
+)
 from src.quantum.chemistry.psi4_adapter import load_restricted_closed_shell_problem_from_json
 
 _PIPELINE_NAME = "phase3_policy_optuna_v1"
@@ -54,11 +57,62 @@ _DEFAULT_FAMILIES = (
     "spin_boson",
     "molecular_restricted_closed_shell",
 )
+_CANONICAL_LANE_FAMILIES: dict[str, tuple[str, ...]] = {
+    "fermionic": ("hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard", "spinless_tv"),
+    "bosonic": ("bose_hubbard", "harmonic_kerr_chain"),
+    "mixed": ("hh", "spin_boson"),
+    "molecular": ("molecular_restricted_closed_shell",),
+}
+_POLICY_SEARCH_PROFILES = (
+    "default",
+    "fermionic_protected_correlation",
+    "bosonic_fullmeta_compact",
+)
+_REQUIRED_TARGET_PROFILES = ("none", "fermionic_hubbard_core")
+_FERMIONIC_HUBBARD_CORE_REQUIRED_IDS = (
+    "hubbard_L2",
+    "hubbard_L2_u6",
+    "ttprime_hubbard_L2",
+    "ttprime_hubbard_L2_u6",
+)
 _DEFAULT_MOLECULAR_PROBLEM_JSON = REPO_ROOT / "test_support" / "molecular_problem_h2_sto3g.json"
+_DEFAULT_LIH_MOLECULAR_PROBLEM_JSON = REPO_ROOT / "test_support" / "molecular_problem_lih_sto3g.json"
 _DEFAULT_H2O_MOLECULAR_PROBLEM_JSON = REPO_ROOT / "src" / "quantum" / "chemistry" / "h2o_sto3g_fast_result.json"
-_DEFAULT_MOLECULAR_PROBLEM_JSONS: tuple[tuple[str | None, Path], ...] = (
-    (None, _DEFAULT_MOLECULAR_PROBLEM_JSON),
-    ("h2o_sto3g", _DEFAULT_H2O_MOLECULAR_PROBLEM_JSON),
+_MOLECULAR_ROLE_CONTROL = "control"
+_MOLECULAR_ROLE_TRAIN_PRIMARY = "train_primary"
+_MOLECULAR_ROLE_TRANSFER = "transfer"
+_MOLECULAR_ROLE_OVERRIDE_TRAIN = "override_train"
+_MOLECULAR_ROLE_TAG_PREFIX = "molecular_role:"
+_MOLECULAR_DENSE_EIGH_MAX_DIM = 1024
+
+
+@dataclass(frozen=True)
+class _DefaultMolecularBenchmarkAsset:
+    label: str | None
+    path: Path
+    role: str
+    tag: str
+
+
+_DEFAULT_MOLECULAR_BENCHMARK_ASSETS: tuple[_DefaultMolecularBenchmarkAsset, ...] = (
+    _DefaultMolecularBenchmarkAsset(
+        label=None,
+        path=_DEFAULT_MOLECULAR_PROBLEM_JSON,
+        role=_MOLECULAR_ROLE_CONTROL,
+        tag="h2_sto3g",
+    ),
+    _DefaultMolecularBenchmarkAsset(
+        label="lih_sto3g",
+        path=_DEFAULT_LIH_MOLECULAR_PROBLEM_JSON,
+        role=_MOLECULAR_ROLE_TRAIN_PRIMARY,
+        tag="lih_sto3g",
+    ),
+    _DefaultMolecularBenchmarkAsset(
+        label="h2o_sto3g",
+        path=_DEFAULT_H2O_MOLECULAR_PROBLEM_JSON,
+        role=_MOLECULAR_ROLE_TRANSFER,
+        tag="h2o_sto3g",
+    ),
 )
 _HEAVY_BOSONIC_CUTOFF2_FAMILIES = frozenset({"hh", "bose_hubbard", "harmonic_kerr_chain", "spin_boson"})
 _BOSON_ILLEGAL_PROBABILITY_FAIL_THRESHOLD = 1e-4
@@ -73,6 +127,21 @@ _INNER_OPTIMIZER_POLICY_LABEL = f"fixed_{_ACTIVE_INNER_OPTIMIZER.lower()}_phase3
 _DEFAULT_PHASE1_PRUNE_POLICY = "recoverability_ladder_v1"
 _PHASE1_PRUNE_POLICY_CHOICES = (_DEFAULT_PHASE1_PRUNE_POLICY,)
 _ARCHIVAL_PHASE1_PRUNE_POLICY_CHOICES = (_DEFAULT_PHASE1_PRUNE_POLICY, "legacy_small_angle_v1")
+_FORCE_ACTIVE_INNER_OPTIMIZER = "__active_phase3_policy_inner_optimizer__"
+_SPSA_SCHEDULE_PARAM_RANGES: dict[str, tuple[float, float]] = {
+    "spsa_a": (1e-3, 1.0),
+    "spsa_c": (1e-3, 1.0),
+    "spsa_A": (0.0, 100.0),
+    "spsa_alpha": (0.5, 0.9),
+    "spsa_gamma": (0.05, 0.2),
+}
+_SPSA_CLI_OPTIONS: dict[str, str] = {
+    "spsa_a": "adapt_spsa_a",
+    "spsa_c": "adapt_spsa_c",
+    "spsa_A": "adapt_spsa_A",
+    "spsa_alpha": "adapt_spsa_alpha",
+    "spsa_gamma": "adapt_spsa_gamma",
+}
 
 
 def _default_boson_cutoff_for_family(family: str) -> int:
@@ -81,15 +150,59 @@ def _default_boson_cutoff_for_family(family: str) -> int:
     return 2 if str(family).strip().lower() in _HEAVY_BOSONIC_CUTOFF2_FAMILIES else 1
 
 
-def _resolve_default_molecular_problem_jsons(path: str | Path | None) -> tuple[tuple[str | None, Path], ...]:
+def _resolve_default_molecular_benchmark_assets(
+    path: str | Path | None,
+) -> tuple[_DefaultMolecularBenchmarkAsset, ...]:
     if path not in {None, ""}:
-        return ((None, Path(str(path))),)
-    return tuple((label, json_path) for label, json_path in _DEFAULT_MOLECULAR_PROBLEM_JSONS if json_path.exists())
+        return (
+            _DefaultMolecularBenchmarkAsset(
+                label=None,
+                path=Path(str(path)),
+                role=_MOLECULAR_ROLE_OVERRIDE_TRAIN,
+                tag="molecular_override",
+            ),
+        )
+    return tuple(asset for asset in _DEFAULT_MOLECULAR_BENCHMARK_ASSETS if asset.path.exists())
+
+
+def _resolve_default_molecular_problem_jsons(path: str | Path | None) -> tuple[tuple[str | None, Path], ...]:
+    return tuple(
+        (asset.label, asset.path)
+        for asset in _resolve_default_molecular_benchmark_assets(path)
+    )
 
 
 def _resolve_default_molecular_problem_json(path: str | Path | None) -> Path | None:
-    resolved = _resolve_default_molecular_problem_jsons(path)
-    return resolved[0][1] if resolved else None
+    resolved = _resolve_default_molecular_benchmark_assets(path)
+    if not resolved:
+        return None
+    for asset in resolved:
+        if asset.role in {_MOLECULAR_ROLE_TRAIN_PRIMARY, _MOLECULAR_ROLE_OVERRIDE_TRAIN}:
+            return asset.path
+    return resolved[0].path
+
+
+def _molecular_role_for_spec(spec: "HamiltonianBenchmarkSpec") -> str:
+    for tag in tuple(str(tag) for tag in spec.tags):
+        tag_key = tag.strip().lower()
+        if tag_key.startswith(_MOLECULAR_ROLE_TAG_PREFIX):
+            role = tag_key.split(":", 1)[1]
+            if role in {
+                _MOLECULAR_ROLE_CONTROL,
+                _MOLECULAR_ROLE_TRAIN_PRIMARY,
+                _MOLECULAR_ROLE_TRANSFER,
+                _MOLECULAR_ROLE_OVERRIDE_TRAIN,
+            }:
+                return role
+
+    # Backward-compatible classification for legacy specs created before
+    # explicit molecular_role:* tags existed.
+    legacy_identity = " ".join((str(spec.benchmark_id), *(str(tag) for tag in spec.tags))).lower()
+    if "h2o_sto3g" in legacy_identity:
+        return _MOLECULAR_ROLE_TRANSFER
+    if "lih_sto3g" in legacy_identity:
+        return _MOLECULAR_ROLE_TRAIN_PRIMARY
+    return _MOLECULAR_ROLE_CONTROL
 
 
 def _molecular_problem_dimensions(path: Path) -> tuple[int, int]:
@@ -354,7 +467,7 @@ class AlgorithmPolicy:
         return cls()
 
 
-def _normalize_fixed_inner_optimizer(value: str | None = _ACTIVE_INNER_OPTIMIZER) -> str:
+def _normalize_fixed_inner_optimizer(value: str | None = None) -> str:
     """Return the active Phase3 Optuna inner optimizer, or fail closed."""
 
     raw = _ACTIVE_INNER_OPTIMIZER if value in {None, ""} else str(value).strip().upper()
@@ -367,18 +480,175 @@ def _normalize_fixed_inner_optimizer(value: str | None = _ACTIVE_INNER_OPTIMIZER
     return _ACTIVE_INNER_OPTIMIZER
 
 
+def _is_spsa_optimizer(value: str | None) -> bool:
+    return str(value or "").strip().upper() == "SPSA"
+
+
 def _normalize_active_policy(
     policy: AlgorithmPolicy,
     *,
-    fixed_inner_optimizer: str | None = _ACTIVE_INNER_OPTIMIZER,
+    fixed_inner_optimizer: str | None = None,
 ) -> AlgorithmPolicy:
     """Coerce active generated policies to the SPSA-only route identity."""
 
     fixed = _normalize_fixed_inner_optimizer(fixed_inner_optimizer)
     inner = replace(policy.inner_optimizer, inner_optimizer=fixed, final_optimizer_type=fixed)
-    if inner == policy.inner_optimizer:
+    static = policy.static
+    batch_cap = max(1, int(static.phase2_batch_size_cap))
+    batch_target = min(max(1, int(static.phase2_batch_target_size)), int(batch_cap))
+    if batch_cap != int(static.phase2_batch_size_cap) or batch_target != int(static.phase2_batch_target_size):
+        static = replace(
+            static,
+            phase2_batch_size_cap=int(batch_cap),
+            phase2_batch_target_size=int(batch_target),
+        )
+    if inner == policy.inner_optimizer and static == policy.static:
         return policy
-    return replace(policy, inner_optimizer=inner)
+    return replace(policy, static=static, inner_optimizer=inner)
+
+
+def _normalize_policy_search_profile(value: str | None) -> str:
+    key = str(value or "default").strip().lower().replace("-", "_")
+    if key not in set(_POLICY_SEARCH_PROFILES):
+        raise ValueError(f"Unsupported policy search profile: {value!r}")
+    return key
+
+
+def _apply_policy_search_profile(policy: AlgorithmPolicy, profile: str | None) -> AlgorithmPolicy:
+    """Apply coarse, non-label-memorizing search-profile constraints.
+
+    The fermionic protected-correlation profile is deliberately not a motif
+    bonus.  It keeps the same Hamiltonian-generic pool semantics but prevents
+    the outer optimizer from selecting policies that spend all early budget on
+    cheap one-body directions and then terminate before Hubbard-like
+    correlation generators have received a fair insertion/refit opportunity.
+    """
+
+    profile_key = _normalize_policy_search_profile(profile)
+    policy = _normalize_active_policy(policy)
+    if profile_key == "default":
+        return policy
+    if profile_key == "bosonic_fullmeta_compact":
+        pool = replace(
+            policy.pool,
+            pool_key="full_meta",
+            family_repeat_penalty=float(max(float(policy.pool.family_repeat_penalty), 2.0)),
+            novelty_bonus=float(max(float(policy.pool.novelty_bonus), 0.05)),
+            phase1_budget=SizeScaledBudget(
+                min_count=max(64, int(policy.pool.phase1_budget.min_count)),
+                max_count=max(192, int(policy.pool.phase1_budget.max_count)),
+                pool_fraction=max(0.75, float(policy.pool.phase1_budget.pool_fraction)),
+                qubit_slope=max(8.0, float(policy.pool.phase1_budget.qubit_slope)),
+            ),
+            phase2_budget=SizeScaledBudget(
+                min_count=max(32, int(policy.pool.phase2_budget.min_count)),
+                max_count=max(96, int(policy.pool.phase2_budget.max_count)),
+                pool_fraction=max(0.50, float(policy.pool.phase2_budget.pool_fraction)),
+                qubit_slope=max(6.0, float(policy.pool.phase2_budget.qubit_slope)),
+            ),
+        )
+        static = replace(
+            policy.static,
+            lambda_compile=float(min(float(policy.static.lambda_compile), 0.08)),
+            lambda_measure=float(min(float(policy.static.lambda_measure), 0.08)),
+            phase2_w_depth=float(min(float(policy.static.phase2_w_depth), 0.25)),
+            phase2_w_group=float(min(float(policy.static.phase2_w_group), 0.25)),
+            phase2_w_shot=float(min(float(policy.static.phase2_w_shot), 0.25)),
+            phase2_w_optdim=float(min(float(policy.static.phase2_w_optdim), 0.20)),
+            phase2_frontier_ratio=float(max(float(policy.static.phase2_frontier_ratio), 0.85)),
+            phase3_frontier_ratio=float(max(float(policy.static.phase3_frontier_ratio), 0.85)),
+            adapt_beam_live_branches=min(max(2, int(policy.static.adapt_beam_live_branches)), 4),
+            adapt_beam_children_per_parent=min(max(2, int(policy.static.adapt_beam_children_per_parent)), 3),
+            adapt_beam_terminated_keep=min(max(2, int(policy.static.adapt_beam_terminated_keep)), 4),
+            adapt_reopt_policy=(
+                "windowed"
+                if str(policy.static.adapt_reopt_policy).strip().lower() == "append_only"
+                else policy.static.adapt_reopt_policy
+            ),
+            adapt_window_size=max(64, int(policy.static.adapt_window_size)),
+            adapt_window_topk=max(24, int(policy.static.adapt_window_topk)),
+            adapt_insertion_mode=(
+                "adaptive"
+                if str(policy.static.adapt_insertion_mode).strip().lower() == "append_only"
+                else policy.static.adapt_insertion_mode
+            ),
+            adapt_allow_repeats=False,
+            phase1_probe_max_positions=max(6, int(policy.static.phase1_probe_max_positions)),
+            phase2_shortlist_fraction=max(0.35, float(policy.static.phase2_shortlist_fraction)),
+            phase2_enable_batching=True,
+            phase2_batch_target_size=min(max(3, int(policy.static.phase2_batch_target_size)), 6),
+            phase2_batch_size_cap=min(max(6, int(policy.static.phase2_batch_size_cap)), 12),
+            adapt_max_depth=max(64, int(policy.static.adapt_max_depth)),
+            adapt_maxiter=max(2400, int(policy.static.adapt_maxiter)),
+            adapt_drop_floor=float(min(float(policy.static.adapt_drop_floor), 1e-7)),
+            adapt_drop_patience=max(12, int(policy.static.adapt_drop_patience)),
+            adapt_drop_min_depth=max(24, int(policy.static.adapt_drop_min_depth)),
+        )
+        inner = replace(
+            policy.inner_optimizer,
+            refit_maxiter=max(2400, int(policy.inner_optimizer.refit_maxiter)),
+            final_maxiter=max(2400, int(policy.inner_optimizer.final_maxiter)),
+        )
+        return _normalize_active_policy(replace(policy, pool=pool, static=static, inner_optimizer=inner))
+    if profile_key != "fermionic_protected_correlation":  # defensive; normalized above
+        raise ValueError(f"Unsupported policy search profile: {profile!r}")
+
+    pool = replace(
+        policy.pool,
+        pool_key="full_meta",
+        family_repeat_penalty=float(min(float(policy.pool.family_repeat_penalty), 1.0)),
+        novelty_bonus=float(min(float(policy.pool.novelty_bonus), 0.05)),
+        phase1_budget=SizeScaledBudget(
+            min_count=max(64, int(policy.pool.phase1_budget.min_count)),
+            max_count=max(256, int(policy.pool.phase1_budget.max_count)),
+            pool_fraction=max(0.75, float(policy.pool.phase1_budget.pool_fraction)),
+            qubit_slope=max(10.0, float(policy.pool.phase1_budget.qubit_slope)),
+        ),
+        phase2_budget=SizeScaledBudget(
+            min_count=max(32, int(policy.pool.phase2_budget.min_count)),
+            max_count=max(128, int(policy.pool.phase2_budget.max_count)),
+            pool_fraction=max(0.50, float(policy.pool.phase2_budget.pool_fraction)),
+            qubit_slope=max(8.0, float(policy.pool.phase2_budget.qubit_slope)),
+        ),
+    )
+    static = replace(
+        policy.static,
+        lambda_compile=float(min(float(policy.static.lambda_compile), 0.08)),
+        lambda_measure=float(min(float(policy.static.lambda_measure), 0.04)),
+        phase2_w_depth=float(min(float(policy.static.phase2_w_depth), 0.30)),
+        phase2_w_group=float(min(float(policy.static.phase2_w_group), 0.30)),
+        phase2_w_shot=float(min(float(policy.static.phase2_w_shot), 0.30)),
+        phase2_w_optdim=float(min(float(policy.static.phase2_w_optdim), 0.20)),
+        phase2_frontier_ratio=float(max(float(policy.static.phase2_frontier_ratio), 0.90)),
+        phase3_frontier_ratio=float(max(float(policy.static.phase3_frontier_ratio), 0.90)),
+        adapt_reopt_policy=(
+            "windowed"
+            if str(policy.static.adapt_reopt_policy).strip().lower() == "append_only"
+            else policy.static.adapt_reopt_policy
+        ),
+        adapt_insertion_mode=(
+            "adaptive"
+            if str(policy.static.adapt_insertion_mode).strip().lower() == "append_only"
+            else policy.static.adapt_insertion_mode
+        ),
+        adapt_window_size=max(96, int(policy.static.adapt_window_size)),
+        adapt_window_topk=max(32, int(policy.static.adapt_window_topk)),
+        phase1_probe_max_positions=max(8, int(policy.static.phase1_probe_max_positions)),
+        phase2_shortlist_fraction=max(0.50, float(policy.static.phase2_shortlist_fraction)),
+        phase1_prune_protect_steps=max(12, int(policy.static.phase1_prune_protect_steps)),
+        phase1_prune_collapse_min_observations=max(4, int(policy.static.phase1_prune_collapse_min_observations)),
+        adapt_max_depth=max(96, int(policy.static.adapt_max_depth)),
+        adapt_maxiter=max(3200, int(policy.static.adapt_maxiter)),
+        adapt_drop_floor=float(min(float(policy.static.adapt_drop_floor), 1e-7)),
+        adapt_drop_patience=max(16, int(policy.static.adapt_drop_patience)),
+        adapt_drop_min_depth=max(32, int(policy.static.adapt_drop_min_depth)),
+    )
+    inner = replace(
+        policy.inner_optimizer,
+        refit_maxiter=max(2400, int(policy.inner_optimizer.refit_maxiter)),
+        final_maxiter=max(2400, int(policy.inner_optimizer.final_maxiter)),
+    )
+    return _normalize_active_policy(replace(policy, pool=pool, static=static, inner_optimizer=inner))
 
 
 @dataclass(frozen=True)
@@ -435,6 +705,10 @@ class BenchmarkResult:
     quality_gate_reason: str | None = None
     boson_illegal_probability_max: float | None = None
     boson_legal_probability_min: float | None = None
+    measurement_proxy_validated: bool = False
+    measurement_proxy_validation: Mapping[str, Any] = field(default_factory=dict)
+    policy_roundtrip_audit: Mapping[str, Any] | None = None
+    policy_roundtrip_audit_json: str | None = None
     result_json: str | None = None
     compile_json: str | None = None
     policy_json: str | None = None
@@ -459,6 +733,9 @@ class GlobalObjectiveConfig:
     gamma_family_std: float = 0.1
     gamma_fail: float = 20.0
     weights: StaticObjectiveWeights = field(default_factory=StaticObjectiveWeights)
+    required_target_benchmark_ids: tuple[str, ...] = ()
+    required_target_abs_delta_e: float | None = None
+    required_target_penalty: float = 1000.0
 
 
 @dataclass(frozen=True)
@@ -596,6 +873,12 @@ def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) 
         args = _set_option(args, "--adapt-selected-logical-transfer-mode", "exact_match_v1")
     args = _set_option(args, "--adapt-continuation-mode", "phase3_v1")
     args = _set_option(args, "--adapt-inner-optimizer", inner.inner_optimizer)
+    if _is_spsa_optimizer(inner.inner_optimizer):
+        args = _set_option(args, "--adapt-spsa-a", inner.spsa_a)
+        args = _set_option(args, "--adapt-spsa-c", inner.spsa_c)
+        args = _set_option(args, "--adapt-spsa-A", inner.spsa_A)
+        args = _set_option(args, "--adapt-spsa-alpha", inner.spsa_alpha)
+        args = _set_option(args, "--adapt-spsa-gamma", inner.spsa_gamma)
     args = _set_option(args, "--adapt-max-depth", static.adapt_max_depth)
     args = _set_option(args, "--adapt-maxiter", static.adapt_maxiter)
     args = _set_option(args, "--adapt-drop-floor", static.adapt_drop_floor)
@@ -1191,6 +1474,11 @@ def _measurement_cost_proxies(result_payload: Mapping[str, Any]) -> tuple[float 
     return groups_new, shots_new, shot_cost_proxy
 
 
+def _controller_proxy_validation_from_payload(result_payload: Mapping[str, Any]) -> dict[str, Any]:
+    proxy = controller_proxy_from_adapt_payload(result_payload)
+    return validate_controller_proxy_for_shot_objective(proxy)
+
+
 def _as_float_or_none(value: Any) -> float | None:
     try:
         if value is None:
@@ -1432,6 +1720,7 @@ def run_static_benchmark(
     adapt_timeout_s: float | None = None,
     compile_timeout_s: float | None = None,
     benchmark_target_abs_delta_e: float | None = None,
+    objective_weights: StaticObjectiveWeights = StaticObjectiveWeights(),
     run_lifecycle: _ManagedOptunaRunLifecycle | None = None,
     trial_number: int | None = None,
 ) -> BenchmarkResult:
@@ -1464,7 +1753,7 @@ def run_static_benchmark(
     )
     if returncode != 0 or not result_json.exists():
         reason = "adapt_timeout" if returncode == 124 else f"adapt_returncode:{returncode}"
-        return BenchmarkResult(
+        result = BenchmarkResult(
             benchmark_id=spec.benchmark_id,
             family=spec.family,
             success=False,
@@ -1472,6 +1761,16 @@ def run_static_benchmark(
             walltime_s=elapsed,
             failure_reason=reason,
             policy_json=str(policy_json),
+        )
+        return _ensure_policy_roundtrip_audit(
+            result,
+            sampled_params=None,
+            policy=policy,
+            spec=spec,
+            output_dir=output_dir,
+            objective_weights=objective_weights,
+            write_path=case_dir / "json" / "policy_roundtrip_audit.json",
+            emitted_command=command,
         )
     compile_command = build_compile_command(
         python_bin=python_bin,
@@ -1508,6 +1807,10 @@ def run_static_benchmark(
             cutoff_abs_delta_e = abs(float(metrics.exact_gs_energy) - float(reference_energy))
     count_2q, circuit_depth, logical_params, runtime_params = _compile_metrics(compile_json)
     measurement_groups_proxy, measurement_shots_proxy, shot_cost_proxy = _measurement_cost_proxies(result_payload)
+    measurement_proxy_validation = _controller_proxy_validation_from_payload(result_payload)
+    measurement_proxy_validated = bool(measurement_proxy_validation.get("valid", False))
+    if not measurement_proxy_validated:
+        shot_cost_proxy = None
     quality_ok, quality_reason, quality_meta = classify_static_result_quality(result_payload, spec, abs_delta_e=metrics.abs_delta_e)
     success = objective_abs_delta_e is not None and compile_returncode == 0 and count_2q is not None and quality_ok and reference_failure is None
     failure_reasons: list[str] = []
@@ -1519,7 +1822,7 @@ def run_static_benchmark(
         failure_reasons.append(f"quality_gate:{quality_reason}")
     if reference_failure is not None:
         failure_reasons.append(reference_failure)
-    return BenchmarkResult(
+    result = BenchmarkResult(
         benchmark_id=spec.benchmark_id,
         family=spec.family,
         success=bool(success),
@@ -1549,9 +1852,22 @@ def run_static_benchmark(
         quality_gate_reason=quality_reason,
         boson_illegal_probability_max=_as_float_or_none(quality_meta.get("boson_illegal_probability_max")),
         boson_legal_probability_min=_as_float_or_none(quality_meta.get("boson_legal_probability_min")),
+        measurement_proxy_validated=bool(measurement_proxy_validated),
+        measurement_proxy_validation=dict(measurement_proxy_validation),
         result_json=str(result_json),
         compile_json=str(compile_json) if compile_json.exists() else None,
         policy_json=str(policy_json),
+    )
+    return _ensure_policy_roundtrip_audit(
+        result,
+        sampled_params=None,
+        policy=policy,
+        spec=spec,
+        output_dir=output_dir,
+        objective_weights=objective_weights,
+        result_payload=result_payload,
+        write_path=case_dir / "json" / "policy_roundtrip_audit.json",
+        emitted_command=command,
     )
 
 
@@ -1587,10 +1903,70 @@ def normalized_static_score(
         score += float(weights.circuit_depth) * math.log((float(result.circuit_depth) + 1.0) / (float(spec.baseline_depth_2q) + 1.0))
     if result.parameter_count is not None and spec.baseline_parameter_count is not None:
         score += float(weights.parameters) * math.log((float(result.parameter_count) + 1.0) / (float(spec.baseline_parameter_count) + 1.0))
-    if result.shot_cost_proxy is not None:
+    if result.shot_cost_proxy is not None and bool(result.measurement_proxy_validated):
         baseline_shot = float(spec.baseline_shot_cost_proxy) if spec.baseline_shot_cost_proxy is not None else 1.0
         score += float(weights.shot_cost) * math.log((float(result.shot_cost_proxy) + 1.0) / (baseline_shot + 1.0))
     return float(score)
+
+
+def _required_target_violation(
+    result: BenchmarkResult | None,
+    *,
+    target_abs_delta_e: float | None,
+    penalty_scale: float,
+) -> tuple[float, dict[str, Any] | None]:
+    if target_abs_delta_e is None or float(target_abs_delta_e) <= 0.0:
+        return 0.0, None
+    target = max(float(target_abs_delta_e), 1e-12)
+    if result is None:
+        penalty = float(penalty_scale)
+        return penalty, {"reason": "missing_result", "penalty": penalty, "target_abs_delta_e": target}
+    if (not bool(result.success)) or result.abs_delta_e is None:
+        penalty = float(penalty_scale)
+        return penalty, {
+            "reason": "unsuccessful_or_missing_energy",
+            "penalty": penalty,
+            "target_abs_delta_e": target,
+            "success": bool(result.success),
+            "abs_delta_e": result.abs_delta_e,
+            "failure_reason": result.failure_reason,
+        }
+    delta = float(result.abs_delta_e)
+    if delta <= target:
+        return 0.0, None
+    violation_log = max(0.0, math.log((delta + 1e-12) / (target + 1e-12)))
+    penalty = float(penalty_scale) * (1.0 + violation_log)
+    return penalty, {
+        "reason": "above_required_target",
+        "penalty": penalty,
+        "target_abs_delta_e": target,
+        "abs_delta_e": delta,
+        "violation_log": violation_log,
+        "success": bool(result.success),
+        "failure_reason": result.failure_reason,
+    }
+
+
+def required_target_violations(
+    results_by_id: Mapping[str, BenchmarkResult],
+    specs: Sequence[HamiltonianBenchmarkSpec],
+    config: GlobalObjectiveConfig = GlobalObjectiveConfig(),
+) -> dict[str, dict[str, Any]]:
+    required = {str(x) for x in config.required_target_benchmark_ids}
+    if not required:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for spec in specs:
+        if spec.benchmark_id not in required:
+            continue
+        _, payload = _required_target_violation(
+            results_by_id.get(spec.benchmark_id),
+            target_abs_delta_e=config.required_target_abs_delta_e,
+            penalty_scale=config.required_target_penalty,
+        )
+        if payload is not None:
+            out[spec.benchmark_id] = dict(payload)
+    return out
 
 
 def aggregate_global_score(
@@ -1610,6 +1986,15 @@ def aggregate_global_score(
             if not result.success:
                 failures += 1
             score = normalized_static_score(result, spec, config.weights)
+        if spec.benchmark_id in set(str(x) for x in config.required_target_benchmark_ids):
+            penalty, _ = _required_target_violation(
+                result,
+                target_abs_delta_e=config.required_target_abs_delta_e,
+                penalty_scale=config.required_target_penalty,
+            )
+            if penalty > 0.0:
+                failures += 1
+                score += float(penalty)
         scores.append(score)
         by_family.setdefault(spec.family, []).append(score)
     if not scores:
@@ -1639,7 +2024,12 @@ def _suggest_logit_weights(trial: Any, prefix: str, names: Sequence[str], *, sca
     return {str(name): float(scale * weight) for name, weight in zip(names, _softmax(logits))}
 
 
-def sample_policy_from_trial(trial: Any, *, base_policy: AlgorithmPolicy | None = None) -> AlgorithmPolicy:
+def sample_policy_from_trial(
+    trial: Any,
+    *,
+    base_policy: AlgorithmPolicy | None = None,
+    policy_search_profile: str | None = "default",
+) -> AlgorithmPolicy:
     base = base_policy or AlgorithmPolicy.default()
     cost = _suggest_logit_weights(trial, "cost", ("depth", "group", "shot", "optdim", "reuse"), scale_low=1e-3, scale_high=10.0)
     burden = _suggest_logit_weights(trial, "burden", ("compile", "measure"), scale_low=1e-4, scale_high=1.0)
@@ -1676,7 +2066,11 @@ def sample_policy_from_trial(trial: Any, *, base_policy: AlgorithmPolicy | None 
         novelty_bonus=float(trial.suggest_float("novelty_bonus", 0.0, 0.5)),
         phase1_budget=phase1_budget,
         phase2_budget=phase2_budget,
-        rescue_expand_factor=float(trial.suggest_float("rescue_expand_factor", 1.0, 4.0)),
+    )
+    phase2_batch_size_cap = int(trial.suggest_int("phase2_batch_size_cap", 4, 32))
+    phase2_batch_target_size = min(
+        int(trial.suggest_int("phase2_batch_target_size", 2, 16)),
+        int(phase2_batch_size_cap),
     )
     static = replace(
         base.static,
@@ -1715,8 +2109,8 @@ def sample_policy_from_trial(trial: Any, *, base_policy: AlgorithmPolicy | None 
         phase1_probe_max_positions=int(trial.suggest_int("phase1_probe_max_positions", 2, 12)),
         phase2_shortlist_fraction=float(trial.suggest_float("phase2_shortlist_fraction", 0.05, 1.0)),
         phase2_enable_batching=bool(trial.suggest_categorical("phase2_enable_batching", [False, True])),
-        phase2_batch_target_size=int(trial.suggest_int("phase2_batch_target_size", 2, 16)),
-        phase2_batch_size_cap=int(trial.suggest_int("phase2_batch_size_cap", 4, 32)),
+        phase2_batch_target_size=int(phase2_batch_target_size),
+        phase2_batch_size_cap=int(phase2_batch_size_cap),
         phase2_batch_near_degenerate_ratio=float(trial.suggest_float("phase2_batch_near_degenerate_ratio", 0.90, 1.0)),
         phase2_batch_rank_rel_tol=float(trial.suggest_float("phase2_batch_rank_rel_tol", 1e-9, 1e-3, log=True)),
         phase2_batch_additivity_tol=float(trial.suggest_float("phase2_batch_additivity_tol", 1e-3, 1.0, log=True)),
@@ -1767,19 +2161,115 @@ def sample_policy_from_trial(trial: Any, *, base_policy: AlgorithmPolicy | None 
         adapt_drop_patience=int(trial.suggest_int("adapt_drop_patience", 2, 16)),
         adapt_drop_min_depth=int(trial.suggest_int("adapt_drop_min_depth", 4, 32)),
     )
+    spsa_kwargs: dict[str, float] = {}
+    if _is_spsa_optimizer(_ACTIVE_INNER_OPTIMIZER):
+        spsa_kwargs = {
+            "spsa_a": float(trial.suggest_float("spsa_a", 1e-3, 1.0, log=True)),
+            "spsa_c": float(trial.suggest_float("spsa_c", 1e-3, 1.0, log=True)),
+            "spsa_A": float(trial.suggest_float("spsa_A", 0.0, 100.0)),
+            "spsa_alpha": float(trial.suggest_float("spsa_alpha", 0.5, 0.9)),
+            "spsa_gamma": float(trial.suggest_float("spsa_gamma", 0.05, 0.2)),
+        }
     inner = replace(
         base.inner_optimizer,
         inner_optimizer=_ACTIVE_INNER_OPTIMIZER,
         final_optimizer_type=_ACTIVE_INNER_OPTIMIZER,
+        **spsa_kwargs,
         refit_maxiter=static.adapt_maxiter,
         final_maxiter=static.adapt_maxiter,
         grad_tol=static.adapt_eps_grad,
         energy_tol=static.adapt_eps_energy,
     )
-    return _normalize_active_policy(AlgorithmPolicy(pool=pool, static=static, inner_optimizer=inner))
+    return _apply_policy_search_profile(
+        AlgorithmPolicy(pool=pool, static=static, inner_optimizer=inner),
+        policy_search_profile,
+    )
 
 
-def default_trial_params() -> dict[str, Any]:
+def _apply_trial_param_search_profile(params: Mapping[str, Any], profile: str | None) -> dict[str, Any]:
+    out = dict(params)
+    profile_key = _normalize_policy_search_profile(profile)
+    if profile_key == "bosonic_fullmeta_compact":
+        out.update(
+            {
+                "pool_key": "full_meta",
+                "family_repeat_penalty": max(float(out.get("family_repeat_penalty", 1.0)), 2.0),
+                "novelty_bonus": max(float(out.get("novelty_bonus", 0.05)), 0.05),
+                "phase1_min_count": max(64, int(out.get("phase1_min_count", 64))),
+                "phase1_max_count": max(192, int(out.get("phase1_max_count", 192))),
+                "phase1_pool_fraction": max(0.75, float(out.get("phase1_pool_fraction", 0.75))),
+                "phase2_min_count": max(32, int(out.get("phase2_min_count", 32))),
+                "phase2_max_count": max(96, int(out.get("phase2_max_count", 96))),
+                "phase2_pool_fraction": max(0.50, float(out.get("phase2_pool_fraction", 0.50))),
+                "adapt_beam_live_branches": min(max(2, int(out.get("adapt_beam_live_branches", 3))), 4),
+                "adapt_beam_children_per_parent": min(
+                    max(2, int(out.get("adapt_beam_children_per_parent", 2))),
+                    3,
+                ),
+                "adapt_beam_terminated_keep": min(max(2, int(out.get("adapt_beam_terminated_keep", 3))), 4),
+                "adapt_reopt_policy": "windowed"
+                if str(out.get("adapt_reopt_policy", "windowed")).strip().lower() == "append_only"
+                else out.get("adapt_reopt_policy", "windowed"),
+                "adapt_insertion_mode": "adaptive"
+                if str(out.get("adapt_insertion_mode", "adaptive")).strip().lower() == "append_only"
+                else out.get("adapt_insertion_mode", "adaptive"),
+                "adapt_allow_repeats": False,
+                "adapt_window_size": max(64, int(out.get("adapt_window_size", 64))),
+                "adapt_window_topk": max(24, int(out.get("adapt_window_topk", 24))),
+                "phase1_probe_max_positions": max(6, int(out.get("phase1_probe_max_positions", 6))),
+                "phase2_shortlist_fraction": max(0.35, float(out.get("phase2_shortlist_fraction", 0.35))),
+                "phase2_enable_batching": True,
+                "phase2_batch_target_size": min(max(3, int(out.get("phase2_batch_target_size", 4))), 6),
+                "phase2_batch_size_cap": min(max(6, int(out.get("phase2_batch_size_cap", 8))), 12),
+                "adapt_max_depth": max(64, int(out.get("adapt_max_depth", 64))),
+                "adapt_maxiter": max(2400, int(out.get("adapt_maxiter", 2400))),
+                "adapt_drop_floor": min(float(out.get("adapt_drop_floor", 1e-7)), 1e-7),
+                "adapt_drop_patience": max(12, int(out.get("adapt_drop_patience", 12))),
+                "adapt_drop_min_depth": max(24, int(out.get("adapt_drop_min_depth", 24))),
+            }
+        )
+        return out
+    if profile_key != "fermionic_protected_correlation":
+        return out
+    out.update(
+        {
+            "pool_key": "full_meta",
+            "family_repeat_penalty": min(float(out.get("family_repeat_penalty", 1.0)), 1.0),
+            "novelty_bonus": min(float(out.get("novelty_bonus", 0.05)), 0.05),
+            "phase1_min_count": max(64, int(out.get("phase1_min_count", 64))),
+            "phase1_max_count": max(256, int(out.get("phase1_max_count", 256))),
+            "phase1_pool_fraction": max(0.75, float(out.get("phase1_pool_fraction", 0.75))),
+            "phase1_qubit_slope": max(10.0, float(out.get("phase1_qubit_slope", 10.0))),
+            "phase2_min_count": max(32, int(out.get("phase2_min_count", 32))),
+            "phase2_max_count": max(128, int(out.get("phase2_max_count", 128))),
+            "phase2_pool_fraction": max(0.50, float(out.get("phase2_pool_fraction", 0.50))),
+            "phase2_qubit_slope": max(8.0, float(out.get("phase2_qubit_slope", 8.0))),
+            "adapt_reopt_policy": "windowed"
+            if str(out.get("adapt_reopt_policy", "windowed")).strip().lower() == "append_only"
+            else out.get("adapt_reopt_policy", "windowed"),
+            "adapt_insertion_mode": "adaptive"
+            if str(out.get("adapt_insertion_mode", "adaptive")).strip().lower() == "append_only"
+            else out.get("adapt_insertion_mode", "adaptive"),
+            "adapt_window_size": max(96, int(out.get("adapt_window_size", 96))),
+            "adapt_window_topk": max(32, int(out.get("adapt_window_topk", 32))),
+            "phase1_probe_max_positions": max(8, int(out.get("phase1_probe_max_positions", 8))),
+            "phase2_shortlist_fraction": max(0.50, float(out.get("phase2_shortlist_fraction", 0.50))),
+            "phase1_prune_protect_steps": max(12, int(out.get("phase1_prune_protect_steps", 12))),
+            "phase1_prune_collapse_min_observations": max(
+                4,
+                int(out.get("phase1_prune_collapse_min_observations", 4)),
+            ),
+            "adapt_max_depth": max(96, int(out.get("adapt_max_depth", 96))),
+            "adapt_maxiter": max(3200, int(out.get("adapt_maxiter", 3200))),
+            "adapt_drop_floor": min(float(out.get("adapt_drop_floor", 1e-7)), 1e-7),
+            "adapt_drop_patience": max(16, int(out.get("adapt_drop_patience", 16))),
+            "adapt_drop_min_depth": max(32, int(out.get("adapt_drop_min_depth", 32))),
+        }
+    )
+    return out
+
+
+def default_trial_params(policy_search_profile: str | None = "default") -> dict[str, Any]:
     """Neutral warm-start point for Optuna ``enqueue_trial``.
 
     The values intentionally encode a broad, high-budget phase3 policy rather
@@ -1787,7 +2277,7 @@ def default_trial_params() -> dict[str, Any]:
     more seed trials externally.
     """
 
-    return {
+    params = {
         "cost_logit_depth": 0.0,
         "cost_logit_group": 0.0,
         "cost_logit_shot": 0.0,
@@ -1819,7 +2309,6 @@ def default_trial_params() -> dict[str, Any]:
         "pool_key": "full_meta",
         "family_repeat_penalty": 1.0,
         "novelty_bonus": 0.05,
-        "rescue_expand_factor": 2.0,
         "phase2_frontier_ratio": 1.0,
         "phase2_leakage_cap": 1e6,
         "phase3_frontier_ratio": 1.0,
@@ -1882,6 +2371,17 @@ def default_trial_params() -> dict[str, Any]:
         "adapt_drop_min_depth": 16,
         "inner_optimizer": _ACTIVE_INNER_OPTIMIZER,
     }
+    if _is_spsa_optimizer(_ACTIVE_INNER_OPTIMIZER):
+        params.update(
+            {
+                "spsa_a": 0.1,
+                "spsa_c": 0.1,
+                "spsa_A": 10.0,
+                "spsa_alpha": 0.602,
+                "spsa_gamma": 0.101,
+            }
+        )
+    return _apply_trial_param_search_profile(params, policy_search_profile)
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -1964,7 +2464,7 @@ def _encode_weight_family(
 def trial_params_from_cli_command(
     command: str | None,
     *,
-    force_inner_optimizer: str | None = _ACTIVE_INNER_OPTIMIZER,
+    force_inner_optimizer: str | None = _FORCE_ACTIVE_INNER_OPTIMIZER,
 ) -> dict[str, Any]:
     """Best-effort conversion from archived ADAPT CLI flags to Optuna params.
 
@@ -2038,6 +2538,11 @@ def trial_params_from_cli_command(
         "phase3_null_nrem_high_threshold": "phase3_null_nrem_high_threshold",
         "phase3_live_nrem_low_threshold": "phase3_live_nrem_low_threshold",
         "adapt_drop_floor": "adapt_drop_floor",
+        "adapt_spsa_a": "spsa_a",
+        "adapt_spsa_c": "spsa_c",
+        "adapt_spsa_A": "spsa_A",
+        "adapt_spsa_alpha": "spsa_alpha",
+        "adapt_spsa_gamma": "spsa_gamma",
     }
     for option_key, param_key in direct_float.items():
         _set_if_present(params, options, option_key, param_key, _option_float)
@@ -2139,13 +2644,18 @@ def trial_params_from_cli_command(
         scale_low=1e-2,
         scale_high=20.0,
     )
-    return _sanitize_trial_params(params, force_inner_optimizer=force_inner_optimizer)
+    effective_force = (
+        _ACTIVE_INNER_OPTIMIZER
+        if force_inner_optimizer == _FORCE_ACTIVE_INNER_OPTIMIZER
+        else force_inner_optimizer
+    )
+    return _sanitize_trial_params(params, force_inner_optimizer=effective_force)
 
 
 def _sanitize_trial_params(
     params: Mapping[str, Any],
     *,
-    force_inner_optimizer: str | None = _ACTIVE_INNER_OPTIMIZER,
+    force_inner_optimizer: str | None = _FORCE_ACTIVE_INNER_OPTIMIZER,
 ) -> dict[str, Any]:
     """Clamp trial params to the current Optuna distributions.
 
@@ -2197,6 +2707,7 @@ def _sanitize_trial_params(
         "phase2_shortlist_fraction": (0.05, 1.0),
         "adapt_drop_floor": (1e-10, 1e-5),
     }
+    float_ranges.update(_SPSA_SCHEDULE_PARAM_RANGES)
     for name in ("depth", "group", "shot", "optdim", "reuse"):
         float_ranges[f"cost_logit_{name}"] = (-3.0, 3.0)
     for name in ("compile", "measure"):
@@ -2240,6 +2751,10 @@ def _sanitize_trial_params(
     for key, (low, high) in int_ranges.items():
         if key in out:
             out[key] = int(max(low, min(high, int(out[key]))))
+    if "phase2_batch_target_size" in out and "phase2_batch_size_cap" in out:
+        out["phase2_batch_target_size"] = int(
+            min(int(out["phase2_batch_target_size"]), int(out["phase2_batch_size_cap"]))
+        )
     if "inner_optimizer" in out:
         out["inner_optimizer"] = str(out["inner_optimizer"]).strip().upper()
     categories = {
@@ -2267,7 +2782,12 @@ def _sanitize_trial_params(
         if key in out:
             out[key] = bool(out[key])
     if force_inner_optimizer is not None:
-        out["inner_optimizer"] = _normalize_fixed_inner_optimizer(force_inner_optimizer)
+        effective_force = (
+            _ACTIVE_INNER_OPTIMIZER
+            if force_inner_optimizer == _FORCE_ACTIVE_INNER_OPTIMIZER
+            else force_inner_optimizer
+        )
+        out["inner_optimizer"] = _normalize_fixed_inner_optimizer(effective_force)
     return out
 
 
@@ -2320,6 +2840,624 @@ def _option_values_equivalent(left: Any, right: Any) -> bool:
         return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=1e-12)
     except Exception:
         return str(left).strip() == str(right).strip()
+
+
+_MISSING = object()
+
+
+def _compact_mapping(mapping: Mapping[str, Any] | None, *, limit: int = 128) -> dict[str, Any]:
+    if not isinstance(mapping, Mapping):
+        return {}
+    items = sorted((str(k), v) for k, v in mapping.items())
+    out = {key: _jsonable(value) for key, value in items[: int(limit)]}
+    if len(items) > int(limit):
+        out["_truncated_key_count"] = int(len(items) - int(limit))
+    return out
+
+
+def _path_get(root: Any, path: str) -> Any:
+    node = root
+    for part in str(path).split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            return _MISSING
+        node = node[part]
+    return node
+
+
+def _adapt_runtime_payload(result_payload: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    if not isinstance(result_payload, Mapping):
+        return {}
+    adapt = _adapt_vqe_section(result_payload)
+    if adapt:
+        return adapt
+    return result_payload
+
+
+def _runtime_path_get(result_payload: Mapping[str, Any] | None, path: str | None) -> Any:
+    if not path:
+        return _MISSING
+    if not isinstance(result_payload, Mapping):
+        return _MISSING
+    direct = _path_get(result_payload, path)
+    if direct is not _MISSING:
+        return direct
+    prefix = "adapt_vqe."
+    if str(path).startswith(prefix):
+        return _path_get(_adapt_runtime_payload(result_payload), str(path)[len(prefix) :])
+    return _MISSING
+
+
+def _strip_controller_summary(summary: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(summary, Mapping):
+        return {}
+    keep = (
+        "schema",
+        "source",
+        "source_kind",
+        "controller_proxy_source",
+        "legacy_fallback_used",
+        "controller_proxy_legacy_fallback_used",
+        "events_count",
+        "history_row_count",
+        "native_row_count",
+        "legacy_row_count",
+        "skipped_row_count",
+        "records_evaluated",
+        "records_with_group_keys",
+        "total_groups_new",
+        "groups_new",
+        "total_shots_new",
+        "shots_new",
+        "controller_group_proxy",
+        "controller_shot_proxy",
+    )
+    return {key: _jsonable(summary.get(key)) for key in keep if key in summary}
+
+
+def _runtime_payload_summary(result_payload: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(result_payload, Mapping):
+        return {}
+    adapt = _adapt_runtime_payload(result_payload)
+    continuation = adapt.get("continuation", {}) if isinstance(adapt, Mapping) else {}
+    if not isinstance(continuation, Mapping):
+        continuation = {}
+    phase2 = continuation.get("phase2", {})
+    if not isinstance(phase2, Mapping):
+        phase2 = {}
+    active_surface = continuation.get("active_phase3_surface_summary", {})
+    if not isinstance(active_surface, Mapping):
+        active_surface = {}
+    score_config = active_surface.get("score_config", {})
+    if not isinstance(score_config, Mapping):
+        score_config = {}
+    controller = adapt.get("controller_measurement_work_summary")
+    if not isinstance(controller, Mapping):
+        controller = continuation.get("controller_measurement_work_summary", {})
+    scored_rows = continuation.get("phase2_scored_rows", ())
+    row_sample: Mapping[str, Any] = {}
+    if isinstance(scored_rows, Sequence) and not isinstance(scored_rows, (str, bytes)) and scored_rows:
+        first = scored_rows[0]
+        row_sample = first if isinstance(first, Mapping) else {}
+    phase3_field_presence = {
+        key: bool(key in row_sample)
+        for key in (
+            "phase3_primary_score",
+            "phase3_tie_break_score",
+            "phase3_auxiliary_score_mode",
+            "phase3_canonical_score_formula",
+        )
+    }
+    return {
+        "adapt_inner_optimizer": adapt.get("adapt_inner_optimizer") if isinstance(adapt, Mapping) else None,
+        "adapt_spsa": _compact_mapping(adapt.get("adapt_spsa") if isinstance(adapt, Mapping) else None, limit=16),
+        "continuation_phase2": _compact_mapping(
+            {
+                key: phase2.get(key)
+                for key in (
+                    "canonical_score_formula",
+                    "primary_selector_score_key",
+                    "selector_tie_break_score_key",
+                    "secondary_geometry_score_key",
+                    "auxiliary_terms_primary_mode",
+                    "batch_target_size_requested",
+                    "batch_target_size_effective",
+                    "batch_size_cap_requested",
+                    "batch_size_cap_effective",
+                    "batch_target_size",
+                    "batch_size_cap",
+                )
+                if key in phase2
+            },
+            limit=32,
+        ),
+        "active_phase3_surface_score_config": _compact_mapping(score_config, limit=32),
+        "controller_measurement_work_summary": _strip_controller_summary(controller if isinstance(controller, Mapping) else {}),
+        "phase3_scored_row_count": (
+            int(len(scored_rows))
+            if isinstance(scored_rows, Sequence) and not isinstance(scored_rows, (str, bytes))
+            else None
+        ),
+        "phase3_field_presence": phase3_field_presence,
+    }
+
+
+def _policy_audit_summary(policy: AlgorithmPolicy) -> dict[str, Any]:
+    inner = policy.inner_optimizer
+    static = policy.static
+    summary = {
+        "pool_key": str(policy.pool.pool_key),
+        "inner_optimizer": str(inner.inner_optimizer),
+        "final_optimizer_type": str(inner.final_optimizer_type),
+        "phase2_batch_target_size": int(static.phase2_batch_target_size),
+        "phase2_batch_size_cap": int(static.phase2_batch_size_cap),
+        "phase3_selector_geometry_mode": str(static.phase3_selector_geometry_mode),
+        "phase3_novelty_ablation_mode": str(static.phase3_novelty_ablation_mode),
+        "phase3_window_relaxation_mode": str(static.phase3_window_relaxation_mode),
+        "phase3_backend_cost_mode": str(static.phase3_backend_cost_mode),
+    }
+    if _is_spsa_optimizer(inner.inner_optimizer):
+        summary["spsa_schedule"] = {
+            "spsa_a": float(inner.spsa_a),
+            "spsa_c": float(inner.spsa_c),
+            "spsa_A": float(inner.spsa_A),
+            "spsa_alpha": float(inner.spsa_alpha),
+            "spsa_gamma": float(inner.spsa_gamma),
+        }
+    return summary
+
+
+def _audit_status_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        status = str(row.get("status", "unknown"))
+        counts[status] = int(counts.get(status, 0)) + 1
+    return dict(sorted(counts.items()))
+
+
+def _sampled_key_coverage(sampled: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    covered: set[str] = set()
+    for row in rows:
+        parsed = row.get("parsed_cli_param")
+        if parsed not in {None, ""}:
+            covered.add(str(parsed))
+        knob = row.get("knob")
+        if knob not in {None, ""}:
+            covered.add(str(knob))
+    known = set(default_trial_params())
+    known.add("rescue_expand_factor")
+    mapped_without_row = sorted(str(key) for key in sampled if str(key) not in covered and str(key) in known)
+    unaudited = sorted(str(key) for key in sampled if str(key) not in covered and str(key) not in known)
+    return {
+        "sampled_key_count": int(len(sampled)),
+        "row_covered_sampled_knobs": sorted(str(key) for key in sampled if str(key) in covered),
+        "mapped_sampled_knobs_without_rows": mapped_without_row,
+        "unaudited_sampled_knobs": unaudited,
+    }
+
+
+def _roundtrip_audit_row(
+    *,
+    knob: str,
+    sampled_params: Mapping[str, Any],
+    policy_value: Any = None,
+    emitted_options: Mapping[str, Any],
+    parsed_cli_params: Mapping[str, Any],
+    result_payload: Mapping[str, Any] | None,
+    emitted_flag: str | None = None,
+    parsed_param_key: str | None = None,
+    runtime_path: str | None = None,
+    status: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    option_key = None if emitted_flag is None else str(emitted_flag).lstrip("-").replace("-", "_")
+    emitted_value = _MISSING if option_key is None else emitted_options.get(option_key, _MISSING)
+    parsed_value = (
+        _MISSING
+        if parsed_param_key is None
+        else parsed_cli_params.get(str(parsed_param_key), _MISSING)
+    )
+    runtime_value = _runtime_path_get(result_payload, runtime_path)
+    sampled_value = sampled_params.get(str(parsed_param_key or knob), _MISSING)
+
+    final_status = status
+    final_reason = reason
+    if final_status is None:
+        final_status = "ok"
+        if option_key is not None and emitted_value is _MISSING:
+            final_status = "not_forwarded"
+            final_reason = final_reason or "missing_emitted_cli_flag"
+        elif runtime_path is not None and runtime_value is _MISSING:
+            final_status = "not_observable"
+            final_reason = final_reason or "runtime_payload_missing_path"
+        elif emitted_value is not _MISSING and policy_value is not None and not _option_values_equivalent(emitted_value, policy_value):
+            final_status = "mismatch"
+            final_reason = final_reason or "policy_vs_emitted"
+        elif parsed_value is not _MISSING and policy_value is not None and not _option_values_equivalent(parsed_value, policy_value):
+            final_status = "mismatch"
+            final_reason = final_reason or "policy_vs_parsed_cli"
+        elif runtime_value is not _MISSING and policy_value is not None and not _option_values_equivalent(runtime_value, policy_value):
+            final_status = "mismatch"
+            final_reason = final_reason or "policy_vs_runtime"
+
+    return {
+        "knob": str(knob),
+        "sampled_value": None if sampled_value is _MISSING else _jsonable(sampled_value),
+        "policy_value": _jsonable(policy_value),
+        "emitted_flag": emitted_flag,
+        "emitted_value": None if emitted_value is _MISSING else _jsonable(emitted_value),
+        "parsed_cli_param": parsed_param_key,
+        "parsed_cli_value": None if parsed_value is _MISSING else _jsonable(parsed_value),
+        "runtime_path": runtime_path,
+        "runtime_value": None if runtime_value is _MISSING else _jsonable(runtime_value),
+        "status": str(final_status),
+        "reason": final_reason,
+    }
+
+
+def build_policy_roundtrip_audit(
+    *,
+    sampled_params: Mapping[str, Any] | None,
+    policy: AlgorithmPolicy,
+    spec: HamiltonianBenchmarkSpec,
+    emitted_command: Sequence[str],
+    result_payload: Mapping[str, Any] | None,
+    objective_weights: StaticObjectiveWeights = StaticObjectiveWeights(),
+    measurement_proxy_validation: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a compact sampled-policy -> CLI -> runtime audit payload."""
+
+    policy = _normalize_active_policy(policy)
+    sampled = dict(sampled_params or {})
+    command = [str(token) for token in emitted_command]
+    emitted_options = _args_option_map(command)
+    command_string = " ".join(shlex.quote(token) for token in command)
+    parsed_cli_params = trial_params_from_cli_command(command_string)
+    runtime_summary = _runtime_payload_summary(result_payload)
+    validation = (
+        dict(measurement_proxy_validation)
+        if isinstance(measurement_proxy_validation, Mapping) and measurement_proxy_validation
+        else (
+            _controller_proxy_validation_from_payload(result_payload)
+            if isinstance(result_payload, Mapping)
+            else {"schema": "controller_measurement_proxy_validation_v1", "valid": False, "reason": "missing_result_payload"}
+        )
+    )
+
+    rows: list[dict[str, Any]] = []
+    inner = policy.inner_optimizer
+    static = policy.static
+    rows.append(
+        _roundtrip_audit_row(
+            knob="inner_optimizer",
+            sampled_params=sampled,
+            policy_value=str(inner.inner_optimizer),
+            emitted_options=emitted_options,
+            parsed_cli_params=parsed_cli_params,
+            result_payload=result_payload,
+            emitted_flag="--adapt-inner-optimizer",
+            parsed_param_key="inner_optimizer",
+            runtime_path="adapt_vqe.adapt_inner_optimizer",
+        )
+    )
+    if "inner_optimizer" in sampled and str(sampled.get("inner_optimizer", "")).strip().upper() != str(inner.inner_optimizer):
+        rows[-1]["status"] = "forced"
+        rows[-1]["reason"] = "fixed_inner_optimizer_route_identity"
+
+    spsa_runtime_keys = {
+        "spsa_a": "a",
+        "spsa_c": "c",
+        "spsa_A": "A",
+        "spsa_alpha": "alpha",
+        "spsa_gamma": "gamma",
+    }
+    for key, flag_option in _SPSA_CLI_OPTIONS.items():
+        policy_value = getattr(inner, key)
+        flag = "--" + flag_option.replace("_", "-")
+        if _is_spsa_optimizer(inner.inner_optimizer):
+            rows.append(
+                _roundtrip_audit_row(
+                    knob=key,
+                    sampled_params=sampled,
+                    policy_value=policy_value,
+                    emitted_options=emitted_options,
+                    parsed_cli_params=parsed_cli_params,
+                    result_payload=result_payload,
+                    emitted_flag=flag,
+                    parsed_param_key=key,
+                    runtime_path=f"adapt_vqe.adapt_spsa.{spsa_runtime_keys[key]}",
+                )
+            )
+        else:
+            rows.append(
+                _roundtrip_audit_row(
+                    knob=key,
+                    sampled_params=sampled,
+                    policy_value=policy_value,
+                    emitted_options=emitted_options,
+                    parsed_cli_params=parsed_cli_params,
+                    result_payload=result_payload,
+                    emitted_flag=flag,
+                    parsed_param_key=key,
+                    status="inactive",
+                    reason="non_spsa_inner_optimizer",
+                )
+            )
+
+    for key, flag, policy_value, runtime_path in (
+        (
+            "phase2_batch_size_cap",
+            "--phase2-batch-size-cap",
+            int(static.phase2_batch_size_cap),
+            "adapt_vqe.continuation.phase2.batch_size_cap_effective",
+        ),
+        (
+            "phase2_batch_target_size",
+            "--phase2-batch-target-size",
+            int(static.phase2_batch_target_size),
+            "adapt_vqe.continuation.phase2.batch_target_size_effective",
+        ),
+    ):
+        status = None
+        reason = None
+        sampled_value = sampled.get(key)
+        if key == "phase2_batch_target_size" and sampled_value is not None:
+            try:
+                if int(sampled_value) != int(policy_value):
+                    status = "clamped"
+                    reason = "phase2_batch_target_size_limited_by_cap"
+            except Exception:
+                pass
+        rows.append(
+            _roundtrip_audit_row(
+                knob=key,
+                sampled_params=sampled,
+                policy_value=policy_value,
+                emitted_options=emitted_options,
+                parsed_cli_params=parsed_cli_params,
+                result_payload=result_payload,
+                emitted_flag=flag,
+                parsed_param_key=key,
+                runtime_path=runtime_path,
+                status=status,
+                reason=reason,
+            )
+        )
+
+    if "rescue_expand_factor" in sampled:
+        rows.append(
+            _roundtrip_audit_row(
+                knob="rescue_expand_factor",
+                sampled_params=sampled,
+                policy_value=getattr(policy.pool, "rescue_expand_factor", None),
+                emitted_options=emitted_options,
+                parsed_cli_params=parsed_cli_params,
+                result_payload=result_payload,
+                parsed_param_key="rescue_expand_factor",
+                status="not_forwarded",
+                reason="historical_or_inactive_optuna_knob_not_emitted",
+            )
+        )
+
+    base_options = _args_option_map(spec.base_pipeline_args)
+    selected_mode = emitted_options.get("adapt_selected_logical_mode")
+    base_selected_mode = base_options.get("adapt_selected_logical_mode")
+    rows.append(
+        _roundtrip_audit_row(
+            knob="adapt_selected_logical_mode",
+            sampled_params=sampled,
+            policy_value=selected_mode,
+            emitted_options=emitted_options,
+            parsed_cli_params=parsed_cli_params,
+            result_payload=result_payload,
+            emitted_flag="--adapt-selected-logical-mode",
+            runtime_path="adapt_vqe.adapt_selected_logical_mode",
+            status=(
+                "forced"
+                if base_selected_mode is not None and str(base_selected_mode) != str(selected_mode)
+                else None
+            ),
+            reason=(
+                "policy_overrides_base_selected_logical_mode"
+                if base_selected_mode is not None and str(base_selected_mode) != str(selected_mode)
+                else None
+            ),
+        )
+    )
+    for knob, flag, forced_value in (
+        ("phase3_lifetime_cost_mode", "--phase3-lifetime-cost-mode", "off"),
+        ("phase3_runtime_split_mode", "--phase3-runtime-split-mode", "off"),
+        ("phase3_enable_rescue", "--phase3-enable-rescue", True),
+    ):
+        rows.append(
+            _roundtrip_audit_row(
+                knob=knob,
+                sampled_params=sampled,
+                policy_value=forced_value,
+                emitted_options=emitted_options,
+                parsed_cli_params=parsed_cli_params,
+                result_payload=result_payload,
+                emitted_flag=flag,
+                status="forced",
+                reason="canonical_phase3_optuna_route_forces_cli_value",
+            )
+        )
+
+    shot_weight = float(objective_weights.shot_cost)
+    shot_valid = bool(validation.get("valid", False))
+    rows.append(
+        {
+            "knob": "objective_shot_weight",
+            "sampled_value": None,
+            "policy_value": shot_weight,
+            "emitted_flag": None,
+            "emitted_value": None,
+            "parsed_cli_param": None,
+            "parsed_cli_value": None,
+            "runtime_path": "adapt_vqe.controller_measurement_work_summary",
+            "runtime_value": _jsonable(_strip_controller_summary(
+                controller_proxy_from_adapt_payload(result_payload) if isinstance(result_payload, Mapping) else {}
+            )),
+            "status": "ok" if shot_weight > 0.0 and shot_valid else "inactive",
+            "reason": (
+                "validated_native_controller_work"
+                if shot_weight > 0.0 and shot_valid
+                else ("zero_objective_shot_weight" if shot_weight <= 0.0 else str(validation.get("reason", "invalid_measurement_proxy")))
+            ),
+        }
+    )
+
+    for knob, runtime_path in (
+        ("canonical_score_formula", "adapt_vqe.continuation.phase2.canonical_score_formula"),
+        ("primary_selector_score_key", "adapt_vqe.continuation.phase2.primary_selector_score_key"),
+        ("selector_tie_break_score_key", "adapt_vqe.continuation.phase2.selector_tie_break_score_key"),
+        ("secondary_geometry_score_key", "adapt_vqe.continuation.phase2.secondary_geometry_score_key"),
+        ("auxiliary_terms_primary_mode", "adapt_vqe.continuation.phase2.auxiliary_terms_primary_mode"),
+    ):
+        rows.append(
+            _roundtrip_audit_row(
+                knob=knob,
+                sampled_params=sampled,
+                emitted_options=emitted_options,
+                parsed_cli_params=parsed_cli_params,
+                result_payload=result_payload,
+                runtime_path=runtime_path,
+                status=None,
+            )
+        )
+
+    initial_coverage = _sampled_key_coverage(sampled, rows)
+    for key in initial_coverage.get("unaudited_sampled_knobs", ()):
+        rows.append(
+            {
+                "knob": str(key),
+                "sampled_value": _jsonable(sampled.get(str(key))),
+                "policy_value": None,
+                "emitted_flag": None,
+                "emitted_value": None,
+                "parsed_cli_param": str(key),
+                "parsed_cli_value": None,
+                "runtime_path": None,
+                "runtime_value": None,
+                "status": "not_forwarded",
+                "reason": "sampled_key_not_in_policy_roundtrip_allowlist",
+            }
+        )
+
+    sampled_key_coverage = _sampled_key_coverage(sampled, rows)
+    status_counts = _audit_status_counts(rows)
+    audit = {
+        "schema": "phase3_policy_roundtrip_audit_v1",
+        "benchmark_id": str(spec.benchmark_id),
+        "family": str(spec.family),
+        "fixed_inner_optimizer": _ACTIVE_INNER_OPTIMIZER,
+        "inner_optimizer_policy": _INNER_OPTIMIZER_POLICY_LABEL,
+        "sampled_param_count": int(len(sampled)),
+        "sampled_params": _compact_mapping(sampled, limit=160),
+        "normalized_policy_summary": _policy_audit_summary(policy),
+        "emitted_cli_args": command,
+        "emitted_options": _compact_mapping(emitted_options, limit=160),
+        "parsed_cli_params": _compact_mapping(parsed_cli_params, limit=160),
+        "runtime_payload_summary": runtime_summary,
+        "objective_weights": _jsonable(asdict(objective_weights)),
+        "measurement_proxy_validation": _jsonable(validation),
+        "sampled_key_coverage": sampled_key_coverage,
+        "unaudited_sampled_knobs": sampled_key_coverage["unaudited_sampled_knobs"],
+        "rows": rows,
+        "status_counts": status_counts,
+    }
+    for status in ("forced", "clamped", "inactive", "not_forwarded", "not_observable", "mismatch"):
+        audit[f"{status}_knobs"] = [row["knob"] for row in rows if row.get("status") == status]
+    return _jsonable(audit)
+
+
+def _load_result_payload_for_audit(result: BenchmarkResult) -> Mapping[str, Any] | None:
+    if result.result_json in {None, ""}:
+        return None
+    try:
+        path = Path(str(result.result_json))
+        if path.exists():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            return payload if isinstance(payload, Mapping) else None
+    except Exception:
+        return None
+    return None
+
+
+def _audit_output_json_path(result: BenchmarkResult, spec: HamiltonianBenchmarkSpec, output_dir: Path) -> Path:
+    if result.result_json not in {None, ""}:
+        return Path(str(result.result_json))
+    return Path(output_dir) / spec.benchmark_id / "json" / "result.json"
+
+
+def _ensure_policy_roundtrip_audit(
+    result: BenchmarkResult,
+    *,
+    sampled_params: Mapping[str, Any] | None,
+    policy: AlgorithmPolicy,
+    spec: HamiltonianBenchmarkSpec,
+    output_dir: Path,
+    objective_weights: StaticObjectiveWeights,
+    result_payload: Mapping[str, Any] | None = None,
+    write_path: Path | None = None,
+    emitted_command: Sequence[str] | None = None,
+) -> BenchmarkResult:
+    payload = result_payload if isinstance(result_payload, Mapping) else _load_result_payload_for_audit(result)
+    prior_command = (
+        result.policy_roundtrip_audit.get("emitted_cli_args")
+        if isinstance(result.policy_roundtrip_audit, Mapping)
+        else None
+    )
+    if isinstance(emitted_command, Sequence) and not isinstance(emitted_command, (str, bytes)):
+        command = [str(token) for token in emitted_command]
+    elif isinstance(prior_command, Sequence) and not isinstance(prior_command, (str, bytes)):
+        command = [str(token) for token in prior_command]
+    else:
+        command = build_static_command(
+            python_bin=sys.executable,
+            spec=spec,
+            policy=policy,
+            output_json=_audit_output_json_path(result, spec, Path(output_dir)),
+        )
+    audit = build_policy_roundtrip_audit(
+        sampled_params=sampled_params,
+        policy=policy,
+        spec=spec,
+        emitted_command=command,
+        result_payload=payload,
+        objective_weights=objective_weights,
+        measurement_proxy_validation=result.measurement_proxy_validation,
+    )
+    audit_json_path = None
+    target_write_path = write_path
+    if target_write_path is None and result.policy_roundtrip_audit_json not in {None, ""}:
+        target_write_path = Path(str(result.policy_roundtrip_audit_json))
+    if target_write_path is not None:
+        _write_json(Path(target_write_path), audit)
+        audit_json_path = str(target_write_path)
+    return replace(
+        result,
+        policy_roundtrip_audit=audit,
+        policy_roundtrip_audit_json=audit_json_path or result.policy_roundtrip_audit_json,
+    )
+
+
+def _summarize_policy_roundtrip_audits(audits: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    counts: dict[str, int] = {}
+    benchmark_ids: list[str] = []
+    for audit in audits:
+        if not isinstance(audit, Mapping):
+            continue
+        bid = audit.get("benchmark_id")
+        if bid not in {None, ""}:
+            benchmark_ids.append(str(bid))
+        for status, count in dict(audit.get("status_counts", {})).items():
+            counts[str(status)] = int(counts.get(str(status), 0)) + int(count)
+    return {
+        "schema": "phase3_policy_roundtrip_audit_summary_v1",
+        "audit_count": int(len([audit for audit in audits if isinstance(audit, Mapping)])),
+        "benchmark_ids": list(dict.fromkeys(benchmark_ids)),
+        "status_counts": dict(sorted(counts.items())),
+    }
 
 
 def _spec_local_n_ph_max(spec: HamiltonianBenchmarkSpec) -> int | None:
@@ -2984,22 +4122,40 @@ def objective_oracle(
     runner: Any = run_static_benchmark,
     objective_weights: StaticObjectiveWeights = StaticObjectiveWeights(),
     run_lifecycle: _ManagedOptunaRunLifecycle | None = None,
+    policy_search_profile: str | None = "default",
 ) -> float:
-    policy = sample_policy_from_trial(trial)
+    policy = sample_policy_from_trial(trial, policy_search_profile=policy_search_profile)
     trial_number = int(getattr(trial, "number", seed))
+    sampled_params = dict(getattr(trial, "params", {}) or {})
+    trial_dir = Path(output_dir) / f"trial_{trial_number:04d}"
     result = _call_benchmark_runner(
         runner,
         spec,
         policy,
-        output_dir=Path(output_dir) / f"trial_{trial_number:04d}",
+        output_dir=trial_dir,
         run_lifecycle=run_lifecycle,
         trial_number=trial_number,
+    )
+    result = _ensure_policy_roundtrip_audit(
+        result,
+        sampled_params=sampled_params,
+        policy=policy,
+        spec=spec,
+        output_dir=trial_dir,
+        objective_weights=objective_weights,
     )
     score = normalized_static_score(result, spec, objective_weights)
     if hasattr(trial, "set_user_attr"):
         trial.set_user_attr("policy", asdict(policy))
         trial.set_user_attr("fixed_inner_optimizer", _ACTIVE_INNER_OPTIMIZER)
         trial.set_user_attr("inner_optimizer_policy", _INNER_OPTIMIZER_POLICY_LABEL)
+        trial.set_user_attr("policy_roundtrip_audit", result.policy_roundtrip_audit)
+        trial.set_user_attr(
+            "policy_roundtrip_audit_summary",
+            _summarize_policy_roundtrip_audits(
+                (result.policy_roundtrip_audit,) if isinstance(result.policy_roundtrip_audit, Mapping) else ()
+            ),
+        )
         trial.set_user_attr("result", asdict(result))
     return float(score)
 
@@ -3084,9 +4240,11 @@ def objective_global_agnostic(
     config: GlobalObjectiveConfig = GlobalObjectiveConfig(),
     benchmarks_per_trial_jobs: int = 1,
     run_lifecycle: _ManagedOptunaRunLifecycle | None = None,
+    policy_search_profile: str | None = "default",
 ) -> float:
-    policy = sample_policy_from_trial(trial)
+    policy = sample_policy_from_trial(trial, policy_search_profile=policy_search_profile)
     trial_number = int(getattr(trial, "number", seed))
+    sampled_params = dict(getattr(trial, "params", {}) or {})
     trial_dir = Path(output_dir) / f"trial_{trial_number:04d}"
     results = _run_global_benchmarks_for_policy(
         train_suite,
@@ -3097,13 +4255,34 @@ def objective_global_agnostic(
         run_lifecycle=run_lifecycle,
         trial_number=trial_number,
     )
+    results = {
+        spec.benchmark_id: _ensure_policy_roundtrip_audit(
+            results[spec.benchmark_id],
+            sampled_params=sampled_params,
+            policy=policy,
+            spec=spec,
+            output_dir=trial_dir,
+            objective_weights=config.weights,
+        )
+        for spec in train_suite
+        if spec.benchmark_id in results
+    }
     score = aggregate_global_score(results, train_suite, config)
+    required_violations = required_target_violations(results, train_suite, config)
     if hasattr(trial, "set_user_attr"):
         trial.set_user_attr("policy", asdict(policy))
         trial.set_user_attr("fixed_inner_optimizer", _ACTIVE_INNER_OPTIMIZER)
         trial.set_user_attr("inner_optimizer_policy", _INNER_OPTIMIZER_POLICY_LABEL)
         trial.set_user_attr("benchmarks_per_trial_jobs", int(benchmarks_per_trial_jobs))
+        audits = {
+            key: value.policy_roundtrip_audit
+            for key, value in results.items()
+            if isinstance(value.policy_roundtrip_audit, Mapping)
+        }
+        trial.set_user_attr("policy_roundtrip_audits", audits)
+        trial.set_user_attr("policy_roundtrip_audit_summary", _summarize_policy_roundtrip_audits(tuple(audits.values())))
         trial.set_user_attr("results", {key: asdict(value) for key, value in results.items()})
+        trial.set_user_attr("required_target_violations", required_violations)
         trial.set_user_attr("global_score", score)
     return float(score)
 
@@ -3146,6 +4325,142 @@ def filter_static_benchmark_suite(
     return tuple(out)
 
 
+def canonical_lane_families(lane: str | None) -> tuple[str, ...] | None:
+    """Return the coarse canonical-policy family set for a named lane.
+
+    Lanes are deliberately coarser than Hamiltonian identities.  They define
+    the policy class we are willing to publish as canonical without pretending
+    that a single flat vector transfers across fermionic, bosonic, mixed
+    electron/phonon, and molecular routes.
+    """
+
+    if lane in {None, ""}:
+        return None
+    key = str(lane).strip().lower().replace("-", "_")
+    if key not in _CANONICAL_LANE_FAMILIES:
+        raise ValueError(f"Unsupported canonical lane: {lane!r}")
+    return tuple(_CANONICAL_LANE_FAMILIES[key])
+
+
+def required_target_benchmark_ids_for_profile(profile: str | None) -> tuple[str, ...]:
+    key = str(profile or "none").strip().lower().replace("-", "_")
+    if key not in set(_REQUIRED_TARGET_PROFILES):
+        raise ValueError(f"Unsupported required target profile: {profile!r}")
+    if key == "fermionic_hubbard_core":
+        return tuple(_FERMIONIC_HUBBARD_CORE_REQUIRED_IDS)
+    return ()
+
+
+def filter_canonical_lane_specs(
+    specs: Sequence[HamiltonianBenchmarkSpec],
+    *,
+    lane: str | None,
+    stage: str = "train",
+) -> tuple[HamiltonianBenchmarkSpec, ...]:
+    """Filter benchmark specs for a canonical lane train/transfer stage.
+
+    Train stages use the smallest wired representative instances: lattice
+    routes use L=2; spin_boson is kept at L=1 because that is its current
+    registry support; molecular train keeps only explicit train-primary or
+    override-train specs.  Transfer stages use L=3 where wired and keep
+    spin_boson L=1 as a no-larger-size stress anchor.
+    """
+
+    if lane in {None, ""}:
+        return tuple(specs)
+    lane_key = str(lane).strip().lower().replace("-", "_")
+    families = set(canonical_lane_families(lane_key) or ())
+    stage_key = str(stage or "train").strip().lower().replace("-", "_")
+    if stage_key not in {"train", "transfer", "all"}:
+        raise ValueError(f"Unsupported canonical lane stage: {stage!r}")
+
+    out: list[HamiltonianBenchmarkSpec] = []
+    for spec in specs:
+        if spec.family not in families:
+            continue
+        L = int(spec.features.L)
+        keep = False
+        if stage_key == "all":
+            keep = True
+        elif lane_key == "molecular":
+            role = _molecular_role_for_spec(spec)
+            keep = (
+                role in {_MOLECULAR_ROLE_TRAIN_PRIMARY, _MOLECULAR_ROLE_OVERRIDE_TRAIN}
+                if stage_key == "train"
+                else role == _MOLECULAR_ROLE_TRANSFER
+            )
+        elif lane_key == "mixed" and spec.family == "spin_boson":
+            # spin_boson is currently L=1-only; keep it as the mixed-lane
+            # spin/boson anchor in both train and transfer/stress stages.
+            keep = True
+        elif stage_key == "train":
+            keep = L == 2
+        elif stage_key == "transfer":
+            keep = L == 3
+        if keep:
+            out.append(
+                replace(
+                    spec,
+                    tags=tuple(
+                        dict.fromkeys(
+                            (
+                                *spec.tags,
+                                f"canonical_lane:{lane_key}",
+                                f"canonical_lane_stage:{stage_key}",
+                            )
+                        )
+                    ),
+                )
+            )
+    return tuple(out)
+
+
+def _run_phase3_robustness_gate_preflight(
+    *,
+    output_dir: Path,
+    lanes: Sequence[str],
+    target_abs_delta_e: float,
+    python_bin: str = sys.executable,
+    adapt_timeout_s: float | None = None,
+    compile_timeout_s: float | None = None,
+) -> Mapping[str, Any]:
+    """Run the static Hubbard L2 robustness gate before broad studies."""
+
+    from pipelines.static_adapt.optimization.phase3_robustness_gate import (
+        run_hubbard_l2_robustness_gate,
+    )
+
+    return run_hubbard_l2_robustness_gate(
+        output_dir=Path(output_dir),
+        lanes=tuple(str(lane) for lane in lanes),
+        target_abs_delta_e=float(target_abs_delta_e),
+        python_bin=str(python_bin),
+        adapt_timeout_s=adapt_timeout_s,
+        compile_timeout_s=compile_timeout_s,
+    )
+
+
+def _should_apply_phase3_robustness_gate(
+    *,
+    mode: str,
+    specs: Sequence[HamiltonianBenchmarkSpec],
+    gate_mode: str,
+    n_trials: int,
+) -> bool:
+    from pipelines.static_adapt.optimization.phase3_robustness_gate import (
+        should_apply_robustness_gate,
+    )
+
+    return bool(
+        should_apply_robustness_gate(
+            mode=str(mode),
+            specs=tuple(specs),
+            gate_mode=str(gate_mode),
+            n_trials=int(n_trials),
+        )
+    )
+
+
 def run_optuna_study(
     *,
     mode: str,
@@ -3163,6 +4478,7 @@ def run_optuna_study(
     runner: Callable[..., BenchmarkResult] = run_static_benchmark,
     config: GlobalObjectiveConfig = GlobalObjectiveConfig(),
     benchmarks_per_trial_jobs: int = 1,
+    policy_search_profile: str | None = "default",
 ) -> dict[str, Any]:
     """Run one executable Optuna study for a single oracle spec or global suite."""
 
@@ -3190,8 +4506,9 @@ def run_optuna_study(
         study_name=study_name,
         load_if_exists=bool(storage and study_name),
     )
+    policy_search_profile_key = _normalize_policy_search_profile(policy_search_profile)
     if enqueue_default:
-        study.enqueue_trial(default_trial_params())
+        study.enqueue_trial(default_trial_params(policy_search_profile_key))
     if enqueue_records is None:
         raw_records = tuple(
             WarmStartCandidate(
@@ -3221,6 +4538,7 @@ def run_optuna_study(
                 runner=runner,
                 objective_weights=config.weights,
                 run_lifecycle=run_lifecycle,
+                policy_search_profile=policy_search_profile_key,
             )
         return objective_global_agnostic(
             trial,
@@ -3231,6 +4549,7 @@ def run_optuna_study(
             config=config,
             benchmarks_per_trial_jobs=benchmarks_per_trial_jobs,
             run_lifecycle=run_lifecycle,
+            policy_search_profile=policy_search_profile_key,
         )
 
     def _build_summary(run_lifecycle: _ManagedOptunaRunLifecycle | None) -> dict[str, Any]:
@@ -3242,6 +4561,17 @@ def run_optuna_study(
             except Exception as exc:
                 if run_lifecycle is not None:
                     run_lifecycle.cleanup_errors.append(f"best_trial:{type(exc).__name__}:{exc}")
+        roundtrip_audits: list[Mapping[str, Any]] = []
+        for trial in study.trials:
+            attrs = dict(trial.user_attrs)
+            single = attrs.get("policy_roundtrip_audit")
+            if isinstance(single, Mapping):
+                roundtrip_audits.append(single)
+            multi = attrs.get("policy_roundtrip_audits")
+            if isinstance(multi, Mapping):
+                roundtrip_audits.extend(
+                    audit for audit in multi.values() if isinstance(audit, Mapping)
+                )
         return {
             "generated_utc": _now_utc(),
             "pipeline": _PIPELINE_NAME,
@@ -3255,6 +4585,10 @@ def run_optuna_study(
             "seed": int(seed),
             "fixed_inner_optimizer": _ACTIVE_INNER_OPTIMIZER,
             "inner_optimizer_policy": _INNER_OPTIMIZER_POLICY_LABEL,
+            "policy_search_profile": policy_search_profile_key,
+            "required_target_benchmark_ids": list(config.required_target_benchmark_ids),
+            "required_target_abs_delta_e": config.required_target_abs_delta_e,
+            "required_target_penalty": float(config.required_target_penalty),
             "enqueue_default": bool(enqueue_default),
             "enqueue_trial_count": len(enqueued_historical),
             "enqueued_trial_params": _jsonable(enqueued_historical),
@@ -3268,6 +4602,7 @@ def run_optuna_study(
             "best_trial_number": None if best_trial is None else int(best_trial.number),
             "best_params": {} if best_trial is None else dict(best_trial.params),
             "best_user_attrs": {} if best_trial is None else _jsonable(dict(best_trial.user_attrs)),
+            "policy_roundtrip_audit_summary": _summarize_policy_roundtrip_audits(tuple(roundtrip_audits)),
             "managed_lifecycle": (
                 {"enabled": False}
                 if run_lifecycle is None
@@ -3337,6 +4672,7 @@ def run_oracle_grid(
     warm_start_skips_by_benchmark: Mapping[str, Sequence[WarmStartSkip]] | None = None,
     runner: Callable[..., BenchmarkResult] = run_static_benchmark,
     config: GlobalObjectiveConfig = GlobalObjectiveConfig(),
+    policy_search_profile: str | None = "default",
 ) -> dict[str, Any]:
     """Run one oracle study per benchmark spec.
 
@@ -3364,6 +4700,7 @@ def run_oracle_grid(
             warm_start_skips=() if warm_start_skips_by_benchmark is None else tuple(warm_start_skips_by_benchmark.get(spec.benchmark_id, ())),
             runner=runner,
             config=config,
+            policy_search_profile=policy_search_profile,
         )
     summary = {
         "generated_utc": _now_utc(),
@@ -3587,15 +4924,26 @@ def default_static_benchmark_suite(
                     tags=("static_phase3", "size_sweep", "spin_boson_l1_only", f"nph{cutoff}", f"physics_profile:{profile}", *variant_tags),
                 )
             )
-    for molecular_label, molecular_path in _resolve_default_molecular_problem_jsons(molecular_problem_json):
+    for molecular_asset in _resolve_default_molecular_benchmark_assets(molecular_problem_json):
         family = "molecular_restricted_closed_shell"
         get_problem_family_spec(family)
+        molecular_label = molecular_asset.label
+        molecular_path = molecular_asset.path
         n_spatial, n_spin = _molecular_problem_dimensions(molecular_path)
         label_suffix = "" if molecular_label in {None, ""} else f"_{molecular_label}"
         size_label = f"L{n_spatial}" if molecular_label in {None, ""} else f"{molecular_label}_L{n_spatial}"
-        tags = ("static_phase3", "size_sweep", "molecular", "closed_shell")
-        if molecular_label not in {None, ""}:
-            tags = (*tags, str(molecular_label))
+        tags = tuple(
+            dict.fromkeys(
+                (
+                    "static_phase3",
+                    "size_sweep",
+                    "molecular",
+                    "closed_shell",
+                    str(molecular_asset.tag),
+                    f"{_MOLECULAR_ROLE_TAG_PREFIX}{molecular_asset.role}",
+                )
+            )
+        )
         specs.append(
             HamiltonianBenchmarkSpec(
                 benchmark_id=f"molecular_restricted_closed_shell{label_suffix}_L{n_spatial}",
@@ -3621,6 +4969,8 @@ def default_static_benchmark_suite(
                     "blocked",
                     "--boundary",
                     "open",
+                    "--dense-eigh-max-dim",
+                    str(_MOLECULAR_DENSE_EIGH_MAX_DIM),
                 ),
                 baseline_abs_delta_e=1e-4,
                 baseline_count_2q=1000,
@@ -3644,10 +4994,67 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--storage", default=None, help="Optional Optuna storage URL, e.g. sqlite:///phase3_policy.db")
     p.add_argument("--study-prefix", default="phase3_policy")
     p.add_argument(
+        "--canonical-lane",
+        choices=sorted(_CANONICAL_LANE_FAMILIES),
+        default=None,
+        help=(
+            "Named coarse policy lane. When set, the suite is restricted to the "
+            "fermionic, bosonic, mixed fermion-boson, or molecular canonical-policy family."
+        ),
+    )
+    p.add_argument(
+        "--canonical-lane-stage",
+        choices=["train", "transfer", "all"],
+        default="train",
+        help=(
+            "For a named canonical lane, select the train role, transfer role, "
+            "or all wired sizes; molecular lanes use role tags rather than fixed L=2/L=3 sizes."
+        ),
+    )
+    p.add_argument(
         "--fixed-inner-optimizer",
         choices=[_ACTIVE_INNER_OPTIMIZER],
         default=_ACTIVE_INNER_OPTIMIZER,
         help="Phase3 Optuna route identity for this process; default is SPSA unless PHASE3_POLICY_INNER_OPTIMIZER is set before launch.",
+    )
+    p.add_argument(
+        "--policy-search-profile",
+        choices=list(_POLICY_SEARCH_PROFILES),
+        default="default",
+        help=(
+            "Optional coarse constraints on the Optuna policy surface. "
+            "fermionic_protected_correlation widens early shortlist/insertion/refit opportunity "
+            "and delays premature prune/drop pressure without adding motif score bias. "
+            "bosonic_fullmeta_compact forces full-meta bosonic generators while capping beam "
+            "branching to avoid harmonic-Kerr timeout explosions."
+        ),
+    )
+    p.add_argument(
+        "--required-target-profile",
+        choices=list(_REQUIRED_TARGET_PROFILES),
+        default="none",
+        help=(
+            "Optional hard feasibility target set. fermionic_hubbard_core requires Hubbard/ttprime "
+            "L2 train cases to meet the target before cost can win."
+        ),
+    )
+    p.add_argument(
+        "--required-target-benchmark-id",
+        action="append",
+        default=None,
+        help="Additional benchmark_id that must meet --required-target-abs-delta-e or receive a large penalty.",
+    )
+    p.add_argument(
+        "--required-target-abs-delta-e",
+        type=float,
+        default=None,
+        help="Hard feasibility target for required benchmark IDs. Defaults to --target-abs-delta-e when omitted.",
+    )
+    p.add_argument(
+        "--required-target-penalty",
+        type=float,
+        default=1000.0,
+        help="Penalty scale added for each required benchmark that misses its hard target.",
     )
     p.add_argument("--families", nargs="+", default=list(_DEFAULT_FAMILIES))
     p.add_argument("--sizes", nargs="+", type=int, default=None, help="Optional lattice sizes to include. Omit to keep registry-limited cases such as spin_boson_L1.")
@@ -3655,7 +5062,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--boson-cutoffs", nargs="+", type=int, default=None, help="Create separate bosonic benchmark instances for each listed ADAPT n_ph_max, e.g. 1 2 3. Overrides --boson-cutoff for bosonic families.")
     p.add_argument("--exact-reference-boson-cutoff", type=int, default=4, help="Higher n_ph_max used only for bosonic exact-reference objectives. Use 0 to disable high-cutoff references.")
     p.add_argument("--physics-grid-profile", choices=["canonical", "small_robust", "robust"], default="canonical", help="Physics-parameter perturbation suite. small_robust adds one held-in perturbation per family at smallest wired size.")
-    p.add_argument("--molecular-problem-json", type=Path, default=None, help="Closed-shell molecular problem JSON to include in the policy suite. Defaults to test_support/molecular_problem_h2_sto3g.json when present.")
+    p.add_argument("--molecular-problem-json", type=Path, default=None, help="Closed-shell molecular problem JSON override to include as a single molecular train case. Defaults to the built-in H2 control, LiH train-primary, and H2O transfer suite when present.")
     p.add_argument("--historical-ledger", type=Path, default=None, help="Historical-best ledger JSON used to set per-spec baselines and enqueue old-good policy seeds.")
     p.add_argument(
         "--selected-logical-route",
@@ -3698,12 +5105,42 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--objective-depth-weight", type=float, default=None)
     p.add_argument("--objective-parameter-weight", type=float, default=None)
     p.add_argument("--objective-shot-weight", type=float, default=None)
+    p.add_argument(
+        "--robustness-gate",
+        choices=["auto", "require", "off"],
+        default="auto",
+        help=(
+            "Static Hubbard L2 Phase3 preflight gate. auto runs before broad/global studies "
+            "but skips tiny single-case smoke launches; require always runs; off disables it."
+        ),
+    )
+    p.add_argument(
+        "--robustness-gate-lanes",
+        nargs="+",
+        choices=["SPSA", "POWELL"],
+        default=["SPSA", "POWELL"],
+        help="Inner-optimizer lanes required by the static Hubbard L2 robustness gate.",
+    )
+    p.add_argument(
+        "--robustness-gate-target-abs-delta-e",
+        type=float,
+        default=1e-5,
+        help="Target abs_delta_e threshold enforced by the robustness gate lanes.",
+    )
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _normalize_fixed_inner_optimizer(args.fixed_inner_optimizer)
+    policy_search_profile = _normalize_policy_search_profile(args.policy_search_profile)
+    required_ids = set(required_target_benchmark_ids_for_profile(args.required_target_profile))
+    required_ids.update(str(x) for x in (args.required_target_benchmark_id or ()) if str(x).strip())
+    required_target_abs_delta_e = (
+        float(args.required_target_abs_delta_e)
+        if args.required_target_abs_delta_e is not None and float(args.required_target_abs_delta_e) > 0.0
+        else None
+    )
     if args.objective_profile == "cost_at_accuracy":
         weights = StaticObjectiveWeights(
             energy=1.0 if args.objective_energy_weight is None else float(args.objective_energy_weight),
@@ -3723,15 +5160,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             shot_cost=base_weights.shot_cost if args.objective_shot_weight is None else float(args.objective_shot_weight),
             target_abs_delta_e=None,
         )
+    if required_ids and required_target_abs_delta_e is None:
+        required_target_abs_delta_e = (
+            float(weights.target_abs_delta_e)
+            if weights.target_abs_delta_e is not None and float(weights.target_abs_delta_e) > 0.0
+            else float(args.target_abs_delta_e)
+        )
     config = GlobalObjectiveConfig(
         robust_cvar_quantile=float(args.cvar_quantile),
         gamma_robust=float(args.gamma_robust),
         gamma_family_std=float(args.gamma_family_std),
         gamma_fail=float(args.gamma_fail),
         weights=weights,
+        required_target_benchmark_ids=tuple(sorted(required_ids)),
+        required_target_abs_delta_e=required_target_abs_delta_e,
+        required_target_penalty=float(args.required_target_penalty),
     )
+    families = canonical_lane_families(args.canonical_lane) or tuple(args.families)
     specs = filter_static_benchmark_suite(
-        families=args.families,
+        families=families,
         sizes=args.sizes,
         molecular_problem_json=args.molecular_problem_json,
         boson_cutoff=None if args.boson_cutoffs else args.boson_cutoff,
@@ -3739,6 +5186,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         exact_reference_boson_cutoff=None if int(args.exact_reference_boson_cutoff) <= 0 else int(args.exact_reference_boson_cutoff),
         physics_grid_profile=args.physics_grid_profile,
     )
+    specs = filter_canonical_lane_specs(
+        specs,
+        lane=args.canonical_lane,
+        stage=args.canonical_lane_stage,
+    )
+    if _should_apply_phase3_robustness_gate(
+        mode=str(args.mode),
+        specs=specs,
+        gate_mode=str(args.robustness_gate),
+        n_trials=int(args.n_trials),
+    ):
+        gate_payload = _run_phase3_robustness_gate_preflight(
+            output_dir=args.output_dir,
+            lanes=tuple(args.robustness_gate_lanes),
+            target_abs_delta_e=float(args.robustness_gate_target_abs_delta_e),
+            python_bin=sys.executable,
+            adapt_timeout_s=(
+                None
+                if args.trial_timeout_sec is None or float(args.trial_timeout_sec) <= 0.0
+                else float(args.trial_timeout_sec)
+            ),
+            compile_timeout_s=(
+                None
+                if args.compile_timeout_sec is None or float(args.compile_timeout_sec) <= 0.0
+                else float(args.compile_timeout_sec)
+            ),
+        )
+        if not bool(gate_payload.get("ok", False)):
+            print(
+                "Phase3 robustness gate failed; broad/static Optuna study was not started. "
+                f"See {Path(args.output_dir) / 'robustness_gate.json'}",
+                file=sys.stderr,
+            )
+            return 2
     historical_ledger = load_historical_ledger(args.historical_ledger)
     selected_logical_route = _normalize_selected_logical_route(args.selected_logical_route)
     selected_logical_source_path = args.selected_logical_source_json
@@ -3788,6 +5269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.objective_profile == "cost_at_accuracy" and float(args.target_abs_delta_e) > 0.0
             else None
         ),
+        objective_weights=weights,
     )
     if args.mode == "global":
         run_optuna_study(
@@ -3805,6 +5287,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             runner=runner,
             config=config,
             benchmarks_per_trial_jobs=args.benchmarks_per_trial_jobs,
+            policy_search_profile=policy_search_profile,
         )
     else:
         enqueue_records_by_benchmark = {spec.benchmark_id: _merged_records_for(spec) for spec in specs}
@@ -3822,6 +5305,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             warm_start_skips_by_benchmark=warm_start_skips_by_benchmark,
             runner=runner,
             config=config,
+            policy_search_profile=policy_search_profile,
         )
     return 0
 
@@ -3843,6 +5327,7 @@ __all__ = [
     "apply_historical_ledger_to_specs",
     "apply_policy_to_pipeline_args",
     "build_compile_command",
+    "build_policy_roundtrip_audit",
     "build_static_command",
     "classify_static_result_quality",
     "default_static_benchmark_suite",
@@ -3855,6 +5340,10 @@ __all__ = [
     "run_static_benchmark",
     "default_trial_params",
     "filter_static_benchmark_suite",
+    "canonical_lane_families",
+    "filter_canonical_lane_specs",
+    "required_target_benchmark_ids_for_profile",
+    "required_target_violations",
     "historical_trial_params_for_specs",
     "historical_warm_start_records_for_specs",
     "oracle_summary_warm_start_records_for_specs",
@@ -3862,6 +5351,8 @@ __all__ = [
     "materialize_selected_logical_sidecars_for_specs",
     "run_optuna_study",
     "run_oracle_grid",
+    "_run_phase3_robustness_gate_preflight",
+    "_should_apply_phase3_robustness_gate",
     "build_parser",
     "main",
     "sample_policy_from_trial",

@@ -2,16 +2,20 @@
 """Generic dynamics benchmark manifest/dispatch surface.
 
 This is CHTC-facing glue.  It records which Hamiltonian-family/dynamics
-algorithm combinations are safe to submit and dispatches the HH t=8 benchmark
-wrappers that already exist.  Non-HH dynamics rows are intentionally marked as
-not implemented until a concrete generic dynamics row runner is wired.
+algorithm combinations are safe to submit and dispatches either:
+
+* the existing HH t=8 benchmark wrappers, or
+* generic fixture-backed rows for exact/fixed-McLachlan, product-formula/Suzuki,
+  qDRIFT, fixed-pVQD, and AVQDS-style tangent comparators.
+
+All other non-HH comparator rows remain skipped until concrete runners exist.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import subprocess
+import subprocess  # compatibility monkeypatch surface for HH legacy wrapper tests
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -22,19 +26,18 @@ from pipelines.exact_bench.benchmark_algorithm_registry import (
 )
 from pipelines.reporting.benchmark_manifest import BenchmarkJob, write_manifest_bundle
 from pipelines.static_adapt.builders.problem_registry import available_problem_keys
+from pipelines.time_dynamics.benchmarks import hh_legacy
+from pipelines.time_dynamics.benchmarks import registry as benchmark_registry
+from pipelines.time_dynamics.benchmarks.common import write_skipped_generic_dynamics_row
+from pipelines.time_dynamics.benchmarks.registry import GENERIC_CONTROLLER_ABLATION_MATRIX_ALGORITHM
+from pipelines.time_dynamics.dynamics_benchmark_contract import DynamicsBenchmarkCase
+from pipelines.time_dynamics.generic_dynamics_cases import (
+    cases_for_family,
+)
 
-_HH_DYNAMICS_CASES = ("hh_l2_t8_anchor_v1",)
-_HH_MODULE_MAP: dict[str, str] = {
-    "dyn_exact_reference": "pipelines.time_dynamics.hh_exact_reference_benchmark",
-    "dyn_product_formula_envelope": "pipelines.time_dynamics.hh_product_formula_envelope_benchmark",
-    "dyn_qdrift": "pipelines.time_dynamics.hh_qdrift_benchmark",
-    "dyn_fixed_mclachlan": "pipelines.time_dynamics.hh_fixed_mclachlan_benchmark",
-    "dyn_fixed_pvqd": "pipelines.time_dynamics.hh_fixed_pvqd_benchmark",
-    "dyn_adaptive_pvqd": "pipelines.time_dynamics.hh_adaptive_pvqd_benchmark",
-    "dyn_avqds": "pipelines.time_dynamics.hh_avqds_benchmark",
-    "dyn_avqds_t": "pipelines.time_dynamics.hh_avqds_t_benchmark",
-    "dyn_vff_like": "pipelines.time_dynamics.hh_vff_like_benchmark",
-}
+# Compatibility aliases; ownership of the HH map lives in benchmarks.hh_legacy.
+_HH_DYNAMICS_CASES = hh_legacy.HH_DYNAMICS_CASES
+_HH_MODULE_MAP = hh_legacy.HH_MODULE_MAP
 
 
 def _families_from_args(values: Sequence[str] | None) -> tuple[str, ...]:
@@ -49,14 +52,46 @@ def _dynamics_algorithms_from_args(values: Sequence[str] | None):
     return tuple(alg for alg in algs if alg.algorithm_id in wanted)
 
 
-def _case_ids_for_family(family: str) -> tuple[str, ...]:
+def _case_ids_for_family(
+    family: str,
+    *,
+    case_manifest: Path | str | None = None,
+) -> tuple[str, ...]:
     if family == "hh":
         return _HH_DYNAMICS_CASES
+    cases = cases_for_family(family, case_manifest)
+    if cases:
+        return tuple(case.case_id for case in cases)
     return (f"{family}_dynamics_default",)
 
 
-def _command_for_job(*, family: str, case_id: str, algorithm_id: str, output_dir: Path) -> tuple[str, ...]:
-    return (
+def _generic_case_lookup(
+    family: str,
+    *,
+    case_manifest: Path | str | None = None,
+) -> dict[str, DynamicsBenchmarkCase]:
+    return {case.case_id: case for case in cases_for_family(family, case_manifest)}
+
+
+def _placeholder_case(*, family: str, case_id: str) -> DynamicsBenchmarkCase:
+    return DynamicsBenchmarkCase(
+        case_id=str(case_id),
+        family=str(family),
+        table_class="unclassified",
+        artifact_json="",
+        description="placeholder for skipped manifest row with no explicit fixture case",
+    )
+
+
+def _command_for_job(
+    *,
+    family: str,
+    case_id: str,
+    algorithm_id: str,
+    output_dir: Path,
+    case_manifest: Path | str | None = None,
+) -> tuple[str, ...]:
+    command = [
         sys.executable,
         "-m",
         "pipelines.time_dynamics.generic_dynamics_benchmark",
@@ -69,7 +104,14 @@ def _command_for_job(*, family: str, case_id: str, algorithm_id: str, output_dir
         algorithm_id,
         "--output-dir",
         str(output_dir),
-    )
+    ]
+    if case_manifest is not None:
+        command.extend(["--case-manifest", str(case_manifest)])
+    return tuple(command)
+
+
+def _generic_dispatch_label(algorithm_id: str) -> str:
+    return benchmark_registry.dispatch_label(algorithm_id)
 
 
 def build_dynamics_jobs(
@@ -78,19 +120,28 @@ def build_dynamics_jobs(
     families: Sequence[str] | None = None,
     algorithm_ids: Sequence[str] | None = None,
     include_skipped: bool = True,
+    case_manifest: Path | str | None = None,
 ) -> list[BenchmarkJob]:
     fams = _families_from_args(families)
     algs = _dynamics_algorithms_from_args(algorithm_ids)
     jobs: list[BenchmarkJob] = []
     for family in fams:
-        for case_id in _case_ids_for_family(family):
+        case_lookup = _generic_case_lookup(family, case_manifest=case_manifest) if family != "hh" else {}
+        for case_id in _case_ids_for_family(family, case_manifest=case_manifest):
+            case = case_lookup.get(case_id)
             for alg in algs:
                 app = evaluate_algorithm_for_family(alg, family)
                 status = app.status
                 reason = app.reason
                 command: tuple[str, ...] = ()
                 job_output = output_root / "dynamics" / family / case_id / alg.algorithm_id
-                if status == "runnable" and (family != "hh" or alg.algorithm_id not in _HH_MODULE_MAP):
+                hh_runner_available = family == "hh" and hh_legacy.has_legacy_runner(alg.algorithm_id)
+                generic_runner_available = (
+                    family != "hh"
+                    and case is not None
+                    and benchmark_registry.supports_isolated_benchmark(alg.algorithm_id)
+                )
+                if status == "runnable" and not (hh_runner_available or generic_runner_available):
                     status = "skipped_no_runner"
                     reason = "no concrete dynamics dispatch mapping for this family/algorithm"
                 if status == "runnable":
@@ -99,9 +150,32 @@ def build_dynamics_jobs(
                         case_id=case_id,
                         algorithm_id=alg.algorithm_id,
                         output_dir=job_output,
+                        case_manifest=case_manifest,
                     )
                 if status != "runnable" and not include_skipped:
                     continue
+                metadata = {
+                    "required_pool_key": app.required_pool_key,
+                    "resolved_pool_key": app.resolved_pool_key,
+                }
+                if case is not None:
+                    metadata.update(
+                        {
+                            "table_class": case.table_class,
+                            "artifact_json": case.artifact_json,
+                            "dispatch": _generic_dispatch_label(alg.algorithm_id)
+                            if status == "runnable" and generic_runner_available
+                            else "generic_case_skipped",
+                        }
+                    )
+                elif family == "hh":
+                    metadata["dispatch"] = (
+                        "hh_legacy_wrapper"
+                        if status == "runnable" and hh_runner_available
+                        else "hh_case_skipped"
+                    )
+                else:
+                    metadata["dispatch"] = "skipped_no_explicit_case"
                 jobs.append(
                     BenchmarkJob(
                         job_id=f"dynamics__{family}__{case_id}__{alg.algorithm_id}",
@@ -119,50 +193,121 @@ def build_dynamics_jobs(
                         diagnostic=app.diagnostic,
                         hamiltonian_generic=app.hamiltonian_generic,
                         resources={"request_cpus": 1, "request_memory": "4GB", "request_disk": "4GB"},
-                        metadata={
-                            "required_pool_key": app.required_pool_key,
-                            "resolved_pool_key": app.resolved_pool_key,
-                        },
+                        metadata=metadata,
                     )
                 )
     return jobs
 
 
-def run_single(*, family: str, case_id: str, algorithm_id: str, output_dir: Path) -> dict:
-    app = evaluate_algorithm_for_family(algorithm_id, family)
-    if app.status != "runnable" or family != "hh" or algorithm_id not in _HH_MODULE_MAP:
-        payload = {
-            "schema": "generic_dynamics_benchmark_single_v1",
-            "family": family,
-            "case_id": case_id,
-            "algorithm_id": algorithm_id,
-            "status": "skipped_unsupported" if app.status != "runnable" else "skipped_no_runner",
-            "reason": app.reason if app.status != "runnable" else "no concrete HH dynamics module mapping",
-        }
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / "skip.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        return payload
-    if case_id not in _HH_DYNAMICS_CASES:
-        raise ValueError(f"Unknown HH dynamics benchmark case_id={case_id!r}")
-    module = _HH_MODULE_MAP[algorithm_id]
-    cmd = [sys.executable, "-m", module, "--case-id", case_id, "--output-dir", str(output_dir)]
-    output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "command.json").write_text(json.dumps(cmd, indent=2) + "\n")
-    completed = subprocess.run(cmd, check=False, text=True, capture_output=True)
-    (output_dir / "generic_dispatch_stdout.log").write_text(completed.stdout)
-    (output_dir / "generic_dispatch_stderr.log").write_text(completed.stderr)
-    (output_dir / "generic_dispatch_exit_code.txt").write_text(f"{completed.returncode}\n")
-    if completed.returncode != 0:
-        raise SystemExit(completed.returncode)
-    return {
+def _write_skip_payload(
+    *,
+    family: str,
+    case_id: str,
+    algorithm_id: str,
+    output_dir: Path,
+    status: str,
+    reason: str,
+) -> dict:
+    payload = {
         "schema": "generic_dynamics_benchmark_single_v1",
         "family": family,
         "case_id": case_id,
         "algorithm_id": algorithm_id,
-        "status": "ok",
-        "module": module,
-        "output_dir": str(output_dir),
+        "status": status,
+        "reason": reason,
     }
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "skip.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    return payload
+
+
+def _row_payload(row) -> dict:
+    if hasattr(row, "to_dict"):
+        return row.to_dict()
+    return dict(row)
+
+
+def run_single(
+    *,
+    family: str,
+    case_id: str,
+    algorithm_id: str,
+    output_dir: Path,
+    case_manifest: Path | str | None = None,
+) -> dict:
+    app = evaluate_algorithm_for_family(algorithm_id, family)
+    if app.status != "runnable":
+        if family != "hh":
+            case = _generic_case_lookup(family, case_manifest=case_manifest).get(
+                case_id,
+                _placeholder_case(family=family, case_id=case_id),
+            )
+            row = write_skipped_generic_dynamics_row(
+                case=case,
+                algorithm_id=algorithm_id,
+                output_dir=output_dir,
+                status=app.status,
+                reason=app.reason,
+            )
+            return _row_payload(row)
+        return _write_skip_payload(
+            family=family,
+            case_id=case_id,
+            algorithm_id=algorithm_id,
+            output_dir=output_dir,
+            status=app.status,
+            reason=app.reason,
+        )
+
+    if family != "hh":
+        if not benchmark_registry.supports_isolated_benchmark(algorithm_id):
+            case = _generic_case_lookup(family, case_manifest=case_manifest).get(
+                case_id,
+                _placeholder_case(family=family, case_id=case_id),
+            )
+            row = write_skipped_generic_dynamics_row(
+                case=case,
+                algorithm_id=algorithm_id,
+                output_dir=output_dir,
+                status="skipped_no_runner",
+                reason="no concrete generic dynamics row runner is wired for this algorithm",
+            )
+            return _row_payload(row)
+        case_lookup = _generic_case_lookup(family, case_manifest=case_manifest)
+        case = case_lookup.get(case_id)
+        if case is None:
+            row = write_skipped_generic_dynamics_row(
+                case=_placeholder_case(family=family, case_id=case_id),
+                algorithm_id=algorithm_id,
+                output_dir=output_dir,
+                status="skipped_no_runner",
+                reason="no explicit generic dynamics case is available for this family/case_id",
+            )
+            return _row_payload(row)
+        result = benchmark_registry.run_isolated_benchmark(
+            case=case,
+            algorithm_id=algorithm_id,
+            output_dir=Path(output_dir),
+        )
+        return _row_payload(result)
+
+    if not hh_legacy.has_legacy_runner(algorithm_id):
+        return _write_skip_payload(
+            family=family,
+            case_id=case_id,
+            algorithm_id=algorithm_id,
+            output_dir=output_dir,
+            status="skipped_no_runner",
+            reason="no concrete HH dynamics module mapping",
+        )
+    # Preserve the historical monkeypatch surface where callers patch
+    # generic_dynamics_benchmark.subprocess before invoking HH dispatch.
+    hh_legacy.subprocess = subprocess
+    return hh_legacy.run_legacy_hh_wrapper(
+        case_id=case_id,
+        algorithm_id=algorithm_id,
+        output_dir=Path(output_dir),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -171,6 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--family", action="append", dest="families", default=None)
     parser.add_argument("--algorithm-id", action="append", dest="algorithm_ids", default=None)
     parser.add_argument("--case-id", type=str, default=None)
+    parser.add_argument("--case-manifest", type=Path, default=None)
     parser.add_argument("--include-skipped", action="store_true", default=False)
     parser.add_argument("--run-single", action="store_true", default=False)
     return parser
@@ -190,6 +336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             case_id=str(args.case_id),
             algorithm_id=str(args.algorithm_ids[0]),
             output_dir=Path(args.output_dir),
+            case_manifest=args.case_manifest,
         )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
@@ -199,6 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         families=args.families,
         algorithm_ids=args.algorithm_ids,
         include_skipped=bool(args.include_skipped),
+        case_manifest=args.case_manifest,
     )
     summary = write_manifest_bundle(output_dir=args.output_dir, jobs=jobs, label="generic_dynamics_benchmark")
     print(json.dumps(summary, indent=2, sort_keys=True))

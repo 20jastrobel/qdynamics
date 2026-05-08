@@ -190,6 +190,14 @@ def safe_circuit_depth(circuit: QuantumCircuit) -> int:
     return 0 if depth is None else int(depth)
 
 
+def safe_two_qubit_depth(circuit: QuantumCircuit) -> int:
+    try:
+        depth = circuit.depth(filter_function=lambda inst: len(getattr(inst, "qubits", ())) == 2)
+    except TypeError:
+        depth = circuit.depth(filter_function=lambda inst: len(inst[1]) == 2)
+    return 0 if depth is None else int(depth)
+
+
 def compiled_gate_stats(compiled: QuantumCircuit) -> dict[str, Any]:
     op_counts = {str(name): int(count) for name, count in compiled.count_ops().items()}
     compiled_count_2q = 0
@@ -206,6 +214,7 @@ def compiled_gate_stats(compiled: QuantumCircuit) -> dict[str, Any]:
             compiled_ecr_count += 1
     return {
         "compiled_count_2q": int(compiled_count_2q),
+        "compiled_depth_2q": int(safe_two_qubit_depth(compiled)),
         "compiled_cx_count": int(compiled_cx_count),
         "compiled_ecr_count": int(compiled_ecr_count),
         "compiled_op_counts": op_counts,

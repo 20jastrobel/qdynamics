@@ -1793,7 +1793,7 @@ D_{\mathrm{struct}}(r;t):=
 \beta_{\mathrm{wt}}\,z_{\mathrm{wt}}(r;t)
 +\beta_{XY}\,z_{XY}(r;t),
 \]
-with nonnegative coefficients \(\beta_{\mathrm{wt}},\beta_{XY}\ge 0\).\footnote{Provenance note: generator novelty \(G_{\mathrm{new}}(r)\), family novelty \(\mathrm{groups}_{\mathrm{new}}(r)\) with single-valued \(\mathfrak g:\mathcal G\to\mathcal C\), lifetime/staleness \(\mathbf 1_{\mathrm{lifetime}}(r;t)\) with \(t_{\mathrm{first}}(m)\) meaning first time ever seen in the run, the auxiliary raw burden \(D_{\mathrm{raw}}(r;t):=D_{\mathrm{struct}}(r;t)+d_{\mathrm{pos}}(r)\) with \(d_{\mathrm{pos}}(r):=|p-p_{\mathrm{app}}|\), and the normalized descendants \(\bar D_{\mathrm{life}}^{\mathrm{struct}},\bar G_{\mathrm{new}},\bar C_{\mathrm{new}},\bar c,\bar P_{\mathrm{opt}}\) are omitted from the live hardware cost in the present draft and retained only as controller-side provenance/policy bookkeeping.}
+with nonnegative coefficients \(\beta_{\mathrm{wt}},\beta_{XY}\ge 0\).\footnote{Provenance note: generator novelty \(G_{\mathrm{new}}(r)\), family novelty \(\mathrm{groups}_{\mathrm{new}}(r)\) with single-valued \(\mathfrak g:\mathcal G\to\mathcal C\), lifetime/staleness \(\mathbf 1_{\mathrm{lifetime}}(r;t)\) with \(t_{\mathrm{first}}(m)\) meaning first time ever seen in the run, and the normalized descendants \(\bar D_{\mathrm{life}}^{\mathrm{struct}},\bar G_{\mathrm{new}},\bar C_{\mathrm{new}},\bar c,\bar P_{\mathrm{opt}}\) are omitted from the live hardware cost in the present draft and retained only as controller-side provenance/policy bookkeeping. Append-distance pressure is instead applied as a bounded Phase-1 position-probe prior, because distance from the append slot is a controller-locality preference rather than a hardware burden.}
 
 For candidate-specific measurement burden, let \(O_r:=i[H,\widetilde A_r]=\sum_{b\in\mathcal B_r} O_{r,b}\), with \(O_{r,b}:=\sum_{\ell\in B_{r,b}} c_{r,b\ell} P_{r,b\ell}\), where \(\mathcal B_r\) is the qubit-wise commuting partition of the candidate's gradient observable and \(\mathcal B_r^{\mathrm{new}}\subseteq\mathcal B_r\) is the subset not already covered by measurement reuse. Here \(\widetilde A_r\) is the dressed candidate generator at record \(r=(m,p)\), \(\mathcal B_r\) is the partition of \(O_r=i[H,\widetilde A_r]\) into qubit-wise commuting Pauli-string measurement groups, and \(\mathcal B_r^{\mathrm{new}}\) is the subset that still requires new measurement effort. When exact state-dependent variances are unavailable, use the commutator-based proxy
 \[
@@ -1838,43 +1838,273 @@ k\in\{1,2,3\}.
 \end{aligned}
 \]
 
-\subsubsection{11.2.5 Final Phase I Scoring}
-For Phase 1, the set \(\mathcal R_1:=\{(m,p):m\in\mathcal G_1,\ p\in\mathcal P_m^{1}\}\) is scored by
+\subsubsection{Algebraic commutation metadata and flat-sector scaffold features}
+Before the selector evaluates live energy geometry, the generator pool may carry static algebraic metadata. This layer identifies support overlap, bare-generator commutation, and local internally commuting sectors in the pool or current scaffold. It is a structural prior only: it is not a dressed runtime commutation claim, and it is not a substitute for tangent overlap, Hessian coupling, reduced novelty, or remove-refit recovery.
+
+For bare generator labels define three static metadata entries: the support-overlap bit, the pairwise commutation bit, and an exactness tag that records whether the commutation entry was computed exactly or retained only as approximate metadata:
 \[
-S_1(r;t)
-:=
-\frac{\Delta E_{1,\mathrm{TR}}(r)}{1+K_1(r;t)},
-\qquad r\in\mathcal R_1.
+\Omega_{mn}:=\mathbf 1[\operatorname{supp}(m)\cap\operatorname{supp}(n)\neq\varnothing],
+\qquad
+\mathsf C_{mn}:=\mathbf 1[[A_m,A_n]=0],
+\qquad
+\mathsf q_{mn}\in\{\mathrm{exact},\mathrm{approx}\}.
 \]
-Here \(\Delta E_{1,\mathrm{TR}}(r)\) is the Phase-1 one-coordinate trust-region proxy defined in \S 11.2.1, and the phase-1 cost is evaluated on the current Phase-1 input family. This Phase-1 score is intentionally broad as a screening surface: it privileges cheap local second-order insertion estimates while the controller still has long useful runway.
+Here \(\Omega_{mn}\) records whether the two bare generators have overlapping support, \(\mathsf C_{mn}\) records whether their bare generators commute, and \(\mathsf q_{mn}\) records the reliability of that commutation entry: \(\mathrm{exact}\) means the entry was computed from an exact Pauli expansion or an exact algebraic rule, while \(\mathrm{approx}\) means only weak metadata was available. The tag \(\mathsf q_{mn}\) is an exactness label for the pair \((m,n)\), not a qubit index.
+For Pauli-word generators \(A_m=\bigotimes_\ell P_\ell^{(m)}\) and \(A_n=\bigotimes_\ell P_\ell^{(n)}\), the exact rule is
+\[
+\mathsf C_{mn}
+=
+\mathbf 1\!\left[
+\sum_{\ell\in\operatorname{supp}(m)\cap\operatorname{supp}(n)}
+\mathbf 1\!\big[P_\ell^{(m)}P_\ell^{(n)}=-P_\ell^{(n)}P_\ell^{(m)}\big]
+\equiv 0\pmod 2
+\right],
+\qquad
+\mathsf q_{mn}=\mathrm{exact}.
+\]
+For non-Pauli composite generators the table is computed from the expanded Pauli support whenever available; otherwise the corresponding entries retain \(\mathsf q_{mn}=\mathrm{approx}\) and may be used only as weak prior evidence.
+
+The static metadata layer keeps three distinct relations:
+\[
+\begin{aligned}
+\mathcal E_{\mathrm{disj}}^{\mathrm{comm}}
+&:=\{(m,n):\Omega_{mn}=0,\ \mathsf C_{mn}=1\},\qquad
+&&\text{support-disjoint commutation},\\
+\mathcal E_{\mathrm{flat}}^{\mathrm{comm}}
+&:=\{(m,n):\Omega_{mn}=1,\ \mathsf C_{mn}=1\},
+&&\text{overlapping flat-sector commutation},\\
+\mathcal E_{\mathrm{curv}}^{\mathrm{nc}}
+&:=\{(m,n):\Omega_{mn}=1,\ \mathsf C_{mn}=0\},
+&&\text{overlapping noncommutation / curvature relation}.
+\end{aligned}
+\]
+Disjoint commutation is not redundancy evidence: two support-disjoint commuting generators may be tangent-orthogonal, geometrically novel, and simultaneously desirable. The overlapping flat-sector relation is the relation relevant to low-risk local redundancy and cluster saturation. The overlapping noncommutation relation is the relation relevant to frame rotation, curvature-seeking selection, and bridge protection.
+
+Let \(\mathcal N_{\mathrm{loc}}(m)\) be the deterministic locality neighborhood used for the candidate pool, for example support overlap plus one-hop hardware or lattice neighbors. This neighborhood is defined by physical or algebraic locality, not by an interval in the ordered generator list. Let \(\{\mathfrak C_a\}_a\) denote the internally commuting clusters returned by a deterministic greedy pass over the ordered pool, and let \(c(m)=a\) mean that generator \(m\) belongs to cluster \(\mathfrak C_a\). Equivalently, the pass gives
+\[
+\operatorname{comm\_cluster\_id}(m):=c(m),
+\qquad
+m,n\in\mathfrak C_a\Longrightarrow \mathsf C_{mn}=1,
+\]
+with tie order inherited from the global record order \(\prec\). The order \(\prec\) is used only for deterministic ties and reproducible cluster assignment; it is not the definition of locality.
+
+For Phase-1 stratification, let \(\mathcal C_1(r;t)\subseteq\mathcal G\) be the local algebraic context of the record \(r=(m,p)\) at selector step \(t\). This context is built from \(\mathcal N_{\mathrm{loc}}(m)\), recent scaffold coordinates relevant to the selector, and any inherited local window information used for the Phase-1 record; it is not an ordered-list window. Define the exact local relation counts
+\[
+\begin{aligned}
+n_{\mathrm{flat}}(r;t)
+&:=
+\sum_{n\in\mathcal C_1(r;t)}
+\mathbf 1[\mathsf q_{mn}=\mathrm{exact}]\,\Omega_{mn}\mathsf C_{mn},\\[1mm]
+n_{\mathrm{curv}}(r;t)
+&:=
+\sum_{n\in\mathcal C_1(r;t)}
+\mathbf 1[\mathsf q_{mn}=\mathrm{exact}]\,\Omega_{mn}(1-\mathsf C_{mn}),\\[1mm]
+n_{\mathrm{disj}}(r;t)
+&:=
+\sum_{n\in\mathcal C_1(r;t)}
+\mathbf 1[\mathsf q_{mn}=\mathrm{exact}]\,(1-\Omega_{mn})\mathsf C_{mn},\\[1mm]
+n_{\mathrm{approx}}(r;t)
+&:=
+\sum_{n\in\mathcal C_1(r;t)}
+\mathbf 1[\mathsf q_{mn}=\mathrm{approx}].
+\end{aligned}
+\]
+Let
+\[
+\mathfrak L:=
+\{\ell_{\mathrm{flat}},\ell_{\mathrm{curv}},\ell_{\mathrm{disj}},\ell_{\mathrm{mix}}\}
+\]
+be the algebraic lane set, where \(\ell_{\mathrm{flat}}\) denotes overlapping commuting records, \(\ell_{\mathrm{curv}}\) denotes overlapping noncommuting records, \(\ell_{\mathrm{disj}}\) denotes support-disjoint commuting records, and \(\ell_{\mathrm{mix}}\) denotes mixed or ambiguous records. The support-disjoint lane is a coverage lane, not a redundancy class. Define the conservative Phase-1 lane map
+\[
+\ell_1(r;t)
+:=
+\begin{cases}
+\ell_{\mathrm{flat}},
+&
+n_{\mathrm{flat}}(r;t)>0,\quad
+n_{\mathrm{curv}}(r;t)=0,\quad
+n_{\mathrm{approx}}(r;t)=0,
+\\[1mm]
+\ell_{\mathrm{curv}},
+&
+n_{\mathrm{curv}}(r;t)>0,\quad
+n_{\mathrm{flat}}(r;t)=0,\quad
+n_{\mathrm{approx}}(r;t)=0,
+\\[1mm]
+\ell_{\mathrm{disj}},
+&
+n_{\mathrm{flat}}(r;t)=0,\quad
+n_{\mathrm{curv}}(r;t)=0,\quad
+n_{\mathrm{disj}}(r;t)>0,\quad
+n_{\mathrm{approx}}(r;t)=0,
+\\[1mm]
+\ell_{\mathrm{mix}},
+&
+\text{otherwise}.
+\end{cases}
+\]
+Thus commutation determines a categorical lane; it does not multiply the Phase-1 score.
+
+The following continuous commutation summaries are retained only as telemetry, lane-budget descriptors, appendix ablations, or deterministic tie metadata. Let \(\varepsilon_{\mathrm{alg}}>0\) be the small denominator stabilizer used in algebraic ratios. For a candidate-position record \(r=(m,p)\), define
+\[
+\begin{aligned}
+\operatorname{local\_comm\_degree}(r)
+&:=
+\frac{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}\mathsf C_{mn}
+}{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}+\varepsilon_{\mathrm{alg}}
+},\\[1mm]
+\operatorname{local\_noncomm\_degree}(r)
+&:=
+\frac{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}(1-\mathsf C_{mn})
+}{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}+\varepsilon_{\mathrm{alg}}
+},\\[1mm]
+\operatorname{noncomm\_bridge\_score}(r)
+&:=
+\operatorname{clip}_{[0,1]}\!\left(
+\frac{
+\#\{(a,b):a\neq b,\ a,b\in\mathcal N_{\mathrm{loc}}(m),\
+\mathsf C_{ab}=1,\ \mathsf C_{ma}=0,\ \mathsf C_{mb}=0\}
+}{
+\#\{(a,b):a\neq b,\ a,b\in\mathcal N_{\mathrm{loc}}(m),\ \mathsf C_{ab}=1\}
++\varepsilon_{\mathrm{alg}}
+}
+\right),\\[1mm]
+\operatorname{flat\_cluster\_saturation}(r;t)
+&:=
+\sum_{j\in\mathcal O_t}
+\mathbf 1[c(m_j)=c(m)]\,\mathbf 1[\Omega_{m_jm}=1].
+\end{aligned}
+\]
+The corresponding implementation-independent record fields are \(\operatorname{comm\_cluster\_id}\), \(\operatorname{local\_comm\_degree}\), \(\operatorname{local\_noncomm\_degree}\), \(\operatorname{noncomm\_bridge\_score}\), and \(\operatorname{flat\_cluster\_saturation}\). These fields do not define the canonical Phase-1, Phase-2, or Phase-3 score multipliers.
+
+For continuity with the retired continuous-prior route, let \(\mathcal J_{\mathrm{rec}}(t)\) be the newest protected or active scaffold coordinates considered by the selector, with recency weights \(\omega_{j,t}\ge0\), and let \(q_{0.9}^{\mathrm{cluster}}(t):=\operatorname{Quantile}_{0.9}\bigl(\{\operatorname{flat\_cluster\_saturation}(u;t):u\in\mathcal R_k(t)\}\bigr)\) on the current phase-input record family. The retired telemetry quantities are
+\[
+\begin{aligned}
+\rho_{\mathrm{nc}}^{\mathrm{rec}}(r;t)
+&:=
+\frac{
+\sum_{j\in\mathcal J_{\mathrm{rec}}(t)}
+\omega_{j,t}\,\Omega_{m_jm}\,(1-\mathsf C_{m_jm})
+}{
+\sum_{j\in\mathcal J_{\mathrm{rec}}(t)}
+\omega_{j,t}\,\Omega_{m_jm}+\varepsilon_{\mathrm{alg}}
+},\\[1mm]
+\pi_{\mathrm{flat}}(r;t)
+&:=
+\operatorname{clip}_{[0,1]}\!\left(
+\frac{\operatorname{flat\_cluster\_saturation}(r;t)}{
+q_{0.9}^{\mathrm{cluster}}(t)+\varepsilon_{\mathrm{alg}}}
+\right).
+\end{aligned}
+\]
+These quantities may describe lane budgets or support supplemental diagnostics, but they do not multiply \(S_{1,\mathrm{rank}}\), \(S_{2,\mathrm{geom}}\), or \(S_{3,\mathrm{geom}}\) in the canonical selector.
+
+The selection doctrine is local: do not reward noncommutation globally. Do not penalize consecutive commuting generators merely because they commute. Use commutation to open Phase-1 lanes, use Phase-2 geometry to keep or retire inherited lanes for the current selector step, and use Phase-3 reduced geometry to decide final rank.
+
+Safety convention: do not use commutation as a deletion certificate; do not treat disjoint commuting generators as redundant; do not use global commuting degree as a strong downweight; do not allow motif, commutation, or flat-sector bonuses to rescue weak reduced geometry; and do not require exact dressed commutation at runtime. Bare commutation is the precomputed algebraic prior, while tangent overlap, Hessian coupling, and reduced-window recovery are the effective dressed geometric diagnostics.
+
+The controller rule is: commutation opens Phase-1 lanes; Phase-2 geometry keeps or retires lanes; Phase-3 geometry decides the final rank; prune recovery remains categorical through flat-sector versus curvature-compensated recovery classes.
+
+\subsubsection{11.2.5 Final Phase I Scoring}
+For the current scaffold at selector step \(t\), let \(p_{\mathrm{app}}(t):=|\mathcal O_t|\) be the append slot and define the normalized append-distance
+\[
+d_{\mathrm{app}}(r;t):=\frac{|p-p_{\mathrm{app}}(t)|}{\max\{1,|\mathcal O_t|\}},
+\qquad
+0\le d_{\mathrm{app}}(r;t)\le 1.
+\]
+The Phase-1 position-probe prior is
+\[
+\mu_{\mathrm{pos}}(t):=
+\mu_{\mathrm{pos}}^{\min}
++(\mu_{\mathrm{pos}}^{\max}-\mu_{\mathrm{pos}}^{\min})g_t,
+\qquad
+0\le \mu_{\mathrm{pos}}^{\min}\le\mu_{\mathrm{pos}}^{\max}\le 0.2,
+\]
+\[
+M_{1,\mathrm{pos}}(r;t):=
+1-\mu_{\mathrm{pos}}(t)\,d_{\mathrm{app}}(r;t).
+\]
+Thus append-like records have no position penalty, while far internal insertions pay a bounded Phase-1 probing penalty whose strength increases with scaffold maturity. This is not a hardware-cost term; it is a locality prior on the first candidate-position shortlist.
+
+For Phase 1, the set \(\mathcal R_1(t):=\{(m,p):m\in\mathcal G_1,\ p\in\mathcal P_m^{1}\}\) is ranked inside algebraic lanes by the geometric screen and the bounded position-probe prior,
+\[
+\begin{aligned}
+S_{1,\mathrm{geom}}(r;t)
+&:=
+\frac{\Delta E_{1,\mathrm{TR}}(r)}{1+K_1(r;t)},\\[1mm]
+S_{1,\mathrm{rank}}(r;t)
+&:=
+S_{1,\mathrm{geom}}(r;t)\,M_{1,\mathrm{pos}}(r;t),
+\qquad r\in\mathcal R_1.
+\end{aligned}
+\]
+Here \(\Delta E_{1,\mathrm{TR}}(r)\) is the Phase-1 one-coordinate trust-region proxy defined in \S 11.2.1, and the phase-1 cost is evaluated on the current Phase-1 input family. The algebraic layer assigns the lane \(\ell_1(r;t)\) and controls shortlist coverage; it does not multiply the Phase-1 rank score. The position factor is bounded near unity; it suppresses far-from-append records immediately in Phase 1 without treating insertion distance as hardware cost. In particular, Phase 1 does not penalize a candidate merely because it commutes with the last generator, and support-disjoint commutation is not a redundancy signal. This Phase-1 rank score is intentionally broad as a screening surface: it privileges cheap local second-order insertion estimates while the controller still has long useful runway.
 The corresponding broad Phase-1 probing/evaluation budget is set by the baseline controller shot law \(N_{\mathrm{shot},1}(t)\).
 
 In the present draft, the live Phase-1 numerator is the one-coordinate trust-region proxy \(\Delta E_{1,\mathrm{TR}}(r)\), so that the broad screen remains in the same gradient-plus-second-order family later refined in Phases 2 and 3. The strict one-coordinate insertion drop \(\delta E_1(r\mid\mathcal O,\theta)\) is retained only as an auxiliary exact comparator for selective frontier confirmation, ablation studies, or future confirm-stage refinement. A broader early-stage local-refit numerator remains only a non-live hook. To make such a refinement live, one would first have to specify (i) the admissible refit-window family, (ii) the corresponding constrained local-refit drop, and (iii) a controller activation law independent of the current raw Phase-1 score multiset, so that the live Phase-1 law is not self-referential.
 
-### 11.2.6 Position probing, trough detection, and effective selector
-The Phase-1 scoring mechanism produces the retained record shortlist for further refined scoring. The retained model set is \(\mathcal G^{(1)}:=\pi_m(\mathcal S_1(t))\), the retained position fibers are \(\mathcal P_m^{(1)}:=\{p:(m,p)\in\mathcal S_1(t)\}\ \forall m\in\mathcal G^{(1)}\), the Phase-2 record pool is \(\mathcal R_2:=\mathcal S_1(t)\), and the acceptance set is \(\mathcal A_1(t):=\{r=(m,p)\in\mathcal R_1:S_1(r;t)\ge \tau_1(t)\}=\{r_{(1)},\dots,r_{(M)}\}\), with \(M:=|\mathcal A_1(t)|\). The ordered Phase-1 scores are \(s_k^{(1)}(t):=S_1(r_{(k)};t)\), with \(s^{(1)}_1(t)\ge s^{(1)}_2(t)\ge\cdots\ge s^{(1)}_M(t)\), and the candidate score distinction is \(u_{\mathrm{front},k}^{(1)}(t):=\frac{s^{(1)}_{k+1}(t)+\varepsilon}{s^{(1)}_{k}(t)+\varepsilon}\), with \(k=1,\dots,M-1\) and \(0<\eta_1<1\).
+### 11.2.6 Position probing, lane-wise trough detection, and effective selector
+The Phase-1 scoring mechanism produces a stratified record shortlist for further refined scoring. For each algebraic lane \(\ell\in\mathfrak L\), define
+\[
+\mathcal R_{1,\ell}(t):=\{r\in\mathcal R_1(t):\ell_1(r;t)=\ell\},
+\qquad
+\mathcal A_{1,\ell}(t):=\{r\in\mathcal R_{1,\ell}(t):S_{1,\mathrm{rank}}(r;t)\ge \tau_1(t)\}.
+\]
+Let \(B_{1,\ell}(t)\in\mathbb N\) be the Phase-1 shortlist budget assigned to lane \(\ell\). Order the records in \(\mathcal A_{1,\ell}(t)\) as
+\[
+r_{\ell,(1)}^{(1)},\dots,r_{\ell,(M_\ell)}^{(1)},
+\qquad
+s_{\ell,j}^{(1)}(t):=S_{1,\mathrm{rank}}\!\left(r_{\ell,(j)}^{(1)};t\right),
+\]
+with \(s_{\ell,1}^{(1)}(t)\ge s_{\ell,2}^{(1)}(t)\ge\cdots\ge s_{\ell,M_\ell}^{(1)}(t)\), ties resolved by \(\prec\). For \(M_\ell\ge2\), define the lane-local frontier ratio
+\[
+u_{\mathrm{front},k}^{(1,\ell)}(t)
+:=
+\frac{s_{\ell,k+1}^{(1)}(t)+\varepsilon}{s_{\ell,k}^{(1)}(t)+\varepsilon},
+\qquad
+k=1,\dots,M_\ell-1.
+\]
+With \(0<\eta_{1,\ell}<1\), set
 \[
 \begin{aligned}
-k_1^\star(t)&:=
+k_{1,\ell}^\star(t)&:=
 \begin{cases}
-0, & M=0,\\[4pt]
-\min\!\left\{k\in\{1,\dots,\min(M-1,N_1(t)-1)\}:u_{\mathrm{front},k}^{(1)}(t)\le \eta_1\right\},
+0, & M_\ell=0,\\[4pt]
+\min\!\left\{k\in\{1,\dots,\min(M_\ell-1,B_{1,\ell}(t)-1)\}:u_{\mathrm{front},k}^{(1,\ell)}(t)\le \eta_{1,\ell}\right\},
 & \text{if this set is nonempty},\\[6pt]
-\min\{M,N_1(t)\}, & \text{otherwise},
+\min\{M_\ell,B_{1,\ell}(t)\}, & \text{otherwise},
 \end{cases}\\
-\mathcal D_1(t)&:=\{r_{(j)}(t):1\le j\le k_1^\star(t)\},
-\qquad
-\mathcal S_1(t):=\mathcal A_1(t)\cap \mathcal D_1(t)=\mathcal D_1(t).
+\mathcal S_{1,\ell}(t)&:=\{r_{\ell,(j)}^{(1)}:1\le j\le k_{1,\ell}^\star(t)\}.
 \end{aligned}
 \]
-Here \(\eta_1\) is a controller parameter chosen either from policy intuition or from empirical calibration.
+The retained Phase-1 shortlist is the lane union
+\[
+\mathcal S_1(t):=\bigcup_{\ell\in\mathfrak L}\mathcal S_{1,\ell}(t).
+\]
+The retained model set is \(\mathcal G^{(1)}:=\pi_m(\mathcal S_1(t))\), the retained position fibers are \(\mathcal P_m^{(1)}:=\{p:(m,p)\in\mathcal S_1(t)\}\ \forall m\in\mathcal G^{(1)}\), and the Phase-2 record pool is \(\mathcal R_2(t):=\mathcal S_1(t)\). Thus Phase 1 gives each algebraic lane controlled exposure, while the ranking within each lane remains geometric-cost based.
 
 ## 11.3 Phase II
 Phase II is the raw geometric selector stage. It acts on the Phase-1 survivors, restores the coarse geometric signal that distinguishes directional usefulness beyond insertion-drop alone, and produces the filtered shortlist \(\mathcal S_2\).
 
 ### 11.3.1 Raw geometry, restored novelty, and auxiliary overlap window
 
-The Phase-2 selector works over candidate-position records inherited from Phase 1. In the record-inheritance mode used here, the inherited and admissible domain is \(\mathcal R_2:=\mathcal S_1(t)\). For \(r=(m,p)\), let \(W(r;t)\subseteq\{1,\dots,n+1\}\) denote the inherited overlap window attached to \(r\). In the present three-phase architecture this window enters the Phase-2 selector authoritatively only through overlap against the current horizontal tangent family; the same inherited window is then carried forward to Phase 3, where reduced-window elimination and final reranking are performed.\footnote{Here \(p\) indexes the cut after \(U_p\). Thus \(U_{>p}:=U_K\cdots U_{p+1}\) and \(U_{\le p}:=U_p\cdots U_1\), and insertion at cut \(p\) means \( |\psi_r(\alpha)\rangle = U_{>p}e^{-i\alpha A_m}U_{\le p}|\psi_0\rangle = U_K\cdots U_{p+1}\,e^{-i\alpha A_m}\,U_p\cdots U_1|\psi_0\rangle \). So the new generator is inserted between \(U_p\) and \(U_{p+1}\).}
+The Phase-2 selector works over candidate-position records inherited from Phase 1. In the record-inheritance mode used here, the inherited and admissible domain is \(\mathcal R_2(t):=\mathcal S_1(t)\). Each inherited record carries its Phase-1 lane label
+\[
+\ell_2(r;t):=\ell_1(r;t),
+\qquad
+\mathcal R_{2,\ell}(t):=\{r\in\mathcal R_2(t):\ell_2(r;t)=\ell\},
+\qquad
+\ell\in\mathfrak L.
+\]
+For \(r=(m,p)\), let \(W(r;t)\subseteq\{1,\dots,n+1\}\) denote the inherited overlap window attached to \(r\). In the present three-phase architecture this window enters the Phase-2 selector authoritatively only through overlap against the current horizontal tangent family; the same inherited window is then carried forward to Phase 3, where reduced-window elimination and final reranking are performed.\footnote{Here \(p\) indexes the cut after \(U_p\). Thus \(U_{>p}:=U_K\cdots U_{p+1}\) and \(U_{\le p}:=U_p\cdots U_1\), and insertion at cut \(p\) means \( |\psi_r(\alpha)\rangle = U_{>p}e^{-i\alpha A_m}U_{\le p}|\psi_0\rangle = U_K\cdots U_{p+1}\,e^{-i\alpha A_m}\,U_p\cdots U_1|\psi_0\rangle \). So the new generator is inserted between \(U_p\) and \(U_{p+1}\).}
 
 Reusing the record-local insertion objects already introduced in Phase 1, let \(|d_r^{(2)}\rangle:=-\widetilde A_r^2|\psi\rangle\) and \(\chi_r:=\operatorname{clip}\!\left(1-\frac{z_\alpha\,\sigma_r}{|g_r|+\varepsilon_g},0,1\right)\).\footnote{Let \(\widehat g(r)\) denote the empirical gradient estimator for record \(r=(m,p)\) obtained from \(N_r\) independent shot-level repetitions. If \(X^{(r)}_1,\dots,X^{(r)}_{N_r}\) are the repetition-level gradient samples, then \(\widehat g(r):=\frac{1}{N_r}\sum_{i=1}^{N_r} X^{(r)}_i\) and \(\sigma_r:=\operatorname{SE}\!\big[\widehat g(r)\big]=\sqrt{\operatorname{Var}\!\big(\widehat g(r)\big)}\). Under independent repetitions, \(\operatorname{Var}\!\big(\widehat g(r)\big)=\frac{\operatorname{Var}\!\big(X^{(r)}_1\big)}{N_r}\), so in practice one estimates \(\sigma_r\approx \frac{s_r}{\sqrt{N_r}}\), where \(s_r\) is the sample standard deviation of the repetition-level gradients. Thus \(\sigma_r\) is the standard error of the mean gradient estimate, not the sample standard deviation itself.}
 For phase-dependent shot allocation in later phases, define
@@ -1910,12 +2140,23 @@ Here \(F_{\mathrm{raw}}(r)\) is the raw tangent norm, \(\mathcal N_2(r;t)\) is t
 
 The authoritative Phase-II score is
 \[
+\begin{aligned}
+S_{2,\mathrm{geom}}(r;t)
+&:=
+\frac{\Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)\,\chi_r\,\mathcal N_2(r;t)}{1+K_2(r;t)},\\[1mm]
+\Gamma_{2,\mathrm{geom}}(r;t)
+&:=
+\mathbf 1\!\left[
+\Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)\,\chi_r\,\mathcal N_2(r;t)
+\ge \tau_{2,\mathrm{geom}}(t)
+\right],\\[1mm]
 S_2(r;t)
-:=
-\frac{\Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)\,\chi_r\,\mathcal N_2(r;t)}{1+K_2(r;t)},
+&:=
+S_{2,\mathrm{geom}}(r;t),
 \qquad r\in\mathcal R_2.
+\end{aligned}
 \]
-Thus Phase II remains the raw geometric selector stage: it restores directional discrimination beyond insertion-drop alone, damps that geometry when the candidate direction is poorly resolved against its own gradient noise, and filters the Phase-1 survivors before any reduced-window refit quantity is made authoritative.
+Thus Phase II remains the raw geometric selector stage: it restores directional discrimination beyond insertion-drop alone, damps that geometry when the candidate direction is poorly resolved against its own gradient noise, and filters the Phase-1 survivors before any reduced-window refit quantity is made authoritative. Commutation no longer modifies the Phase-2 score; it only supplies the inherited lane label whose current usefulness is tested by Phase-2 geometry.
 
 For continuity with the older local-refit notation, retain the auxiliary windowed drop
 \[
@@ -1928,23 +2169,82 @@ E(\mathcal O,\theta)-\inf_{\widetilde\theta\in\mathcal C_W(r;\theta)}E(\mathcal 
 \]
 This \(\delta E_2\) quantity is retained only as an auxiliary comparator for the inherited window. It may be used for notation continuity, diagnostics, or ablation studies, but it does not define a separate selector phase, it does not enter \(S_2(r;t)\), and it does not modify the Phase-II shortlist rule. Any authoritative reduced-window rerank remains deferred to Phase 3.
 
-### 11.3.2 Shortlist rule
-The Phase-II scoring mechanism produces the retained geometric shortlist for the later reduced-window stage. The acceptance set is \(\mathcal A_2(t):=\{r=(m,p)\in\mathcal R_2:S_2(r;t)\ge \tau_2(t)\}=\{r_{(1)},\dots,r_{(M)}\}\), with \(M:=|\mathcal A_2(t)|\). Here \(S_2\) is the raw geometric gain times restored novelty score. Let \(s_k^{(2)}(t):=S_2(r_{(k)};t)\), such that \(s^{(2)}_1(t)\ge s^{(2)}_2(t)\ge\cdots\ge s^{(2)}_M(t)\), with superscript denoting the phase scoring regime. Rate the candidate's score distinction by \(u_{\mathrm{front},k}^{(2)}(t):=\frac{s^{(2)}_{k+1}(t)+\varepsilon}{s^{(2)}_{k}(t)+\varepsilon}\), with \(k=1,\dots,M-1\) and \(0<\eta_2<1\). Then
+### 11.3.2 Inherited lane survival and shortlist rule
+Phase 2 first ranks records inside each inherited lane, then ranks lanes against one another through a geometry-only lane-health statistic. For each \(\ell\in\mathfrak L\), let
 \[
-\begin{aligned}
-k_2^\star(t)&:=
-\begin{cases}
-0, & M=0,\\[4pt]
-\min\!\left\{k\in\{1,\dots,\min(M-1,N_2(t)-1)\}:u_{\mathrm{front},k}^{(2)}(t)\le \eta_2\right\},
-& \text{if this set is nonempty},\\[6pt]
-\min\{M,N_2(t)\}, & \text{otherwise},
-\end{cases}\\
-\mathcal D_2(t)&:=\{r_{(j)}:1\le j\le k_2^\star(t)\},
-\qquad
-\mathcal S_2(t):=\mathcal A_2(t)\cap \mathcal D_2(t)=\mathcal D_2(t).
-\end{aligned}
+M_{2,\ell}(t):=|\mathcal R_{2,\ell}(t)|.
 \]
-Of course, \(\mathcal G^{(2)}:=\pi_m(\mathcal S_2(t))\), and \(\mathcal P_m^{(2)}:=\{p:(m,p)\in\mathcal S_2(t)\}\).
+If \(M_{2,\ell}(t)>0\), order \(\mathcal R_{2,\ell}(t)\) as
+\[
+r_{\ell,(1)}^{(2)},\dots,r_{\ell,(M_{2,\ell})}^{(2)},
+\qquad
+s_{\ell,j}^{(2)}(t):=S_{2,\mathrm{geom}}\!\left(r_{\ell,(j)}^{(2)};t\right),
+\]
+with \(s_{\ell,1}^{(2)}(t)\ge s_{\ell,2}^{(2)}(t)\ge\cdots\ge s_{\ell,M_{2,\ell}}^{(2)}(t)\), ties resolved by \(\prec\). The default lane-health statistic is the best resolved raw-geometric score in the lane,
+\[
+H_{2,\ell}(t):=
+\begin{cases}
+s_{\ell,1}^{(2)}(t),&M_{2,\ell}(t)>0,\\
+0,&M_{2,\ell}(t)=0.
+\end{cases}
+\]
+This default encodes the rule that one strong Phase-2 candidate is enough to keep a lane alive for the current selector step. A top-few mean may be used as a robustness ablation, but it is not the canonical lane-health statistic. Define the relative lane health
+\[
+H_{2,\star}(t):=\max_{\ell'\in\mathfrak L}H_{2,\ell'}(t),
+\qquad
+\widehat H_{2,\ell}(t):=
+\begin{cases}
+H_{2,\ell}(t)/H_{2,\star}(t),&H_{2,\star}(t)>0,\\
+0,&H_{2,\star}(t)=0.
+\end{cases}
+\]
+Let \(\tau_2^{\mathrm{abs}}(t)\ge0\) be the common absolute lane-survival scale and \(\tau_2^{\mathrm{rel}}(t)\in[0,1]\) the common relative lane-survival scale. Lane-specific patience factors \(c_\ell^{\mathrm{abs}}(t)>0\) and \(c_\ell^{\mathrm{rel}}(t)>0\) define
+\[
+\tau_{2,\ell}^{\mathrm{abs}}(t):=c_\ell^{\mathrm{abs}}(t)\tau_2^{\mathrm{abs}}(t),
+\qquad
+\tau_{2,\ell}^{\mathrm{rel}}(t):=
+\operatorname{clip}_{[0,1]}\!\left(c_\ell^{\mathrm{rel}}(t)\tau_2^{\mathrm{rel}}(t)\right).
+\]
+Smaller \(c_\ell^{\mathrm{abs}}\) or \(c_\ell^{\mathrm{rel}}\) gives lane \(\ell\) more patience; larger values require stronger geometric evidence. These factors may be fixed, scheduled by scaffold maturity, or learned by the outer policy, but they affect only lane survival and lane budgets, not the intra-lane record ranking.
+
+The live-lane gate is
+\[
+\Gamma_{2,\ell}^{\mathrm{live}}(t)
+:=
+\mathbf 1[M_{2,\ell}(t)>0]\,
+\mathbf 1[H_{2,\ell}(t)\ge\tau_{2,\ell}^{\mathrm{abs}}(t)]\,
+\mathbf 1[\widehat H_{2,\ell}(t)\ge\tau_{2,\ell}^{\mathrm{rel}}(t)].
+\]
+Lane failure is local to the current selector step: \(\Gamma_{2,\ell}^{\mathrm{live}}(t)=0\) does not delete the lane from the generator universe and does not certify algebraic redundancy.
+
+For live lanes, define the lane-local record acceptance set by a record floor and an intra-lane closeness rule,
+\[
+\mathcal A_{2,\ell}(t)
+:=
+\left\{
+r\in\mathcal R_{2,\ell}(t):
+S_{2,\mathrm{geom}}(r;t)\ge\tau_2(t),\
+S_{2,\mathrm{geom}}(r;t)\ge \eta_{2,\ell}^{\mathrm{in}}(t)s_{\ell,1}^{(2)}(t)
+\right\},
+\]
+where \(0\le\eta_{2,\ell}^{\mathrm{in}}(t)\le1\). Let \(B_{2,\ell}(t)\in\mathbb N\) be the Phase-2 budget assigned to lane \(\ell\). The lane-wise Phase-2 shortlist is
+\[
+\mathcal S_{2,\ell}(t)
+:=
+\begin{cases}
+\operatorname{Top}_{B_{2,\ell}(t)}\!\left(S_{2,\mathrm{geom}};\mathcal A_{2,\ell}(t)\right),
+&
+\Gamma_{2,\ell}^{\mathrm{live}}(t)=1,\\[1mm]
+\varnothing,
+&
+\Gamma_{2,\ell}^{\mathrm{live}}(t)=0.
+\end{cases}
+\]
+The retained Phase-2 shortlist is
+\[
+\mathcal S_2(t):=\bigcup_{\ell\in\mathfrak L}\mathcal S_{2,\ell}(t).
+\]
+Of course, \(\mathcal G^{(2)}:=\pi_m(\mathcal S_2(t))\), and \(\mathcal P_m^{(2)}:=\{p:(m,p)\in\mathcal S_2(t)\}\). Thus Phase 1 gives algebraic lanes a chance, Phase 2 keeps or retires inherited lanes using raw geometry, and Phase 3 receives only the surviving records.
 
 ## 11.4 Phase 3 reduced-window rerank and post-shortlist admission
 This section refines the surviving Phase-2 records with the more expensive reduced-window geometry, then uses that final rerank surface for shortlist formation, batched admission, pruning, and continuation.
@@ -1972,15 +2272,32 @@ For reduction and reduced novelty, \(\mathbf R_r=\tfrac12(H_{W_r}+H_{W_r}^{\top}
 This reduced tangent is an energy-relaxed tangent, not a pure orthogonal projection: the Hessian block \(\mathbf R_r\) encodes the local inherited-window relaxation used to ask how the candidate would look after nearby old coordinates are allowed to adjust.\footnote{Equivalently, the reduction mixes tangent-space geometry with the local energetic relaxation model. That is the intended Phase-III semantics; pure span novelty is only an approximation to this energy-relaxed geometry.}
 
 \subsubsection{11.4.3 Phase-3 rerank score and effective selector}
-The authoritative Phase-3 rerank score is
+The authoritative Phase-3 rerank score is the reduced-window geometric score
+alone:
 \[
+\begin{aligned}
+S_{3,\mathrm{geom}}(r;t)
+&:=
+\frac{\Delta E_{\mathrm{TR}}(r)\,\chi_r\,\mathcal N_3(r;t)}{1+K_3(r;t)},\\[1mm]
+\Gamma_{3,\mathrm{geom}}(r;t)
+&:=
+\mathbf 1\!\left[
+\Delta E_{\mathrm{TR}}(r)\,\chi_r\,\mathcal N_3(r;t)
+\ge \tau_{3,\mathrm{geom}}(t)
+\right],\\[1mm]
 S_3(r;t)
-:=
-\frac{\Delta E_{\mathrm{TR}}(r)\,\chi_r\,\mathcal N_3(r;t)}{1+K_3(r;t)}
-+\beta_{\mathrm{motif}}S_{\mathrm{motif}}(r)-\beta_{\mathrm{dup}}D_{\mathrm{dup}}(r),
+&:=
+S_{3,\mathrm{geom}}(r;t),
 \qquad r\in\mathcal R_3(t).
+\end{aligned}
 \]
-Here \(S_{\mathrm{motif}}\) measures motif compatibility or transferable local pattern alignment, and \(D_{\mathrm{dup}}\) penalizes near-duplicate continuation directions. These are controller-side feature functionals normalized to comparable scale and layered on top of the explicit reduced geometric product \(\Delta E_{\mathrm{TR}}(r)\,\chi_r\,\mathcal N_3(r;t)\); they are not part of the phase-invariant cost denominator.\footnote{If one wants a stricter physics-first canonical selector, the motif and duplicate terms should be demoted to deterministic tie-breakers, or replaced by bounded near-unity multiplicative modifiers, so that motif compatibility cannot rescue a candidate with weak reduced geometry.}
+Thus Phase 3 is geometry-authoritative: the reduced-window trust-region
+gain, gradient confidence, reduced novelty, and phase-local burden determine
+the final rank. The inherited lane label \(\ell_3(r;t):=\ell_2(r;t)\),
+commutation telemetry, operator-family labels, and motif descriptors may be
+logged, may inform future lane-budget policy, or may resolve deterministic
+ties after geometric equality. They do not enter the canonical Phase-3 score
+as additive or multiplicative rescue terms.
 
 The retained Phase-3 shortlist is obtained from \(\mathcal A_3(t):=\{r=(m,p)\in\mathcal R_3(t):S_3(r;t)\ge \tau_3(t)\}=\{r_{(1)},\dots,r_{(M)}\}\), with \(M:=|\mathcal A_3(t)|\). Let \(s_k^{(3)}(t):=S_3(r_{(k)};t)\), such that \(s^{(3)}_1(t)\ge s^{(3)}_2(t)\ge\cdots\ge s^{(3)}_M(t)\). Rate the candidate's score distinction by \(u_{\mathrm{front},k}^{(3)}(t):=\frac{s^{(3)}_{k+1}(t)+\varepsilon}{s^{(3)}_{k}(t)+\varepsilon}\), with \(k=1,\dots,M-1\) and \(0<\eta_3<1\). Then
 \[
@@ -2029,7 +2346,7 @@ B_t^\star
 If \(\mathfrak B_{\mathrm{geom}}(t)=\varnothing\), no Phase-3 batch is admitted from the current shortlist. A greedy implementation avoids exhaustive search: initialize \(B_t^{(1)}:=\{r_{\max}(t)\}\). Given a current batch \(B_t^{(k)}\), define the admissible add-on family \(\mathcal A_k(t):=\left\{ r\in \mathcal N_3(t)\setminus B_t^{(k)}: B_t^{(k)}\cup\{r\}\in \mathfrak B_{\mathrm{nd}}(t)\cap \mathfrak B_{\mathrm{struct}}(t) \right\}\). For each \(r\in \mathcal A_k(t)\), define the marginal joint gain \(\Delta_{\mathrm{marg}}(r\mid B_t^{(k)};t):=\Delta E_{B_t^{(k)}\cup\{r\}}^{\mathrm{TR}}(t)-\Delta E_{B_t^{(k)}}^{\mathrm{TR}}(t).\) Choose \(r_k^{\mathrm{best}}(t)\in \arg\max_{r\in \mathcal A_k(t)} \Delta_{\mathrm{marg}}(r\mid B_t^{(k)};t)\) subject to \(\lambda_{\min}\!\bigl(G_{B_t^{(k)}\cup\{r\}}(t)\bigr) \ge \tau_{\mathrm{rank}}\, \frac{\operatorname{tr}G_{B_t^{(k)}\cup\{r\}}(t)}{|B_t^{(k)}|+1}, \qquad \delta_{\mathrm{add}}(B_t^{(k)}\cup\{r\};t)\le \tau_{\mathrm{add}},\) and, when enabled, \(\mu_{\mathrm{tan}}(B_t^{(k)}\cup\{r\};t)\le \tau_{\mathrm{tan}}, \qquad \mu_{\mathrm{curv}}(B_t^{(k)}\cup\{r\};t)\le \tau_{\mathrm{curv}}.\) If no such \(r\) exists, or if the best feasible marginal gain is nonpositive, stop and set \(B_t^\star:=B_t^{(k)}\). Otherwise append the best add-on, \(B_t^{(k+1)}:=B_t^{(k)}\cup\{r_k^{\mathrm{best}}(t)\}\), and continue until no further feasible positive-gain append exists or until \(|B_t^{(k)}|=B_{\max}(t)\). The deployed Phase-3 action is the final batch \(B_t^\star\). If \(|B_t^\star|=1\), this reduces to the usual single-record admission. If \(|B_t^\star|>1\), the controller inserts the batch on the current branch in the canonical batch order and performs the common-window refit on \(W_{B_t^\star}(t)\).
 
 ### 11.4.5 Planned size-aware Hamiltonian-agnostic Phase-3 policy optimization
-The planned policy-optimization layer treats the Phase-3 selector above as a controlled decision system, not as a Hamiltonian-label lookup table. Let \(h\in\mathfrak H\) denote a Hamiltonian instance, \(L\) its size, \(\mathcal G_h(L)\) the resolved candidate-generator pool, and \(\xi_h\) a transferable descriptor vector containing scale-normalized couplings, graph/locality summaries, sector data, term-family counts, and operator-family features. For a fixed pair \((h,L)\), the instance oracle policy is
+The planned policy-optimization layer treats the Phase-3 selector above as a controlled decision system, not as a Hamiltonian-label lookup table. Let \(h\in\mathfrak H\) denote a Hamiltonian instance, \(L\) its size, \(\mathcal G_h(L)\) the resolved candidate-generator pool, and \(\xi_h\) a transferable descriptor vector containing scale-normalized couplings, graph/locality summaries, sector data, term-family counts, operator-family features, and algebraic graph descriptors. The algebraic portion of \(\xi_h\) includes local commutation degree histograms, local noncommutation degree histograms, commuting-cluster size distribution, noncommuting-bridge distribution, flat-cluster saturation statistics, support-overlap graph statistics, and per-family commutation profiles. For a fixed pair \((h,L)\), the instance oracle policy is
 \[
 \phi^\star_{h,L}
 \in
@@ -2043,14 +2360,25 @@ where \(\omega\) ranges over seeds, shot/noise draws, and admissible initializat
 
 For heavily bosonic benchmark families, the small-system training suite should not use a single-excitation oscillator cutoff as the only evidence surface. Let \(n_{b}^{\max}\) denote the local boson or phonon cutoff. The default bosonic stress lane uses \(n_{b}^{\max}=2\) for the pure boson-chain and spin-boson families, while retaining cheaper \(n_{b}^{\max}=1\) lanes where they are intentionally used as smoke tests or HH-specific historical baselines. This prevents the outer policy from fitting selector weights to an artificially two-level oscillator and exposes whether shortlisting, shot-cost penalties, insertion, beam, and rollback still behave when each bosonic site has three local Fock levels.
 
-The same suite should include the closed-shell molecular route as an electronic anchor, even though its Hamiltonian construction uses a molecular-integral JSON rather than a lattice-coupling tuple. It samples the same Phase-3 policy vector \(\phi\) and therefore tests whether the learned shortlist, cost, beam, insertion, and rollback weights transfer beyond lattice-generated operator families.
+The same suite should include the closed-shell molecular route as an electronic anchor, even though its Hamiltonian construction uses a molecular-integral JSON rather than a lattice-coupling tuple. The molecular lane uses explicit roles: H2/STO-3G remains the lightweight control, LiH/STO-3G is the primary molecular train anchor, and H2O/STO-3G remains the transfer/stress molecule. Each molecular benchmark samples the same selector policy vector \(\phi\), so this lane tests whether the learned shortlist, cost, beam, insertion, and rollback weights transfer beyond lattice-generated operator families while keeping the legacy H2/H2O benchmark identities stable.
 
 The deployable target is instead a single Hamiltonian-agnostic, size-aware map
 \[
 \phi_{\mathrm{agn}}:\ (L,\xi_h)\longmapsto
-\Bigl(\tau_k,\eta_k,N_k,B_{\max},\rho_B,\lambda_H,\beta_{\mathrm{motif}},\beta_{\mathrm{dup}},\text{family priors/quotas}\Bigr)_{k=1}^{3},
+\Bigl(\tau_k,\eta_k,N_k,B_{\max},\rho_B,\lambda_H,
+\{B_{1,\ell},B_{2,\ell},c_\ell^{\mathrm{abs}},c_\ell^{\mathrm{rel}},
+\eta_{1,\ell},\eta_{2,\ell}^{\mathrm{in}}\}_{\ell\in\mathfrak L},
+\beta_{\mathrm{comm\_recover}},\beta_{\mathrm{curv\_recover}},
+\beta_{\mathrm{bridge\_risk}},
+\text{family lane quotas}\Bigr)_{k=1}^{3},
 \]
-which emits Phase-1/2/3 thresholds, shortlist budgets, batch caps, trust radii, regularizers, and bounded feature weights before the online Phase-3 rerank is evaluated. Its population objective should prefer good average behavior while protecting the worst practical cases:
+which emits Phase-1/2/3 thresholds, lane budgets, lane-survival patience
+factors, batch caps, trust radii, regularizers, and prune-recovery risk
+weights before the online selector is evaluated. Algebraic descriptors in
+\(\xi_h\) may tune lane exposure, lane patience, and prune-recovery caution;
+they do not create score bonuses for \(S_1\), \(S_2\), or \(S_3\). Its
+population objective should prefer good average behavior while protecting the
+worst practical cases:
 \[
 \begin{aligned}
 \mathcal J_{\mathrm{agn}}(\phi_{\mathrm{agn}})
@@ -2099,17 +2427,25 @@ N_k(L,|\mathcal G_h(L)|;\zeta_k)
 \]
 with learned or scheduled \(\zeta_k=(a_k,p_k,q_k)\), constrained so that \(N_3\le N_2\le N_1\) after rounding. Thus larger systems may receive larger absolute candidate budgets, while the fraction of the full pool inspected can still shrink when \(|\mathcal G_h(L)|\) grows faster than the useful front.
 
-These shortlists are intended to be active control surfaces, not disabled compatibility knobs. In the repo implementation, the outer Optuna layer should therefore tune \(N_1,N_2\), the Phase-2 shortlist fraction, the insertion-position probe cap \(M_{\mathrm{probe}}\), and the cost weights that trade energy proxy against compile and measurement burden. The goal is to reduce shot and compile cost without collapsing expressivity; broad-pool expressivity is preserved by scaling the budgets with \((L,|\mathcal G_h(L)|)\) and by retaining beam, insertion, rollback, batch, and prune alternatives at the controller level.
+These shortlists are intended to be active control surfaces, not disabled compatibility knobs. A concrete tuning layer should therefore tune \(N_1,N_2\), the Phase-2 shortlist fraction, the insertion-position probe cap \(M_{\mathrm{probe}}\), and the cost weights that trade energy proxy against compile and measurement burden. The goal is to reduce shot and compile cost without collapsing expressivity; broad-pool expressivity is preserved by scaling the budgets with \((L,|\mathcal G_h(L)|)\) and by retaining beam, insertion, rollback, batch, and prune alternatives at the controller level.
 
-Operator-family controls enter only as transferable priors and quotas. For example, if \(f(r)\) is the abstract family of record \(r\), one may use
+Operator-family controls enter only as transferable lane-budget priors and
+quotas. If \(f(r)\) is the abstract family of record \(r\), the policy may
+emit smooth family-lane quotas \(q_{\ell,f}(L,\xi_h,t)\) and family-lane
+exposure weights \(\pi_{\ell,f}(L,\xi_h,t)\). These quantities can change how
+many Phase-1 or Phase-2 seats a family receives inside a lane, for example by
+constraining
 \[
-S^{\mathrm{agn}}_3(r;t)
-:=
-S_3(r;t)
-+\beta_{\mathrm{fam}}\log \pi_{f(r)}(L,\xi_h)
--\beta_{\mathrm{quota}}\,[n_{f(r)}(t)-q_{f(r)}(L,\xi_h)]_{+},
+\left|\{r\in\mathcal S_{1,\ell}(t):f(r)=f\}\right|
+\le q_{\ell,f}(L,\xi_h,t),
 \]
-where \(\pi_f\) and \(q_f\) are smooth family-level preferences produced by \(\phi_{\mathrm{agn}}\), and \(n_f(t)\) is the current count admitted from family \(f\). These terms may say that displacement-like, hopping-like, squeeze-like, or Hubbard-like families tend to deserve more or less budget in a size/coupling regime. They must not become exact label masks such as \(\mathbf 1\{m\in\mathcal M^{\mathrm{best}}_{h,L}\}\), because such masks would encode the answer for one Hamiltonian instead of a transferable policy.
+or by adjusting \(B_{1,\ell}(t)\) and \(B_{2,\ell}(t)\) before records are
+ranked. They may say that displacement-like, hopping-like, squeeze-like, or
+Hubbard-like families tend to deserve more or less exposure in a
+size/coupling regime. They do not alter the geometric score of any record and
+must not become exact label masks such as
+\(\mathbf 1\{m\in\mathcal M^{\mathrm{best}}_{h,L}\}\), because such masks
+would encode the answer for one Hamiltonian instead of a transferable policy.
 
 The final validation should freeze \(\phi_{\mathrm{agn}}\) after training or tuning on smaller and mixed-family surfaces, then evaluate it on held-out \(L=4\) and larger Hamiltonians. The report should compare mean loss, CVaR loss, failure rate, budget use \(N_k(L,|\mathcal G|)\), and oracle gap against the per-\((h,L)\) oracle \(\phi^\star_{h,L}\), a size-blind baseline, and any label-specific baseline. Passing this validation means the policy scales through \(L=4+\) by using size-aware and family-transferable structure, not by recognizing exact operator labels from the training set.
 
@@ -2131,7 +2467,22 @@ for every live phase \(k\), while a nulled phase has \(N_{\mathrm{shot},k}^{\mat
 ### 11.5.1 Branch-local ADAPT prune-recoverability ladder: nomination, refit, and rollback
 All quantities in this subsection are branch-local. On a single active branch we suppress the branch label. Let \((\mathcal O_t^-,\theta_t^-,E_t^-)\) be the committed branch state immediately before the accepted Phase-3 payload \(\mathcal A_t^\star\) is applied, and let \((\mathcal O_t^+,\theta_t^+,E_t^+)\) be the committed post-admission state after the ordinary local refit on that same branch has completed. The admitted-step gain is \(\Delta_{\mathrm{adm}}(t):=E_t^- - E_t^+\).
 
-Each committed coordinate of \(\mathcal O_t^+\) carries the metadata \((m_j,\iota_j,r_j,\mathfrak c_j,\kappa_j,c_j,a_j^{\mathrm{launch}},\{a_j(q)\}_{q\le t})\): generator label \(m_j\), branch-local admission step \(\iota_j\), admission record \(r_j\), generator-family or motif class \(\mathfrak c_j:=\mathfrak c(G_j)\), stored selector burden \(\kappa_j:=K_3(r_j;\iota_j)\), prune-cooldown counter \(c_j(t)\in\{0,1,\dots,c_{\mathrm{cool}}\}\), optional launch amplitude \(a_j^{\mathrm{launch}}\), and the transported normalized amplitude history for that coordinate. Here \(t_{\mathrm{first}}(m_j)\) denotes the first time the generator \(m_j\) was ever seen in the run, and
+Each committed coordinate of \(\mathcal O_t^+\) carries the metadata
+\[
+(m_j,\iota_j,r_j,\mathfrak c_j,\kappa_j,c_j,a_j^{\mathrm{launch}},\{a_j(q)\}_{q\le t},
+\operatorname{comm\_cluster\_id}_j,
+\operatorname{local\_comm\_degree}_j,
+\operatorname{local\_noncomm\_degree}_j,
+\operatorname{noncomm\_bridge\_score}_j,
+\operatorname{flat\_cluster\_saturation\_at\_admission}_j,
+\operatorname{recovery\_class}_j).
+\]
+These fields are, respectively, the generator label \(m_j\), branch-local admission step \(\iota_j\), admission record \(r_j\), generator-family or motif class \(\mathfrak c_j:=\mathfrak c(G_j)\), stored selector burden \(\kappa_j:=K_3(r_j;\iota_j)\), prune-cooldown counter \(c_j(t)\in\{0,1,\dots,c_{\mathrm{cool}}\}\), optional launch amplitude \(a_j^{\mathrm{launch}}\), transported normalized amplitude history, the static commutation-cluster label, local commuting and noncommuting degrees, noncommuting-bridge score, flat-cluster saturation at admission, and the prune-test recovery class. The recovery class is initially unset,
+\[
+\operatorname{recovery\_class}_j\in
+\{\varnothing,\mathrm{flat\_redundant},\mathrm{curvature\_compensated},\mathrm{failed}\},
+\]
+and is set only after a prune trial so that each pruning decision is auditable after the run. Here \(t_{\mathrm{first}}(m_j)\) denotes the first time the generator \(m_j\) was ever seen in the run, and
 \[
 a_j(q):=
 \frac{\left|\operatorname{wrap}_{\mathfrak c_j}\theta_j(q)\right|}
@@ -2278,6 +2629,32 @@ C_j^{\mathrm{tan}}(t)
 }.
 }
 \]
+Define \(C_{ij}^{\mathrm{hist}}(t):=\max\{|\operatorname{corr}_W(\theta_j,\theta_i)|,|\operatorname{corr}_W(g_j,g_i)|,|\operatorname{corr}_W(\Delta\theta_j,\Delta\theta_i)|\}\) and \(C_{ij}^{\mathrm{tan}}(t):=\frac{|\operatorname{Re}\langle\bar T_j,\bar T_i\rangle|}{\|\bar T_j\|_2\,\|\bar T_i\|_2+\varepsilon_T}\) when tangent data are cached. Let \(\mathcal J_{\mathrm{down}}(j;t)\) be the recent downstream or later-in-order scaffold coordinates used to estimate whether deleting \(j\) would remove a noncommuting bridge. The commutation-aware nomination features are
+\[
+\boxed{
+C_j^{\mathrm{comm}}(t)
+:=
+\max_{i\ne j}
+\left\{
+\mathbf 1[\Omega_{m_im_j}=1]\,\mathbf 1[\mathsf C_{m_im_j}=1]\,
+\max\!\big(C_{ij}^{\mathrm{hist}}(t),C_{ij}^{\mathrm{tan}}(t)\big)
+\right\},
+}
+\]
+and
+\[
+\boxed{
+B_j^{\mathrm{bridge}}(t)
+:=
+\operatorname{clip}_{[0,1]}\!\left(
+\operatorname{noncomm\_bridge\_score}_j
++\frac{1}{|\mathcal J_{\mathrm{down}}(j;t)|+\varepsilon}
+\sum_{i\in\mathcal J_{\mathrm{down}}(j;t)}
+\Omega_{m_im_j}(1-\mathsf C_{m_im_j})
+\right).
+}
+\]
+Here \(C_j^{\mathrm{comm}}\) is high when nearby support-overlapping commuting scaffold coordinates are plausible compensators, while \(B_j^{\mathrm{bridge}}\) is high when \(j\) has noncommuting-bridge centrality or strongly noncommutes with recent downstream scaffold coordinates. These are ranking and risk features, not hard prune gates. The local weights \(w_{\mathrm{comm}}\) and \(w_{\mathrm{bridge}}\) are bounded realizations of the emitted policy weights \(\beta_{\mathrm{comm\_recover}}\) and \(\beta_{\mathrm{bridge\_protect}}\), respectively.
 The cheap recoverability-prior score is
 \[
 \boxed{
@@ -2292,6 +2669,10 @@ w_G\widetilde G_j
 w_C C_j^{\mathrm{comp}}
 -
 w_T C_j^{\mathrm{tan}}
+-
+w_{\mathrm{comm}}C_j^{\mathrm{comm}}
++
+w_{\mathrm{bridge}}B_j^{\mathrm{bridge}}
 -
 w_{\kappa}\widetilde\kappa_j
 -
@@ -2359,32 +2740,61 @@ H_{jC}(H_{CC}+\lambda I)^+H_{Cj}
 \right).
 }
 \]
-If a cheap Hessian surrogate \(\widetilde H_t\) already exists, it may define a Schur surrogate ladder over the same nested windows used below:
+If a cheap Hessian surrogate \(\widetilde H_t\) already exists, it may define a Schur surrogate ladder over the typed nested windows used below:
 \[
 \boxed{
-\widehat{\delta E}_{j,\mathrm{Schur}}^{(m)}(t)
+\widehat{\delta E}_{j,\mathrm{Schur}}^{[s]}(t)
 :=
 \frac12\theta_{t,j}^2
 \left[
 \widetilde H_{jj}
 -
-\widetilde H_{jW_j^{(m)}}
+\widetilde H_{jW_j^{[s]}}
 \left(
-\widetilde H_{W_j^{(m)}W_j^{(m)}}+\lambda I
+\widetilde H_{W_j^{[s]}W_j^{[s]}}+\lambda I
 \right)^+
-\widetilde H_{W_j^{(m)}j}
+\widetilde H_{W_j^{[s]}j}
 \right].
 }
 \]
-For positive semidefinite \(\widetilde H_t+\lambda I\),
+The same cache also exposes a commutation-aware split,
 \[
-\widehat{\delta E}_{j,\mathrm{Schur}}^{(0)}
+\begin{aligned}
+\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{comm}}(t)
+&:=
+\frac12\theta_{t,j}^2
+\left[
+\widetilde H_{jj}
+-
+\widetilde H_{jW_{\mathrm{comm}}(j)}
+\left(
+\widetilde H_{W_{\mathrm{comm}}(j)W_{\mathrm{comm}}(j)}+\lambda I
+\right)^+
+\widetilde H_{W_{\mathrm{comm}}(j)j}
+\right],\\[1mm]
+\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{curv}}(t)
+&:=
+\frac12\theta_{t,j}^2
+\left[
+\widetilde H_{jj}
+-
+\widetilde H_{j(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))}
+\left(
+\widetilde H_{(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))}+\lambda I
+\right)^+
+\widetilde H_{(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))j}
+\right].
+\end{aligned}
+\]
+If \(\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{comm}}\) is already small, the deletion has low-risk flat-sector Schur evidence. If only \(\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{curv}}\) is small, the deletion has higher-risk curvature-mediated evidence and must escalate. If neither is small, reject or defer. This split avoids measurement-heavy ablation while preserving the distinction between flat-sector compensation and noncommuting reparameterization. For positive semidefinite \(\widetilde H_t+\lambda I\),
+\[
+\widehat{\delta E}_{j,\mathrm{Schur}}^{[0]}
 \ge
-\widehat{\delta E}_{j,\mathrm{Schur}}^{(1)}
+\widehat{\delta E}_{j,\mathrm{Schur}}^{[1]}
 \ge
 \cdots
 \ge
-\widehat{\delta E}_{j,\mathrm{Schur}}^{(M)}.
+\widehat{\delta E}_{j,\mathrm{Schur}}^{[M]}.
 \]
 This is optional simulation or quasi-Newton evidence. The default static-ADAPT trial is the remove-refit ladder below.
 
@@ -2404,24 +2814,24 @@ E(\mathcal O_t,\theta_t^+).
 A quasi-Newton surrogate may estimate the compensated deletion cost
 \[
 \boxed{
-\widetilde q_B^{(m)}(t)
+\widetilde q_B^{[s]}(t)
 :=
 \frac12\theta_B^\top
 \left[
 \widetilde H_{BB}
 -
-\widetilde H_{BW_B^{(m)}}
+\widetilde H_{BW_B^{[s]}}
 \left(
-\widetilde H_{W_B^{(m)}W_B^{(m)}}+\lambda I
+\widetilde H_{W_B^{[s]}W_B^{[s]}}+\lambda I
 \right)^+
-\widetilde H_{W_B^{(m)}B}
+\widetilde H_{W_B^{[s]}B}
 \right]
 \theta_B,
 }
 \]
-over nested compensator windows
+over block analogues of the typed compensator windows defined below,
 \[
-\varnothing=W_B^{(0)}\subset W_B^{(1)}\subset\cdots\subset W_B^{(M)}
+\varnothing=W_B^{[0]}\subset W_B^{[1]}\subset\cdots\subset W_B^{[M_B]}
 \subseteq [n]\setminus B.
 \]
 For positive semidefinite \(\widetilde H_t\), the sequence should be
@@ -2500,9 +2910,9 @@ Thus the static-ADAPT controller chain is
 The final confidence-controlled accept rule remains
 \[
 \boxed{
-\widehat{\delta E}_B^{(m,N)}
+\widehat{\delta E}_B^{[s,N]}
 +
-z_\alpha\widehat\sigma_B^{(m,N)}
+z_\alpha\widehat\sigma_B^{[s,N]}
 \le
 \Delta_{\mathrm{pr}}^{\mathrm{tol}}(t).
 }
@@ -2510,38 +2920,70 @@ z_\alpha\widehat\sigma_B^{(m,N)}
 The surrogate may increase prune pressure intelligently; it may not replace
 remove-refit energy safety.
 
-For each \(j\in\mathcal P_t^{(0)}\), let \(\mathcal O_{t,-j}^+\) denote the scaffold obtained from \(\mathcal O_t^+\) by deleting coordinate \(j\), and let \((\theta_t^+)_{-j}\) be \(\theta_t^+\) with the same entry removed. Use nested compensating refit windows
+For each \(j\in\mathcal P_t^{(0)}\), let \(\mathcal O_{t,-j}^+\) denote the scaffold obtained from \(\mathcal O_t^+\) by deleting coordinate \(j\), and let \((\theta_t^+)_{-j}\) be \(\theta_t^+\) with the same entry removed. Define the retained-index universe \(I_{-j}:=\{1,\dots,n_t^+\}\setminus\{j\}\), identified with the coordinates of \(\mathcal O_{t,-j}^+\) after the obvious index shift. The typed compensator pools are
 \[
-\varnothing
-=
-W_j^{(0)}
-\subset
-W_j^{(1)}
-\subset
-\cdots
-\subset
-W_j^{(M)}
-\subseteq
-\{1,\dots,n_t^+-1\}.
+\begin{aligned}
+W_{\mathrm{comm}}(j)
+&:=\{i\in I_{-j}:\Omega_{m_im_j}=1,\ \mathsf C_{m_im_j}=1\},\\
+W_{\mathrm{corr}}(j;t)
+&:=\{i\in I_{-j}:i\text{ is historically correlated with }j\text{ by amplitude motion, gradient motion, or tangent overlap}\},\\
+W_{\mathrm{nc}}(j)
+&:=\{i\in I_{-j}:\Omega_{m_im_j}=1,\ \mathsf C_{m_im_j}=0\},\\
+W_{\mathrm{age}}(j;t)
+&:=\{i\in I_{-j}:i\text{ is retained by the maturity/old-coordinate rule}\}.
+\end{aligned}
 \]
+For any pool \(W\subseteq I_{-j}\), write \(W^\rho\) for the first \(\lceil \rho |W|\rceil\) records under the fixed compensator priority order for that pool, with \(\rho\in[0,1]\). Use the typed nested compensating refit ladder
+\[
+\boxed{
+\varnothing=W_j^{[0]}
+\subset
+W_j^{[1]}
+\subset
+W_j^{[2]}
+\subset
+W_j^{[3]}
+\subset
+W_j^{[4]}
+\subseteq I_{-j},
+}
+\]
+with
+\[
+\begin{aligned}
+W_j^{[0]}&:=\varnothing,
+&&\text{frozen deletion only},\\
+W_j^{[1]}&:=W_{\mathrm{comm}}^{\rho_1}(j),
+&&\text{local commuting compensators only},\\
+W_j^{[2]}&:=W_{\mathrm{comm}}^{\rho_2}(j)\cup W_{\mathrm{corr}}^{\rho_2}(j;t),
+&&\text{commuting plus correlated compensators},\\
+W_j^{[3]}&:=W_{\mathrm{comm}}^{\rho_3}(j)\cup W_{\mathrm{corr}}^{\rho_3}(j;t)\cup W_{\mathrm{nc}}^{\rho_3}(j),
+&&\text{previous rungs plus noncommuting compensators},\\
+W_j^{[4]}&:=W_j^{[3]}\cup W_{\mathrm{age}}^{\rho_4}(j;t)\cup W_{\mathrm{term}}(j;t),
+&&\text{scheduled full or broad terminal window}.
+\end{aligned}
+\]
+Here \(0\le\rho_1\le\rho_2\le\rho_3\le\rho_4\le1\), and \(W_{\mathrm{term}}(j;t)\subseteq I_{-j}\) is the optional broad terminal or scheduled-compression window; terminal compression may set \(W_{\mathrm{term}}(j;t)=I_{-j}\). Recovery before opening \(W_{\mathrm{nc}}\) is classified as flat-sector redundancy. Recovery only after opening noncommuting compensators is classified as curvature-compensated recovery: it may be valid, but it is higher risk because the surviving scaffold uses frame-rotating directions to compensate for the deleted coordinate.
+
 The exact remove-refit ladder is
 \[
 \boxed{
-\delta E_j^{(m)}(t)
+\delta E_j^{[s]}(t)
 :=
 \min_{\xi\in\Theta_{\mathcal O_{t,-j}^+}}
 \left\{
 E(\mathcal O_{t,-j}^+,\xi):
 \xi_i=((\theta_t^+)_{-j})_i
-\ \forall i\notin W_j^{(m)}
+\ \forall i\notin W_j^{[s]}
 \right\}
 -
-E(\mathcal O_t^+,\theta_t^+).
+E(\mathcal O_t^+,\theta_t^+),
+\qquad s\in\{0,1,2,3,4\}.
 }
 \]
 The first rung is frozen ablation,
 \[
-\delta E_j^{(0)}(t)
+\delta E_j^{[0]}(t)
 =
 E(\mathcal O_{t,-j}^+,(\theta_t^+)_{-j})
 -
@@ -2550,82 +2992,73 @@ E(\mathcal O_t^+,\theta_t^+),
 and, assuming comparable optimization at each rung,
 \[
 \boxed{
-\delta E_j^{(0)}(t)
+\delta E_j^{[0]}(t)
 \ge
-\delta E_j^{(1)}(t)
+\delta E_j^{[1]}(t)
 \ge
-\cdots
+\delta E_j^{[2]}(t)
 \ge
-\delta E_j^{(M)}(t)
+\delta E_j^{[3]}(t)
+\ge
+\delta E_j^{[4]}(t)
 \ge
 \delta E_j^\star(t).
 }
 \]
 This is the static analogue of a Schur ladder without pretending that a full Hessian was measured.
 
-Append and prune use separate refit breadth schedules. Append may shrink its inherited old-coordinate fraction with maturity, while prune broadens compensating windows with maturity:
+Append and prune use separate refit breadth schedules. Append may shrink its inherited old-coordinate fraction with maturity, while prune broadens typed compensating windows with maturity:
 \[
 \rho_W^{\mathrm{app}}(t)\downarrow,
 \qquad
 \rho_W^{\mathrm{pr}}(t)\uparrow.
 \]
-A practical construction is
-\[
-W_j^{(m)}
-:=
-W_{\mathrm{loc}}^{(m)}(j)
-\cup
-W_{\mathrm{corr}}^{(m)}(j;t)
-\cup
-W_{\mathrm{age}}^{(m,-j)}(t),
-\]
-where later rungs retain larger local, correlated, and old-coordinate compensator sets. Scheduled terminal or heavy-compression passes may use \(W_j^{(M)}=\{1,\dots,n_t^+-1\}\).
 
-In a shot-estimated route, rung \(m\) with shot budget \(N\) uses the paired remove-refit estimator
+In a shot-estimated route, typed rung \(s\) with shot budget \(N\) uses the paired remove-refit estimator
 \[
-\widehat\theta_{-j}^{(m,N)}
+\widehat\theta_{-j}^{[s,N]}
 :=
 \arg\min_{\xi\in\Theta_{\mathcal O_{t,-j}^+}}
 \left\{
 \widehat E_N(\mathcal O_{t,-j}^+,\xi):
 \xi_i=((\theta_t^+)_{-j})_i
-\ \forall i\notin W_j^{(m)}
+\ \forall i\notin W_j^{[s]}
 \right\},
 \]
 and
 \[
 \boxed{
-\widehat{\delta E}_{j}^{(m,N)}
+\widehat{\delta E}_{j}^{[s,N]}
 :=
-\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)})
+\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]})
 -
 \widehat E_N(\mathcal O_t^+,\theta_t^+).
 }
 \]
 Use paired Pauli-group measurement, shared random seeds, or common-shot bookkeeping where possible, so that the variance of the difference is estimated directly:
 \[
-\widehat\sigma_{j}^{2}(m,N)
+\widehat\sigma_{j}^{2}(s,N)
 :=
 \widehat{\operatorname{Var}}
 \left[
-\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)})
+\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]})
 -
 \widehat E_N(\mathcal O_t^+,\theta_t^+)
 \right].
 \]
 Define the upper and lower confidence bounds
 \[
-U_j^{(m,N)}
+U_j^{[s,N]}
 :=
-\widehat{\delta E}_{j}^{(m,N)}
+\widehat{\delta E}_{j}^{[s,N]}
 +
-z_\alpha\widehat\sigma_j(m,N),
+z_\alpha\widehat\sigma_j(s,N),
 \qquad
-L_j^{(m,N)}
+L_j^{[s,N]}
 :=
-\widehat{\delta E}_{j}^{(m,N)}
+\widehat{\delta E}_{j}^{[s,N]}
 -
-z_\alpha\widehat\sigma_j(m,N).
+z_\alpha\widehat\sigma_j(s,N).
 \]
 
 The recovery tolerance is absolute, shot-aware, and scale-aware, not automatically tied to the last admitted gain:
@@ -2644,38 +3077,62 @@ c_{\mathrm{rel}}|E_t^+-E_{\mathrm{target}}|
 \]
 dropping unavailable terms from the maximum. Define
 \[
-\Gamma_{\mathrm{ret}}(j,t;m,N)
+\Gamma_{\mathrm{ret}}(j,t;s,N)
 :=
 \mathbf 1[\Delta_{\mathrm{adm}}(t)<\Delta_{\mathrm{ret,on}}]
 \vee
 \mathbf 1\!\left[
 E_t^-
 -
-\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)})
+\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]})
 \ge
 \eta_{\mathrm{ret}}\Delta_{\mathrm{adm}}(t)
 +
-z_\alpha\widehat\sigma_j(m,N)
+z_\alpha\widehat\sigma_j(s,N)
 \right].
 \]
+Define the stronger retained-gain guard \(\Gamma_{\mathrm{ret}}^{\mathrm{strong}}(j,t;s,N)\) by replacing \(\eta_{\mathrm{ret}}\) in \(\Gamma_{\mathrm{ret}}\) with a stricter value \(\eta_{\mathrm{ret}}^{\mathrm{strong}}\ge\eta_{\mathrm{ret}}\), and let \(\operatorname{CompressionMode}_t\in\{0,1\}\) denote a scheduled high-confidence compression pass. For curvature-compensated rungs, define the stricter confirmation guard
+\[
+\boxed{
+\Gamma_{\mathrm{curv}}(j,t;s,N)
+:=
+\mathbf 1[s\le2]
+\vee
+\mathbf 1[N\ge N_{\mathrm{hi}}]
+\vee
+\mathbf 1[s=4]
+\vee
+\mathbf 1\!\left[\frac{|W_j^{[s]}|}{|I_{-j}|+\varepsilon}\ge\rho_{\mathrm{near}}\right]
+\vee
+\mathbf 1\!\left[U_j^{[s,N]}\le \gamma_{\mathrm{curv}}\Delta_{\mathrm{pr}}^{\mathrm{tol}}(t)\right]
+\vee
+\mathbf 1\!\left[\Gamma_{\mathrm{ret}}^{\mathrm{strong}}(j,t;s,N)=1\right]
+\vee
+\mathbf 1[\operatorname{CompressionMode}_t=1],
+}
+\]
+where \(0<\gamma_{\mathrm{curv}}<1\) and the stricter curvature settings are scheduled from the bounded policy weight \(\beta_{\mathrm{curv\_recover}}\). Thus any accepted rung that has opened noncommuting compensators must be backed by at least one of a higher shot budget, terminal or near-terminal window, smaller prune tolerance, stronger retained-gain requirement, or scheduled compression mode. Recovery through noncommuting compensators is not interpreted as proof of redundancy; it is interpreted as a successful curvature-mediated reparameterization and therefore requires stricter confirmation.
+
 The rung decision is the trichotomy
 \[
 \boxed{
-\mathsf D_j^{(m,N)}
+\mathsf D_j^{[s,N]}
 :=
 \begin{cases}
 \mathrm{accept},
 &
-U_j^{(m,N)}
+U_j^{[s,N]}
 \le
 \Delta_{\mathrm{pr}}^{\mathrm{tol}}(t)
 \ \wedge\
-\Gamma_{\mathrm{ret}}(j,t;m,N)=1,
+\Gamma_{\mathrm{ret}}(j,t;s,N)=1
+\ \wedge\
+\Gamma_{\mathrm{curv}}(j,t;s,N)=1,
 \\[1mm]
 \mathrm{reject},
 &
-m=M,\ N=N_{\mathrm{hi}},\
-L_j^{(m,N)}
+s=4,\ N=N_{\mathrm{hi}},\
+L_j^{[s,N]}
 >
 \Delta_{\mathrm{pr}}^{\mathrm{tol}}(t),
 \\[1mm]
@@ -2685,7 +3142,7 @@ L_j^{(m,N)}
 \end{cases}
 }
 \]
-Escalation may increase \(N\), move from \(W_j^{(m)}\) to \(W_j^{(m+1)}\), or defer to a scheduled compression pass. The final prune rule is
+If the first accepted rung has \(s\le2\), set \(\operatorname{recovery\_class}_j=\mathrm{flat\_redundant}\). If the first accepted rung has \(s\ge3\), set \(\operatorname{recovery\_class}_j=\mathrm{curvature\_compensated}\). If all scheduled rungs reject or defer without acceptance, set \(\operatorname{recovery\_class}_j=\mathrm{failed}\). Escalation may increase \(N\), move from \(W_j^{[s]}\) to \(W_j^{[s+1]}\), or defer to a scheduled compression pass. The final prune rule is
 \[
 \operatorname{Prune}_j(t)=1
 \Longleftrightarrow
@@ -2693,14 +3150,14 @@ Escalation may increase \(N\), move from \(W_j^{(m)}\) to \(W_j^{(m+1)}\), or de
 \ \wedge\
 j\in\mathcal M_t
 \ \wedge\
-\exists(m,N):
+\exists(s,N):
 j\in\mathcal P_t^{(0)}
 \ \wedge\
-\mathsf D_j^{(m,N)}=\mathrm{accept}.
+\mathsf D_j^{[s,N]}=\mathrm{accept}.
 \]
 The cheap score, amplitude history, compensability, tangent overlap, and optional Schur surrogate are nomination and escalation guides only. They raise compression pressure by deciding what to try next, not by weakening the recovery requirement.
 
-Before remove-refit trials, store the exact rollback snapshot \(\Xi_t^{\mathrm{pr}}:=(\mathcal O_t^+,\theta_t^+,E_t^+,\{c_i(t)\}_i,\text{current local optimizer state})\). If \(\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)=0\) or \(\mathcal P_t^{(0)}=\varnothing\), no prune trial is launched and the committed branch state remains \((\mathcal O_t^+,\theta_t^+,E_t^+)\). Otherwise test candidates in nomination order up to the configured probe cap. If a prune is accepted, commit \((\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)},\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{(m,N)}))\) as the new branch state and delete the metadata carried by coordinate \(j\). If it is rejected, restore the branch state exactly to \(\Xi_t^{\mathrm{pr}}\), set \(c_j(t)\leftarrow c_{\mathrm{cool}}\), and continue according to the configured candidate budget. Hence prune failure never invalidates an already committed admission, and rollback is exact.
+Before remove-refit trials, store the exact rollback snapshot \(\Xi_t^{\mathrm{pr}}:=(\mathcal O_t^+,\theta_t^+,E_t^+,\{c_i(t)\}_i,\text{current local optimizer state})\). If \(\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)=0\) or \(\mathcal P_t^{(0)}=\varnothing\), no prune trial is launched and the committed branch state remains \((\mathcal O_t^+,\theta_t^+,E_t^+)\). Otherwise test candidates in nomination order up to the configured probe cap. If a prune is accepted, commit \((\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]},\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]}))\) as the new branch state, write \((j,s,N,\operatorname{recovery\_class}_j)\) to the branch prune-event log, and then delete the live metadata carried by coordinate \(j\). If it is rejected, restore the branch state exactly to \(\Xi_t^{\mathrm{pr}}\), set \(c_j(t)\leftarrow c_{\mathrm{cool}}\), and continue according to the configured candidate budget. Hence prune failure never invalidates an already committed admission, and rollback is exact.
 
 ### 11.5.2 Beam-adapt over scaffold alternatives: branch state, pruning, and effective selector
 In this section beam-adapt is \textbf{purely structural}: each branch carries an alternative ADAPT scaffold together with its locally refit amplitudes. There is no time checkpoint, probe rollout, or projected-dynamics integral in this section; those belong to the separate time-dynamics beam surface developed later.
@@ -2770,12 +3227,6 @@ The resulting local shortlist and retained admission set are
 \]
 When a branch-local rerank shell is judged tie-degenerate, the retained admission set may be replaced by a transient tie-shell selector.\footnote{For example, if \(r_{b,\max}\in\arg\max_{r\in\mathcal S_3(\mathfrak b)}S_3(r;\mathfrak b)\), one may define \(\mathcal T_{\mathrm{tie}}(\mathfrak b):=\{\,r\in\mathcal S_3(\mathfrak b): S_3(r;\mathfrak b)\ge \max(\eta_{\mathrm{tie}}\,S_3(r_{b,\max};\mathfrak b),\,S_3(r_{b,\max};\mathfrak b)-\delta_{\mathrm{tie}})\,\}\) and replace \(\mathcal A_b\) by a retained subset \(\mathcal A_b^{\mathrm{tie}}\subseteq \mathcal T_{\mathrm{tie}}(\mathfrak b)\) with \(1\le |\mathcal A_b^{\mathrm{tie}}|\le B_{\mathrm{tie}}(t_b)\), chosen by descending \(S_3(\cdot;\mathfrak b)\).}
 
-% [ARCHAIC/REVIEW: split-aware promotion machinery.]
-% Origin: §11.1 split family definition.
-% Status: removed from the main beam surface and retained only for provenance.
-% If reinstated, it should act on children of a single generator family at fixed position p,
-% not on unrelated branch children from different global generators.
-
 \textbf{(ii) Materialize either stop or one new admission.}
 The proposal family is \(\mathcal Q(b)=\{\mathrm{stop}\}\cup\mathcal A_b\). The symbol \(\mathrm{stop}\) terminates the scaffold as-is, while each \(r=(m,p)\in\mathcal A_b\) inserts one new generator into the branch and refits. If \(\mathcal O_b=(m_{b,1},\dots,m_{b,n_b})\) and \(0\le p\le n_b\), then the scaffold insertion map is \(\operatorname{Insert}(\mathcal O_b,m,p)=(m_{b,1},\dots,m_{b,p},m,m_{b,p+1},\dots,m_{b,n_b})\), the insertion index transport is \(I_p(j)=\begin{cases} j,&1\le j\le p,\\ j+1,&p<j\le n_b, \end{cases}\), and the zero-lifted parameter vector is \(\theta_b^{\uparrow(r)}=(\theta_{b,1},\dots,\theta_{b,p},0,\theta_{b,p+1},\dots,\theta_{b,n_b})\).
 
@@ -2786,7 +3237,7 @@ Then, for \(r=(m,p)\) and \(\mathcal O_b\oplus_p m:=\operatorname{Insert}(\mathc
 The transfer map is \(\mathcal T(\mathfrak b,\mathrm{stop})=\mathfrak b'\) with \(\mathcal H_{b'}=\mathcal H_b\), \(\mathcal O_{b'}=\mathcal O_b\), \(\theta_{b'}=\theta_b\), \(E_{b'}=E_b\), \(d_{b'}=d_b\), \(S_{b'}^{\mathrm{cum}}=S_b^{\mathrm{cum}}\), \(K_{b'}^{\mathrm{cum}}=K_b^{\mathrm{cum}}\), \(\mathrm{status}_{b'}=\mathrm{terminal}\), and \(\mathrm{term}_{b'}=\begin{cases} \mathrm{empty},&\mathcal A_b=\varnothing,\\ \mathrm{stop},&\mathcal A_b\neq\varnothing. \end{cases}\) For \(r=(m,p)\), \(\mathcal T(\mathfrak b,r)=\mathfrak b'\) with \(\mathcal O_{b'}=\operatorname{Insert}(\mathcal O_b,m,p)\), \(\theta_{b'}=\operatorname{Refit}_{W_r}(\theta_b;r)\), \(\mathcal H_{b'}=(\mathcal H_b,r)\), \(E_{b'}=E(\theta_{b'};\mathcal O_{b'})\), \(d_{b'}=d_b+1\), \(S_{b'}^{\mathrm{cum}}=S_b^{\mathrm{cum}}+S_3(r;\mathfrak b)\), \(K_{b'}^{\mathrm{cum}}=K_b^{\mathrm{cum}}+K_3(r;\mathfrak b)\), \(\mathrm{status}_{b'}=\begin{cases} \mathrm{terminal},&d_{b'}\ge d_{\max}\ \text{or}\ \mathcal A_{b'}=\varnothing,\\ \mathrm{frontier},&d_{b'}<d_{\max}\ \text{and}\ \mathcal A_{b'}\neq\varnothing, \end{cases}\), and \(\mathrm{term}_{b'}=\begin{cases} \mathrm{depth\_cap},&d_{b'}\ge d_{\max},\\ \mathrm{empty},&d_{b'}<d_{\max}\ \text{and}\ \mathcal A_{b'}=\varnothing,\\ \varnothing,&d_{b'}<d_{\max}\ \text{and}\ \mathcal A_{b'}\neq\varnothing. \end{cases}\)
 where \(\mathcal A_{b'}\) is recomputed from step (i) on the child branch itself. So a non-stop child is exactly one more ADAPT admission applied to the parent scaffold, followed by the inherited-window refit already defined above, and its cumulative \(K\)-coordinate is updated by the admitted branch-local Phase-3 selector burden \(K_3(r;\mathfrak b)\). If \(\mathcal A_b=\varnothing\), then \(\mathcal Q(b)=\{\mathrm{stop}\}\) and the branch contributes only a terminal child.
 
-Implementation-facing rollback law: before materializing \(r=(m,p)\), store the branch snapshot \(\Xi_b=(\mathcal O_b,\theta_b,E_b,\mathcal H_b,S_b^{\mathrm{cum}},K_b^{\mathrm{cum}},\text{optimizer memory})\). If the post-refit energy violates \(E_{b'}>E_b+\epsilon_{\mathrm{rb}}\), the parameter rollback mode restores only the zero-lifted pre-refit parameters on the enlarged scaffold, while the structural rollback mode rejects the admission and restores \(\Xi_b\) exactly. Thus insertion, beam branching, batching, and pruning remain problem-generic, while Optuna may tune the insertion trigger, rollback mode, and \(\epsilon_{\mathrm{rb}}\) as controller-policy parameters rather than Hamiltonian-specific exceptions.
+Branch-local rollback law: before materializing \(r=(m,p)\), store the branch snapshot \(\Xi_b=(\mathcal O_b,\theta_b,E_b,\mathcal H_b,S_b^{\mathrm{cum}},K_b^{\mathrm{cum}},\text{optimizer memory})\). If the post-refit energy violates \(E_{b'}>E_b+\epsilon_{\mathrm{rb}}\), the parameter rollback mode restores only the zero-lifted pre-refit parameters on the enlarged scaffold, while the structural rollback mode rejects the admission and restores \(\Xi_b\) exactly. Thus insertion, beam branching, batching, and pruning remain problem-generic, while an outer controller-tuning layer may tune the insertion trigger, rollback mode, and \(\epsilon_{\mathrm{rb}}\) as policy parameters rather than Hamiltonian-specific exceptions.
 
 \textbf{(iii) Classify, deduplicate, and prune the scaffold children.}
 The frontier and terminal descendants of branch \(b\) are \(\mathfrak C_b^{\mathrm{front}}=\{\mathfrak b' : \mathfrak b'=\mathcal T(\mathfrak b,r),\ r\in\mathcal A_b,\ \mathrm{status}_{b'}=\mathrm{frontier}\}\) and \(\mathfrak C_b^{\mathrm{term}}=\{\mathfrak b' : \mathfrak b'=\mathcal T(\mathfrak b,q),\ q\in\mathcal Q(b),\ \mathrm{status}_{b'}=\mathrm{terminal}\}\). Two branches are treated as duplicates when they represent the same scaffold and essentially the same refit point, for example under the fingerprint \(\operatorname{rnd}_{10}(x):=10^{-10}\operatorname{round}(10^{10}x)\), \(\operatorname{round}_{10}(\theta_b):=\bigl(\operatorname{rnd}_{10}(\theta_{b,1}),\dots,\operatorname{rnd}_{10}(\theta_{b,n_b})\bigr)\), and \(\mathrm{fp}(\mathfrak b)=\bigl(d_b,\operatorname{labels}(\mathcal O_b),\operatorname{round}_{10}(\theta_b)\bigr)\). Among near-equivalent branches, keep the one with best lexicographic prune key \(\pi_{\mathrm{prune}}(\mathfrak b)=\bigl(E_b,-S_b^{\mathrm{cum}},K_b^{\mathrm{cum}},|\mathcal O_b|,\operatorname{labels}(\mathcal O_b),\operatorname{round}_{10}(\theta_b),\operatorname{id}_b\bigr)\).
@@ -2988,12 +3439,11 @@ K_k
 &=\left[\Re\!\Bigl(\langle\psi_k|\widetilde A_{k,\mu}\widetilde A_{k,\nu}|\psi_k\rangle-\langle\widetilde A_{k,\mu}\rangle_{\psi_k}\langle\widetilde A_{k,\nu}\rangle_{\psi_k}\Bigr)+(\Lambda_k)_{\mu\nu}\right]_{\mu,\nu=1}^{N_k},\\[1mm]
 \mathfrak m_k(v)
 &:=\|\bar T_kv-\bar b_k\|_2^2+v^{\top}\Lambda_kv\\
-&=\left\|\sum_{\mu=1}^{N_k}v_\mu\bigl[-i(\widetilde A_{k,\mu}-\langle\widetilde A_{k,\mu}\rangle_{\psi_k})|\psi_k\rangle\bigr]+i(H_k^{\sharp}-E_{\psi_k,k}^{\sharp})|\psi_k\rangle\right\|_2^2\\
-&=\sum_{\mu,\nu=1}^{N_k}v_\mu(K_k)_{\mu\nu}v_\nu-2\sum_{\mu=1}^{N_k}v_\mu(f_k)_\mu+\langle\psi_k|(H_k^{\sharp}-E_{\psi_k,k}^{\sharp})^2|\psi_k\rangle,\\[1mm]
-\mathcal Q_k(v)
-&:=2v^{\top}f_k-v^{\top}G_kv\\
-&=2\Re\!\left\langle\sum_{\mu=1}^{N_k}v_\mu\bigl[-i(\widetilde A_{k,\mu}-\langle\widetilde A_{k,\mu}\rangle_{\psi_k})|\psi_k\rangle\bigr],-i(H_k^{\sharp}-E_{\psi_k,k}^{\sharp})|\psi_k\rangle\right\rangle\\
-&\qquad-\left\|\sum_{\mu=1}^{N_k}v_\mu\bigl[-i(\widetilde A_{k,\mu}-\langle\widetilde A_{k,\mu}\rangle_{\psi_k})|\psi_k\rangle\bigr]\right\|_2^2,\\[1mm]
+&=v^{\top}K_kv-2v^{\top}f_k+\operatorname{Var}_{\psi_k}(H_k^{\sharp}),\\[1mm]
+\dot\theta_k^{\mathrm{LS}}
+&\in \operatorname*{arg\,min}_{v\in\mathbb R^{N_k}}\mathfrak m_k(v),\\
+K_k\dot\theta_k^{\mathrm{LS}}
+&=f_k,\\[1mm]
 \dot\theta_k
 &:=K_{k,\tau,\varepsilon}^{\oplus}f_k\\
 &=(G_k+\Lambda_k)_{\tau,\varepsilon}^{\oplus}f_k,\\[1mm]
@@ -3003,10 +3453,23 @@ K_k
 \end{aligned}
 $$
 
-Equivalently, the damped implementation solve may be written in condensed form as $K_k\dot\theta_k=f_k$ with $K_{k,\tau,\varepsilon}^{\oplus}$ used in the actual velocity, while the intrinsic unregularized projective optimum is $\dot\theta_k^{\mathrm{proj}}:=G_{k,\tau}^{\dagger}f_k$ with $\mathcal Q_k(\dot\theta_k^{\mathrm{proj}})=f_k^{\top}G_{k,\tau}^{\dagger}f_k$.\footnote{McLachlan derivation, in condensed inline form: for real parameters, \(\frac{d}{dt}|\psi(\theta(t))\rangle=\sum_j\dot\theta_j|\partial_j\psi\rangle\), while the exact Schrödinger velocity is \(|b\rangle=-iH|\psi\rangle\), or horizontally \(\bar b=Q_\psi|b\rangle\). McLachlan chooses \(\dot\theta\) to minimize \(\mathcal R(\dot\theta)=\|\sum_j\dot\theta_j|\partial_j\psi\rangle-|b\rangle\|^2\). If \(|a(\dot\theta)\rangle=\sum_j\dot\theta_j|\partial_j\psi\rangle\), then \(\mathcal R=\langle a-b|a-b\rangle=\langle a|a\rangle-\langle a|b\rangle-\langle b|a\rangle+\langle b|b\rangle\). Since \(\dot\theta_j\in\mathbb R\), \(\langle a|a\rangle=\sum_{j,k}\dot\theta_j\dot\theta_k\langle\partial_j\psi|\partial_k\psi\rangle\), and \(\langle a|b\rangle+\langle b|a\rangle=2\sum_j\dot\theta_j\Re\langle\partial_j\psi|b\rangle\). Defining \(K_{jk}:=\Re\langle\partial_j\psi|\partial_k\psi\rangle\) and \(f_j:=\Re\langle\partial_j\psi|b\rangle=\Re\langle\partial_j\psi|-iH|\psi\rangle\), one obtains \(\mathcal R(\dot\theta)=\sum_{j,k}\dot\theta_jK_{jk}\dot\theta_k-2\sum_j\dot\theta_jf_j+\langle b|b\rangle\). Differentiating with respect to \(\dot\theta_i\) gives \(\partial_{\dot\theta_i}\sum_{j,k}\dot\theta_jK_{jk}\dot\theta_k=\sum_{j,k}(\delta_{ij}K_{jk}\dot\theta_k+\dot\theta_jK_{jk}\delta_{ik})=\sum_kK_{ik}\dot\theta_k+\sum_j\dot\theta_jK_{ji}=2\sum_kK_{ik}\dot\theta_k\), using \(K_{ji}=K_{ij}\), while \(\partial_{\dot\theta_i}[-2\sum_j\dot\theta_jf_j]=-2f_i\) and \(\partial_{\dot\theta_i}\langle b|b\rangle=0\). Setting the derivative to zero gives \(2\sum_kK_{ik}\dot\theta_k-2f_i=0\), hence \(\sum_kK_{ik}\dot\theta_k=f_i\), i.e. \(K\dot\theta=f\).}
+Equivalently, the damped implementation velocity is the stabilized least-squares solve \(K_{k,\tau,\varepsilon}^{\oplus}f_k\), while \(\dot\theta_k^{\mathrm{LS}}\) denotes the formal normal-equation solution \(K_k\dot\theta_k^{\mathrm{LS}}=f_k\).\footnote{McLachlan derivation, in condensed inline form: for real parameters, \(\frac{d}{dt}|\psi(\theta(t))\rangle=\sum_j\dot\theta_j|\partial_j\psi\rangle\), while the exact Schrödinger velocity is \(|b\rangle=-iH|\psi\rangle\), or horizontally \(\bar b=Q_\psi|b\rangle\). McLachlan chooses \(\dot\theta\) to minimize \(\mathcal R(\dot\theta)=\|\sum_j\dot\theta_j|\partial_j\psi\rangle-|b\rangle\|^2\). If \(|a(\dot\theta)\rangle=\sum_j\dot\theta_j|\partial_j\psi\rangle\), then \(\mathcal R=\langle a-b|a-b\rangle=\langle a|a\rangle-\langle a|b\rangle-\langle b|a\rangle+\langle b|b\rangle\). Since \(\dot\theta_j\in\mathbb R\), \(\langle a|a\rangle=\sum_{j,k}\dot\theta_j\dot\theta_k\langle\partial_j\psi|\partial_k\psi\rangle\), and \(\langle a|b\rangle+\langle b|a\rangle=2\sum_j\dot\theta_j\Re\langle\partial_j\psi|b\rangle\). Defining \(K_{jk}:=\Re\langle\partial_j\psi|\partial_k\psi\rangle\) and \(f_j:=\Re\langle\partial_j\psi|b\rangle=\Re\langle\partial_j\psi|-iH|\psi\rangle\), one obtains \(\mathcal R(\dot\theta)=\sum_{j,k}\dot\theta_jK_{jk}\dot\theta_k-2\sum_j\dot\theta_jf_j+\langle b|b\rangle\). Differentiating with respect to \(\dot\theta_i\) gives \(\partial_{\dot\theta_i}\sum_{j,k}\dot\theta_jK_{jk}\dot\theta_k=\sum_{j,k}(\delta_{ij}K_{jk}\dot\theta_k+\dot\theta_jK_{jk}\delta_{ik})=\sum_kK_{ik}\dot\theta_k+\sum_j\dot\theta_jK_{ji}=2\sum_kK_{ik}\dot\theta_k\), using \(K_{ji}=K_{ij}\), while \(\partial_{\dot\theta_i}[-2\sum_j\dot\theta_jf_j]=-2f_i\) and \(\partial_{\dot\theta_i}\langle b|b\rangle=0\). Setting the derivative to zero gives \(2\sum_kK_{ik}\dot\theta_k-2f_i=0\), hence \(\sum_kK_{ik}\dot\theta_k=f_i\), i.e. \(K\dot\theta=f\).}
 
-The spectral solve convention separates the algebraic inverse used in exact residual identities from the damped implementation inverse used for propagation.\footnote{Symmetry and spectrum: in exact arithmetic, \(K_{ij}=\Re\langle\partial_i\psi|\partial_j\psi\rangle\) and \(K_{ji}=\Re\langle\partial_j\psi|\partial_i\psi\rangle=\Re(\langle\partial_i\psi|\partial_j\psi\rangle^*)=K_{ij}\), so \(K=K^\top\). Measured, finite-shot, finite-difference, or roundoff estimates may give \(K\ne K^\top\), so the real geometric object is restored by \(K_s=\frac12(K+K^\top)\). The antisymmetric part \(A=\frac12(K-K^\top)\) does not contribute to the real least-squares quadratic: for real \(x\), \(x^\top A x=(x^\top A x)^\top=x^\top A^\top x=x^\top(-A)x=-x^\top A x\), hence \(x^\top A x=0\). Keeping the antisymmetric part only corrupts the spectral analysis. Since \(K_s=K_s^\top\), the real spectral theorem gives \(K_s=V\operatorname{diag}(s_1,\ldots,s_p)V^\top\), with \(V^\top V=VV^\top=I\). Writing \(v_a\) for the \(a\)-th column of \(V\), \(K_s=\sum_a s_a v_av_a^\top\). The entrywise identity is \((K_s)_{ij}=(VDV^\top)_{ij}=\sum_{a,b}V_{ia}D_{ab}V_{jb}=\sum_{a,b}V_{ia}s_a\delta_{ab}V_{jb}=\sum_a s_a(v_a)_i(v_a)_j\). Each \(v_a\) is a parameter-space mode, and each \(s_a\) is its tangent strength.} For every measured real symmetric matrix, symmetrize first and project measurement-induced negative eigenvalues to zero unless the negative curvature exceeds a rejection tolerance:
-$$
+The spectral solve convention separates the algebraic inverse used in exact residual identities from the damped implementation inverse used for propagation. Here \(A\) denotes a measured real matrix intended to represent a symmetric geometric object such as \(K_k\), \(G_k\), or a Schur block. Exact arithmetic gives symmetry, but finite-shot, finite-difference, and roundoff estimates can leave small antisymmetric contamination. The controller therefore first replaces \(A\) by its symmetric part,
+\[
+A_s:=\frac12(A+A^\top),
+\qquad
+(A_s)_{ij}=\frac12(A_{ij}+A_{ji}).
+\]
+This averages the two measured entries that should coincide. The discarded skew part \(A_a:=\frac12(A-A^\top)\) cannot affect any real quadratic least-squares term, since \(x^\top A_a x=0\) for real \(x\). After this replacement, \(A_s=A_s^\top\), so the real spectral theorem applies: there is an orthogonal matrix \(V\) and real eigenvalues \(s_i\) such that
+\[
+A_s=V\operatorname{diag}(s_1,\ldots,s_N)V^\top,
+\qquad
+V^\top V=VV^\top=I.
+\]
+\footnote{Symmetry and spectrum: in exact arithmetic, \(K_{ij}=\Re\langle\partial_i\psi|\partial_j\psi\rangle\) and \(K_{ji}=\Re\langle\partial_j\psi|\partial_i\psi\rangle=\Re(\langle\partial_i\psi|\partial_j\psi\rangle^*)=K_{ij}\), so \(K=K^\top\). Measured, finite-shot, finite-difference, or roundoff estimates may give \(K\ne K^\top\), so the real geometric object is restored by \(K_s=\frac12(K+K^\top)\). The antisymmetric part \(A=\frac12(K-K^\top)\) does not contribute to the real least-squares quadratic: for real \(x\), \(x^\top A x=(x^\top A x)^\top=x^\top A^\top x=x^\top(-A)x=-x^\top A x\), hence \(x^\top A x=0\). Keeping the antisymmetric part only corrupts the spectral analysis. Since \(K_s=K_s^\top\), the real spectral theorem gives \(K_s=V\operatorname{diag}(s_1,\ldots,s_p)V^\top\), with \(V^\top V=VV^\top=I\). Writing \(v_a\) for the \(a\)-th column of \(V\), \(K_s=\sum_a s_a v_av_a^\top\). The entrywise identity is \((K_s)_{ij}=(VDV^\top)_{ij}=\sum_{a,b}V_{ia}D_{ab}V_{jb}=\sum_{a,b}V_{ia}s_a\delta_{ab}V_{jb}=\sum_a s_a(v_a)_i(v_a)_j\). Each \(v_a\) is a parameter-space mode, and each \(s_a\) is its tangent strength.}
+We then overwrite \(A\leftarrow A_s\) and project measurement-induced negative eigenvalues to zero unless the negative curvature exceeds a rejection tolerance:
+\[
 \begin{aligned}
 A&\leftarrow \frac12(A+A^\top),\qquad
 A=V\operatorname{diag}(s_1,\ldots,s_N)V^\top,\qquad s_1\ge\cdots\ge s_N\ge 0,\\[1mm]
@@ -3025,8 +3488,8 @@ A_{\tau,\varepsilon}^{\oplus}
 \kappa_{\mathrm{eff}}(A)
 &:=\frac{s_{\max}(A)}{\max\{s_{\min}^{\mathrm{supp}}(A),\varepsilon_\kappa\}}.
 \end{aligned}
-$$
-The Moore--Penrose inverse $A^\dagger$ is reserved for exact algebraic statements; $A_\tau^\dagger$ is the undamped supported inverse used in structural expressivity identities; and $A_{\tau,\varepsilon}^{\oplus}$ is the damped supported implementation inverse used for propagated velocities.\footnote{Eigenbasis solve and cutoff: solving \(K_s\dot\theta=f\) with \(K_s=VDV^\top\), set \(\dot\theta=Vy\) and \(g=V^\top f\), so \(VDV^\top Vy=f\), \(VDy=f\), \(VDy=Vg\), and therefore \(Dy=g\). Componentwise, \(s_ay_a=g_a\), with \(g_a=(V^\top f)_a=\sum_iV_{ia}f_i=v_a^\top f\). Hence \(y_a=(v_a^\top f)/s_a\) when \(s_a\ne0\), and \(\dot\theta=\sum_a((v_a^\top f)/s_a)v_a\). This is the exact place instability enters: division by tiny \(s_a\). Geometrically, for the tangent map \(Tu=\sum_j u_j|\partial_j\psi\rangle\), one has \(u^\top Ku=\Re\langle Tu|Tu\rangle\). For an eigenvector \(v_a\) with \(v_a^\top v_a=1\), \(s_a=v_a^\top Kv_a=\Re\langle Tv_a|Tv_a\rangle\). Equivalently, if \(|\partial_{v_a}\psi\rangle:=\sum_j(v_a)_j|\partial_j\psi\rangle\), then \(s_a=\Re\langle\partial_{v_a}\psi|\partial_{v_a}\psi\rangle\). Thus \(s_a\approx0\) means that parameter direction \(v_a\) barely moves the quantum state, so inverting along it is physically meaningless. The thresholded inverse keeps \(I_\tau=\{a:s_a\ge\tau_{\mathrm{pinv}}s_{\max}\}\), sets \(\chi_a=\mathbf 1[a\in I_\tau]=\mathbf 1[s_a\ge\tau_{\mathrm{pinv}}s_{\max}]\), and gives \(K_\tau^\dagger=V\operatorname{diag}(\chi_a/s_a)V^\top=\sum_a(\chi_a/s_a)v_av_a^\top=\sum_{a\in I_\tau}(1/s_a)v_av_a^\top\). The implemented damped inverse \(K_{\tau,\varepsilon}^{\oplus}\) uses denominator \(s_a+\varepsilon_{\mathrm{solve}}\) on retained modes. Therefore \(\dot\theta_\tau=K_\tau^\dagger f=\sum_a\chi_a((v_a^\top f)/s_a)v_a=\sum_{a\in I_\tau}((v_a^\top f)/s_a)v_a\) for exact supported algebra, while propagation uses \(K_{\tau,\varepsilon}^{\oplus}f\). The retained-mode projector is \(P_\tau=V\operatorname{diag}(\chi_a)V^\top=\sum_{a\in I_\tau}v_av_a^\top\), and \(K_\tau^\dagger K_s=V\operatorname{diag}(\chi_a/s_a)V^\top V\operatorname{diag}(s_a)V^\top=V\operatorname{diag}(\chi_a)V^\top=P_\tau\). Thus the cutoff means: project onto trusted modes, then invert trusted modes only. The slogan is: do not invert coordinates; invert only physically resolved tangent modes.} If no eigenvalue is retained, the solve returns zero velocity and flags the local solve as unsupported.\footnote{Redundancy example: suppose \(|\psi(\theta_1,\theta_2)\rangle=|\varphi(\theta_1+\theta_2)\rangle\) and \(\phi=\theta_1+\theta_2\). Then by the chain rule \(|\partial_1\psi\rangle=|\partial_\phi\varphi\rangle\) and \(|\partial_2\psi\rangle=|\partial_\phi\varphi\rangle\). With \(c:=\Re\langle\partial_\phi\varphi|\partial_\phi\varphi\rangle\), the metric entries are \(K_{11}=c\), \(K_{12}=c\), \(K_{21}=c\), and \(K_{22}=c\), hence \(K=c\left(\begin{smallmatrix}1&1\\1&1\end{smallmatrix}\right)\). The mode \(v_+=(1,1)^\top/\sqrt2\) obeys \(Kv_+=c\left(\begin{smallmatrix}1&1\\1&1\end{smallmatrix}\right)(1,1)^\top/\sqrt2=(c/\sqrt2)(2,2)^\top=2c\,v_+\), so \(s_+=2c\). This is the real physical direction: increase both parameters and change \(\phi\). The mode \(v_-=(1,-1)^\top/\sqrt2\) obeys \(Kv_-=c\left(\begin{smallmatrix}1&1\\1&1\end{smallmatrix}\right)(1,-1)^\top/\sqrt2=(c/\sqrt2)(0,0)^\top=0\,v_-\), so \(s_-=0\). This is a null coordinate direction: increase \(\theta_1\), decrease \(\theta_2\), keep \(\theta_1+\theta_2\) fixed, and move nowhere in Hilbert space. The singularity is therefore not a failure of physics; it reveals redundant coordinates. Spectral cutoff keeps \(v_+\) and discards \(v_-\).}\footnote{Condition-number meaning: if \(s_{\min}^{\mathrm{supp}}:=\min_{a\in I_\tau}s_a\), then \(\kappa_{\mathrm{eff}}(K)=s_{\max}(K)/\max\{s_{\min}^{\mathrm{supp}}(K),\varepsilon_\kappa\}\) measures how uneven the retained tangent geometry remains. Perturbing \(f\) to \(f+\delta f\) gives \(\delta\dot\theta_\tau=K_\tau^\dagger\delta f=\sum_{a\in I_\tau}((v_a^\top\delta f)/s_a)v_a\) for the exact supported solve. Since the \(v_a\) are orthonormal, \(\|\delta\dot\theta_\tau\|^2=\sum_{a\in I_\tau}((v_a^\top\delta f)/s_a)^2\le(1/(s_{\min}^{\mathrm{supp}})^2)\sum_{a\in I_\tau}(v_a^\top\delta f)^2=(1/(s_{\min}^{\mathrm{supp}})^2)\|P_\tau\delta f\|^2\le(1/(s_{\min}^{\mathrm{supp}})^2)\|\delta f\|^2\). Thus \(\|\delta\dot\theta_\tau\|\le\|\delta f\|/s_{\min}^{\mathrm{supp}}\). The smallest retained eigenvalue controls worst-case amplification of force-estimation error, while \(s_{\max}\) gives the strongest retained tangent direction. If \(\kappa_{\mathrm{eff}}\approx1\), retained modes have comparable strength; if \(\kappa_{\mathrm{eff}}\gg1\), even the trusted tangent geometry is anisotropic and inversion remains delicate.}
+\]
+The Moore--Penrose inverse $A^\dagger$ is reserved for exact algebraic statements; $A_\tau^\dagger$ is the undamped supported inverse used in structural expressivity identities; and $A_{\tau,\varepsilon}^{\oplus}$ is the damped supported implementation inverse used for propagated velocities. The dense classical eigensolve scales as \(\mathcal O(N_k^3)\) in the number of active variational parameters, not in \(\dim\mathcal H\).\footnote{Eigenbasis solve and cutoff: solving \(K_s\dot\theta=f\) with \(K_s=VDV^\top\), set \(\dot\theta=Vy\) and \(g=V^\top f\), so \(VDV^\top Vy=f\), \(VDy=f\), \(VDy=Vg\), and therefore \(Dy=g\). Componentwise, \(s_ay_a=g_a\), with \(g_a=(V^\top f)_a=\sum_iV_{ia}f_i=v_a^\top f\). Hence \(y_a=(v_a^\top f)/s_a\) when \(s_a\ne0\), and \(\dot\theta=\sum_a((v_a^\top f)/s_a)v_a\). This is the exact place instability enters: division by tiny \(s_a\). Geometrically, for the ansatz map \(\Psi:\theta\mapsto|\psi(\theta)\rangle\), the tangent map is its differential \(T_\theta\Psi\); for any candidate parameter velocity \(u\in T_\theta\mathbb R^{N_k}\), with coordinates along the \(\theta_j\) axes, write \(Tu:=(T_\theta\Psi)u=\sum_j u_j|\partial_j\psi\rangle\), so \(u^\top Ku=\Re\langle Tu|Tu\rangle\) (or with \(G\) before regularization). Thus this quadratic is the state-space size induced by candidate parameter motion, not an extra controller score. For an eigenvector \(v_a\) with \(v_a^\top v_a=1\), \(s_a=v_a^\top Kv_a=\Re\langle Tv_a|Tv_a\rangle\). Equivalently, if \(|\partial_{v_a}\psi\rangle:=\sum_j(v_a)_j|\partial_j\psi\rangle\), then \(s_a=\Re\langle\partial_{v_a}\psi|\partial_{v_a}\psi\rangle\). Thus \(s_a\approx0\) means that parameter direction \(v_a\) barely moves the quantum state, so inverting along it is physically meaningless. Algorithmically, the eigenmode strengths \(s_a\) determine support retention, damping, conditioning diagnostics, and the Schur geometry used for append/prune decisions. The thresholded inverse keeps \(I_\tau=\{a:s_a\ge\tau_{\mathrm{pinv}}s_{\max}\}\), sets \(\chi_a=\mathbf 1[a\in I_\tau]=\mathbf 1[s_a\ge\tau_{\mathrm{pinv}}s_{\max}]\), and gives \(K_\tau^\dagger=V\operatorname{diag}(\chi_a/s_a)V^\top=\sum_a(\chi_a/s_a)v_av_a^\top=\sum_{a\in I_\tau}(1/s_a)v_av_a^\top\). The implemented damped inverse \(K_{\tau,\varepsilon}^{\oplus}\) uses denominator \(s_a+\varepsilon_{\mathrm{solve}}\) on retained modes. Therefore \(\dot\theta_\tau=K_\tau^\dagger f=\sum_a\chi_a((v_a^\top f)/s_a)v_a=\sum_{a\in I_\tau}((v_a^\top f)/s_a)v_a\) for exact supported algebra, while propagation uses \(K_{\tau,\varepsilon}^{\oplus}f\). The retained-mode projector is \(P_\tau=V\operatorname{diag}(\chi_a)V^\top=\sum_{a\in I_\tau}v_av_a^\top\), and \(K_\tau^\dagger K_s=V\operatorname{diag}(\chi_a/s_a)V^\top V\operatorname{diag}(s_a)V^\top=V\operatorname{diag}(\chi_a)V^\top=P_\tau\). Thus the cutoff means: project onto trusted modes, then invert trusted modes only. The slogan is: do not invert coordinates; invert only physically resolved tangent modes.} If no eigenvalue is retained, the solve returns zero velocity and flags the local solve as unsupported.\footnote{Redundancy example: suppose \(|\psi(\theta_1,\theta_2)\rangle=|\varphi(\theta_1+\theta_2)\rangle\) and \(\phi=\theta_1+\theta_2\). Then by the chain rule \(|\partial_1\psi\rangle=|\partial_\phi\varphi\rangle\) and \(|\partial_2\psi\rangle=|\partial_\phi\varphi\rangle\). With \(c:=\Re\langle\partial_\phi\varphi|\partial_\phi\varphi\rangle\), the metric entries are \(K_{11}=c\), \(K_{12}=c\), \(K_{21}=c\), and \(K_{22}=c\), hence \(K=c\left(\begin{smallmatrix}1&1\\1&1\end{smallmatrix}\right)\). The mode \(v_+=(1,1)^\top/\sqrt2\) obeys \(Kv_+=c\left(\begin{smallmatrix}1&1\\1&1\end{smallmatrix}\right)(1,1)^\top/\sqrt2=(c/\sqrt2)(2,2)^\top=2c\,v_+\), so \(s_+=2c\). This is the real physical direction: increase both parameters and change \(\phi\). The mode \(v_-=(1,-1)^\top/\sqrt2\) obeys \(Kv_-=c\left(\begin{smallmatrix}1&1\\1&1\end{smallmatrix}\right)(1,-1)^\top/\sqrt2=(c/\sqrt2)(0,0)^\top=0\,v_-\), so \(s_-=0\). This is a null coordinate direction: increase \(\theta_1\), decrease \(\theta_2\), keep \(\theta_1+\theta_2\) fixed, and move nowhere in Hilbert space. The singularity is therefore not a failure of physics; it reveals redundant coordinates. Spectral cutoff keeps \(v_+\) and discards \(v_-\).}\footnote{Condition-number meaning: if \(s_{\min}^{\mathrm{supp}}:=\min_{a\in I_\tau}s_a\), then \(\kappa_{\mathrm{eff}}(K)=s_{\max}(K)/\max\{s_{\min}^{\mathrm{supp}}(K),\varepsilon_\kappa\}\) measures how uneven the retained tangent geometry remains. Perturbing \(f\) to \(f+\delta f\) gives \(\delta\dot\theta_\tau=K_\tau^\dagger\delta f=\sum_{a\in I_\tau}((v_a^\top\delta f)/s_a)v_a\) for the exact supported solve. Since the \(v_a\) are orthonormal, \(\|\delta\dot\theta_\tau\|^2=\sum_{a\in I_\tau}((v_a^\top\delta f)/s_a)^2\le(1/(s_{\min}^{\mathrm{supp}})^2)\sum_{a\in I_\tau}(v_a^\top\delta f)^2=(1/(s_{\min}^{\mathrm{supp}})^2)\|P_\tau\delta f\|^2\le(1/(s_{\min}^{\mathrm{supp}})^2)\|\delta f\|^2\). Thus \(\|\delta\dot\theta_\tau\|\le\|\delta f\|/s_{\min}^{\mathrm{supp}}\). The smallest retained eigenvalue controls worst-case amplification of force-estimation error, while \(s_{\max}\) gives the strongest retained tangent direction. If \(\kappa_{\mathrm{eff}}\approx1\), retained modes have comparable strength; if \(\kappa_{\mathrm{eff}}\gg1\), even the trusted tangent geometry is anisotropic and inversion remains delicate.}
 
 ## 17A.2 Driven Hamiltonian sampling and live TDVP right-hand side
 

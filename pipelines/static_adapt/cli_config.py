@@ -1810,6 +1810,57 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
             "reuse ground_state exact-energy fields."
         ),
     )
+    p.add_argument(
+        "--adapt-resume-scaffold-json",
+        type=Path,
+        default=None,
+        help=(
+            "Structurally resume static HH ADAPT from a prior scaffold artifact. "
+            "Mutually exclusive with --adapt-ref-json; no credential-bearing values are accepted."
+        ),
+    )
+    p.add_argument(
+        "--adapt-resume-mode",
+        choices=["scaffold_v1"],
+        default="scaffold_v1",
+        help="Structural resume contract version. First slice supports scaffold_v1 only.",
+    )
+    p.add_argument(
+        "--adapt-segment-id",
+        type=str,
+        default=None,
+        help="Optional human segment identifier for static HH ADAPT boundary artifacts.",
+    )
+    p.add_argument(
+        "--adapt-segment-target-depth",
+        type=int,
+        default=None,
+        help="Cumulative target ansatz depth for this segment; stops before scoring once reached.",
+    )
+    p.add_argument(
+        "--adapt-segment-max-new-admissions",
+        type=int,
+        default=None,
+        help="Maximum newly admitted generators for this segment.",
+    )
+    p.add_argument(
+        "--adapt-segment-wallclock-cap-s",
+        type=float,
+        default=None,
+        help="Optional deterministic wall-clock safety cap in seconds for this segment.",
+    )
+    p.add_argument(
+        "--adapt-resume-compile-smoke",
+        choices=["required", "auto", "off"],
+        default="auto",
+        help="Local fake-backend compile smoke gate for structural resume artifacts.",
+    )
+    p.add_argument(
+        "--adapt-resume-smoke-backend",
+        type=str,
+        default="FakeMarrakesh",
+        help="Local fake backend name for structural resume compile smoke.",
+    )
     p.add_argument("--paop-r", type=int, default=1, help="Cloud radius R for paop_full/paop_lf_full pools.")
     p.add_argument(
         "--paop-split-paulis",
@@ -2087,6 +2138,34 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "paop_normalization": str(args.paop_normalization),
         "disable_hh_seed": bool(args.adapt_disable_hh_seed),
         "psi_ref_override": psi_ref_override,
+        "adapt_resume_scaffold_json": (
+            Path(args.adapt_resume_scaffold_json)
+            if getattr(args, "adapt_resume_scaffold_json", None) is not None
+            else None
+        ),
+        "adapt_resume_mode": str(getattr(args, "adapt_resume_mode", "scaffold_v1")),
+        "adapt_segment_id": (
+            None
+            if getattr(args, "adapt_segment_id", None) in {None, ""}
+            else str(args.adapt_segment_id)
+        ),
+        "adapt_segment_target_depth": (
+            None
+            if getattr(args, "adapt_segment_target_depth", None) is None
+            else int(args.adapt_segment_target_depth)
+        ),
+        "adapt_segment_max_new_admissions": (
+            None
+            if getattr(args, "adapt_segment_max_new_admissions", None) is None
+            else int(args.adapt_segment_max_new_admissions)
+        ),
+        "adapt_segment_wallclock_cap_s": (
+            None
+            if getattr(args, "adapt_segment_wallclock_cap_s", None) is None
+            else float(args.adapt_segment_wallclock_cap_s)
+        ),
+        "adapt_resume_compile_smoke": str(getattr(args, "adapt_resume_compile_smoke", "auto")),
+        "adapt_resume_smoke_backend": str(getattr(args, "adapt_resume_smoke_backend", "FakeMarrakesh")),
         "adapt_gradient_parity_check": bool(args.adapt_gradient_parity_check),
         "exact_gs_override": float(exact_gs_override),
         "phase1_lambda_F": float(args.phase1_lambda_F),

@@ -365,7 +365,7 @@ class RealtimeCheckpointConfig:
     integrator_columnarity_threshold: float = 0.80
     integrator_curvature_threshold: float = 0.10
     integrator_euler_fs_error_threshold: float = 1.0e-3
-    integrator_condition_max: float = 1.0e10
+    integrator_condition_max: float = 1.0e12
     integrator_euler_min_time_fraction: float = 0.35
     integrator_euler_observable_window: int = 16
     integrator_euler_site_span_max: float | None = None
@@ -373,6 +373,7 @@ class RealtimeCheckpointConfig:
     integrator_euler_energy_span_max: float | None = None
     gain_ratio_threshold: float = 0.02
     append_margin_abs: float = 1e-6
+    append_enabled: bool = True
     append_no_harm_guard_enabled: bool = True
     append_no_harm_condition_ratio_cap: float = 1.0
     append_no_harm_displacement_ratio_cap: float = 1.0

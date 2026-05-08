@@ -51,10 +51,20 @@ def main() -> int:
         "--fixed-inner-optimizer", fixed_inner_optimizer,
         "--mode", row.get("mode", "oracle-grid") or "oracle-grid",
         "--output-dir", str(run_root),
-        "--families", *(_split_words(row.get("families", ""))),
         "--study-prefix", f"chtc_phase3_optuna/{args.record_id}",
         "--storage", f"sqlite:///{(out_root / 'study.sqlite3').resolve()}",
     ]
+    _add_option(cmd, "--canonical-lane", row.get("canonical_lane"))
+    _add_option(cmd, "--canonical-lane-stage", row.get("canonical_lane_stage"))
+    _add_option(cmd, "--policy-search-profile", row.get("policy_search_profile"))
+    _add_option(cmd, "--required-target-profile", row.get("required_target_profile"))
+    for required_id in _split_words(row.get("required_target_benchmark_ids", "")):
+        cmd.extend(["--required-target-benchmark-id", required_id])
+    _add_option(cmd, "--required-target-abs-delta-e", row.get("required_target_abs_delta_e"))
+    _add_option(cmd, "--required-target-penalty", row.get("required_target_penalty"))
+    families = _split_words(row.get("families", ""))
+    if families:
+        cmd.extend(["--families", *families])
     sizes = _split_words(row.get("sizes", ""))
     if sizes:
         cmd.extend(["--sizes", *sizes])
@@ -78,6 +88,11 @@ def main() -> int:
     _add_option(cmd, "--objective-depth-weight", row.get("objective_depth_weight"))
     _add_option(cmd, "--objective-parameter-weight", row.get("objective_parameter_weight"))
     _add_option(cmd, "--objective-shot-weight", row.get("objective_shot_weight"))
+    _add_option(cmd, "--robustness-gate", row.get("robustness_gate"))
+    lanes = _split_words(row.get("robustness_gate_lanes", ""))
+    if lanes:
+        cmd.extend(["--robustness-gate-lanes", *lanes])
+    _add_option(cmd, "--robustness-gate-target-abs-delta-e", row.get("robustness_gate_target_abs_delta_e"))
     _add_option(cmd, "--n-trials", row.get("n_trials"))
     _add_option(cmd, "--n-jobs", row.get("n_jobs"))
     _add_option(cmd, "--benchmarks-per-trial-jobs", row.get("benchmarks_per_trial_jobs"))

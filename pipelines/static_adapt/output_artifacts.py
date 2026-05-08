@@ -645,6 +645,38 @@ def build_output_payload(
                 adapt_payload.get("phase3_oracle_inner_objective_runtime_guard_reason")
             ),
             "adapt_ref_json": (str(args.adapt_ref_json) if args.adapt_ref_json is not None else None),
+            "adapt_resume_scaffold_json": (
+                str(args.adapt_resume_scaffold_json)
+                if getattr(args, "adapt_resume_scaffold_json", None) is not None
+                else None
+            ),
+            "adapt_resume_mode": str(getattr(args, "adapt_resume_mode", "scaffold_v1")),
+            "adapt_segment_id": (
+                None
+                if getattr(args, "adapt_segment_id", None) in {None, ""}
+                else str(args.adapt_segment_id)
+            ),
+            "adapt_segment_target_depth": (
+                None
+                if getattr(args, "adapt_segment_target_depth", None) is None
+                else int(args.adapt_segment_target_depth)
+            ),
+            "adapt_segment_max_new_admissions": (
+                None
+                if getattr(args, "adapt_segment_max_new_admissions", None) is None
+                else int(args.adapt_segment_max_new_admissions)
+            ),
+            "adapt_segment_wallclock_cap_s": (
+                None
+                if getattr(args, "adapt_segment_wallclock_cap_s", None) is None
+                else float(args.adapt_segment_wallclock_cap_s)
+            ),
+            "adapt_resume_compile_smoke": str(
+                getattr(args, "adapt_resume_compile_smoke", "auto")
+            ),
+            "adapt_resume_smoke_backend": str(
+                getattr(args, "adapt_resume_smoke_backend", "FakeMarrakesh")
+            ),
             "paop_r": int(args.paop_r),
             "paop_split_paulis": bool(args.paop_split_paulis),
             "paop_prune_eps": float(args.paop_prune_eps),
@@ -702,6 +734,21 @@ def build_output_payload(
     if adapt_ref_import is not None:
         adapt_ref_import["ansatz_input_state_persisted"] = True
         payload["adapt_ref_import"] = adapt_ref_import
+    if isinstance(adapt_payload.get("adapt_resume_import"), Mapping):
+        payload["adapt_resume_import"] = dict(adapt_payload["adapt_resume_import"])
+    if isinstance(adapt_payload.get("adapt_segment"), Mapping):
+        payload["adapt_segment"] = dict(adapt_payload["adapt_segment"])
+    credential_audit = adapt_payload.get("credential_audit")
+    if isinstance(credential_audit, Mapping):
+        payload["credential_audit"] = dict(credential_audit)
+    else:
+        payload["credential_audit"] = {
+            "schema_version": "static_hh_adapt_runtime_audit_v1",
+            "cli_accepts_credentials": False,
+            "environment_serialized": False,
+            "runtime_credentials_serialized": False,
+            "no_credentials_serialized": True,
+        }
     return payload
 
 

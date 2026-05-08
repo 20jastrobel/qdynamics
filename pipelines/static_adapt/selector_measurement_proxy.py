@@ -22,6 +22,7 @@ NATIVE_SOURCE = "native_admitted_selector_pre_commit_v1"
 LEGACY_HISTORY_SOURCE = "legacy_history_measurement_cache_stats"
 CONTROLLER_WORK_SCHEMA_VERSION = "controller_measurement_work_proxy_v1"
 CONTROLLER_WORK_EVENT_SCHEMA_VERSION = "controller_measurement_work_event_v1"
+CONTROLLER_WORK_SCOPE_VERSION = "static_adapt_phase_event_depth_scope_v1"
 NATIVE_CONTROLLER_WORK_SOURCE = "native_controller_live_decision_work_v1"
 LEGACY_CONTROLLER_WORK_FALLBACK_SOURCE = "legacy_admitted_selector_measurement_cache_stats"
 
@@ -72,14 +73,57 @@ def _empty_controller_summary(*, include_events: bool = True) -> dict[str, Any]:
         "reuse_count_cost": 0.0,
         "per_phase": {},
         "by_phase": {},
+        "by_scope": {},
+        "work_scope_count": 0,
+        "work_scope_version": CONTROLLER_WORK_SCOPE_VERSION,
     }
     if include_events:
         out["events"] = []
     return out
 
 
+def _scope_token(value: Any) -> str:
+    token = str(value)
+    return token.replace("|", "/").replace("=", ":").strip() or "na"
+
+
+def _scope_qualifier_payload(scope_qualifiers: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(scope_qualifiers, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    for key in sorted(scope_qualifiers, key=str):
+        value = scope_qualifiers.get(key)
+        if value is None:
+            continue
+        key_s = _scope_token(key)
+        if isinstance(value, (str, int, float, bool)):
+            out[key_s] = value
+        else:
+            out[key_s] = _scope_token(value)
+    return out
+
+
+def _default_controller_work_scope(
+    *,
+    phase: str,
+    event_kind: str,
+    depth: int | None,
+    scope_qualifiers: Mapping[str, Any] | None = None,
+) -> str:
+    parts = [
+        "static_adapt",
+        f"phase={_scope_token(phase)}",
+        f"event={_scope_token(event_kind)}",
+        f"depth={_scope_token(depth if depth is not None else 'na')}",
+    ]
+    for key, value in _scope_qualifier_payload(scope_qualifiers).items():
+        parts.append(f"{_scope_token(key)}={_scope_token(value)}")
+    return "|".join(parts)
+
+
 def _merge_controller_event(summary: dict[str, Any], event: Mapping[str, Any]) -> None:
     phase = str(event.get("phase", "unknown") or "unknown")
+    scope = str(event.get("work_scope", "") or "")
     for key in (
         "records_evaluated",
         "records_with_group_keys",
@@ -110,6 +154,17 @@ def _merge_controller_event(summary: dict[str, Any], event: Mapping[str, Any]) -
         _merge_controller_event_no_events(phase_summary, event)
     summary["by_phase"] = summary["per_phase"]
 
+    by_scope = summary.setdefault("by_scope", {})
+    if not isinstance(by_scope, dict):
+        by_scope = {}
+        summary["by_scope"] = by_scope
+    if scope:
+        scope_summary = by_scope.setdefault(scope, _empty_controller_summary(include_events=False))
+        if isinstance(scope_summary, dict):
+            _merge_controller_event_no_events(scope_summary, event)
+        summary["work_scope_count"] = int(len(by_scope))
+    summary.setdefault("work_scope_version", CONTROLLER_WORK_SCOPE_VERSION)
+
 
 def _merge_controller_event_no_events(summary: dict[str, Any], event: Mapping[str, Any]) -> None:
     for key in (
@@ -132,6 +187,25 @@ def _merge_controller_event_no_events(summary: dict[str, Any], event: Mapping[st
     )
 
 
+def _merge_nested_controller_summaries(
+    target: dict[str, Any],
+    nested: Mapping[str, Any] | None,
+) -> int:
+    if not isinstance(nested, Mapping):
+        return 0
+    merged = 0
+    for key, value in nested.items():
+        if not isinstance(value, Mapping):
+            continue
+        target_summary = target.setdefault(str(key), _empty_controller_summary(include_events=False))
+        if not isinstance(target_summary, dict):
+            target_summary = _empty_controller_summary(include_events=False)
+            target[str(key)] = target_summary
+        _merge_controller_event_no_events(target_summary, value)
+        merged += 1
+    return int(merged)
+
+
 class ControllerMeasurementWorkAccumulator:
     """Low-memory live controller measurement-work accumulator.
 
@@ -147,14 +221,29 @@ class ControllerMeasurementWorkAccumulator:
         plan_version: str = "phase1_qwc_basis_cover_reuse",
         grouping_mode: str = "qwc_basis_cover_reuse",
         covered_group_shots: Mapping[str, int] | None = None,
+        covered_group_shots_by_scope: Mapping[str, Mapping[str, int]] | None = None,
         events: Sequence[Mapping[str, Any]] | None = None,
     ) -> None:
         self._default_nominal_shots = int(max(1, nominal_shots_per_group))
         self._plan_version = str(plan_version)
         self._grouping_mode = str(grouping_mode)
-        self._covered_group_shots: dict[str, int] = {
-            str(k): int(max(1, int(v))) for k, v in dict(covered_group_shots or {}).items()
-        }
+        self._covered_group_shots_by_scope: dict[str, dict[str, int]] = {}
+        if isinstance(covered_group_shots_by_scope, Mapping):
+            for scope, values in covered_group_shots_by_scope.items():
+                if not isinstance(values, Mapping):
+                    continue
+                self._covered_group_shots_by_scope[str(scope)] = {
+                    str(k): int(max(1, int(v))) for k, v in dict(values).items()
+                }
+        if isinstance(covered_group_shots, Mapping) and covered_group_shots:
+            legacy_scope = _default_controller_work_scope(
+                phase="legacy",
+                event_kind="unscoped_cache_import",
+                depth=None,
+            )
+            self._covered_group_shots_by_scope.setdefault(legacy_scope, {}).update(
+                {str(k): int(max(1, int(v))) for k, v in dict(covered_group_shots).items()}
+            )
         self._events: list[dict[str, Any]] = [dict(event) for event in (events or [])]
 
     @classmethod
@@ -173,7 +262,7 @@ class ControllerMeasurementWorkAccumulator:
             nominal_shots_per_group=int(self._default_nominal_shots),
             plan_version=str(self._plan_version),
             grouping_mode=str(self._grouping_mode),
-            covered_group_shots=dict(self._covered_group_shots),
+            covered_group_shots_by_scope=deepcopy(self._covered_group_shots_by_scope),
             events=deepcopy(self._events),
         )
 
@@ -192,9 +281,21 @@ class ControllerMeasurementWorkAccumulator:
         depth: int | None = None,
         shot_phase: str | None = None,
         source: str = NATIVE_CONTROLLER_WORK_SOURCE,
+        work_scope: str | None = None,
+        scope_qualifiers: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         nominal = int(max(1, round(_as_float(nominal_shots_per_group, float(self._default_nominal_shots)))))
         keys = compress_measurement_group_keys([str(key) for key in (group_keys or []) if str(key) != ""])
+        scope = str(
+            work_scope
+            or _default_controller_work_scope(
+                phase=str(phase),
+                event_kind=str(event_kind),
+                depth=None if depth is None else int(depth),
+                scope_qualifiers=scope_qualifiers,
+            )
+        )
+        self._covered_group_shots_by_scope.setdefault(scope, {})
         groups_total = int(len(keys))
         groups_reused = 0
         groups_cache_missed = 0
@@ -203,7 +304,7 @@ class ControllerMeasurementWorkAccumulator:
         shots_reused = 0.0
 
         for key in keys:
-            prior = self._covered_shots_for_required_key(str(key))
+            prior = self._covered_shots_for_required_key(scope, str(key))
             if prior <= 0:
                 groups_cache_missed += 1
                 shots_new += float(nominal)
@@ -216,7 +317,7 @@ class ControllerMeasurementWorkAccumulator:
                 shots_reused += float(nominal)
 
         for key in keys:
-            self._commit_group_key(str(key), nominal)
+            self._commit_group_key(scope, str(key), nominal)
 
         groups_new = int(groups_cache_missed + groups_topup)
         event = {
@@ -226,6 +327,9 @@ class ControllerMeasurementWorkAccumulator:
             "shot_phase": str(shot_phase or phase),
             "event_kind": str(event_kind),
             "depth": None if depth is None else int(depth),
+            "work_scope": str(scope),
+            "work_scope_version": CONTROLLER_WORK_SCOPE_VERSION,
+            "scope_qualifiers": _scope_qualifier_payload(scope_qualifiers),
             "records_evaluated": int(max(0, records_evaluated)),
             "records_with_group_keys": int(
                 max(0, records_with_group_keys if records_with_group_keys is not None else records_evaluated)
@@ -262,35 +366,38 @@ class ControllerMeasurementWorkAccumulator:
                 "plan_version": str(self._plan_version),
                 "grouping_mode": str(self._grouping_mode),
                 "nominal_shots_per_group": int(self._default_nominal_shots),
+                "work_scope_version": CONTROLLER_WORK_SCOPE_VERSION,
             }
         )
         for event in self._events[start:]:
             _merge_controller_event(summary, event)
         return _finalize_controller_summary(summary)
 
-    def _covered_shots_for_required_key(self, required_key: str) -> int:
+    def _covered_shots_for_required_key(self, work_scope: str, required_key: str) -> int:
         best = 0
-        for seen_key, shots in self._covered_group_shots.items():
+        scope_cache = self._covered_group_shots_by_scope.setdefault(str(work_scope), {})
+        for seen_key, shots in scope_cache.items():
             if measurement_basis_key_covers(str(required_key), str(seen_key)):
                 best = max(best, int(shots))
         return int(best)
 
-    def _commit_group_key(self, key: str, nominal_shots: int) -> None:
+    def _commit_group_key(self, work_scope: str, key: str, nominal_shots: int) -> None:
         key_s = str(key)
         if key_s == "":
             return
-        prior_cover = self._covered_shots_for_required_key(key_s)
+        scope_cache = self._covered_group_shots_by_scope.setdefault(str(work_scope), {})
+        prior_cover = self._covered_shots_for_required_key(str(work_scope), key_s)
         if prior_cover >= int(nominal_shots):
             return
         covered = {
             seen
-            for seen, shots in self._covered_group_shots.items()
+            for seen, shots in scope_cache.items()
             if int(shots) <= int(nominal_shots)
             and measurement_basis_key_covers(str(seen), key_s)
         }
         for seen in covered:
-            self._covered_group_shots.pop(seen, None)
-        self._covered_group_shots[key_s] = int(nominal_shots)
+            scope_cache.pop(seen, None)
+        scope_cache[key_s] = int(nominal_shots)
 
 
 def serialize_selector_measurement_cache_stats(
@@ -413,6 +520,13 @@ def _finalize_controller_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
     rec.setdefault("source_kind", "native_controller_work")
     rec.setdefault("legacy_fallback_used", False)
     rec.setdefault("legacy_equivalent_to_controller_work", True)
+    by_scope = rec.get("by_scope")
+    if isinstance(by_scope, Mapping):
+        rec["work_scope_count"] = int(len(by_scope))
+        if by_scope or "work_scope_version" in rec:
+            rec.setdefault("work_scope_version", CONTROLLER_WORK_SCOPE_VERSION)
+    else:
+        rec.setdefault("work_scope_count", 0)
     groups_new = _as_float(rec.get("total_groups_new", rec.get("groups_new", 0.0)), 0.0)
     shots_new = _as_float(rec.get("total_shots_new", rec.get("shots_new", 0.0)), 0.0)
     rec["groups_new"] = groups_new
@@ -428,6 +542,91 @@ def _finalize_controller_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
         bool(rec.get("legacy_fallback_used", False)),
     )
     return rec
+
+
+def validate_controller_proxy_for_shot_objective(proxy: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate that a controller proxy is native live-controller work.
+
+    The Optuna shot-cost objective is only meaningful for controller decision
+    work measured through the live controller path.  Legacy admitted-selector
+    fallbacks are still useful telemetry, but they must not activate the shot
+    objective term.
+    """
+
+    raw = proxy if isinstance(proxy, Mapping) else {}
+    raw_source = str(raw.get("source", "") or "")
+    raw_source_kind = str(raw.get("source_kind", raw.get("controller_proxy_source", "")) or "")
+    raw_controller_proxy_source = str(raw.get("controller_proxy_source", raw_source_kind) or raw_source_kind)
+    raw_legacy_fallback = bool(
+        raw.get("legacy_fallback_used", raw.get("controller_proxy_legacy_fallback_used", False))
+    )
+    raw_shot_values = [
+        raw.get(key)
+        for key in ("total_shots_new", "shots_new", "controller_shot_proxy")
+        if key in raw
+    ]
+    has_explicit_numeric_shot_proxy = False
+    for value in raw_shot_values:
+        try:
+            has_explicit_numeric_shot_proxy = math.isfinite(float(value))
+        except Exception:
+            has_explicit_numeric_shot_proxy = False
+        if has_explicit_numeric_shot_proxy:
+            break
+    has_explicit_native_source = (
+        raw_source == NATIVE_CONTROLLER_WORK_SOURCE
+        or raw_source == "native_controller_work"
+        or raw_source_kind == "native_controller_work"
+        or raw_controller_proxy_source == "native_controller_work"
+    )
+
+    rec = _finalize_controller_summary(raw)
+    source = str(rec.get("source", "missing") or "missing")
+    source_kind = str(rec.get("source_kind", rec.get("controller_proxy_source", source)) or "missing")
+    controller_proxy_source = str(rec.get("controller_proxy_source", source_kind) or source_kind)
+    legacy_fallback = bool(
+        rec.get("legacy_fallback_used", rec.get("controller_proxy_legacy_fallback_used", False))
+    ) or raw_legacy_fallback
+    events_count = _as_int(raw.get("events_count", rec.get("events_count")), 0)
+    native_row_count = _as_int(raw.get("native_row_count", rec.get("native_row_count")), 0)
+    history_row_count = _as_int(raw.get("history_row_count", rec.get("history_row_count")), 0)
+    has_native_work = bool(events_count > 0 or native_row_count > 0 or (history_row_count > 0 and not legacy_fallback))
+
+    valid = bool(
+        has_explicit_native_source
+        and has_native_work
+        and has_explicit_numeric_shot_proxy
+        and not legacy_fallback
+    )
+    if valid:
+        reason = "valid_native_controller_work"
+    elif legacy_fallback:
+        reason = "legacy_fallback"
+    elif not has_explicit_native_source:
+        reason = "not_native_controller_work"
+    elif not has_native_work:
+        reason = "no_native_controller_work"
+    elif not has_explicit_numeric_shot_proxy:
+        reason = "missing_shot_proxy"
+    else:  # pragma: no cover - defensive completeness
+        reason = "invalid_controller_proxy"
+
+    return {
+        "schema": "controller_measurement_proxy_validation_v1",
+        "valid": bool(valid),
+        "reason": str(reason),
+        "source": source,
+        "source_kind": source_kind,
+        "controller_proxy_source": controller_proxy_source,
+        "legacy_fallback_used": bool(legacy_fallback),
+        "events_count": int(events_count),
+        "native_row_count": int(native_row_count),
+        "legacy_row_count": int(_as_int(rec.get("legacy_row_count"), 0)),
+        "history_row_count": int(history_row_count),
+        "has_shot_proxy": bool(has_explicit_numeric_shot_proxy),
+        "total_shots_new": _as_float(rec.get("total_shots_new", rec.get("shots_new", 0.0)), 0.0),
+        "total_groups_new": _as_float(rec.get("total_groups_new", rec.get("groups_new", 0.0)), 0.0),
+    }
 
 
 def _controller_summary_from_legacy_selector(stats: Mapping[str, Any]) -> dict[str, Any]:
@@ -501,6 +700,7 @@ def controller_proxy_from_history_rows(history_rows: Sequence[Mapping[str, Any]]
     native_rows = 0
     fallback_rows = 0
     skipped_rows = 0
+    scoped_rows = 0
     for row in history_rows:
         stats = history_controller_measurement_work_stats(row)
         if stats is None:
@@ -510,6 +710,8 @@ def controller_proxy_from_history_rows(history_rows: Sequence[Mapping[str, Any]]
             fallback_rows += 1
         else:
             native_rows += 1
+        if stats.get("work_scope_version") == CONTROLLER_WORK_SCOPE_VERSION or bool(stats.get("by_scope")):
+            scoped_rows += 1
         event_like = {
             "phase": "run_total",
             "events_count": stats.get("events_count", 1),
@@ -528,6 +730,21 @@ def controller_proxy_from_history_rows(history_rows: Sequence[Mapping[str, Any]]
             "reuse_count_cost": stats.get("reuse_count_cost", 0),
         }
         _merge_controller_event_no_events(summary, event_like)
+        phase_map = summary.setdefault("per_phase", {})
+        if not isinstance(phase_map, dict):
+            phase_map = {}
+            summary["per_phase"] = phase_map
+        _merge_nested_controller_summaries(
+            phase_map,
+            stats.get("by_phase", stats.get("per_phase")),
+        )
+        summary["by_phase"] = summary["per_phase"]
+        scope_map = summary.setdefault("by_scope", {})
+        if not isinstance(scope_map, dict):
+            scope_map = {}
+            summary["by_scope"] = scope_map
+        _merge_nested_controller_summaries(scope_map, stats.get("by_scope"))
+        summary["work_scope_count"] = int(len(scope_map))
     source = "missing"
     if native_rows and fallback_rows:
         source = "mixed_native_controller_legacy_admitted_selector"
@@ -547,8 +764,12 @@ def controller_proxy_from_history_rows(history_rows: Sequence[Mapping[str, Any]]
             "native_row_count": int(native_rows),
             "legacy_row_count": int(fallback_rows),
             "skipped_row_count": int(skipped_rows),
+            "scoped_row_count": int(scoped_rows),
         }
     )
+    if int(scoped_rows) <= 0:
+        summary.pop("work_scope_version", None)
+        summary["work_scope_count"] = 0
     return _finalize_controller_summary(summary)
 
 

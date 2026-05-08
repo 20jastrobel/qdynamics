@@ -165,6 +165,10 @@ class ObjectiveWeights:
     pair_corr_defect: float = 0.25
     mean_abs_site_occupations_error: float = 0.25
     mean_abs_energy_total_error: float = 0.1
+    mean_signed_energy_total_error_abs: float = 0.0
+    max_abs_energy_total_error: float = 0.0
+    energy_total_excursion_under_response_mean: float = 0.0
+    energy_total_excursion_under_response_max: float = 0.0
     fidelity_defect: float = 0.1
     final_runtime_parameter_count: float = 0.01
     append_count: float = 0.05
@@ -327,7 +331,7 @@ class TrialParams:
     integrator_columnarity_threshold: float | None = 0.80
     integrator_curvature_threshold: float | None = 0.10
     integrator_euler_fs_error_threshold: float | None = 1.0e-3
-    integrator_condition_max: float | None = 1.0e10
+    integrator_condition_max: float | None = 1.0e12
     integrator_euler_min_time_fraction: float | None = 0.35
     integrator_euler_observable_window: int | None = 16
     integrator_euler_site_span_max: float | None = None
@@ -802,7 +806,7 @@ def _site3_full_surface_search_space() -> dict[str, list[Any]]:
         "integrator_columnarity_threshold": [0.70, 0.80, 0.90],
         "integrator_curvature_threshold": [0.10, 0.20, 0.35],
         "integrator_euler_fs_error_threshold": [1.0e-3, 2.5e-3, 5.0e-3],
-        "integrator_condition_max": [1.0e8, 1.0e10],
+        "integrator_condition_max": [1.0e10, 1.0e12, 1.0e14],
         "integrator_euler_min_time_fraction": [0.35, 0.50, 0.65],
         "integrator_euler_observable_window": [12, 16, 24],
         "integrator_euler_site_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2, 5.0e-2],
@@ -902,6 +906,10 @@ def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> Objectiv
             pair_corr_defect=0.0,
             mean_abs_site_occupations_error=0.0,
             mean_abs_energy_total_error=0.0,
+            mean_signed_energy_total_error_abs=0.0,
+            max_abs_energy_total_error=0.0,
+            energy_total_excursion_under_response_mean=0.0,
+            energy_total_excursion_under_response_max=0.0,
             fidelity_defect=0.0,
             final_runtime_parameter_count=0.005,
             append_count=0.02,
@@ -915,7 +923,11 @@ def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> Objectiv
             dominant_peak_abs_omega_error=0.25,
             pair_corr_defect=0.25,
             mean_abs_site_occupations_error=2.0,
-            mean_abs_energy_total_error=2.0,
+            mean_abs_energy_total_error=6.0,
+            mean_signed_energy_total_error_abs=80.0,
+            max_abs_energy_total_error=8.0,
+            energy_total_excursion_under_response_mean=35.0,
+            energy_total_excursion_under_response_max=12.0,
             fidelity_defect=0.5,
             final_runtime_parameter_count=0.001,
             append_count=0.01,
@@ -930,6 +942,10 @@ def _default_objective_weights(profile: str = "generic_l2_exact_v1") -> Objectiv
             pair_corr_defect=0.25,
             mean_abs_site_occupations_error=0.25,
             mean_abs_energy_total_error=0.0,
+            mean_signed_energy_total_error_abs=0.0,
+            max_abs_energy_total_error=0.0,
+            energy_total_excursion_under_response_mean=0.0,
+            energy_total_excursion_under_response_max=0.0,
             fidelity_defect=0.0,
             final_runtime_parameter_count=0.01,
             append_count=0.02,
@@ -1170,7 +1186,7 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
             "integrator_columnarity_threshold": [0.70, 0.80],
             "integrator_curvature_threshold": [0.10, 0.20, 0.35],
             "integrator_euler_fs_error_threshold": [1.0e-3, 2.5e-3, 5.0e-3],
-            "integrator_condition_max": [1.0e10],
+            "integrator_condition_max": [1.0e12],
             "integrator_euler_min_time_fraction": [0.35, 0.50],
             "integrator_euler_observable_window": [12, 16, 24],
             "integrator_euler_site_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2],
@@ -1229,6 +1245,7 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
                 "prune_shadow_score_increase_tol": [0.0, 1.0e-3],
                 "prune_persistence_window": [2, 3],
                 "prune_persistence_required": [2],
+                "prune_appended_origin_target_policy": ["prefer_append", "bias_only"],
             }
         )
         return space
@@ -1282,7 +1299,7 @@ def _search_space(profile: str = "generic_l2_exact_v1") -> dict[str, list[Any]]:
             "integrator_columnarity_threshold": [0.70, 0.80, 0.90],
             "integrator_curvature_threshold": [0.10, 0.20, 0.35],
             "integrator_euler_fs_error_threshold": [1.0e-3, 2.5e-3, 5.0e-3],
-            "integrator_condition_max": [1.0e8, 1.0e10],
+            "integrator_condition_max": [1.0e10, 1.0e12, 1.0e14],
             "integrator_euler_min_time_fraction": [0.35, 0.50, 0.65],
             "integrator_euler_observable_window": [12, 16, 24],
             "integrator_euler_site_span_max": [None, 5.0e-3, 1.0e-2, 2.0e-2, 5.0e-2],
@@ -1620,7 +1637,7 @@ def _baseline_trial_params(profile: str = "generic_l2_exact_v1") -> TrialParams:
                 "prune_shadow_score_increase_tol": 0.0,
                 "prune_persistence_window": 2,
                 "prune_persistence_required": 2,
-                "prune_appended_origin_target_policy": "append_only",
+                "prune_appended_origin_target_policy": "prefer_append",
             }
         )
     if str(profile) == _APPEND_PRUNE_NARROW_PROFILE:
@@ -3455,6 +3472,26 @@ def _build_objective_weights(args: argparse.Namespace) -> ObjectiveWeights:
             if args.objective_weight_energy_mae is None
             else args.objective_weight_energy_mae
         ),
+        mean_signed_energy_total_error_abs=float(
+            defaults.mean_signed_energy_total_error_abs
+            if args.objective_weight_energy_bias_abs is None
+            else args.objective_weight_energy_bias_abs
+        ),
+        max_abs_energy_total_error=float(
+            defaults.max_abs_energy_total_error
+            if args.objective_weight_energy_max_abs is None
+            else args.objective_weight_energy_max_abs
+        ),
+        energy_total_excursion_under_response_mean=float(
+            defaults.energy_total_excursion_under_response_mean
+            if args.objective_weight_energy_under_response_mean is None
+            else args.objective_weight_energy_under_response_mean
+        ),
+        energy_total_excursion_under_response_max=float(
+            defaults.energy_total_excursion_under_response_max
+            if args.objective_weight_energy_under_response_max is None
+            else args.objective_weight_energy_under_response_max
+        ),
         fidelity_defect=float(
             defaults.fidelity_defect
             if args.objective_weight_fidelity_defect is None
@@ -4241,6 +4278,48 @@ def _prefixed_metric_bundle(prefix: str, metrics: Mapping[str, Any]) -> dict[str
     return {f"{prefix}{key}": value for key, value in metrics.items()}
 
 
+def _energy_tracking_metric_bundle(
+    *,
+    ctrl: np.ndarray,
+    exact: np.ndarray,
+) -> dict[str, Any]:
+    ctrl_arr = np.asarray(ctrl, dtype=float).reshape(-1)
+    exact_arr = np.asarray(exact, dtype=float).reshape(-1)
+    if ctrl_arr.size != exact_arr.size or ctrl_arr.size < 2:
+        return {
+            "mean_signed_energy_total_error": float("nan"),
+            "mean_signed_energy_total_error_abs": float("nan"),
+            "max_abs_energy_total_error": float("nan"),
+            "energy_total_excursion_under_response_mean": float("nan"),
+            "energy_total_excursion_under_response_max": float("nan"),
+        }
+    finite = np.isfinite(ctrl_arr) & np.isfinite(exact_arr)
+    if int(np.count_nonzero(finite)) < 2:
+        return {
+            "mean_signed_energy_total_error": float("nan"),
+            "mean_signed_energy_total_error_abs": float("nan"),
+            "max_abs_energy_total_error": float("nan"),
+            "energy_total_excursion_under_response_mean": float("nan"),
+            "energy_total_excursion_under_response_max": float("nan"),
+        }
+    ctrl_arr = ctrl_arr[finite]
+    exact_arr = exact_arr[finite]
+    signed_err = np.asarray(ctrl_arr - exact_arr, dtype=float)
+    exact_delta = np.asarray(exact_arr - exact_arr[0], dtype=float)
+    ctrl_delta = np.asarray(ctrl_arr - ctrl_arr[0], dtype=float)
+    direction = np.sign(exact_delta)
+    directed_ctrl_excursion = direction * ctrl_delta
+    exact_excursion = np.abs(exact_delta)
+    under_response = np.maximum(0.0, exact_excursion - directed_ctrl_excursion)
+    return {
+        "mean_signed_energy_total_error": float(np.mean(signed_err)),
+        "mean_signed_energy_total_error_abs": float(abs(float(np.mean(signed_err)))),
+        "max_abs_energy_total_error": float(np.max(np.abs(signed_err))),
+        "energy_total_excursion_under_response_mean": float(np.mean(under_response)),
+        "energy_total_excursion_under_response_max": float(np.max(under_response)),
+    }
+
+
 def _generic_exact_v1_signal_metric(
     metrics: Mapping[str, Any],
     name: str,
@@ -4558,6 +4637,13 @@ def _trial_metrics_from_payload(
     trajectory = physical_trajectory_rows(raw_trajectory)
     summary = dict(payload.get("summary", {}))
     fidelity_vals = [_as_finite_float_or_nan(row.get("fidelity_exact")) for row in trajectory]
+    energy_total_vals = [
+        _as_finite_float_or_nan(row.get("energy_total", row.get("energy_total_controller")))
+        for row in trajectory
+    ]
+    energy_total_exact_vals = [
+        _as_finite_float_or_nan(row.get("energy_total_exact")) for row in trajectory
+    ]
     energy_err_vals = [_as_finite_float_or_nan(row.get("abs_energy_total_error")) for row in trajectory]
     site_err_vals = [_as_finite_float_or_nan(row.get("site_occupations_abs_error_max")) for row in trajectory]
     runtime_vals = [_as_finite_float_or_nan(row.get("runtime_parameter_count")) for row in trajectory]
@@ -4722,6 +4808,12 @@ def _trial_metrics_from_payload(
         "selection_reason_counts": selection_reason_counts,
         "decision_override_reason_counts": decision_override_reason_counts,
     }
+    metrics.update(
+        _energy_tracking_metric_bundle(
+            ctrl=np.asarray(energy_total_vals, dtype=float),
+            exact=np.asarray(energy_total_exact_vals, dtype=float),
+        )
+    )
 
     raw = analysis.get("raw_traces", {}) if isinstance(analysis.get("raw_traces", {}), Mapping) else {}
     raw_site_occ = raw.get("site_occupations", None)
@@ -4912,6 +5004,18 @@ def _trial_metrics_from_payload(
                 metrics["objective_min_fidelity_exact"] = _safe_min(fidelity_arr[indices].tolist())
             if energy_err_arr.size == times.size:
                 metrics["objective_mean_abs_energy_total_error"] = _safe_mean(energy_err_arr[indices].tolist())
+            energy_total_arr = np.asarray(energy_total_vals, dtype=float)
+            energy_total_exact_arr = np.asarray(energy_total_exact_vals, dtype=float)
+            if energy_total_arr.size == times.size and energy_total_exact_arr.size == times.size:
+                metrics.update(
+                    _prefixed_metric_bundle(
+                        "objective_",
+                        _energy_tracking_metric_bundle(
+                            ctrl=energy_total_arr[indices],
+                            exact=energy_total_exact_arr[indices],
+                        ),
+                    )
+                )
             if site_err_arr.size == times.size:
                 metrics["objective_mean_abs_site_occupations_error"] = _safe_mean(site_err_arr[indices].tolist())
             if pair_ctrl_raw is not None and pair_exact_raw is not None:
@@ -5185,6 +5289,14 @@ def _objective_value(metrics: Mapping[str, Any], weights: ObjectiveWeights) -> f
             * _value_or_penalty("mean_abs_site_occupations_error"),
             float(weights.mean_abs_energy_total_error)
             * _value_or_penalty("mean_abs_energy_total_error"),
+            float(weights.mean_signed_energy_total_error_abs)
+            * _value_or_penalty("mean_signed_energy_total_error_abs"),
+            float(weights.max_abs_energy_total_error)
+            * _value_or_penalty("max_abs_energy_total_error"),
+            float(weights.energy_total_excursion_under_response_mean)
+            * _value_or_penalty("energy_total_excursion_under_response_mean"),
+            float(weights.energy_total_excursion_under_response_max)
+            * _value_or_penalty("energy_total_excursion_under_response_max"),
             float(weights.fidelity_defect) * float(max(0.0, 1.0 - float(min_fidelity)))
             if min_fidelity is not None
             else float(weights.fidelity_defect) * _LARGE_OBJECTIVE,
@@ -5231,6 +5343,13 @@ def _objective_value(metrics: Mapping[str, Any], weights: ObjectiveWeights) -> f
         else float(weights.pair_corr_defect) * _LARGE_OBJECTIVE,
         float(weights.mean_abs_site_occupations_error) * _value_or_penalty("mean_abs_site_occupations_error"),
         float(weights.mean_abs_energy_total_error) * _value_or_penalty("mean_abs_energy_total_error"),
+        float(weights.mean_signed_energy_total_error_abs)
+        * _value_or_penalty("mean_signed_energy_total_error_abs"),
+        float(weights.max_abs_energy_total_error) * _value_or_penalty("max_abs_energy_total_error"),
+        float(weights.energy_total_excursion_under_response_mean)
+        * _value_or_penalty("energy_total_excursion_under_response_mean"),
+        float(weights.energy_total_excursion_under_response_max)
+        * _value_or_penalty("energy_total_excursion_under_response_max"),
         float(weights.fidelity_defect) * float(max(0.0, 1.0 - float(min_fidelity)))
         if min_fidelity is not None
         else float(weights.fidelity_defect) * _LARGE_OBJECTIVE,
@@ -5714,6 +5833,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--objective-weight-pair-corr-defect", type=float, default=None)
     p.add_argument("--objective-weight-site-mae", type=float, default=None)
     p.add_argument("--objective-weight-energy-mae", type=float, default=None)
+    p.add_argument("--objective-weight-energy-bias-abs", type=float, default=None)
+    p.add_argument("--objective-weight-energy-max-abs", type=float, default=None)
+    p.add_argument("--objective-weight-energy-under-response-mean", type=float, default=None)
+    p.add_argument("--objective-weight-energy-under-response-max", type=float, default=None)
     p.add_argument("--objective-weight-fidelity-defect", type=float, default=None)
     p.add_argument("--objective-weight-runtime-count", type=float, default=None)
     p.add_argument("--objective-weight-append-count", type=float, default=None)

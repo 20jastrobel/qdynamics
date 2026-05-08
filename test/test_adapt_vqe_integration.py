@@ -717,6 +717,72 @@ class TestAdaptResolvedProblemContext:
         assert molecular_problem.num_particles == (5, 5)
         assert molecular_problem.reference == "rhf"
 
+    def test_lih_molecular_fixture_loads_as_closed_shell_problem(self):
+        json_path = REPO_ROOT / "test_support" / "molecular_problem_lih_sto3g.json"
+        molecular_problem = load_restricted_closed_shell_problem_from_json(json_path)
+        assert molecular_problem.basis == "sto-3g"
+        assert molecular_problem.charge == 0
+        assert molecular_problem.multiplicity == 1
+        assert molecular_problem.reference == "rhf"
+        assert molecular_problem.n_spatial_orbitals == 6
+        assert molecular_problem.n_spin_orbitals == 12
+        assert molecular_problem.num_particles == (2, 2)
+        assert math.isfinite(float(molecular_problem.hf_energy))
+        assert math.isfinite(float(molecular_problem.nuclear_repulsion_energy))
+
+    def test_lih_real_builder_resolves_context_hamiltonian_and_pool_smoke(self):
+        started_at = time.perf_counter()
+        json_path = REPO_ROOT / "test_support" / "molecular_problem_lih_sto3g.json"
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="molecular_restricted_closed_shell",
+                num_sites=6,
+                t=0.0,
+                u=0.0,
+                dv=0.0,
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=0,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+                molecular_problem_json=str(json_path),
+            )
+        )
+        h_terms = resolved.hamiltonian.return_polynomial()
+        assert resolved.family_key == "molecular_restricted_closed_shell"
+        assert resolved.layout.total_qubits == 12
+        assert resolved.layout.fermion_qubits == 12
+        assert resolved.sector.num_particles == (2, 2)
+        assert len(h_terms) > 0
+        assert all(term.nqubit() == 12 for term in h_terms)
+
+        runtime_data = dict(resolved.runtime_data)
+        molecular_problem = runtime_data["molecular_problem"]
+        assert runtime_data["molecular_problem_json"] == str(json_path)
+        assert molecular_problem.n_spatial_orbitals == 6
+        assert molecular_problem.num_particles == (2, 2)
+
+        plan = resolve_pool_plan(
+            resolved_problem=resolved,
+            continuation_mode="phase3_v1",
+            adapt_pool="hamiltonian_blocks",
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            phase3_symmetry_mitigation_mode="verify_only",
+        )
+        labels = {str(op.label) for op in plan.pool}
+        assert plan.pool_key == "hamiltonian_blocks"
+        assert plan.method_name == "hardcoded_adapt_vqe_hamiltonian_blocks_molecular"
+        assert {"ham_block::molecular_one_body", "ham_block::molecular_two_body"}.issubset(labels)
+        assert all(len(op.polynomial.return_polynomial()) > 0 for op in plan.pool)
+        # Keep this as a generous performance-regression guard; the smoke is
+        # structural, while command-level smokes enforce tighter timeouts.
+        assert time.perf_counter() - started_at < 60.0
+
     def test_ttprime_quadrature_pool_stays_in_target_spin_sector(self):
         resolved = resolve_problem_context(
             ProblemRequest(
@@ -8532,8 +8598,13 @@ class TestGenericPhase3ContinuationParity:
         }
 
     def test_hubbard_phase3_true_beam_runs_on_generic_surface(self):
-        payload, _psi = _run_hardcoded_adapt_vqe(
+        defaults = {
             **self._hubbard_defaults(),
+            "phase2_batch_target_size": 8,
+            "phase2_batch_size_cap": 3,
+        }
+        payload, _psi = _run_hardcoded_adapt_vqe(
+            **defaults,
             phase3_enable_rescue=False,
             adapt_beam_live_branches=3,
             adapt_beam_children_per_parent=2,
@@ -8551,6 +8622,22 @@ class TestGenericPhase3ContinuationParity:
         assert continuation["selected_scaffold_branch_state"]["branch_id"] == int(
             continuation["beam_search"]["winner_branch_id"]
         )
+        phase2_cfg = continuation["phase2"]
+        assert phase2_cfg["canonical_score_formula"] == "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+        assert phase2_cfg["primary_selector_score_key"] == "full_v2_score"
+        assert phase2_cfg["selector_tie_break_score_key"] == "phase3_tie_break_score"
+        assert phase2_cfg["auxiliary_terms_primary_mode"] == "tie_break_only"
+        surface = continuation["active_phase3_surface_summary"]
+        assert surface["score_config"]["canonical_score_formula"] == phase2_cfg["canonical_score_formula"]
+        assert surface["score_config"]["batch_target_size_requested"] == 8
+        assert surface["score_config"]["batch_target_size_effective"] == 3
+        assert surface["score_config"]["batch_size_cap_effective"] == 3
+        scored_rows = continuation["phase2_scored_rows"]
+        assert scored_rows
+        assert scored_rows[0]["phase3_canonical_score_formula"] == phase2_cfg["canonical_score_formula"]
+        assert scored_rows[0]["phase3_auxiliary_score_mode"] == "tie_break_only"
+        assert "phase3_primary_score" in scored_rows[0]
+        assert "phase3_tie_break_score" in scored_rows[0]
 
     def test_hubbard_phase3_rescue_sidecar_uses_generic_exact_state_without_dimension_crash(self):
         payload, _psi = _run_hardcoded_adapt_vqe(

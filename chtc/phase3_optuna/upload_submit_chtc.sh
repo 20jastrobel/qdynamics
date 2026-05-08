@@ -47,8 +47,29 @@ case "$ACTION" in
   recovery-v4)
     ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_recovery_fullmeta_spsa_costlex_v4.sub"
     ;;
+  three-lane-spsa)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_global_spsa_three_lane_canonical.sub"
+    ;;
+  three-lane-powell)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_global_powell_three_lane_canonical.sub"
+    ;;
+  fermionic-protected-corr)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_global_spsa_fermionic_protected_corr.sub"
+    ;;
+  canonical-debug-reruns)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_global_spsa_canonical_debug_reruns.sub"
+    ;;
+  static-hh-paper-l2)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_static_hh_paper_l2.sub"
+    ;;
+  generic-static-table-smoke)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_generic_static_table_smoke.sub"
+    ;;
+  generic-static-table-full)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/phase3_optuna/image.sif && condor_submit chtc/phase3_optuna/submit_generic_static_table_full.sub"
+    ;;
   *)
-    echo "usage: $0 {upload-only|image-build|smoke|full|recovery-v4}" >&2
+    echo "usage: $0 {upload-only|image-build|smoke|full|recovery-v4|three-lane-spsa|three-lane-powell|fermionic-protected-corr|canonical-debug-reruns|static-hh-paper-l2|generic-static-table-smoke|generic-static-table-full}" >&2
     exit 2
     ;;
 esac

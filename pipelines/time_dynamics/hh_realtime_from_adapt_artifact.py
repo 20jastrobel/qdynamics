@@ -416,6 +416,7 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         integrator_euler_energy_span_max=args.checkpoint_controller_integrator_euler_energy_span_max,
         gain_ratio_threshold=float(args.checkpoint_controller_gain_ratio_threshold),
         append_margin_abs=float(args.checkpoint_controller_append_margin_abs),
+        append_enabled=bool(args.checkpoint_controller_append_enabled),
         confirm_score_mode=str(args.checkpoint_controller_confirm_score_mode),
         prune_mode=str(args.checkpoint_controller_prune_mode),
         prune_miss_threshold=float(args.checkpoint_controller_prune_miss_threshold),
@@ -1627,7 +1628,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checkpoint-controller-integrator-condition-max",
         type=float,
-        default=1.0e10,
+        default=1.0e12,
     )
     parser.add_argument(
         "--checkpoint-controller-integrator-euler-min-time-fraction",
@@ -1674,6 +1675,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--checkpoint-controller-gain-ratio-threshold", type=float, default=0.02)
     parser.add_argument("--checkpoint-controller-append-margin-abs", type=float, default=1e-6)
+    parser.add_argument(
+        "--checkpoint-controller-append-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Enable checkpoint append candidate generation. Use --no-checkpoint-controller-append-enabled "
+            "only for explicit no-append ablation runs; exact target/reference data remains governed "
+            "separately by --checkpoint-controller-exact-input-mode."
+        ),
+    )
     parser.add_argument("--checkpoint-controller-shortlist-size", type=int, default=4)
     parser.add_argument("--checkpoint-controller-shortlist-fraction", type=float, default=0.15)
     parser.add_argument("--checkpoint-controller-active-window-size", type=int, default=3)

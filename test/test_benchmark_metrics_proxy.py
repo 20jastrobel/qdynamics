@@ -42,6 +42,27 @@ class TestProxyRowExtraction(unittest.TestCase):
         self.assertFalse(bool(row.sector_leak_flag))
         self.assertEqual(row.vqe_restarts, 4)
 
+    def test_extract_generic_hea_row_preserves_sector_leak_flag(self) -> None:
+        row = extract_proxy_metric_row(
+            {
+                "run_id": "hubbard_L2::static_hea_qiskit_vqe",
+                "case_id": "hubbard_L2",
+                "status": "ok",
+                "method_id": "static_hea_qiskit_vqe",
+                "method_kind": "fixed_ansatz_vqe",
+                "ansatz_name": "qiskit_hea_linear_ryrz_cx",
+                "problem": "hubbard",
+                "L": "2",
+                "num_parameters": "16",
+                "delta_E_abs": "5.0e-4",
+                "sector_leak_flag": "true",
+            }
+        )
+
+        self.assertEqual(row.method_id, "static_hea_qiskit_vqe")
+        self.assertTrue(bool(row.sector_leak_flag))
+        self.assertAlmostEqual(float(row.delta_E_abs), 5.0e-4)
+
     def test_extract_adapt_and_conventional_rows(self) -> None:
         adapt = extract_proxy_metric_row(
             {

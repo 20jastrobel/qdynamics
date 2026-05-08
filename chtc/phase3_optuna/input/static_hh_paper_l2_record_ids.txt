@@ -1,0 +1,2 @@
+static_hh_paper_l2_strong_canonical_marrakesh_v1
+static_hh_paper_l2_weak_diagnostic_marrakesh_v1

@@ -27,10 +27,13 @@ from pipelines.static_adapt.optimization.phase3_policy_optuna import (
     aggregate_global_score,
     apply_historical_ledger_to_specs,
     apply_policy_to_pipeline_args,
+    build_policy_roundtrip_audit,
     build_static_command,
     classify_static_result_quality,
     default_trial_params,
     default_static_benchmark_suite,
+    canonical_lane_families,
+    filter_canonical_lane_specs,
     filter_static_benchmark_suite,
     historical_trial_params_for_specs,
     historical_warm_start_records_for_specs,
@@ -192,6 +195,7 @@ def test_cost_at_accuracy_objective_stops_rewarding_extra_accuracy_and_penalizes
         success=True,
         abs_delta_e=1e-10,
         shot_cost_proxy=10.0,
+        measurement_proxy_validated=True,
     )
     accurate_high_shot = BenchmarkResult(
         benchmark_id=spec.benchmark_id,
@@ -199,6 +203,7 @@ def test_cost_at_accuracy_objective_stops_rewarding_extra_accuracy_and_penalizes
         success=True,
         abs_delta_e=1e-14,
         shot_cost_proxy=100.0,
+        measurement_proxy_validated=True,
     )
     inaccurate = BenchmarkResult(
         benchmark_id=spec.benchmark_id,
@@ -206,6 +211,7 @@ def test_cost_at_accuracy_objective_stops_rewarding_extra_accuracy_and_penalizes
         success=True,
         abs_delta_e=1e-3,
         shot_cost_proxy=10.0,
+        measurement_proxy_validated=True,
     )
     inaccurate_tiny_shot = BenchmarkResult(
         benchmark_id=spec.benchmark_id,
@@ -216,12 +222,18 @@ def test_cost_at_accuracy_objective_stops_rewarding_extra_accuracy_and_penalizes
         circuit_depth=1,
         parameter_count=1,
         shot_cost_proxy=0.0,
+        measurement_proxy_validated=True,
     )
 
     assert normalized_static_score(accurate_low_shot, spec, weights) == pytest.approx(0.0)
     assert normalized_static_score(accurate_high_shot, spec, weights) > normalized_static_score(accurate_low_shot, spec, weights)
     assert normalized_static_score(inaccurate, spec, weights) > normalized_static_score(accurate_low_shot, spec, weights)
     assert normalized_static_score(inaccurate_tiny_shot, spec, weights) > normalized_static_score(accurate_high_shot, spec, weights)
+
+    invalid_proxy_high_shot = replace(accurate_high_shot, measurement_proxy_validated=False)
+    assert normalized_static_score(invalid_proxy_high_shot, spec, weights) == pytest.approx(
+        normalized_static_score(accurate_low_shot, spec, weights)
+    )
 
 
 def test_measurement_cost_proxies_use_controller_work_not_admitted_or_scored_surface() -> None:
@@ -482,6 +494,14 @@ def _assert_spsa_only_command(command: list[str]) -> None:
     tokens = [str(token) for token in command]
     assert tokens.count("--adapt-inner-optimizer") == 1
     assert _arg_value(tuple(tokens), "--adapt-inner-optimizer") == "SPSA"
+    for flag in (
+        "--adapt-spsa-a",
+        "--adapt-spsa-c",
+        "--adapt-spsa-A",
+        "--adapt-spsa-alpha",
+        "--adapt-spsa-gamma",
+    ):
+        assert flag in tokens
     assert "POWELL" not in tokens
     assert "COBYLA" not in tokens
 
@@ -495,19 +515,34 @@ def test_default_static_suite_contains_l2_l3_and_spin_boson_l1() -> None:
     assert "hh_L2" in ids
     assert "spin_boson_L1" in ids
     assert "molecular_restricted_closed_shell_L2" in ids
+    assert "molecular_restricted_closed_shell_lih_sto3g_L6" in ids
     assert "molecular_restricted_closed_shell_h2o_sto3g_L7" in ids
     assert all(spec.base_pipeline_args[:2] == ("--problem", spec.family) for spec in suite)
 
     molecular_args = by_id["molecular_restricted_closed_shell_L2"].base_pipeline_args
     assert "--molecular-problem-json" in molecular_args
+    assert _arg_value(molecular_args, "--dense-eigh-max-dim") == "1024"
     assert by_id["molecular_restricted_closed_shell_L2"].features.molecular is True
+    assert "h2_sto3g" in by_id["molecular_restricted_closed_shell_L2"].tags
+    assert "molecular_role:control" in by_id["molecular_restricted_closed_shell_L2"].tags
+    lih = by_id["molecular_restricted_closed_shell_lih_sto3g_L6"]
+    lih_args = lih.base_pipeline_args
+    assert "--molecular-problem-json" in lih_args
+    assert _arg_value(lih_args, "--dense-eigh-max-dim") == "1024"
+    assert lih.features.molecular is True
+    assert lih.features.L == 6
+    assert lih.features.n_qubits == 12
+    assert "lih_sto3g" in lih.tags
+    assert "molecular_role:train_primary" in lih.tags
     h2o = by_id["molecular_restricted_closed_shell_h2o_sto3g_L7"]
     h2o_args = h2o.base_pipeline_args
     assert "--molecular-problem-json" in h2o_args
+    assert _arg_value(h2o_args, "--dense-eigh-max-dim") == "1024"
     assert h2o.features.molecular is True
     assert h2o.features.L == 7
     assert h2o.features.n_qubits == 14
     assert "h2o_sto3g" in h2o.tags
+    assert "molecular_role:transfer" in h2o.tags
 
     assert _arg_value(by_id["hh_L2"].base_pipeline_args, "--n-ph-max") == "2"
     assert _arg_value(by_id["bose_hubbard_L2"].base_pipeline_args, "--n-ph-max") == "2"
@@ -546,6 +581,65 @@ def test_default_static_suite_contains_l2_l3_and_spin_boson_l1() -> None:
     assert _arg_value(robust_by_id["spin_boson_L1_g0p7"].base_pipeline_args, "--g-ep") == "0.7"
 
 
+def test_canonical_lane_filters_train_and_transfer_suites() -> None:
+    suite = default_static_benchmark_suite(boson_cutoffs=[1, 2])
+
+    assert canonical_lane_families("fermionic") == (
+        "hubbard",
+        "ionic_hubbard",
+        "extended_hubbard",
+        "ttprime_hubbard",
+        "spinless_tv",
+    )
+
+    fermionic_train = filter_canonical_lane_specs(suite, lane="fermionic", stage="train")
+    assert fermionic_train
+    assert {spec.family for spec in fermionic_train} == set(canonical_lane_families("fermionic") or ())
+    assert {spec.features.L for spec in fermionic_train} == {2}
+    assert all("canonical_lane:fermionic" in spec.tags for spec in fermionic_train)
+
+    fermionic_transfer = filter_canonical_lane_specs(suite, lane="fermionic", stage="transfer")
+    assert fermionic_transfer
+    assert {spec.features.L for spec in fermionic_transfer} == {3}
+
+    bosonic_train = filter_canonical_lane_specs(suite, lane="bosonic", stage="train")
+    assert {spec.family for spec in bosonic_train} == {"bose_hubbard", "harmonic_kerr_chain"}
+    assert {spec.features.L for spec in bosonic_train} == {2}
+    assert {_arg_value(spec.base_pipeline_args, "--n-ph-max") for spec in bosonic_train} == {"1", "2"}
+
+    mixed_train = filter_canonical_lane_specs(suite, lane="mixed", stage="train")
+    assert {spec.family for spec in mixed_train} == {"hh", "spin_boson"}
+    assert {spec.features.L for spec in mixed_train if spec.family == "hh"} == {2}
+    assert {spec.features.L for spec in mixed_train if spec.family == "spin_boson"} == {1}
+
+    molecular_train = filter_canonical_lane_specs(suite, lane="molecular", stage="train")
+    assert [spec.benchmark_id for spec in molecular_train] == ["molecular_restricted_closed_shell_lih_sto3g_L6"]
+    assert all("canonical_lane_stage:train" in spec.tags for spec in molecular_train)
+
+    molecular_transfer = filter_canonical_lane_specs(suite, lane="molecular", stage="transfer")
+    assert [spec.benchmark_id for spec in molecular_transfer] == ["molecular_restricted_closed_shell_h2o_sto3g_L7"]
+
+    molecular_all = filter_canonical_lane_specs(suite, lane="molecular", stage="all")
+    assert [spec.benchmark_id for spec in molecular_all] == [
+        "molecular_restricted_closed_shell_L2",
+        "molecular_restricted_closed_shell_lih_sto3g_L6",
+        "molecular_restricted_closed_shell_h2o_sto3g_L7",
+    ]
+
+
+def test_default_static_suite_molecular_override_is_single_train_case() -> None:
+    override_path = REPO_ROOT / "test_support" / "molecular_problem_h2_sto3g.json"
+    suite = default_static_benchmark_suite(molecular_problem_json=override_path)
+    molecular_specs = [spec for spec in suite if spec.family == "molecular_restricted_closed_shell"]
+
+    assert [spec.benchmark_id for spec in molecular_specs] == ["molecular_restricted_closed_shell_L2"]
+    assert "molecular_override" in molecular_specs[0].tags
+    assert "molecular_role:override_train" in molecular_specs[0].tags
+    assert _arg_value(molecular_specs[0].base_pipeline_args, "--dense-eigh-max-dim") == "1024"
+    molecular_train = filter_canonical_lane_specs(suite, lane="molecular", stage="train")
+    assert [spec.benchmark_id for spec in molecular_train] == ["molecular_restricted_closed_shell_L2"]
+
+
 def test_default_trial_params_warm_start_surface_is_complete() -> None:
     params = default_trial_params()
     for key in (
@@ -573,10 +667,16 @@ def test_default_trial_params_warm_start_surface_is_complete() -> None:
         "compile_cost_scale",
         "measure_cost_scale",
         "inner_optimizer",
+        "spsa_a",
+        "spsa_c",
+        "spsa_A",
+        "spsa_alpha",
+        "spsa_gamma",
     ):
         assert key in params
     assert params["inner_optimizer"] == "SPSA"
     assert params["phase1_prune_policy"] == "recoverability_ladder_v1"
+    assert "rescue_expand_factor" not in params
 
 
 def test_default_policy_command_generation_is_spsa_only(tmp_path: Path) -> None:
@@ -594,16 +694,24 @@ def test_fresh_sampled_policy_does_not_sample_optimizer_and_emits_spsa(tmp_path:
         def __init__(self) -> None:
             super().__init__()
             self.categorical_names: list[str] = []
+            self.float_names: list[str] = []
 
         def suggest_categorical(self, name: str, choices):
             self.categorical_names.append(str(name))
             return super().suggest_categorical(name, choices)
+
+        def suggest_float(self, name: str, low: float, high: float, log: bool = False) -> float:
+            self.float_names.append(str(name))
+            return super().suggest_float(name, low, high, log=log)
 
     trial = _RecordingTrial()
     policy = sample_policy_from_trial(trial)
 
     assert "inner_optimizer" not in trial.categorical_names
     assert "phase1_prune_policy" in trial.categorical_names
+    assert "rescue_expand_factor" not in trial.float_names
+    for name in ("spsa_a", "spsa_c", "spsa_A", "spsa_alpha", "spsa_gamma"):
+        assert name in trial.float_names
     assert policy.static.phase1_prune_policy == "recoverability_ladder_v1"
     assert policy.inner_optimizer.inner_optimizer == "SPSA"
     assert policy.inner_optimizer.final_optimizer_type == "SPSA"
@@ -614,6 +722,73 @@ def test_fresh_sampled_policy_does_not_sample_optimizer_and_emits_spsa(tmp_path:
         output_json=tmp_path / "result.json",
     )
     _assert_spsa_only_command(command)
+
+
+def test_sample_and_sanitize_clamp_phase2_batch_target_to_cap() -> None:
+    class _BatchTrial(_FakeTrial):
+        def suggest_int(self, name: str, low: int, high: int, log: bool = False) -> int:
+            if name == "phase2_batch_target_size":
+                return 16
+            if name == "phase2_batch_size_cap":
+                return 4
+            return super().suggest_int(name, low, high, log=log)
+
+    policy = sample_policy_from_trial(_BatchTrial())
+    assert policy.static.phase2_batch_size_cap == 4
+    assert policy.static.phase2_batch_target_size == 4
+
+    sanitized = p3opt._sanitize_trial_params({"phase2_batch_target_size": 16, "phase2_batch_size_cap": 4})
+    assert sanitized["phase2_batch_size_cap"] == 4
+    assert sanitized["phase2_batch_target_size"] == 4
+
+    manual_policy = replace(
+        AlgorithmPolicy.default(),
+        static=replace(AlgorithmPolicy.default().static, phase2_batch_target_size=16, phase2_batch_size_cap=4),
+    )
+    command = policy_to_cli_args(manual_policy, _spec("hubbard"))
+    assert _arg_value(tuple(command), "--phase2-batch-size-cap") == "4"
+    assert _arg_value(tuple(command), "--phase2-batch-target-size") == "4"
+
+
+def test_non_spsa_lane_does_not_sample_or_emit_spsa(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(p3opt, "_ACTIVE_INNER_OPTIMIZER", "POWELL")
+    monkeypatch.setattr(p3opt, "_INNER_OPTIMIZER_POLICY_LABEL", "fixed_powell_phase3_v1")
+
+    class _RecordingTrial(_FakeTrial):
+        def __init__(self) -> None:
+            super().__init__()
+            self.float_names: list[str] = []
+
+        def suggest_float(self, name: str, low: float, high: float, log: bool = False) -> float:
+            self.float_names.append(str(name))
+            return super().suggest_float(name, low, high, log=log)
+
+    trial = _RecordingTrial()
+    policy = p3opt.sample_policy_from_trial(trial)
+    command = p3opt.build_static_command(
+        python_bin=sys.executable,
+        spec=_spec("hubbard"),
+        policy=policy,
+        output_json=tmp_path / "result.json",
+    )
+
+    assert policy.inner_optimizer.inner_optimizer == "POWELL"
+    for name in ("spsa_a", "spsa_c", "spsa_A", "spsa_alpha", "spsa_gamma"):
+        assert name not in trial.float_names
+        assert f"--adapt-{name.replace('_', '-')}" not in command
+    audit = p3opt.build_policy_roundtrip_audit(
+        sampled_params={},
+        policy=policy,
+        spec=_spec("hubbard"),
+        emitted_command=command,
+        result_payload=None,
+    )
+    rows = {row["knob"]: row for row in audit["rows"]}
+    assert rows["spsa_a"]["status"] == "inactive"
+    assert rows["spsa_a"]["reason"] == "non_spsa_inner_optimizer"
 
 
 def test_command_generation_coerces_manual_and_base_optimizer_requests(tmp_path: Path) -> None:
@@ -665,6 +840,8 @@ def test_historical_cli_command_maps_to_trial_params() -> None:
         "--phase-maturity-shot-min 1 --phase-maturity-shot-max 4 "
         "--phase1-maturity-shot-cap 2 --phase2-maturity-shot-cap 4 --phase3-maturity-shot-cap 4 "
         "--phase3-live-nrem-low-threshold 1.4 --phase1-prune-collapse-ratio 0.4 "
+        "--adapt-spsa-a 0.25 --adapt-spsa-c 0.05 --adapt-spsa-A 20 "
+        "--adapt-spsa-alpha 0.7 --adapt-spsa-gamma 0.15 "
         "--adapt-no-repeats --phase2-enable-batching --phase1-prune-enabled --phase-live-hysteresis-disabled "
         "--adapt-inner-optimizer POWELL"
     )
@@ -689,6 +866,11 @@ def test_historical_cli_command_maps_to_trial_params() -> None:
     assert params["phase_live_hysteresis_enabled"] is False
     assert params["phase3_live_nrem_low_threshold"] == pytest.approx(1.4)
     assert params["phase1_prune_collapse_ratio"] == pytest.approx(0.4)
+    assert params["spsa_a"] == pytest.approx(0.25)
+    assert params["spsa_c"] == pytest.approx(0.05)
+    assert params["spsa_A"] == pytest.approx(20.0)
+    assert params["spsa_alpha"] == pytest.approx(0.7)
+    assert params["spsa_gamma"] == pytest.approx(0.15)
     assert params["inner_optimizer"] == "SPSA"
     archival_params = trial_params_from_cli_command(command, force_inner_optimizer=None)
     assert archival_params["inner_optimizer"] == "POWELL"
@@ -696,6 +878,127 @@ def test_historical_cli_command_maps_to_trial_params() -> None:
     assert "cost_logit_shot" in params
     assert "compile_cost_scale" in params
     assert "measure_cost_logit_shots" in params
+
+
+def test_policy_roundtrip_audit_covers_spsa_clamp_shot_and_slice1_fields(tmp_path: Path) -> None:
+    spec = _spec("hubbard")
+    policy = replace(
+        AlgorithmPolicy.default(),
+        static=replace(AlgorithmPolicy.default().static, phase2_batch_target_size=4, phase2_batch_size_cap=4),
+        inner_optimizer=replace(
+            AlgorithmPolicy.default().inner_optimizer,
+            spsa_a=0.25,
+            spsa_c=0.05,
+            spsa_A=20.0,
+            spsa_alpha=0.7,
+            spsa_gamma=0.15,
+        ),
+    )
+    command = build_static_command(
+        python_bin=sys.executable,
+        spec=spec,
+        policy=policy,
+        output_json=tmp_path / "result.json",
+    )
+    formula = "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+    payload = {
+        "adapt_vqe": {
+            "adapt_inner_optimizer": "SPSA",
+            "adapt_selected_logical_mode": "off",
+            "adapt_spsa": {"a": 0.25, "c": 0.05, "A": 20.0, "alpha": 0.7, "gamma": 0.15},
+            "controller_measurement_work_summary": {
+                "schema": "controller_measurement_work_proxy_v1",
+                "source": "native_controller_work",
+                "source_kind": "native_controller_work",
+                "legacy_fallback_used": False,
+                "events_count": 2,
+                "native_row_count": 2,
+                "history_row_count": 2,
+                "total_groups_new": 5,
+                "total_shots_new": 50.0,
+            },
+            "continuation": {
+                "phase2": {
+                    "canonical_score_formula": formula,
+                    "primary_selector_score_key": "full_v2_score",
+                    "selector_tie_break_score_key": "phase3_tie_break_score",
+                    "secondary_geometry_score_key": "phase2_raw_score",
+                    "auxiliary_terms_primary_mode": "tie_break_only",
+                    "batch_target_size_effective": 4,
+                    "batch_size_cap_effective": 4,
+                },
+                "active_phase3_surface_summary": {
+                    "score_config": {
+                        "canonical_score_formula": formula,
+                        "primary_selector_score_key": "full_v2_score",
+                        "selector_tie_break_score_key": "phase3_tie_break_score",
+                        "secondary_geometry_score_key": "phase2_raw_score",
+                        "auxiliary_terms_primary_mode": "tie_break_only",
+                        "batch_target_size_effective": 4,
+                        "batch_size_cap_effective": 4,
+                    }
+                },
+                "phase2_scored_rows": [
+                    {
+                        "phase3_primary_score": 1.25,
+                        "phase3_tie_break_score": 0.1,
+                        "phase3_auxiliary_score_mode": "tie_break_only",
+                        "phase3_canonical_score_formula": formula,
+                    }
+                ],
+            },
+        }
+    }
+
+    audit = build_policy_roundtrip_audit(
+        sampled_params={
+            "phase2_batch_target_size": 16,
+            "phase2_batch_size_cap": 4,
+            "rescue_expand_factor": 3.0,
+            "spsa_a": 0.25,
+            "spsa_c": 0.05,
+            "spsa_A": 20.0,
+            "spsa_alpha": 0.7,
+            "spsa_gamma": 0.15,
+        },
+        policy=policy,
+        spec=spec,
+        emitted_command=command,
+        result_payload=payload,
+        objective_weights=StaticObjectiveWeights(shot_cost=1.0),
+    )
+
+    assert audit["schema"] == "phase3_policy_roundtrip_audit_v1"
+    assert set(
+        [
+            "schema",
+            "benchmark_id",
+            "fixed_inner_optimizer",
+            "sampled_param_count",
+            "sampled_params",
+            "normalized_policy_summary",
+            "emitted_cli_args",
+            "emitted_options",
+            "parsed_cli_params",
+            "runtime_payload_summary",
+            "objective_weights",
+            "measurement_proxy_validation",
+            "sampled_key_coverage",
+            "unaudited_sampled_knobs",
+            "rows",
+            "status_counts",
+        ]
+    ).issubset(audit)
+    rows = {row["knob"]: row for row in audit["rows"]}
+    assert rows["spsa_a"]["status"] == "ok"
+    assert rows["phase2_batch_target_size"]["status"] == "clamped"
+    assert rows["rescue_expand_factor"]["status"] == "not_forwarded"
+    assert rows["objective_shot_weight"]["status"] == "ok"
+    assert rows["canonical_score_formula"]["status"] == "ok"
+    assert audit["runtime_payload_summary"]["phase3_field_presence"]["phase3_primary_score"] is True
+    assert audit["unaudited_sampled_knobs"] == []
+    assert "clamped" in audit["status_counts"]
+    assert "not_forwarded" in audit["status_counts"]
 
 
 def test_historical_ledger_updates_baselines_and_enqueues_seed() -> None:
@@ -996,6 +1299,11 @@ def test_run_optuna_study_with_fake_runner_writes_summary(tmp_path: Path) -> Non
     assert written["managed_lifecycle"]["enabled"] is True
     assert written["managed_lifecycle"]["active_process_count_after_cleanup"] == 0
     assert written["best_user_attrs"]["fixed_inner_optimizer"] == "SPSA"
+    assert written["policy_roundtrip_audit_summary"]["audit_count"] >= 1
+    assert "policy_roundtrip_audits" in written["best_user_attrs"]
+    first_audit = next(iter(written["best_user_attrs"]["policy_roundtrip_audits"].values()))
+    assert first_audit["schema"] == "phase3_policy_roundtrip_audit_v1"
+    assert first_audit["rows"]
     assert len(written["benchmarks"]) == 2
 
 
@@ -1140,3 +1448,136 @@ def test_run_subprocess_logged_kills_registered_process_group_on_exception(
 
     assert kill_calls == [(43210, signal.SIGTERM)]
     assert lifecycle.active_process_count() == 0
+
+
+def test_parser_exposes_static_robustness_gate_flags(tmp_path: Path) -> None:
+    args = p3opt.build_parser().parse_args(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--robustness-gate",
+            "require",
+            "--robustness-gate-lanes",
+            "SPSA",
+            "POWELL",
+            "--robustness-gate-target-abs-delta-e",
+            "2e-5",
+        ]
+    )
+
+    assert args.robustness_gate == "require"
+    assert args.robustness_gate_lanes == ["SPSA", "POWELL"]
+    assert args.robustness_gate_target_abs_delta_e == pytest.approx(2e-5)
+
+
+def test_static_robustness_gate_auto_applies_to_broad_oracle_grid() -> None:
+    tiny = _spec("hubbard")
+    broad = (tiny, _spec("extended_hubbard"))
+
+    assert (
+        p3opt._should_apply_phase3_robustness_gate(
+            mode="oracle-grid",
+            specs=(tiny,),
+            gate_mode="auto",
+            n_trials=1,
+        )
+        is False
+    )
+    assert (
+        p3opt._should_apply_phase3_robustness_gate(
+            mode="oracle-grid",
+            specs=(tiny,),
+            gate_mode="auto",
+            n_trials=2,
+        )
+        is True
+    )
+    assert (
+        p3opt._should_apply_phase3_robustness_gate(
+            mode="oracle-grid",
+            specs=broad,
+            gate_mode="auto",
+            n_trials=1,
+        )
+        is True
+    )
+
+
+def test_main_auto_robustness_gate_runs_before_broad_global_study(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    specs = (_spec("hubbard"), _spec("extended_hubbard"))
+
+    monkeypatch.setattr(p3opt, "filter_static_benchmark_suite", lambda **_kwargs: specs)
+
+    def fake_gate(**kwargs):
+        order.append("gate")
+        assert kwargs["output_dir"] == tmp_path
+        assert kwargs["lanes"] == ("SPSA", "POWELL")
+        assert kwargs["target_abs_delta_e"] == pytest.approx(3e-5)
+        return {"schema": "phase3_hubbard_l2_robustness_gate_v1", "ok": True}
+
+    def fake_run_optuna_study(**kwargs):
+        order.append("study")
+        assert kwargs["specs"] == specs
+        return {"ok": True}
+
+    monkeypatch.setattr(p3opt, "_run_phase3_robustness_gate_preflight", fake_gate)
+    monkeypatch.setattr(p3opt, "run_optuna_study", fake_run_optuna_study)
+
+    rc = p3opt.main(
+        [
+            "--mode",
+            "global",
+            "--output-dir",
+            str(tmp_path),
+            "--n-trials",
+            "1",
+            "--robustness-gate",
+            "auto",
+            "--robustness-gate-target-abs-delta-e",
+            "3e-5",
+            "--no-enqueue-historical",
+        ]
+    )
+
+    assert rc == 0
+    assert order == ["gate", "study"]
+
+
+def test_main_robustness_gate_failure_stops_before_study(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    specs = (_spec("hubbard"), _spec("extended_hubbard"))
+    monkeypatch.setattr(p3opt, "filter_static_benchmark_suite", lambda **_kwargs: specs)
+    monkeypatch.setattr(
+        p3opt,
+        "_run_phase3_robustness_gate_preflight",
+        lambda **_kwargs: {"schema": "phase3_hubbard_l2_robustness_gate_v1", "ok": False},
+    )
+
+    def fail_if_called(**_kwargs):  # pragma: no cover - assertion guard
+        raise AssertionError("run_optuna_study should not run after a failed robustness gate")
+
+    monkeypatch.setattr(p3opt, "run_optuna_study", fail_if_called)
+
+    rc = p3opt.main(
+        [
+            "--mode",
+            "global",
+            "--output-dir",
+            str(tmp_path),
+            "--n-trials",
+            "1",
+            "--robustness-gate",
+            "require",
+            "--no-enqueue-historical",
+        ]
+    )
+
+    assert rc == 2
+    assert "robustness gate failed" in capsys.readouterr().err.lower()

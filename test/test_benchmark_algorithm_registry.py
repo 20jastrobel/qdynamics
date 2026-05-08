@@ -10,15 +10,43 @@ from pipelines.exact_bench.benchmark_algorithm_registry import (
 )
 
 
+_NON_HH_STATIC_ED_REFERENCE_FAMILIES = (
+    "hubbard",
+    "ionic_hubbard",
+    "extended_hubbard",
+    "ttprime_hubbard",
+    "spinless_tv",
+    "spin_boson",
+    "bose_hubbard",
+    "harmonic_kerr_chain",
+    "molecular_restricted_closed_shell",
+)
+
+_STATIC_HEA_QISKIT_RUNNABLE_FAMILIES = (
+    "hh",
+    "hubbard",
+    "ionic_hubbard",
+    "extended_hubbard",
+    "ttprime_hubbard",
+    "spinless_tv",
+    "spin_boson",
+    "bose_hubbard",
+    "harmonic_kerr_chain",
+    "molecular_restricted_closed_shell",
+)
+
+
 def test_registry_contains_static_and_dynamics_algorithms() -> None:
     static_ids = {alg.algorithm_id for alg in default_benchmark_algorithms(domain="static")}
     dynamics_ids = {alg.algorithm_id for alg in default_benchmark_algorithms(domain="dynamics")}
 
     assert "static_hea_qiskit_vqe" in static_ids
     assert "static_lang_firsov_vqe" in static_ids
-    assert "static_ceo_adapt_phase3" in static_ids
+    assert "static_family_native_adapt_phase3" in static_ids
+    assert "static_append_only_adapt_phase3" in static_ids
     assert "dyn_product_formula_envelope" in dynamics_ids
     assert "dyn_vff_like" in dynamics_ids
+    assert "dyn_controller_ablation_matrix" in dynamics_ids
 
 
 def test_hh_specific_algorithms_do_not_apply_to_pure_hubbard() -> None:
@@ -30,25 +58,130 @@ def test_hh_specific_algorithms_do_not_apply_to_pure_hubbard() -> None:
     assert qeb.status == "skipped_unsupported"
 
 
-def test_hh_implemented_rows_are_runnable() -> None:
-    hea = evaluate_algorithm_for_family("static_hea_qiskit_vqe", "hh")
-    ceo = evaluate_algorithm_for_family("static_ceo_adapt_phase3", "hh")
-    vff = evaluate_algorithm_for_family("dyn_vff_like", "hh")
+def test_static_hea_qiskit_vqe_is_runnable_for_first_slices() -> None:
+    for family in _STATIC_HEA_QISKIT_RUNNABLE_FAMILIES:
+        app = evaluate_algorithm_for_family("static_hea_qiskit_vqe", family)
+        assert app.status == "runnable", family
+        assert app.runner_module == "pipelines.exact_bench.generic_static_benchmark"
+        assert app.hamiltonian_generic is True
 
-    assert hea.status == "runnable"
-    assert ceo.status == "runnable"
-    assert ceo.resolved_pool_key == "paop_lf_std"
+    vff = evaluate_algorithm_for_family("dyn_vff_like", "hh")
     assert vff.status == "runnable"
     assert vff.diagnostic is True
 
 
-def test_conceptually_generic_but_unwired_rows_are_not_submitted() -> None:
-    hea_hubbard = evaluate_algorithm_for_family("static_hea_qiskit_vqe", "hubbard")
-    dyn_hubbard = evaluate_algorithm_for_family("dyn_product_formula_envelope", "hubbard")
+def test_static_ed_reference_is_runnable_for_all_non_hh_generic_families() -> None:
+    for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES:
+        app = evaluate_algorithm_for_family("static_ed_reference", family)
+        assert app.status == "runnable", family
+        assert app.runner_module == "pipelines.exact_bench.generic_static_benchmark"
+        assert app.qpu_faithful is False
+        assert app.exact_assisted is True
+        assert app.diagnostic is True
+        assert app.hamiltonian_generic is True
 
-    assert hea_hubbard.status == "skipped_not_implemented"
-    assert "no benchmark row runner" in hea_hubbard.reason
-    assert dyn_hubbard.status == "skipped_not_implemented"
+    hh_app = evaluate_algorithm_for_family("static_ed_reference", "hh")
+    assert hh_app.status == "skipped_not_implemented"
+    assert hh_app.runner_module == "pipelines.exact_bench.generic_static_benchmark"
+
+
+def test_project_controller_and_append_only_rows_are_runnable_for_non_hh() -> None:
+    native = evaluate_algorithm_for_family("static_family_native_adapt_phase3", "hubbard")
+    append_only = evaluate_algorithm_for_family("static_append_only_adapt_phase3", "hubbard")
+    ceo = evaluate_algorithm_for_family("static_ceo_adapt_phase3", "hubbard")
+
+    assert native.status == "runnable"
+    assert native.resolved_pool_key == "full_meta"
+    assert append_only.status == "runnable"
+    assert append_only.resolved_pool_key == "full_meta"
+    assert ceo.status == "runnable"
+    assert ceo.resolved_pool_key == "uccsd"
+
+
+def test_generic_dynamics_rows_are_runnable_for_supported_non_hh_families() -> None:
+    exact_hubbard = evaluate_algorithm_for_family("dyn_exact_reference", "hubbard")
+    fixed_spin_boson = evaluate_algorithm_for_family("dyn_fixed_mclachlan", "spin_boson")
+    pf_hubbard = evaluate_algorithm_for_family("dyn_product_formula_envelope", "hubbard")
+    qdrift_spin_boson = evaluate_algorithm_for_family("dyn_qdrift", "spin_boson")
+    fixed_pvqd_hubbard = evaluate_algorithm_for_family("dyn_fixed_pvqd", "hubbard")
+    adaptive_pvqd_hubbard = evaluate_algorithm_for_family("dyn_adaptive_pvqd", "hubbard")
+    avqds_spin_boson = evaluate_algorithm_for_family("dyn_avqds", "spin_boson")
+    avqds_t_hubbard = evaluate_algorithm_for_family("dyn_avqds_t", "hubbard")
+    avqds_t_extended = evaluate_algorithm_for_family("dyn_avqds_t", "extended_hubbard")
+    controller_ablation_hubbard = evaluate_algorithm_for_family(
+        "dyn_controller_ablation_matrix", "hubbard"
+    )
+    controller_ablation_hh = evaluate_algorithm_for_family("dyn_controller_ablation_matrix", "hh")
+
+    assert exact_hubbard.status == "runnable"
+    assert exact_hubbard.exact_assisted is True
+    assert exact_hubbard.diagnostic is True
+    assert exact_hubbard.qpu_faithful is False
+    assert fixed_spin_boson.status == "runnable"
+    assert fixed_spin_boson.exact_assisted is True
+    assert fixed_spin_boson.diagnostic is True
+    assert fixed_spin_boson.qpu_faithful is False
+    assert pf_hubbard.status == "runnable"
+    assert pf_hubbard.exact_assisted is True
+    assert pf_hubbard.diagnostic is True
+    assert pf_hubbard.qpu_faithful is False
+    assert qdrift_spin_boson.status == "runnable"
+    assert qdrift_spin_boson.exact_assisted is True
+    assert qdrift_spin_boson.diagnostic is True
+    assert qdrift_spin_boson.qpu_faithful is False
+    assert fixed_pvqd_hubbard.status == "runnable"
+    assert fixed_pvqd_hubbard.exact_assisted is True
+    assert fixed_pvqd_hubbard.diagnostic is True
+    assert fixed_pvqd_hubbard.qpu_faithful is False
+    assert adaptive_pvqd_hubbard.status == "runnable"
+    assert adaptive_pvqd_hubbard.exact_assisted is True
+    assert adaptive_pvqd_hubbard.diagnostic is True
+    assert adaptive_pvqd_hubbard.qpu_faithful is False
+    assert avqds_spin_boson.status == "runnable"
+    assert avqds_spin_boson.exact_assisted is False
+    assert avqds_spin_boson.diagnostic is True
+    assert avqds_spin_boson.qpu_faithful is False
+    assert avqds_t_hubbard.status == "runnable"
+    assert avqds_t_hubbard.exact_assisted is True
+    assert avqds_t_hubbard.diagnostic is True
+    assert avqds_t_hubbard.qpu_faithful is False
+    assert avqds_t_extended.status == "skipped_not_implemented"
+    assert controller_ablation_hubbard.status == "runnable"
+    assert controller_ablation_hubbard.exact_assisted is False
+    assert controller_ablation_hubbard.diagnostic is True
+    assert controller_ablation_hubbard.qpu_faithful is True
+    assert controller_ablation_hh.status == "skipped_not_implemented"
+
+
+def test_static_hea_qiskit_vqe_promotes_truncated_boson_first_slices() -> None:
+    for family in ("spin_boson", "bose_hubbard", "harmonic_kerr_chain"):
+        app = evaluate_algorithm_for_family("static_hea_qiskit_vqe", family)
+        assert app.status == "runnable", family
+        assert app.runner_module == "pipelines.exact_bench.generic_static_benchmark"
+        assert app.hamiltonian_generic is True
+
+    vff = evaluate_algorithm_for_family("dyn_vff_like", "hubbard")
+    assert vff.status == "skipped_unsupported"
+
+
+def test_external_ceo_and_tetris_promote_only_hubbard_public_code_slice() -> None:
+    ceo_hubbard = evaluate_algorithm_for_family("static_ceo_adapt_phase3", "hubbard")
+    ceo_hh = evaluate_algorithm_for_family("static_ceo_adapt_phase3", "hh")
+    tetris_hubbard = evaluate_algorithm_for_family("static_tetris_adapt_phase3", "hubbard")
+    tetris_hh = evaluate_algorithm_for_family("static_tetris_adapt_phase3", "hh")
+
+    assert ceo_hubbard.status == "runnable"
+    assert ceo_hubbard.runner_module == "pipelines.exact_bench.external_adapt.external_static_adapt_benchmark"
+    assert ceo_hubbard.resolved_pool_key == "uccsd"
+    assert ceo_hh.status == "skipped_not_implemented"
+    assert tetris_hubbard.status == "runnable"
+    assert tetris_hubbard.runner_module == "pipelines.exact_bench.external_adapt.external_static_adapt_benchmark"
+    assert tetris_hubbard.resolved_pool_key == "uccsd"
+    assert tetris_hh.status == "skipped_not_implemented"
+
+    for family in ("hh", "hubbard"):
+        app = evaluate_algorithm_for_family("static_overlap_adapt_phase3", family)
+        assert app.status == "skipped_not_implemented"
 
 
 def test_incompatible_operator_family_is_rejected() -> None:
@@ -65,3 +198,22 @@ def test_compatibility_matrix_covers_requested_families() -> None:
     )
     assert len(matrix) == 2 * len(default_benchmark_algorithms(domain="static"))
     assert {row.family for row in matrix} == {"hh", "hubbard"}
+
+
+def test_external_adapt_rows_point_to_benchmark_local_runner() -> None:
+    for algorithm_id in (
+        "static_ceo_adapt_phase3",
+        "static_tetris_adapt_phase3",
+        "static_overlap_adapt_phase3",
+    ):
+        app = evaluate_algorithm_for_family(algorithm_id, "hh")
+        assert app.status == "skipped_not_implemented"
+        assert app.runner_module == "pipelines.exact_bench.external_adapt.external_static_adapt_benchmark"
+        assert app.resolved_pool_key is not None
+
+    hubbard_ceo = evaluate_algorithm_for_family("static_ceo_adapt_phase3", "hubbard")
+    hubbard_tetris = evaluate_algorithm_for_family("static_tetris_adapt_phase3", "hubbard")
+    assert hubbard_ceo.status == "runnable"
+    assert hubbard_ceo.runner_module == "pipelines.exact_bench.external_adapt.external_static_adapt_benchmark"
+    assert hubbard_tetris.status == "runnable"
+    assert hubbard_tetris.runner_module == "pipelines.exact_bench.external_adapt.external_static_adapt_benchmark"

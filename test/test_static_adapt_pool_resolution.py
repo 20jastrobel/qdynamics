@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
 from typing import Any
+
+import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -14,6 +17,9 @@ from pipelines.static_adapt.builders.pool_resolution import (
     resolve_requested_pool_filters,
 )
 from pipelines.static_adapt.builders.problem_registry import ProblemRequest, resolve_problem_context
+from src.quantum.chemistry.psi4_adapter import load_restricted_closed_shell_problem_from_json
+from src.quantum.pauli_polynomial_class import PauliPolynomial
+from src.quantum.qubitization_module import PauliTerm
 
 
 def _write_molecular_problem_json(tmp_path: Path) -> Path:
@@ -116,6 +122,48 @@ def _resolved_molecular_context(tmp_path: Path):
             include_zero_point=True,
             molecular_problem_json=str(_write_molecular_problem_json(tmp_path)),
         )
+    )
+
+
+def _resolved_lih_molecular_context():
+    hamiltonian = PauliPolynomial("JW")
+    hamiltonian.add_term(PauliTerm(12, ps="z" + ("e" * 11), pc=1.0))
+    resolved = resolve_problem_context(
+        ProblemRequest(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=6,
+            t=0.0,
+            u=0.0,
+            dv=0.0,
+            omega0=0.0,
+            g_ep=0.0,
+            n_ph_max=0,
+            boson_encoding="binary",
+            ordering="blocked",
+            boundary="open",
+            include_zero_point=True,
+            molecular_problem_json=str(REPO_ROOT / "test_support" / "molecular_problem_lih_sto3g.json"),
+        ),
+        hamiltonian=hamiltonian,
+    )
+    real_problem = load_restricted_closed_shell_problem_from_json(
+        REPO_ROOT / "test_support" / "molecular_problem_lih_sto3g.json"
+    )
+    one_body = np.zeros_like(real_problem.one_body_integrals_mo)
+    two_body = np.zeros_like(real_problem.two_body_integrals_mo)
+    one_body[0, 0] = real_problem.one_body_integrals_mo[0, 0]
+    two_body[0, 0, 0, 0] = real_problem.two_body_integrals_mo[0, 0, 0, 0]
+    sparse_problem = replace(
+        real_problem,
+        one_body_integrals_mo=one_body,
+        two_body_integrals_mo=two_body,
+    )
+    return replace(
+        resolved,
+        runtime_data={
+            **(resolved.runtime_data or {}),
+            "molecular_problem": sparse_problem,
+        },
     )
 
 
@@ -1095,3 +1143,78 @@ def test_resolve_molecular_full_hamiltonian_pool_plan_is_available(tmp_path: Pat
     assert plan.pool_key == "full_hamiltonian"
     assert plan.method_name == "hardcoded_adapt_vqe_full_hamiltonian"
     assert len(plan.pool) > 0
+
+
+def test_resolve_lih_molecular_pool_plans_are_available() -> None:
+    resolved = _resolved_lih_molecular_context()
+
+    default_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="phase3_v1",
+        adapt_pool=None,
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=6,
+            n_ph_max=0,
+            adapt_pool=None,
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert default_plan.pool_key == "uccsd"
+    assert len(default_plan.pool) > 0
+    assert set(default_plan.pool_family_ids) == {"uccsd"}
+
+    block_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="phase3_v1",
+        adapt_pool="hamiltonian_blocks",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=6,
+            n_ph_max=0,
+            adapt_pool="hamiltonian_blocks",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    assert block_plan.pool_key == "hamiltonian_blocks"
+    assert [str(term.label) for term in block_plan.pool] == [
+        "ham_block::molecular_one_body",
+        "ham_block::molecular_two_body",
+    ]
+
+    full_meta_plan = resolve_pool_plan(
+        resolved_problem=resolved,
+        continuation_mode="phase3_v1",
+        adapt_pool="full_meta",
+        paop_r=1,
+        paop_split_paulis=False,
+        paop_prune_eps=0.0,
+        paop_normalization="none",
+        phase3_symmetry_mitigation_mode="off",
+        filter_resolution=resolve_requested_pool_filters(
+            problem_key="molecular_restricted_closed_shell",
+            num_sites=6,
+            n_ph_max=0,
+            adapt_pool="full_meta",
+            adapt_pool_class_filter_json=None,
+            adapt_pool_label_filter_json=None,
+        ),
+    )
+    labels = [str(op.label) for op in full_meta_plan.pool]
+    assert full_meta_plan.pool_key == "full_meta"
+    assert any(label.startswith("uccsd_") for label in labels)
+    assert "ham_block::molecular_one_body" in labels
+    assert "ham_block::molecular_two_body" in labels
+    assert any(label.startswith("ham_term(") for label in labels)

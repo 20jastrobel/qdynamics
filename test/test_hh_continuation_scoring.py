@@ -26,6 +26,7 @@ from pipelines.hardcoded.hh_continuation_scoring import (
     full_v2_score,
     lifetime_weight_components,
     overlap_orthogonal_batch_select,
+    phase3_canonical_score_components,
     phase_shortlist_records,
     reduced_plane_batch_select,
     select_phase2_batch_records,
@@ -773,6 +774,287 @@ def _full_record(
         },
         h_compiled,
     )
+
+
+def _legacy_phase3_feature(
+    *,
+    gradient_signed: float,
+    metric_proxy: float,
+    sigma_hat: float = 0.0,
+    h_hat: float | None = None,
+    motif_bonus: float = 0.0,
+    duplicate_penalty: float = 0.0,
+    leakage_penalty: float = 0.0,
+    full_cfg: FullScoreConfig | None = None,
+):
+    cfg_full = full_cfg if full_cfg is not None else FullScoreConfig()
+    oracle = Phase1CompileCostOracle()
+    meas = MeasurementCacheAudit()
+    feat = build_candidate_features(
+        stage_name="core",
+        candidate_label="x",
+        candidate_family="core",
+        candidate_pool_index=0,
+        position_id=0,
+        append_position=0,
+        positions_considered=[0],
+        gradient_signed=float(gradient_signed),
+        metric_proxy=float(metric_proxy),
+        sigma_hat=float(sigma_hat),
+        refit_window_indices=[0],
+        compile_cost=oracle.estimate(candidate_term_count=1, position_id=0, append_position=0, refit_active_count=1),
+        measurement_stats=meas.estimate(["x"]),
+        leakage_penalty=float(leakage_penalty),
+        stage_gate_open=True,
+        leakage_gate_open=True,
+        trough_probe_triggered=False,
+        trough_detected=False,
+        cfg=SimpleScoreConfig(),
+        cheap_score_cfg=cfg_full,
+        motif_bonus=float(motif_bonus),
+    )
+    return type(feat)(
+        **{
+            **feat.__dict__,
+            "h_hat": float(h_hat if h_hat is not None else max(metric_proxy, 1e-12)),
+            "curvature_mode": "self_only",
+            "phase3_duplicate_penalty": float(duplicate_penalty),
+        }
+    )
+
+
+def test_full_v2_canonical_component_product_equals_score() -> None:
+    psi_ref = np.zeros(2, dtype=complex)
+    psi_ref[0] = 1.0 + 0.0j
+    full_cfg = FullScoreConfig(
+        z_alpha=0.0,
+        lambda_F=1.0,
+        rho=0.5,
+        gamma_N=1.0,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+        lifetime_weight=0.0,
+        motif_bonus_weight=99.0,
+    )
+    simple_cfg = SimpleScoreConfig(lambda_compile=0.0, lambda_measure=0.0, lambda_leak=0.0, z_alpha=0.0)
+    rec, _ = _full_record(
+        label="x",
+        candidate_label="x",
+        candidate_pool_index=0,
+        gradient_signed=0.8,
+        psi_state=psi_ref,
+        selected_ops=[],
+        theta=[],
+        refit_window_indices=[],
+        full_cfg=full_cfg,
+        simple_cfg=simple_cfg,
+    )
+    feat = rec["feature"]
+    comps = feat.phase_score_components
+    expected = (
+        float(comps["DeltaE_TR"])
+        * float(comps["confidence_factor"])
+        * float(comps["N3"])
+        / float(comps["denominator_1_plus_K3"])
+    )
+    assert feat.phase3_canonical_score_formula == "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+    assert float(feat.phase3_primary_score or 0.0) == pytest.approx(expected)
+    assert float(feat.full_v2_score or 0.0) == pytest.approx(expected)
+    assert float(feat.full_v2_score or 0.0) == pytest.approx(full_v2_score(feat, full_cfg)[0])
+
+
+def test_full_v2_confidence_factor_is_multiplied_once() -> None:
+    cfg = FullScoreConfig(
+        z_alpha=0.5,
+        lambda_F=1.0,
+        rho=0.5,
+        gamma_N=1.0,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+        lifetime_weight=0.0,
+        motif_bonus_weight=0.0,
+    )
+    feat = _legacy_phase3_feature(
+        gradient_signed=1.0,
+        metric_proxy=1.0,
+        sigma_hat=0.25,
+        h_hat=0.5,
+        full_cfg=cfg,
+    )
+    components = phase3_canonical_score_components(feat, cfg)
+    score, _ = full_v2_score(feat, cfg)
+    confidence = float(components["confidence_factor"])
+    assert 0.0 < confidence < 1.0
+    expected_once = (
+        float(components["DeltaE_TR"])
+        * confidence
+        * float(components["N3"])
+        / float(components["denominator_1_plus_K3"])
+    )
+    expected_squared = expected_once * confidence
+    assert score == pytest.approx(expected_once)
+    assert score != pytest.approx(expected_squared)
+
+
+def test_full_v2_leakage_penalty_is_gate_telemetry_not_primary_multiplier() -> None:
+    cfg_no_leak_weight = FullScoreConfig(
+        z_alpha=0.0,
+        lambda_F=1.0,
+        rho=0.5,
+        gamma_N=1.0,
+        eta_L=0.0,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+        lifetime_weight=0.0,
+    )
+    cfg_with_leak_weight = FullScoreConfig(**{**cfg_no_leak_weight.__dict__, "eta_L": 10.0})
+    feat = _legacy_phase3_feature(
+        gradient_signed=0.5,
+        metric_proxy=1.0,
+        h_hat=0.5,
+        leakage_penalty=0.25,
+        full_cfg=cfg_with_leak_weight,
+    )
+    score_without_weight, _ = full_v2_score(feat, cfg_no_leak_weight)
+    score_with_weight, _ = full_v2_score(feat, cfg_with_leak_weight)
+    components = phase3_canonical_score_components(feat, cfg_with_leak_weight)
+    assert float(components["leakage_factor"]) < 1.0
+    assert score_with_weight == pytest.approx(score_without_weight)
+
+
+def test_full_v2_default_auxiliary_terms_cannot_rescue_weak_geometry() -> None:
+    cfg = FullScoreConfig(
+        z_alpha=0.0,
+        lambda_F=1.0,
+        rho=0.5,
+        gamma_N=1.0,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+        lifetime_weight=0.0,
+        motif_bonus_weight=1_000_000.0,
+        duplicate_penalty_weight=1_000_000.0,
+    )
+    strong = _legacy_phase3_feature(
+        gradient_signed=0.8,
+        metric_proxy=1.0,
+        h_hat=0.5,
+        duplicate_penalty=1_000_000.0,
+        full_cfg=cfg,
+    )
+    weak = _legacy_phase3_feature(
+        gradient_signed=0.01,
+        metric_proxy=1.0,
+        h_hat=0.5,
+        motif_bonus=1_000_000.0,
+        full_cfg=cfg,
+    )
+    strong_score, _ = full_v2_score(strong, cfg)
+    weak_score, _ = full_v2_score(weak, cfg)
+    strong_components = phase3_canonical_score_components(strong, cfg)
+    weak_components = phase3_canonical_score_components(weak, cfg)
+    assert float(weak_components["phase3_tie_break_score"]) > float(strong_components["phase3_tie_break_score"])
+    assert strong_score > weak_score
+
+
+def test_full_v2_duplicate_penalty_is_tie_break_only_by_default() -> None:
+    cfg = FullScoreConfig(
+        z_alpha=0.0,
+        lambda_F=1.0,
+        rho=0.5,
+        gamma_N=1.0,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+        lifetime_weight=0.0,
+        duplicate_penalty_weight=1000.0,
+    )
+    base = _legacy_phase3_feature(
+        gradient_signed=0.5,
+        metric_proxy=1.0,
+        h_hat=0.5,
+        duplicate_penalty=0.0,
+        full_cfg=cfg,
+    )
+    duplicate = type(base)(**{**base.__dict__, "phase3_duplicate_penalty": 10.0})
+    base_score, _ = full_v2_score(base, cfg)
+    duplicate_score, _ = full_v2_score(duplicate, cfg)
+    base_components = phase3_canonical_score_components(base, cfg)
+    duplicate_components = phase3_canonical_score_components(duplicate, cfg)
+    assert duplicate_score == pytest.approx(base_score)
+    assert float(duplicate_components["phase3_tie_break_score"]) < float(
+        base_components["phase3_tie_break_score"]
+    )
+
+
+def test_phase3_shortlist_primary_score_beats_huge_tie_break() -> None:
+    records = [
+        {
+            "candidate_label": "weak_motif",
+            "full_v2_score": 1.0,
+            "phase3_tie_break_score": 1_000_000.0,
+            "candidate_pool_index": 0,
+            "position_id": 0,
+        },
+        {
+            "candidate_label": "strong_geometry",
+            "full_v2_score": 2.0,
+            "phase3_tie_break_score": -1_000_000.0,
+            "candidate_pool_index": 1,
+            "position_id": 0,
+        },
+    ]
+    shortlisted = phase_shortlist_records(
+        records,
+        score_key="full_v2_score",
+        threshold=float("-inf"),
+        cap=2,
+        frontier_ratio=1.0,
+        tie_break_score_key="phase3_tie_break_score",
+    )
+    assert [row["candidate_label"] for row in shortlisted] == ["strong_geometry", "weak_motif"]
+
+
+def test_full_v2_ablation_additive_mode_is_explicit_opt_in() -> None:
+    cfg_default = FullScoreConfig(
+        z_alpha=0.0,
+        lambda_F=1.0,
+        rho=0.5,
+        gamma_N=1.0,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+        lifetime_weight=0.0,
+        motif_bonus_weight=2.0,
+    )
+    feat = _legacy_phase3_feature(
+        gradient_signed=0.2,
+        metric_proxy=1.0,
+        h_hat=0.5,
+        motif_bonus=0.25,
+        full_cfg=cfg_default,
+    )
+    baseline, _ = full_v2_score(feat, cfg_default)
+    no_motif, _ = full_v2_score(type(feat)(**{**feat.__dict__, "motif_bonus": 0.0}), cfg_default)
+    cfg_ablation = FullScoreConfig(**{**cfg_default.__dict__, "auxiliary_score_mode": "ablation_additive"})
+    ablation, _ = full_v2_score(feat, cfg_ablation)
+    assert baseline == pytest.approx(no_motif)
+    assert ablation == pytest.approx(baseline + 0.5)
 
 
 def test_reduced_plane_batch_select_can_keep_two_orthogonal_records() -> None:
@@ -1604,7 +1886,7 @@ def test_lifetime_weight_components_use_controller_useful_horizon_not_raw_remain
     assert comps["H_t"] == pytest.approx(1.5)
 
 
-def test_full_v2_motif_bonus_and_lifetime_weighting_are_deterministic() -> None:
+def test_full_v2_motif_bonus_tie_break_and_lifetime_weighting_are_deterministic() -> None:
     cfg = FullScoreConfig(
         z_alpha=0.0,
         lambda_F=1.0,
@@ -1660,7 +1942,18 @@ def test_full_v2_motif_bonus_and_lifetime_weighting_are_deterministic() -> None:
         type(feat)(**{**feat.__dict__, "motif_bonus": 0.0}),
         cfg,
     )
-    assert score_with_bonus > score_without_bonus
+    assert score_with_bonus == pytest.approx(score_without_bonus)
+    components_with_bonus = phase3_canonical_score_components(feat, cfg)
+    components_without_bonus = phase3_canonical_score_components(
+        type(feat)(**{**feat.__dict__, "motif_bonus": 0.0}),
+        cfg,
+    )
+    assert float(components_with_bonus["phase3_tie_break_score"]) > float(
+        components_without_bonus["phase3_tie_break_score"]
+    )
+    cfg_ablation = FullScoreConfig(**{**cfg.__dict__, "auxiliary_score_mode": "ablation_additive"})
+    score_ablation, _ = full_v2_score(feat, cfg_ablation)
+    assert score_ablation > score_with_bonus
 
 
 def test_build_candidate_features_carries_generator_and_symmetry_metadata() -> None:

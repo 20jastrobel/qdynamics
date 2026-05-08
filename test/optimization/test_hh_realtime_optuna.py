@@ -1969,6 +1969,7 @@ def test_append_prune_noharm_profile_exposes_append_cleanup_knobs() -> None:
     assert space["prune_mode"] == ["off", "exact_local_v1"]
     assert space["prune_appended_origin_target_policy"] == ["append_only"]
     assert space["prune_appended_origin_bias_enabled"] == [True]
+    assert space["integrator_condition_max"] == [1.0e12]
     assert False in space["include_tangent_secant_proposal"]
     params = _baseline_trial_params(profile="append_prune_noharm_l2_v1")
     assert params.high_miss_no_admit_policy == "bounded_stay_advance"
@@ -1980,10 +1981,13 @@ def test_append_prune_noharm_profile_exposes_append_cleanup_knobs() -> None:
 def test_append_prune_recoverability_profile_uses_schur_projection_without_prune_reward() -> None:
     profile = "append_prune_recoverability_l2_v1"
     space = _search_space(profile=profile)
-    assert space["prune_mode"] == ["schur_projected_shadow_v1"]
+    assert space["prune_mode"] == ["off", "schur_projected_shadow_v1"]
+    assert space["prune_appended_origin_target_policy"] == ["prefer_append", "bias_only"]
+    assert space["integrator_condition_max"] == [1.0e12]
     assert space["prune_persistence_required"] == [2]
     params = _baseline_trial_params(profile=profile)
     assert params.prune_mode == "schur_projected_shadow_v1"
+    assert params.prune_appended_origin_target_policy == "prefer_append"
     assert params.prune_persistence_window == 2
     assert params.prune_persistence_required == 2
     assert realtime_optuna._default_objective_weights(profile).prune_count == pytest.approx(0.0)

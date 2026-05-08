@@ -16,9 +16,12 @@ from pipelines.hardcoded.hh_pareto_tracking import (
     write_pareto_tracking,
 )
 from pipelines.static_adapt.selector_measurement_proxy import (
+    CONTROLLER_WORK_SCOPE_VERSION,
     ControllerMeasurementWorkAccumulator,
+    controller_proxy_from_history_rows,
     history_controller_measurement_work_stats,
     history_selector_measurement_stats,
+    validate_controller_proxy_for_shot_objective,
 )
 
 
@@ -195,8 +198,8 @@ def test_controller_measurement_work_accumulator_is_shot_depth_and_cache_aware()
         records_evaluated=2,
     )
     second = acc.record_event(
-        phase="phase2",
-        event_kind="rerank",
+        phase="phase1",
+        event_kind="probe",
         group_keys=["ze"],
         nominal_shots_per_group=5,
         records_evaluated=1,
@@ -209,6 +212,122 @@ def test_controller_measurement_work_accumulator_is_shot_depth_and_cache_aware()
     summary = acc.summary(include_events=False)
     assert summary["total_shots_new"] == pytest.approx(5.0)
     assert summary["records_evaluated"] == pytest.approx(3.0)
+    assert summary["work_scope_version"] == CONTROLLER_WORK_SCOPE_VERSION
+    assert summary["work_scope_count"] == 1
+
+
+def test_controller_measurement_work_accumulator_scopes_distinct_controller_surfaces() -> None:
+    acc = ControllerMeasurementWorkAccumulator(nominal_shots_per_group=2)
+
+    phase1 = acc.record_event(
+        phase="phase1",
+        event_kind="phase1_append_probe",
+        group_keys=["zz"],
+        nominal_shots_per_group=2,
+        records_evaluated=1,
+        depth=1,
+    )
+    phase3 = acc.record_event(
+        phase="phase3",
+        event_kind="phase3_reduced_geometry_rerank",
+        group_keys=["zz"],
+        nominal_shots_per_group=2,
+        records_evaluated=1,
+        depth=1,
+    )
+    batch = acc.record_event(
+        phase="phase3",
+        event_kind="batch_union_scoring",
+        group_keys=["zz"],
+        nominal_shots_per_group=2,
+        records_evaluated=1,
+        depth=1,
+    )
+
+    assert phase1["shots_new"] == pytest.approx(2.0)
+    assert phase3["shots_new"] == pytest.approx(2.0)
+    assert batch["shots_new"] == pytest.approx(2.0)
+    assert phase1["work_scope"] != phase3["work_scope"]
+    assert phase3["work_scope"] != batch["work_scope"]
+    summary = acc.summary(include_events=False)
+    assert summary["total_shots_new"] == pytest.approx(6.0)
+    assert summary["work_scope_count"] == 3
+    assert set(summary["by_phase"]) == {"phase1", "phase3"}
+    assert summary["by_phase"]["phase3"]["total_shots_new"] == pytest.approx(4.0)
+
+
+def test_controller_measurement_work_accumulator_keeps_beam_branch_scopes_separate() -> None:
+    acc = ControllerMeasurementWorkAccumulator(nominal_shots_per_group=1)
+
+    left = acc.record_event(
+        phase="phase3",
+        event_kind="phase3_reduced_geometry_rerank",
+        group_keys=["zz"],
+        records_evaluated=1,
+        depth=2,
+        scope_qualifiers={"branch": "left"},
+    )
+    right = acc.record_event(
+        phase="phase3",
+        event_kind="phase3_reduced_geometry_rerank",
+        group_keys=["zz"],
+        records_evaluated=1,
+        depth=2,
+        scope_qualifiers={"branch": "right"},
+    )
+
+    assert left["shots_new"] == pytest.approx(1.0)
+    assert right["shots_new"] == pytest.approx(1.0)
+    assert left["work_scope"] != right["work_scope"]
+    assert acc.summary(include_events=False)["work_scope_count"] == 2
+
+
+def test_controller_proxy_validation_rejects_legacy_fallback_for_shot_objective() -> None:
+    native = validate_controller_proxy_for_shot_objective(
+        {
+            "schema": "controller_measurement_work_proxy_v1",
+            "source_kind": "native_controller_work",
+            "legacy_fallback_used": False,
+            "events_count": 1,
+            "native_row_count": 1,
+            "history_row_count": 1,
+            "total_shots_new": 10.0,
+        }
+    )
+    legacy = validate_controller_proxy_for_shot_objective(
+        {
+            "schema": "controller_measurement_work_proxy_v1",
+            "source_kind": "legacy_admitted_selector",
+            "legacy_fallback_used": True,
+            "events_count": 1,
+            "legacy_row_count": 1,
+            "history_row_count": 1,
+            "total_shots_new": 10.0,
+        }
+    )
+
+    assert native["valid"] is True
+    assert native["reason"] == "valid_native_controller_work"
+    assert legacy["valid"] is False
+    assert legacy["reason"] == "legacy_fallback"
+    legacy_row = {
+        "selector_measurement_cache_stats": {
+            "groups_new": 2,
+            "shots_new": 20.0,
+            "groups_total": 2,
+        }
+    }
+    legacy_from_history = history_controller_measurement_work_stats(legacy_row)
+    assert legacy_from_history is not None
+    assert "work_scope_version" not in legacy_from_history
+    legacy_run_summary = controller_proxy_from_history_rows([legacy_row])
+    assert legacy_run_summary["work_scope_count"] == 0
+    assert legacy_run_summary["scoped_row_count"] == 0
+    assert "work_scope_version" not in legacy_run_summary
+    missing = validate_controller_proxy_for_shot_objective({})
+    assert missing["valid"] is False
+    assert missing["reason"] == "not_native_controller_work"
+
 
 def test_selector_measurement_stats_falls_back_when_native_payload_is_malformed() -> None:
     stats = history_selector_measurement_stats(

@@ -28,6 +28,38 @@ PYTHONPATH=$(pwd) src/quantum/chemistry/conda-env/bin/python \
   --basis sto-3g
 ```
 
+Checked-in LiH/STO-3G static benchmark fixture:
+- path: `test_support/molecular_problem_lih_sto3g.json`
+- molecule: neutral LiH, RHF closed shell, STO-3G
+- geometry: `Li 0.0 0.0 0.0`, `H 0.0 0.0 1.595`
+- units: Angstrom
+- generated dimensions: 6 spatial orbitals / 12 spin orbitals, `(n_alpha, n_beta) = (2, 2)`
+- provenance/rationale: the fixed `1.595 Å` bond length is the repo's LiH/STO-3G benchmark geometry, chosen as the auditable checked-in fixture for canonical molecular ADAPT wiring rather than regenerated during normal tests.
+
+Regenerate only when Psi4 is available locally; normal tests and static runs load
+the checked-in JSON and do not import Psi4:
+```bash
+PYTHONPATH=$(pwd) src/quantum/chemistry/conda-env/bin/python - <<'PY'
+import json
+from pathlib import Path
+from src.quantum.chemistry.psi4_adapter import load_restricted_closed_shell_problem_from_psi4
+
+problem = load_restricted_closed_shell_problem_from_psi4(
+    geometry_spec="Li 0.0 0.0 0.0\nH 0.0 0.0 1.595",
+    basis="sto-3g",
+    charge=0,
+    multiplicity=1,
+    units="angstrom",
+    reference="rhf",
+    scf_type="pk",
+)
+Path("test_support/molecular_problem_lih_sto3g.json").write_text(
+    json.dumps(problem.to_jsonable(), indent=2, sort_keys=True) + "\n",
+    encoding="utf-8",
+)
+PY
+```
+
 Chemistry-local smoke check:
 ```bash
 PYTHONPATH=$(pwd) src/quantum/chemistry/conda-env/bin/python \

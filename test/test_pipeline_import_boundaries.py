@@ -14,6 +14,10 @@ STATIC_ADAPT_PIPELINE = REPO_ROOT / "pipelines" / "static_adapt" / "adapt_pipeli
 SCAFFOLD_COMPILE_SCOUT = REPO_ROOT / "pipelines" / "scaffold" / "adapt_circuit_cost.py"
 SCAFFOLD_PROMOTE_LOCKED = REPO_ROOT / "pipelines" / "scaffold" / "promote_locked_imported_scaffold.py"
 STATIC_ADAPT_OPTUNA = REPO_ROOT / "pipelines" / "static_adapt" / "optimization" / "staged_adapt_optuna.py"
+PHASE3_POLICY_OPTUNA = REPO_ROOT / "pipelines" / "static_adapt" / "optimization" / "phase3_policy_optuna.py"
+PROBLEM_REGISTRY = REPO_ROOT / "pipelines" / "static_adapt" / "builders" / "problem_registry.py"
+CORE_VQE = REPO_ROOT / "src" / "quantum" / "vqe_latex_python_pairs.py"
+CORE_COMPILED_POLY = REPO_ROOT / "src" / "quantum" / "compiled_polynomial.py"
 
 
 def _import_targets(path: Path) -> list[str]:
@@ -147,3 +151,18 @@ def test_static_adapt_optuna_harness_avoids_hardcoded_facade_imports() -> None:
     assert offenders == [], (
         f"{rel_path} must not import hardcoded ADAPT facade modules; found {offenders!r}"
     )
+
+
+def test_qiskit_is_isolated_to_exact_bench_not_core_static_adapt() -> None:
+    guarded_paths = [
+        STATIC_ADAPT_PIPELINE,
+        STATIC_ADAPT_OPTUNA,
+        PHASE3_POLICY_OPTUNA,
+        PROBLEM_REGISTRY,
+        CORE_VQE,
+        CORE_COMPILED_POLY,
+    ]
+    for path in guarded_paths:
+        offenders = _root_descendant_offenders(path, forbidden_root="qiskit")
+        rel_path = path.relative_to(REPO_ROOT)
+        assert offenders == [], f"{rel_path} must not import qiskit; found {offenders!r}"

@@ -127,7 +127,7 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert args.checkpoint_controller_integrator_columnarity_threshold == pytest.approx(0.80)
     assert args.checkpoint_controller_integrator_curvature_threshold == pytest.approx(0.10)
     assert args.checkpoint_controller_integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
-    assert args.checkpoint_controller_integrator_condition_max == pytest.approx(1.0e10)
+    assert args.checkpoint_controller_integrator_condition_max == pytest.approx(1.0e12)
     assert args.checkpoint_controller_integrator_euler_min_time_fraction == pytest.approx(0.35)
     assert args.checkpoint_controller_integrator_euler_observable_window == 16
     assert args.checkpoint_controller_integrator_euler_site_span_max is None
@@ -161,7 +161,7 @@ def test_hh_realtime_from_adapt_artifact_parser_defaults_static_no_drive(tmp_pat
     assert cfg.integrator_columnarity_threshold == pytest.approx(0.80)
     assert cfg.integrator_curvature_threshold == pytest.approx(0.10)
     assert cfg.integrator_euler_fs_error_threshold == pytest.approx(1.0e-3)
-    assert cfg.integrator_condition_max == pytest.approx(1.0e10)
+    assert cfg.integrator_condition_max == pytest.approx(1.0e12)
     assert cfg.integrator_euler_min_time_fraction == pytest.approx(0.35)
     assert cfg.integrator_euler_observable_window == 16
     assert cfg.integrator_euler_site_span_max is None
@@ -490,7 +490,7 @@ def test_hh_realtime_from_adapt_artifact_defaults_match_current_standalone_defau
             integrator_columnarity_threshold=0.80,
             integrator_curvature_threshold=0.10,
             integrator_euler_fs_error_threshold=1.0e-3,
-            integrator_condition_max=1.0e10,
+            integrator_condition_max=1.0e12,
             exact_forecast_tracking_horizon_steps=2,
             exact_forecast_tracking_horizon_weights=(2.0, 1.0),
         ),

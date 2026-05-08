@@ -19,6 +19,7 @@ from src.quantum.compiled_polynomial import (
     apply_compiled_polynomial,
     compile_polynomial_action,
 )
+from src.quantum.pauli_polynomial_class import PauliPolynomial
 from src.quantum.chemistry.molecular_hamiltonian import (
     build_restricted_closed_shell_molecular_hamiltonian,
 )
@@ -618,6 +619,42 @@ def test_resolve_molecular_problem_context_from_namespace_derives_num_sites_from
     assert resolved.layout.total_qubits == 4
 
 
+def test_lih_molecular_problem_context_from_namespace_derives_l6_from_fixture() -> None:
+    json_path = REPO_ROOT / "test_support" / "molecular_problem_lih_sto3g.json"
+    args = SimpleNamespace(
+        problem="molecular_restricted_closed_shell",
+        molecular_problem_json=json_path,
+        L=99,
+        t=0.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+    request = problem_registry.ProblemRequest.from_namespace(args)
+    assert request.num_sites == 6
+
+    resolved = problem_registry.resolve_problem_context(
+        request,
+        hamiltonian=PauliPolynomial("JW"),
+    )
+    assert resolved.family_key == "molecular_restricted_closed_shell"
+    assert resolved.request.num_sites == 6
+    assert resolved.layout.total_qubits == 12
+    assert resolved.layout.fermion_qubits == 12
+    assert resolved.layout.boson_qubits == 0
+    assert resolved.reference_state.kind == "restricted_hartree_fock"
+    assert resolved.exact_target.kind == "exact_ground_energy_sector_molecular"
+    assert tuple(resolved.default_num_particles) == (2, 2)
+    assert resolved.runtime_data is not None
+    assert str(resolved.runtime_data.get("molecular_problem_json")) == str(json_path)
+
+
 def test_resolve_molecular_problem_context_requires_problem_json() -> None:
     request = problem_registry.ProblemRequest(
         problem_key="molecular_restricted_closed_shell",
@@ -1100,3 +1137,37 @@ def test_resolve_exact_reference_state_for_problem_respects_dense_dimension_cap(
     assert resolution.skip_reason == "dense_dimension_cap_exceeded"
     assert resolution.state is None
     assert resolution.state_dimension == (1 << int(resolved.layout.total_qubits))
+
+
+def test_lih_exact_reference_state_respects_dense_dimension_cap() -> None:
+    json_path = REPO_ROOT / "test_support" / "molecular_problem_lih_sto3g.json"
+    request = problem_registry.ProblemRequest(
+        problem_key="molecular_restricted_closed_shell",
+        num_sites=6,
+        t=0.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.0,
+        g_ep=0.0,
+        n_ph_max=0,
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+        molecular_problem_json=str(json_path),
+    )
+    resolved = problem_registry.resolve_problem_context(
+        request,
+        hamiltonian=PauliPolynomial("JW"),
+    )
+    resolution = problem_setup.resolve_exact_reference_state_for_problem(
+        resolved.hamiltonian,
+        resolved_problem=resolved,
+        max_dense_dim=1024,
+    )
+
+    assert resolution.available is False
+    assert resolution.source == "dense_solver_guard"
+    assert resolution.skip_reason == "dense_dimension_cap_exceeded"
+    assert resolution.state is None
+    assert resolution.state_dimension == 4096

@@ -28,6 +28,13 @@ def _real_scalar(value: Any, *, tol: float = 1e-12, label: str = "coefficient") 
     return float(coeff.real)
 
 
+def _scaled_terms(poly: PauliPolynomial, coeff: complex) -> list[PauliTerm]:
+    return [
+        PauliTerm(term.nqubit(), ps=term.pw2strng(), pc=complex(coeff) * term.p_coeff)
+        for term in poly.return_polynomial()
+    ]
+
+
 _MATH_ONE_BODY_JW = "H_1 = \\sum_{pq} h_{pq} a_p^\\dagger a_q"
 def build_one_body_jw_polynomial(
     problem: RestrictedClosedShellMolecularProblem,
@@ -40,7 +47,7 @@ def build_one_body_jw_polynomial(
         raise ValueError("Chemistry prototype currently supports ordering='blocked' only.")
     n_spatial = int(problem.n_spatial_orbitals)
     nq = 2 * n_spatial
-    one_body = PauliPolynomial(repr_mode)
+    terms: list[PauliTerm] = []
     creators = [fermion_plus_operator(repr_mode, nq, p) for p in range(nq)]
     annihilators = [fermion_minus_operator(repr_mode, nq, q) for q in range(nq)]
 
@@ -58,8 +65,8 @@ def build_one_body_jw_polynomial(
             )
             if abs(coeff) <= float(tol):
                 continue
-            one_body += coeff * (creators[p] * annihilators[q])
-    return one_body
+            terms.extend(_scaled_terms(creators[p] * annihilators[q], coeff))
+    return PauliPolynomial(repr_mode, terms)
 
 
 _MATH_TWO_BODY_JW = "H_2 = \\tfrac{1}{2} \\sum_{pqrs} (pr|qs) a_p^\\dagger a_q^\\dagger a_s a_r"
@@ -74,7 +81,7 @@ def build_two_body_jw_polynomial(
         raise ValueError("Chemistry prototype currently supports ordering='blocked' only.")
     n_spatial = int(problem.n_spatial_orbitals)
     nq = 2 * n_spatial
-    two_body = PauliPolynomial(repr_mode)
+    terms: list[PauliTerm] = []
     creators = [fermion_plus_operator(repr_mode, nq, p) for p in range(nq)]
     annihilators = [fermion_minus_operator(repr_mode, nq, p) for p in range(nq)]
 
@@ -103,8 +110,8 @@ def build_two_body_jw_polynomial(
                     if abs(coeff) <= float(tol):
                         continue
                     term = (((creators[p] * creators[q]) * annihilators[s]) * annihilators[r])
-                    two_body += coeff * term
-    return two_body
+                    terms.extend(_scaled_terms(term, coeff))
+    return PauliPolynomial(repr_mode, terms)
 
 
 _MATH_MOLECULAR_H_JW = "H = E_{nuc} I + H_1 + H_2"
@@ -119,20 +126,30 @@ def build_restricted_closed_shell_molecular_hamiltonian(
     if n_spatial <= 0:
         raise ValueError("n_spatial_orbitals must be positive.")
     nq = 2 * n_spatial
-    h_total = PauliPolynomial(repr_mode)
+    terms: list[PauliTerm] = []
     enuc = _real_scalar(problem.nuclear_repulsion_energy, tol=float(tol), label="nuclear repulsion energy")
     if abs(enuc) > float(tol):
-        h_total.add_term(PauliTerm(nq, ps="e" * nq, pc=float(enuc)))
-    h_total += build_one_body_jw_polynomial(
-        problem,
-        repr_mode=str(repr_mode),
-        ordering=str(ordering),
-        tol=float(tol),
+        terms.append(PauliTerm(nq, ps="e" * nq, pc=float(enuc)))
+    terms.extend(
+        _scaled_terms(
+            build_one_body_jw_polynomial(
+                problem,
+                repr_mode=str(repr_mode),
+                ordering=str(ordering),
+                tol=float(tol),
+            ),
+            1.0,
+        )
     )
-    h_total += build_two_body_jw_polynomial(
-        problem,
-        repr_mode=str(repr_mode),
-        ordering=str(ordering),
-        tol=float(tol),
+    terms.extend(
+        _scaled_terms(
+            build_two_body_jw_polynomial(
+                problem,
+                repr_mode=str(repr_mode),
+                ordering=str(ordering),
+                tol=float(tol),
+            ),
+            1.0,
+        )
     )
-    return h_total
+    return PauliPolynomial(repr_mode, terms)

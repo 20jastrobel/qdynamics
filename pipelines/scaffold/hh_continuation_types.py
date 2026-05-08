@@ -176,6 +176,10 @@ class CandidateFeatures:
     phase3_reduced_novelty: float | None = None
     phase3_reduced_trust_gain: float | None = None
     phase3_burden_total: float | None = None
+    phase3_primary_score: float | None = None
+    phase3_tie_break_score: float = 0.0
+    phase3_auxiliary_score_mode: str = "tie_break_only"
+    phase3_canonical_score_formula: str = "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
     selector_score: float | None = None
     selector_burden: float | None = None
     selector_geometry_mode: str = "reduced"

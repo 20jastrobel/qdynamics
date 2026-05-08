@@ -1,0 +1,4 @@
+record_id	case_ids	compile_policy	backend_name	seed_transpiler	optimization_level
+static_hh_paper_l2_strong_canonical_marrakesh_v1	hh_L2_strong_canonical	paper	FakeMarrakesh	7	2
+static_hh_paper_l2_weak_diagnostic_marrakesh_v1	hh_L2_weak_diagnostic	paper	FakeMarrakesh	7	2
+static_hh_paper_l2_both_marrakesh_v1	hh_L2_strong_canonical,hh_L2_weak_diagnostic	paper	FakeMarrakesh	7	2
