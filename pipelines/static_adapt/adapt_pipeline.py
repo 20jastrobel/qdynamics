@@ -166,6 +166,12 @@ from pipelines.scaffold.hh_continuation_pruning import (
     rank_prune_candidates,
     recoverability_prune_ladder,
 )
+from pipelines.static_adapt.prune_ladder import (
+    PruneLadderError,
+    build_prune_ladder_plan,
+    classify_recoverability_from_ladder_rows,
+    rung_windows_for_recoverability,
+)
 from pipelines.static_adapt.algebraic_metadata import (
     AlgebraicMetadataError,
     AlgebraicMetadataIndex,
@@ -354,6 +360,8 @@ _PHASE3_NOVELTY_ABLATION_MODES = {"off", "no_phase2", "no_phase3", "all"}
 _PHASE3_WINDOW_RELAXATION_MODES = {"reduced", "no_relaxation"}
 _SHADOW_LEGACY_GEOMETRY_MODES = {"off", "proxy_reduced", "exact_reduced"}
 _SHADOW_LEGACY_BRIDGE_CACHE: dict[str, Any] = {}
+_TYPED_ALGEBRAIC_LIVE_PRUNE_RUNG_POLICY = "typed_algebraic_nested_live_v1"
+_TYPED_ALGEBRAIC_LIVE_PRUNE_RHO_SCHEDULE = (0.0, 1.0, 1.0, 1.0, 1.0)
 
 
 def _safe_stdout_print(*args: Any, **kwargs: Any) -> bool:
@@ -4008,6 +4016,7 @@ def _run_hardcoded_adapt_vqe(
             "protected_indices": [],
             "cooldown_blocked_indices": [],
             "mature_eligible_indices": [],
+            "recoverability_eligible_indices": [],
             "small_angle_pool_indices": [],
             "accepted_count": 0,
             "candidate_count": 0,
@@ -4026,8 +4035,23 @@ def _run_hardcoded_adapt_vqe(
             "energy_after_post_refit": float(energy),
             "post_refit_executed": False,
             "typed_prune_ladder_active": False,
-            "typed_prune_ladder_status": "deferred_sliceB_low_risk_guard",
-            "typed_prune_ladder_note": "typed algebraic prune rungs are not wired in Slice B; recoverability acceptance semantics are unchanged",
+            "typed_prune_ladder_status": "policy_inactive",
+            "typed_prune_ladder_gate": {
+                "phase3_selector_policy": str(phase3_selector_policy_key),
+                "phase1_prune_policy": str(phase1_prune_cfg.policy),
+                "algebraic_lane_policy_active": bool(algebraic_lane_policy_active),
+                "recoverability_prune_policy_active": bool(
+                    str(phase1_prune_cfg.policy) == PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+                ),
+                "active": False,
+            },
+            "typed_prune_ladder_plans": [],
+            "typed_prune_ladder_note": (
+                "typed algebraic prune rungs are live-gated to algebraic_nested_v1 + "
+                "recoverability_ladder_v1; acceptance remains remove_refit_energy_safety"
+            ),
+            "recovery_class": None,
+            "recovery_classification": None,
         })
 
     def _fallback_prune_metadata(*, label: str, theta_value: float) -> ScaffoldCoordinateMetadata:
@@ -4293,6 +4317,150 @@ def _run_hardcoded_adapt_vqe(
         )
         return sorted({int(x) for x in [*local_window, *oldest_tail]})
 
+    def _post_delete_to_original_index(*, post_idx: int, removal_index: int) -> int:
+        idx = int(post_idx)
+        remove = int(removal_index)
+        return int(idx if idx < remove else idx + 1)
+
+    def _prune_compensator_sources_live(
+        *,
+        removal_index: int,
+        metadata_rows_after: Sequence[ScaffoldCoordinateMetadata],
+        n_plus: int,
+    ) -> dict[str, Any]:
+        n_after = int(max(0, n_plus - 1))
+        if n_after <= 0:
+            return {
+                "correlated_post_indices": [],
+                "correlated_original_indices": [],
+                "age_post_indices": [],
+                "age_original_indices": [],
+                "legacy_union_post_indices": [],
+                "correlated_source": "legacy_local_window_proxy_v1",
+                "age_source": "legacy_old_fraction_tail_v1",
+            }
+        omega_eff = int(max(1, min(int(phase1_prune_cfg.local_window_size), n_after)))
+        local_start = int(max(0, min(int(removal_index) - (omega_eff - 1) // 2, n_after - omega_eff)))
+        local_window = list(range(int(local_start), int(local_start + omega_eff)))
+        local_set = {int(x) for x in local_window}
+        nonlocal_indices = [idx for idx in range(n_after) if int(idx) not in local_set]
+        oldest_count = int(math.ceil(float(phase1_prune_cfg.old_fraction) * float(len(nonlocal_indices))))
+        oldest_count = int(max(0, min(oldest_count, len(nonlocal_indices))))
+        oldest_tail = (
+            sorted(
+                nonlocal_indices,
+                key=lambda idx: (
+                    int(metadata_rows_after[idx].admission_step),
+                    int(metadata_rows_after[idx].first_seen_step),
+                    str(metadata_rows_after[idx].candidate_label),
+                ),
+            )[:oldest_count]
+            if oldest_count > 0
+            else []
+        )
+        correlated_post = sorted({int(x) for x in local_window})
+        age_post = sorted({int(x) for x in oldest_tail})
+        legacy_union_post = sorted({int(x) for x in [*correlated_post, *age_post]})
+        return {
+            "correlated_post_indices": [int(x) for x in correlated_post],
+            "correlated_original_indices": [
+                _post_delete_to_original_index(post_idx=int(x), removal_index=int(removal_index))
+                for x in correlated_post
+            ],
+            "age_post_indices": [int(x) for x in age_post],
+            "age_original_indices": [
+                _post_delete_to_original_index(post_idx=int(x), removal_index=int(removal_index))
+                for x in age_post
+            ],
+            "legacy_union_post_indices": [int(x) for x in legacy_union_post],
+            "correlated_source": "legacy_local_window_proxy_v1",
+            "age_source": "legacy_old_fraction_tail_v1",
+        }
+
+    def _serialize_typed_live_prune_plan(
+        *,
+        plan: Any,
+        source_payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        pools = plan.pools
+        return {
+            "candidate_index": int(plan.candidate_index),
+            "candidate_label": str(plan.candidate_label),
+            "rho_schedule": [float(x) for x in _TYPED_ALGEBRAIC_LIVE_PRUNE_RHO_SCHEDULE],
+            "terminal_full": False,
+            "correlated_source": str(source_payload.get("correlated_source", "legacy_local_window_proxy_v1")),
+            "age_source": str(source_payload.get("age_source", "legacy_old_fraction_tail_v1")),
+            "source_windows": {
+                "correlated_post_indices": [int(x) for x in source_payload.get("correlated_post_indices", [])],
+                "correlated_original_indices": [int(x) for x in source_payload.get("correlated_original_indices", [])],
+                "age_post_indices": [int(x) for x in source_payload.get("age_post_indices", [])],
+                "age_original_indices": [int(x) for x in source_payload.get("age_original_indices", [])],
+                "legacy_union_post_indices": [int(x) for x in source_payload.get("legacy_union_post_indices", [])],
+            },
+            "pools": {
+                "comm_indices": [int(x) for x in pools.comm_indices],
+                "corr_indices": [int(x) for x in pools.corr_indices],
+                "nc_indices": [int(x) for x in pools.nc_indices],
+                "age_indices": [int(x) for x in pools.age_indices],
+                "term_indices": [int(x) for x in pools.term_indices],
+                "relation_summary": {str(k): int(v) for k, v in dict(pools.relation_summary).items()},
+            },
+            "rungs": [
+                {
+                    "rung_index": int(rung.rung_index),
+                    "rung_kind": str(rung.rung_kind),
+                    "active_logical_indices": [int(x) for x in rung.active_logical_indices],
+                    "opened_pool_kinds": [str(x) for x in rung.opened_pool_kinds],
+                    "recovery_class_if_accepted": (
+                        None
+                        if rung.recovery_class_if_accepted is None
+                        else str(rung.recovery_class_if_accepted)
+                    ),
+                }
+                for rung in plan.rungs
+            ],
+        }
+
+    def _build_typed_live_prune_plan(
+        *,
+        candidate_index: int,
+        labels_now: list[str],
+        ops_now: list[AnsatzTerm],
+        metadata_after: Sequence[ScaffoldCoordinateMetadata],
+    ) -> tuple[Any, dict[str, Any]]:
+        if algebraic_metadata_index is None:
+            raise RuntimeError(
+                "Typed live prune ladder requires exact algebraic metadata for "
+                f"candidate {labels_now[int(candidate_index)]!r}."
+            )
+        try:
+            for op_ref in ops_now:
+                _ensure_algebraic_expansion_for_term(op_ref)
+            source_payload = _prune_compensator_sources_live(
+                removal_index=int(candidate_index),
+                metadata_rows_after=metadata_after,
+                n_plus=int(len(ops_now)),
+            )
+            plan = build_prune_ladder_plan(
+                removal_index=int(candidate_index),
+                labels=list(labels_now),
+                pair_metadata=lambda lhs, rhs: algebraic_metadata_index.pair(str(lhs), str(rhs)),
+                correlated_indices=[int(x) for x in source_payload.get("correlated_original_indices", [])],
+                age_indices=[int(x) for x in source_payload.get("age_original_indices", [])],
+                terminal_indices=[],
+                rho_schedule=_TYPED_ALGEBRAIC_LIVE_PRUNE_RHO_SCHEDULE,
+                terminal_full=False,
+            )
+            return plan, _serialize_typed_live_prune_plan(
+                plan=plan,
+                source_payload=source_payload,
+            )
+        except (AlgebraicMetadataError, PruneLadderError) as exc:
+            raise RuntimeError(
+                "Failed to build typed live prune ladder for "
+                f"candidate {labels_now[int(candidate_index)]!r} at index {int(candidate_index)}."
+            ) from exc
+
     phase1_prune_metadata_state: list[ScaffoldCoordinateMetadata] = []
     phase1_prune_first_seen_steps: dict[str, int] = {}
     prune_summary = _default_prune_summary(reason="pre_energy_init", energy=0.0)
@@ -4311,7 +4479,29 @@ def _run_hardcoded_adapt_vqe(
         history_rows: Sequence[Mapping[str, Any]] | None = None,
     ) -> tuple[list[AnsatzTerm], np.ndarray, float, dict[str, Any], list[ScaffoldCoordinateMetadata], dict[str, int], dict[str, Any]]:
         summary = _default_prune_summary(reason="live_after_admission", energy=float(energy_now))
+        typed_live_prune_active = bool(
+            bool(algebraic_lane_policy_active)
+            and str(phase1_prune_cfg.policy) == PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+        )
+        summary["typed_prune_ladder_active"] = bool(typed_live_prune_active)
+        summary["typed_prune_ladder_status"] = (
+            "awaiting_live_permission" if bool(typed_live_prune_active) else "policy_inactive"
+        )
+        summary["typed_prune_ladder_gate"] = {
+            "phase3_selector_policy": str(phase3_selector_policy_key),
+            "phase1_prune_policy": str(phase1_prune_cfg.policy),
+            "algebraic_lane_policy_active": bool(algebraic_lane_policy_active),
+            "recoverability_prune_policy_active": bool(
+                str(phase1_prune_cfg.policy) == PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+            ),
+            "live_mode_enabled": bool(phase1_prune_live_mode),
+            "active": bool(typed_live_prune_active),
+        }
         if (not phase1_prune_live_mode) or int(len(ops_now)) <= 1:
+            if bool(typed_live_prune_active):
+                summary["typed_prune_ladder_status"] = (
+                    "live_mode_disabled" if not phase1_prune_live_mode else "not_enough_coordinates"
+                )
             return list(ops_now), np.asarray(theta_now, dtype=float), float(energy_now), dict(optimizer_memory_now), [ScaffoldCoordinateMetadata(**dict(x.__dict__)) for x in metadata_rows], {str(k): int(v) for k, v in first_seen_steps.items()}, summary
 
         snapshot = dict(controller_snapshot) if isinstance(controller_snapshot, Mapping) else {}
@@ -4371,6 +4561,7 @@ def _run_hardcoded_adapt_vqe(
         protected_indices: list[int] = []
         cooldown_blocked_indices: list[int] = []
         mature_eligible_indices: list[int] = []
+        recoverability_eligible_indices: list[int] = []
         gate_rows: list[dict[str, Any]] = []
         for idx_meta, meta in enumerate(metadata_live):
             first_seen_age = int(max(0, int(selector_step) - int(meta.first_seen_step)))
@@ -4380,6 +4571,7 @@ def _run_hardcoded_adapt_vqe(
             protected = bool(admission_age < int(phase1_prune_cfg.protect_steps))
             cooldown_blocked = bool(int(meta.cooldown_remaining) > 0)
             mature_eligible = bool(stale_age_pass and stagnation_pass and (not protected) and (not cooldown_blocked))
+            recoverability_eligible = bool((not protected) and (not cooldown_blocked))
             if stale_age_pass:
                 stale_age_pass_indices.append(int(idx_meta))
             if stagnation_pass:
@@ -4390,6 +4582,8 @@ def _run_hardcoded_adapt_vqe(
                 cooldown_blocked_indices.append(int(idx_meta))
             if mature_eligible:
                 mature_eligible_indices.append(int(idx_meta))
+            if recoverability_eligible:
+                recoverability_eligible_indices.append(int(idx_meta))
             gate_rows.append(
                 {
                     "index": int(idx_meta),
@@ -4409,6 +4603,7 @@ def _run_hardcoded_adapt_vqe(
                     "protected": bool(protected),
                     "cooldown_blocked": bool(cooldown_blocked),
                     "mature_eligible": bool(mature_eligible),
+                    "recoverability_eligible": bool(recoverability_eligible),
                 }
             )
         theta_small = (
@@ -4438,8 +4633,11 @@ def _run_hardcoded_adapt_vqe(
         summary["protected_indices"] = [int(x) for x in protected_indices]
         summary["cooldown_blocked_indices"] = [int(x) for x in cooldown_blocked_indices]
         summary["mature_eligible_indices"] = [int(x) for x in mature_eligible_indices]
+        summary["recoverability_eligible_indices"] = [int(x) for x in recoverability_eligible_indices]
         summary["small_angle_pool_indices"] = [int(x) for x in small_angle_pool_indices]
         if not permission_open:
+            if bool(typed_live_prune_active):
+                summary["typed_prune_ladder_status"] = "permission_closed"
             return list(ops_now), theta_runtime_now, float(energy_now), dict(optimizer_memory_now), metadata_live, {str(k): int(v) for k, v in first_seen_steps.items()}, summary
 
         prune_proxy_benefit = [
@@ -4484,6 +4682,8 @@ def _run_hardcoded_adapt_vqe(
         summary["probe_labels"] = [str(labels_now[int(i)]) for i in candidate_indices]
         summary["amplitude_witness_rows"] = [dict(x) for x in amplitude_witness_rows]
         if not candidate_indices:
+            if bool(typed_live_prune_active):
+                summary["typed_prune_ladder_status"] = "no_candidates"
             return list(ops_now), theta_runtime_now, float(energy_now), dict(optimizer_memory_now), metadata_live, {str(k): int(v) for k, v in first_seen_steps.items()}, summary
 
         def _ops_from_labels(labels_cur: Sequence[str]) -> list[AnsatzTerm]:
@@ -4649,7 +4849,9 @@ def _run_hardcoded_adapt_vqe(
         )
         summary["recoverability_ladder_active"] = bool(recoverability_prune_policy)
         summary["recoverability_rung_policy"] = (
-            "local_then_full_refit_v1" if recoverability_prune_policy else "legacy_best_frozen_single_refit_v1"
+            _TYPED_ALGEBRAIC_LIVE_PRUNE_RUNG_POLICY
+            if bool(typed_live_prune_active) and bool(recoverability_prune_policy)
+            else ("local_then_full_refit_v1" if recoverability_prune_policy else "legacy_best_frozen_single_refit_v1")
         )
 
         def _eval_with_removal_live(
@@ -4680,13 +4882,41 @@ def _run_hardcoded_adapt_vqe(
         if recoverability_prune_policy:
             trial_rows_by_index = {int(row["index"]): dict(row) for row in frozen_rows}
             rung_windows_by_index: dict[int, list[tuple[str, list[int]]]] = {}
-            for idx_probe in candidate_indices:
-                local_window = [int(x) for x in trial_rows_by_index.get(int(idx_probe), {}).get("refit_window_indices", [])]
-                survivor_window = [int(i) for i in range(max(0, len(ops_now) - 1))]
-                rung_specs: list[tuple[str, list[int]]] = [("local_refit", list(local_window))]
-                if set(survivor_window) != set(local_window):
-                    rung_specs.append(("full_refit", list(survivor_window)))
-                rung_windows_by_index[int(idx_probe)] = rung_specs
+            typed_plan_by_index: dict[int, Any] = {}
+            typed_plan_payload_by_index: dict[int, dict[str, Any]] = {}
+            if bool(typed_live_prune_active):
+                for idx_probe in candidate_indices:
+                    metadata_after = [
+                        meta
+                        for meta_idx, meta in enumerate(metadata_live)
+                        if int(meta_idx) != int(idx_probe)
+                    ]
+                    typed_plan, typed_payload = _build_typed_live_prune_plan(
+                        candidate_index=int(idx_probe),
+                        labels_now=list(labels_now),
+                        ops_now=list(ops_now),
+                        metadata_after=metadata_after,
+                    )
+                    typed_plan_by_index[int(idx_probe)] = typed_plan
+                    typed_plan_payload_by_index[int(idx_probe)] = dict(typed_payload)
+                    rung_windows_by_index[int(idx_probe)] = [
+                        (str(kind), [int(x) for x in active_indices])
+                        for kind, active_indices in rung_windows_for_recoverability(typed_plan)
+                    ]
+                summary["typed_prune_ladder_status"] = "planned"
+                summary["typed_prune_ladder_plans"] = [
+                    dict(typed_plan_payload_by_index[int(idx_probe)])
+                    for idx_probe in candidate_indices
+                    if int(idx_probe) in typed_plan_payload_by_index
+                ]
+            else:
+                for idx_probe in candidate_indices:
+                    local_window = [int(x) for x in trial_rows_by_index.get(int(idx_probe), {}).get("refit_window_indices", [])]
+                    survivor_window = [int(i) for i in range(max(0, len(ops_now) - 1))]
+                    rung_specs: list[tuple[str, list[int]]] = [("local_refit", list(local_window))]
+                    if set(survivor_window) != set(local_window):
+                        rung_specs.append(("full_refit", list(survivor_window)))
+                    rung_windows_by_index[int(idx_probe)] = rung_specs
             theta_pruned, labels_pruned, prune_decisions, energy_after_prune, ladder_rows = recoverability_prune_ladder(
                 theta=np.asarray(theta_runtime_now, dtype=float),
                 labels=list(labels_now),
@@ -4702,6 +4932,40 @@ def _run_hardcoded_adapt_vqe(
                 amplitude_witness_by_index=dict(amplitude_witness_by_index),
                 amplitude_witness_required=False,
             )
+            if bool(typed_live_prune_active):
+                enriched_ladder_rows: list[dict[str, Any]] = []
+                for row in ladder_rows:
+                    row_out = dict(row)
+                    idx_plan = int(row_out.get("candidate_index", -1))
+                    plan = typed_plan_by_index.get(int(idx_plan))
+                    rung_index = int(row_out.get("rung_index", 0))
+                    if plan is not None and 0 <= rung_index < len(plan.rungs):
+                        rung = plan.rungs[int(rung_index)]
+                        row_out.update(
+                            {
+                                "recoverability_rung_policy": _TYPED_ALGEBRAIC_LIVE_PRUNE_RUNG_POLICY,
+                                "typed_prune_ladder_active": True,
+                                "typed_rung_kind": str(rung.rung_kind),
+                                "opened_pool_kinds": [str(x) for x in rung.opened_pool_kinds],
+                                "recovery_class_if_accepted": (
+                                    None
+                                    if rung.recovery_class_if_accepted is None
+                                    else str(rung.recovery_class_if_accepted)
+                                ),
+                            }
+                        )
+                    enriched_ladder_rows.append(row_out)
+                ladder_rows = enriched_ladder_rows
+                recovery_classification = classify_recoverability_from_ladder_rows(ladder_rows)
+                recovery_class = str(recovery_classification.get("recovery_class", "failed"))
+                for row_out in ladder_rows:
+                    if bool(row_out.get("accepted", False)):
+                        row_out["recovery_class"] = str(recovery_class)
+                summary["recovery_classification"] = dict(recovery_classification)
+                summary["recovery_class"] = str(recovery_class)
+                summary["typed_prune_ladder_status"] = (
+                    "accepted" if bool(recovery_classification.get("accepted", False)) else "failed"
+                )
             summary["recoverability_ladder_rows"] = [dict(x) for x in ladder_rows]
             accepted_decision = next((d for d in prune_decisions if bool(d.accepted)), None)
             if accepted_decision is not None:

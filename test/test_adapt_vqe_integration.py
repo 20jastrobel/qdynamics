@@ -4505,6 +4505,99 @@ class TestHHPhase3Continuation:
         component_keys = " ".join(str(k) for k in admitted.get("phase_score_components", {}).keys())
         assert "algebraic" not in component_keys.lower()
 
+    def test_phase3_algebraic_nested_live_recoverability_uses_typed_prune_ladder(self):
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self._hh_h(),
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=1.0,
+            u=2.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=3,
+            eps_grad=1e-12,
+            eps_energy=1e-12,
+            maxiter=40,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=True,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_reopt_policy="windowed",
+            adapt_window_size=2,
+            adapt_window_topk=0,
+            adapt_drop_floor=-1.0,
+            adapt_grad_floor=-1.0,
+            adapt_continuation_mode="phase3_v1",
+            phase3_selector_policy="algebraic_nested_v1",
+            phase2_enable_batching=False,
+            phase3_enable_rescue=False,
+            phase3_lifetime_cost_mode="phase3_v1",
+            phase1_prune_enabled=True,
+            phase1_prune_policy="recoverability_ladder_v1",
+            phase1_prune_mode="live",
+            phase1_prune_checkpoint_period=1,
+            phase1_prune_maturity_threshold=0.0,
+            phase1_prune_snr_threshold=1e12,
+            phase1_prune_fraction=1.0,
+            phase1_prune_min_candidates=1,
+            phase1_prune_max_candidates=4,
+            phase1_prune_max_regression=1e6,
+            phase1_prune_retained_gain_ratio=0.0,
+            phase1_prune_protect_steps=0,
+            phase1_prune_stale_age=0,
+            phase1_prune_stagnation_threshold=0.0,
+            phase1_prune_small_theta_abs=0.0,
+            phase1_prune_small_theta_relative=0.0,
+            phase1_prune_amplitude_witness_required=False,
+        )
+
+        typed_prunes = [
+            row["post_admission_prune"]
+            for row in payload["history"]
+            if row["post_admission_prune"].get("typed_prune_ladder_active")
+        ]
+        assert typed_prunes
+        prune = next(
+            (row for row in typed_prunes if row.get("recoverability_ladder_rows")),
+            typed_prunes[-1],
+        )
+        assert prune["typed_prune_ladder_active"] is True
+        assert prune["typed_prune_ladder_gate"]["active"] is True
+        assert prune["typed_prune_ladder_gate"]["phase3_selector_policy"] == "algebraic_nested_v1"
+        assert prune["typed_prune_ladder_gate"]["phase1_prune_policy"] == "recoverability_ladder_v1"
+        assert prune["recoverability_ladder_active"] is True
+        assert prune["recoverability_rung_policy"] == "typed_algebraic_nested_live_v1"
+        assert set(prune["probe_indices"]).issubset(set(prune["recoverability_eligible_indices"]))
+        plans = prune["typed_prune_ladder_plans"]
+        assert plans
+        assert [rung["rung_kind"] for rung in plans[0]["rungs"]] == [
+            "frozen_delete",
+            "comm_refit",
+            "comm_corr_refit",
+            "comm_corr_nc_refit",
+            "terminal_refit",
+        ]
+        assert prune["recoverability_ladder_rows"]
+        assert all(
+            row["acceptance_source"] == "remove_refit_energy_safety"
+            and row["surrogate_used_for_acceptance"] is False
+            and row["recoverability_rung_policy"] == "typed_algebraic_nested_live_v1"
+            for row in prune["recoverability_ladder_rows"]
+        )
+        assert prune["recovery_class"] in {
+            "flat_redundant",
+            "curvature_compensated",
+            "failed",
+        }
+        assert prune["recovery_classification"]["recovery_class"] == prune["recovery_class"]
+
     def test_phase3_emits_generator_motif_symmetry_and_lifetime_fields(self):
         payload, _ = _run_hardcoded_adapt_vqe(
             h_poly=self._hh_h(),
@@ -4716,7 +4809,12 @@ class TestHHPhase3Continuation:
             assert float(prune["snr_adm"]) >= 0.0
             assert bool(prune["snr_low_enough"]) is (float(prune["snr_adm"]) <= float(prune["snr_threshold"]))
             assert set(prune["small_angle_pool_indices"]).issubset(set(prune["mature_eligible_indices"]))
-            assert set(prune["probe_indices"]).issubset(set(prune["small_angle_pool_indices"]))
+            probe_basis = (
+                prune["recoverability_eligible_indices"]
+                if prune.get("prune_policy") == "recoverability_ladder_v1"
+                else prune["small_angle_pool_indices"]
+            )
+            assert set(prune["probe_indices"]).issubset(set(probe_basis))
             assert set(prune["protected_indices"]).isdisjoint(set(prune["mature_eligible_indices"]))
             assert set(prune["cooldown_blocked_indices"]).isdisjoint(set(prune["mature_eligible_indices"]))
             assert len(prune["gate_rows"]) == len(prune["metadata"])
@@ -8092,7 +8190,11 @@ class TestHHBeamRuntimeFallbackRegression:
         )
         assert all(
             set(row["post_admission_prune"]["probe_indices"]).issubset(
-                set(row["post_admission_prune"]["small_angle_pool_indices"])
+                set(
+                    row["post_admission_prune"]["recoverability_eligible_indices"]
+                    if row["post_admission_prune"].get("prune_policy") == "recoverability_ladder_v1"
+                    else row["post_admission_prune"]["small_angle_pool_indices"]
+                )
             )
             for row in payload["history"]
         )
@@ -8670,7 +8772,11 @@ class TestHHBeamRuntimeFallbackRegression:
         assert all(0.0 <= float(row["post_admission_prune"]["u_sat"]) <= 1.0 for row in payload["history"])
         assert all(
             set(row["post_admission_prune"]["probe_indices"]).issubset(
-                set(row["post_admission_prune"]["small_angle_pool_indices"])
+                set(
+                    row["post_admission_prune"]["recoverability_eligible_indices"]
+                    if row["post_admission_prune"].get("prune_policy") == "recoverability_ladder_v1"
+                    else row["post_admission_prune"]["small_angle_pool_indices"]
+                )
             )
             for row in payload["history"]
         )
