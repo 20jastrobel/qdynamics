@@ -1384,6 +1384,15 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert str(args.adapt_continuation_mode) == "phase3_v1"
 
+    def test_parse_accepts_phase3_selector_policy(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--phase3-selector-policy", "algebraic_nested_v1"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.phase3_selector_policy) == "algebraic_nested_v1"
+
     def test_parse_accepts_tetris_disjoint_benchmark_batch_selection_mode(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
             sys,
@@ -3712,6 +3721,102 @@ class TestHHPhase1Continuation:
             assert "refit_window_indices" not in row
             assert "simple_score" not in row
 
+    def test_phase1_does_not_build_exact_algebraic_index_when_lane_policy_inactive(self, monkeypatch: pytest.MonkeyPatch):
+        def _unexpected_build_exact_index(**kwargs: object) -> object:
+            raise AssertionError("phase1_v1 should not activate exact algebraic metadata")
+
+        monkeypatch.setattr(_adapt_mod, "build_exact_expansion_index", _unexpected_build_exact_index)
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self._hh_h(),
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=1.0,
+            u=2.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=20,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=False,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_reopt_policy="windowed",
+            adapt_window_size=1,
+            adapt_window_topk=0,
+            adapt_continuation_mode="phase1_v1",
+        )
+        assert payload["continuation"]["algebraic_lane_policy"]["enabled"] is False
+        assert payload["continuation"]["algebraic_lane_policy"]["status"] == "inactive"
+
+    def test_phase3_default_selector_policy_keeps_algebraic_lane_policy_inactive(self, monkeypatch: pytest.MonkeyPatch):
+        def _unexpected_build_exact_index(**kwargs: object) -> object:
+            raise AssertionError("legacy phase3_v1 default should not activate exact algebraic metadata")
+
+        monkeypatch.setattr(_adapt_mod, "build_exact_expansion_index", _unexpected_build_exact_index)
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self._hh_h(),
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=1.0,
+            u=2.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=20,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=False,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_reopt_policy="windowed",
+            adapt_window_size=2,
+            adapt_window_topk=0,
+            adapt_continuation_mode="phase3_v1",
+            phase2_enable_batching=False,
+            phase3_enable_rescue=False,
+            phase3_lifetime_cost_mode="phase3_v1",
+        )
+        policy = payload["continuation"]["algebraic_lane_policy"]
+        assert policy["selector_policy"] == "legacy_phase3_v1"
+        assert policy["enabled"] is False
+        assert policy["status"] == "inactive"
+        row = payload["history"][0]
+        assert row["nested_refit_window_applied"] is False
+        assert row["nested_refit_window_status"] == "policy_inactive"
+        assert not row["active_post_refit_indices"]
+
+    def test_pipeline_nested_window_reserves_topk_age_slot(self):
+        window = _adapt_mod._predict_nested_refit_window_for_position(
+            theta=np.asarray([0.1, 5.0, 0.2], dtype=float),
+            position_id=3,
+            policy="windowed",
+            window_size=3,
+            window_topk=1,
+            periodic_full_refit_triggered=False,
+        )
+
+        assert list(window.old_pre_indices) == [2, 1]
+        assert list(window.window_new_post_indices) == [2]
+        assert list(window.window_age_post_indices) == [1]
+        assert list(window.active_post_indices) == [1, 2, 3]
+
     def test_phase1_refit_window_matches_actual_window(self):
         payload, _ = _run_hardcoded_adapt_vqe(
             h_poly=self._hh_h(),
@@ -4237,6 +4342,152 @@ class TestHHPhase3Continuation:
 
         monkeypatch.setattr(_adapt_mod, "_phase3_oracle_runtime_bindings", _fake_bindings)
         return oracle_instances
+
+    def test_phase3_algebraic_nested_policy_requires_batching_off(self):
+        with pytest.raises(ValueError, match="requires phase2 batching off"):
+            _run_hardcoded_adapt_vqe(
+                h_poly=self._hh_h(),
+                num_sites=2,
+                ordering="blocked",
+                problem="hh",
+                adapt_pool="paop_lf_std",
+                t=1.0,
+                u=2.0,
+                dv=0.0,
+                boundary="periodic",
+                omega0=1.0,
+                g_ep=0.5,
+                n_ph_max=1,
+                boson_encoding="binary",
+                max_depth=1,
+                eps_grad=1e-3,
+                eps_energy=1e-8,
+                maxiter=20,
+                seed=7,
+                allow_repeats=True,
+                finite_angle_fallback=False,
+                finite_angle=0.1,
+                finite_angle_min_improvement=1e-12,
+                adapt_reopt_policy="windowed",
+                adapt_window_size=2,
+                adapt_window_topk=0,
+                adapt_continuation_mode="phase3_v1",
+                phase3_selector_policy="algebraic_nested_v1",
+                phase2_enable_batching=True,
+                phase3_enable_rescue=False,
+                phase3_lifetime_cost_mode="phase3_v1",
+            )
+
+    def test_phase3_algebraic_nested_invalid_payload_falls_back(self, monkeypatch: pytest.MonkeyPatch):
+        def _reject_nested_window(*_args: object, **_kwargs: object) -> None:
+            raise _adapt_mod.NestedWindowError("forced mismatch")
+
+        monkeypatch.setattr(_adapt_mod, "validate_nested_window", _reject_nested_window)
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self._hh_h(),
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=1.0,
+            u=2.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=20,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=False,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_reopt_policy="windowed",
+            adapt_window_size=2,
+            adapt_window_topk=0,
+            adapt_continuation_mode="phase3_v1",
+            phase3_selector_policy="algebraic_nested_v1",
+            phase2_enable_batching=False,
+            phase3_enable_rescue=False,
+            phase3_lifetime_cost_mode="phase3_v1",
+        )
+
+        row = payload["history"][0]
+        assert row["nested_refit_window_applied"] is False
+        assert row["nested_refit_window_status"] == "invalid_payload_forced_mismatch"
+        assert row["active_post_refit_indices"] == []
+        assert row["reopt_policy_effective"] == "windowed"
+
+    def test_phase3_slice_b_algebraic_lane_and_nested_refit_telemetry(self):
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self._hh_h(),
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=1.0,
+            u=2.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=20,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=False,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_reopt_policy="windowed",
+            adapt_window_size=2,
+            adapt_window_topk=0,
+            adapt_continuation_mode="phase3_v1",
+            phase3_selector_policy="algebraic_nested_v1",
+            phase2_enable_batching=False,
+            phase3_enable_rescue=False,
+            phase3_lifetime_cost_mode="phase3_v1",
+        )
+
+        assert payload["continuation"]["mode"] == "phase3_v1"
+        assert payload["continuation"]["phase3_selector_policy"] == "algebraic_nested_v1"
+        assert payload["continuation"]["algebraic_lane_policy"]["selector_policy"] == "algebraic_nested_v1"
+        assert payload["continuation"]["algebraic_lane_policy"]["status"] == "ready"
+        assert payload["continuation"]["algebraic_lane_policy"]["strict_exact"] is True
+        row = payload["history"][0]
+        assert row["algebraic_lane"] in {"flat", "curv", "disj", "mix"}
+        assert row["algebraic_quality"] == "exact"
+        assert isinstance(row["algebraic_context_counts"], dict)
+        assert isinstance(row["nested_refit_window"], dict)
+        assert row["nested_refit_window_applied"] is True
+        assert row["nested_refit_window_status"] == "applied"
+        assert row["active_post_refit_indices"] == row["reopt_active_indices"]
+        assert row["active_post_refit_count"] == len(row["active_post_refit_indices"])
+        assert row["refit_window_indices"] == row["reopt_active_indices"]
+        assert row["compile_cost_proxy"]["refit_active_count"] == len(row["inherited_refit_window_indices"])
+        assert row["compile_refit_active_count_basis"] == "old_pre_inherited"
+        assert row["reopt_policy_effective"].endswith("+nested_window_v1")
+
+        selected = row["selected_feature_rows"][0]
+        assert selected["algebraic_lane"] == row["algebraic_lane"]
+        assert selected["nested_refit_window_applied"] is True
+        assert selected["refit_window_indices"] == selected["inherited_refit_window_indices"]
+        assert selected["active_post_refit_indices"] == row["active_post_refit_indices"]
+
+        retained = row["retained_shortlist_records"]
+        admitted = row["admitted_records"][0]
+        assert retained and admitted
+        assert any(rec.get("algebraic_lane_health") is not None for rec in retained)
+        assert admitted["phase3_canonical_score_formula"] == "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+        component_keys = " ".join(str(k) for k in admitted.get("phase_score_components", {}).keys())
+        assert "algebraic" not in component_keys.lower()
 
     def test_phase3_emits_generator_motif_symmetry_and_lifetime_fields(self):
         payload, _ = _run_hardcoded_adapt_vqe(

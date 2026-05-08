@@ -191,6 +191,16 @@ class CandidateFeatures:
     phase2_shortlisted: bool = False
     phase3_shortlisted: bool = False
     phase3_duplicate_penalty: float = 0.0
+    algebraic_lane: str | None = None
+    algebraic_quality: str | None = None
+    algebraic_context_counts: dict[str, int] = field(default_factory=dict)
+    algebraic_context_labels: list[str] = field(default_factory=list)
+    algebraic_lane_health: float | None = None
+    algebraic_lane_relative_health: float | None = None
+    algebraic_lane_live: bool | None = None
+    nested_refit_window: dict[str, Any] | None = None
+    inherited_refit_window_indices: list[int] = field(default_factory=list)
+    active_post_refit_indices: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

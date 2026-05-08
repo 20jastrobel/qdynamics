@@ -1337,6 +1337,15 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         ),
     )
     p.add_argument(
+        "--phase3-selector-policy",
+        choices=["legacy_phase3_v1", "algebraic_nested_v1"],
+        default="legacy_phase3_v1",
+        help=(
+            "Explicit Phase-3 selector policy/version. legacy_phase3_v1 preserves calibrated historical "
+            "phase3_v1 behavior; algebraic_nested_v1 opts into Slice-B algebraic lanes and nested post-admission refit."
+        ),
+    )
+    p.add_argument(
         "--phase3-selector-geometry-mode",
         choices=["reduced", "proxy_reduced", "raw_exact"],
         default="reduced",
@@ -2325,6 +2334,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase3_runtime_split_mode": str(args.phase3_runtime_split_mode),
         "phase3_runtime_split_selection_mode": str(args.phase3_runtime_split_selection_mode),
         "phase3_runtime_split_max_subset_size": int(args.phase3_runtime_split_max_subset_size),
+        "phase3_selector_policy": str(args.phase3_selector_policy),
         "phase3_selector_geometry_mode": str(args.phase3_selector_geometry_mode),
         "phase3_novelty_ablation_mode": str(args.phase3_novelty_ablation_mode),
         "phase3_window_relaxation_mode": str(args.phase3_window_relaxation_mode),

@@ -341,6 +341,18 @@ def test_resolve_hh_phase3_default_pool_plan_contains_core_and_residual() -> Non
     assert "residual" in set(plan.pool_stage_family)
     assert len(plan.pool_symmetry_specs) == len(plan.pool)
     assert len(plan.pool_generator_registry) > 0
+    for term in plan.pool:
+        label = str(term.label)
+        meta = plan.pool_generator_registry.get(label)
+        assert isinstance(meta, dict), f"missing generator metadata for {label}"
+        assert str(meta.get("generator_id", "")).startswith("gen:")
+        support_qubits = meta.get("support_qubits")
+        assert isinstance(support_qubits, list)
+        assert all(isinstance(q, int) for q in support_qubits)
+        compile_meta = meta.get("compile_metadata")
+        assert isinstance(compile_meta, dict)
+        serialized_terms = compile_meta.get("serialized_terms_exyz")
+        assert isinstance(serialized_terms, list) and serialized_terms
     assert plan.qpb == 1
     core_labels = [
         str(term.label)

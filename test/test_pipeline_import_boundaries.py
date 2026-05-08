@@ -11,6 +11,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 STATIC_ADAPT_CLI_CONFIG = REPO_ROOT / "pipelines" / "static_adapt" / "cli_config.py"
 SCAFFOLD_REPLAY = REPO_ROOT / "pipelines" / "scaffold" / "hh_vqe_from_adapt_family.py"
 STATIC_ADAPT_PIPELINE = REPO_ROOT / "pipelines" / "static_adapt" / "adapt_pipeline.py"
+STATIC_ADAPT_ALGEBRAIC_METADATA = REPO_ROOT / "pipelines" / "static_adapt" / "algebraic_metadata.py"
+STATIC_ADAPT_NESTED_WINDOWS = REPO_ROOT / "pipelines" / "static_adapt" / "nested_windows.py"
+STATIC_ADAPT_PRUNE_LADDER = REPO_ROOT / "pipelines" / "static_adapt" / "prune_ladder.py"
+STATIC_ADAPT_HELPERS = [
+    STATIC_ADAPT_ALGEBRAIC_METADATA,
+    STATIC_ADAPT_NESTED_WINDOWS,
+    STATIC_ADAPT_PRUNE_LADDER,
+]
 SCAFFOLD_COMPILE_SCOUT = REPO_ROOT / "pipelines" / "scaffold" / "adapt_circuit_cost.py"
 SCAFFOLD_PROMOTE_LOCKED = REPO_ROOT / "pipelines" / "scaffold" / "promote_locked_imported_scaffold.py"
 STATIC_ADAPT_OPTUNA = REPO_ROOT / "pipelines" / "static_adapt" / "optimization" / "staged_adapt_optuna.py"
@@ -67,6 +75,7 @@ def test_guarded_pipeline_files_use_absolute_imports_only() -> None:
         SCAFFOLD_COMPILE_SCOUT,
         SCAFFOLD_PROMOTE_LOCKED,
         STATIC_ADAPT_OPTUNA,
+        *STATIC_ADAPT_HELPERS,
     ]
     for path in guarded_paths:
         offenders = _relative_import_offenders(path)
@@ -90,6 +99,20 @@ def test_scaffold_replay_has_no_hardcoded_imports() -> None:
     )
     rel_path = SCAFFOLD_REPLAY.relative_to(REPO_ROOT)
     assert offenders == [], f"{rel_path} must not import hardcoded pipeline modules; found {offenders!r}"
+
+
+def test_static_adapt_helpers_do_not_import_live_adapt_pipeline() -> None:
+    for path in STATIC_ADAPT_HELPERS:
+        offenders = _exact_offenders(
+            path,
+            forbidden={
+                "pipelines.static_adapt.adapt_pipeline",
+                "pipelines.static_adapt.adapt_pipeline_legacy_20260322",
+            },
+        )
+        rel_path = path.relative_to(REPO_ROOT)
+        assert offenders == [], f"{rel_path} helper must not import live adapt_pipeline modules; found {offenders!r}"
+
 
 
 def test_static_adapt_pipeline_avoids_hardcoded_facade_imports() -> None:
@@ -161,6 +184,7 @@ def test_qiskit_is_isolated_to_exact_bench_not_core_static_adapt() -> None:
         PROBLEM_REGISTRY,
         CORE_VQE,
         CORE_COMPILED_POLY,
+        *STATIC_ADAPT_HELPERS,
     ]
     for path in guarded_paths:
         offenders = _root_descendant_offenders(path, forbidden_root="qiskit")

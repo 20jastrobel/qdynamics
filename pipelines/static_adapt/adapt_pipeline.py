@@ -166,6 +166,22 @@ from pipelines.scaffold.hh_continuation_pruning import (
     rank_prune_candidates,
     recoverability_prune_ladder,
 )
+from pipelines.static_adapt.algebraic_metadata import (
+    AlgebraicMetadataError,
+    AlgebraicMetadataIndex,
+    LANE_MIX,
+    build_exact_expansion_index,
+    phase1_lane_shortlist_records,
+    phase2_lane_health_shortlist_records,
+)
+from pipelines.static_adapt.nested_windows import (
+    NestedRefitWindow,
+    NestedWindowError,
+    map_post_to_pre_old_index,
+    predict_nested_refit_window,
+    serialize_nested_window,
+    validate_nested_window,
+)
 from pipelines.static_adapt.hh_backend_compile_oracle import (
     BackendCompileConfig,
     BackendCompileOracle,
@@ -228,6 +244,7 @@ from pipelines.static_adapt.builders.problem_setup import (
     _build_hamiltonian_matrix,
     _collect_hardcoded_terms_exyz,
     _exact_gs_energy_for_problem,
+    _exact_reference_state_for_hh,
     _load_adapt_initial_state,
     _normalize_state,
     _resolve_exact_energy_from_payload,
@@ -327,6 +344,7 @@ EXACT_METHOD = "python_matrix_eigendecomposition"
 _ADAPT_GRADIENT_PARITY_RTOL = 1e-8
 _STDOUT_PIPE_BROKEN = False
 _PHASE3_SELECTOR_GEOMETRY_MODES = {"reduced", "proxy_reduced", "raw_exact"}
+_PHASE3_SELECTOR_POLICIES = {"legacy_phase3_v1", "algebraic_nested_v1"}
 _PHASE3_NOVELTY_ABLATION_MODES = {"off", "no_phase2", "no_phase3", "all"}
 _PHASE3_WINDOW_RELAXATION_MODES = {"reduced", "no_relaxation"}
 _SHADOW_LEGACY_GEOMETRY_MODES = {"off", "proxy_reduced", "exact_reduced"}
@@ -925,6 +943,45 @@ def _splice_logical_candidate_at_position(
     return new_ops, np.asarray(new_theta, dtype=float)
 
 
+def _predict_nested_refit_window_for_position(
+    *,
+    theta: np.ndarray,
+    position_id: int,
+    policy: str,
+    window_size: int,
+    window_topk: int,
+    periodic_full_refit_triggered: bool,
+) -> NestedRefitWindow:
+    theta_arr = np.asarray(theta, dtype=float).reshape(-1)
+    pre_n = int(theta_arr.size)
+    pos = max(0, min(pre_n, int(position_id)))
+    policy_key = str(policy).strip().lower()
+    window_new_pre_indices: list[int] = []
+    window_age_pre_indices: list[int] = []
+    if policy_key == "windowed" and not bool(periodic_full_refit_triggered):
+        old_budget = max(0, int(window_size) - 1)
+        age_budget = min(max(0, int(window_topk)), int(old_budget))
+        new_budget = max(0, int(old_budget) - int(age_budget))
+        if new_budget > 0:
+            start_new = max(0, pre_n - int(new_budget))
+            window_new_pre_indices = list(range(start_new, pre_n))
+            window_age_pre_indices = list(range(0, start_new))
+        elif age_budget > 0:
+            window_age_pre_indices = list(range(0, pre_n))
+    return predict_nested_refit_window(
+        pre_parameter_count=pre_n,
+        theta_pre=np.asarray(theta_arr, dtype=float),
+        position_id=int(pos),
+        policy=str(policy_key),
+        window_size=int(window_size),
+        window_topk=int(window_topk),
+        window_new_pre_indices=window_new_pre_indices,
+        window_age_pre_indices=window_age_pre_indices,
+        periodic_full_refit_triggered=bool(periodic_full_refit_triggered),
+        allowed_old_pre_indices=list(range(pre_n)),
+    )
+
+
 def _predict_reopt_window_for_position(
     *,
     theta: np.ndarray,
@@ -934,19 +991,15 @@ def _predict_reopt_window_for_position(
     window_topk: int,
     periodic_full_refit_triggered: bool,
 ) -> list[int]:
-    theta_arr = np.asarray(theta, dtype=float).reshape(-1)
-    append_position = int(theta_arr.size)
-    pos = max(0, min(int(append_position), int(position_id)))
-    theta_hyp = np.insert(theta_arr, pos, 0.0)
-    active, _name = _resolve_reopt_active_indices(
+    window = _predict_nested_refit_window_for_position(
+        theta=np.asarray(theta, dtype=float),
+        position_id=int(position_id),
         policy=str(policy),
-        n=int(theta_hyp.size),
-        theta=np.asarray(theta_hyp, dtype=float),
         window_size=int(window_size),
         window_topk=int(window_topk),
         periodic_full_refit_triggered=bool(periodic_full_refit_triggered),
     )
-    return [int(i) for i in active]
+    return [int(i) for i in window.active_post_indices]
 
 
 def _window_terms_for_position(
@@ -965,6 +1018,26 @@ def _window_terms_for_position(
         mapped = j if j < pos else j - 1
         if 0 <= int(mapped) < len(selected_ops):
             term = selected_ops[int(mapped)]
+            window_terms.append(term)
+            window_labels.append(str(term.label))
+    return window_terms, window_labels
+
+
+def _window_terms_for_pre_indices(
+    *,
+    selected_ops: list[AnsatzTerm],
+    old_pre_indices: Sequence[int],
+) -> tuple[list[AnsatzTerm], list[str]]:
+    window_terms: list[AnsatzTerm] = []
+    window_labels: list[str] = []
+    seen: set[int] = set()
+    for idx in old_pre_indices:
+        j = int(idx)
+        if j in seen:
+            continue
+        seen.add(j)
+        if 0 <= j < len(selected_ops):
+            term = selected_ops[j]
             window_terms.append(term)
             window_labels.append(str(term.label))
     return window_terms, window_labels
@@ -1203,6 +1276,7 @@ def _run_hardcoded_adapt_vqe(
     phase3_runtime_split_mode: str = "off",
     phase3_runtime_split_selection_mode: str = "proxy_child_set_preselection",
     phase3_runtime_split_max_subset_size: int = 3,
+    phase3_selector_policy: str = "legacy_phase3_v1",
     phase3_selector_geometry_mode: str = "reduced",
     phase3_novelty_ablation_mode: str = "off",
     phase3_window_relaxation_mode: str = "reduced",
@@ -1726,6 +1800,12 @@ def _run_hardcoded_adapt_vqe(
     phase3_runtime_split_max_subset_size_value = int(phase3_runtime_split_max_subset_size)
     if phase3_runtime_split_max_subset_size_value <= 0:
         raise ValueError("phase3_runtime_split_max_subset_size must be >= 1.")
+    phase3_selector_policy_key = str(phase3_selector_policy or "legacy_phase3_v1").strip().lower()
+    if phase3_selector_policy_key not in _PHASE3_SELECTOR_POLICIES:
+        raise ValueError(
+            "phase3_selector_policy must be one of "
+            f"{set(_PHASE3_SELECTOR_POLICIES)}."
+        )
     phase3_selector_geometry_mode_key = str(phase3_selector_geometry_mode).strip().lower()
     if phase3_selector_geometry_mode_key not in _PHASE3_SELECTOR_GEOMETRY_MODES:
         raise ValueError(
@@ -2351,6 +2431,319 @@ def _run_hardcoded_adapt_vqe(
             symmetry_specs=pool_symmetry_specs,
             split_policy=("deliberate_split" if bool(paop_split_paulis) else "preserve"),
         )
+    algebraic_lane_policy_active = bool(
+        phase3_enabled and phase3_selector_policy_key == "algebraic_nested_v1"
+    )
+    if bool(algebraic_lane_policy_active) and bool(phase2_enable_batching):
+        raise ValueError(
+            "phase3_selector_policy='algebraic_nested_v1' currently requires "
+            "phase2 batching off because batch nested-window application is deferred. "
+            "Pass --phase2-no-batching for this opt-in policy."
+        )
+    algebraic_metadata_index: AlgebraicMetadataIndex | None = None
+    algebraic_metadata_summary: dict[str, Any] = {
+        "enabled": bool(algebraic_lane_policy_active),
+        "status": "inactive" if not bool(algebraic_lane_policy_active) else "pending",
+        "strict_exact": bool(algebraic_lane_policy_active),
+        "selector_policy": str(phase3_selector_policy_key),
+        "policy_requested": str(phase3_selector_policy_key),
+        "policy_effective": (
+            "algebraic_nested_v1" if bool(algebraic_lane_policy_active) else "legacy_phase3_v1"
+        ),
+        "nested_window_application": (
+            "single_record_only_requires_batching_off"
+            if bool(algebraic_lane_policy_active)
+            else "legacy_reopt_policy"
+        ),
+        "expansion_count": 0,
+        "error": None,
+    }
+    if bool(algebraic_lane_policy_active):
+        try:
+            algebraic_metadata_index = build_exact_expansion_index(
+                pool=pool,
+                registry_by_label=pool_generator_registry,
+                require_exact=True,
+                allow_polynomial_source=True,
+            )
+            algebraic_metadata_summary.update(
+                {
+                    "status": "ready",
+                    "expansion_count": int(len(algebraic_metadata_index.expansions_by_key)),
+                    "label_count": int(len(algebraic_metadata_index.label_to_keys)),
+                }
+            )
+        except AlgebraicMetadataError as exc:
+            algebraic_metadata_summary.update(
+                {"status": "error", "error": str(exc)}
+            )
+            raise RuntimeError(
+                "Exact algebraic lane metadata is required for phase3_selector_policy='algebraic_nested_v1'."
+            ) from exc
+        _ai_log(
+            "hardcoded_adapt_algebraic_metadata_ready",
+            **dict(algebraic_metadata_summary),
+        )
+
+    def _candidate_feature_with_updates(
+        feat: Any,
+        updates: Mapping[str, Any],
+    ) -> Any:
+        if not isinstance(feat, CandidateFeatures):
+            return feat
+        return CandidateFeatures(**{**feat.__dict__, **dict(updates)})
+
+    def _ensure_algebraic_expansion_for_term(term: AnsatzTerm) -> bool:
+        if algebraic_metadata_index is None:
+            return False
+        label = str(getattr(term, "label", ""))
+        try:
+            algebraic_metadata_index.resolve_key(label)
+            return True
+        except AlgebraicMetadataError:
+            pass
+        try:
+            single = build_exact_expansion_index(
+                pool=[term],
+                registry_by_label=pool_generator_registry,
+                require_exact=True,
+                allow_polynomial_source=True,
+            )
+        except AlgebraicMetadataError as exc:
+            if bool(algebraic_lane_policy_active):
+                raise RuntimeError(
+                    f"Exact algebraic expansion is missing for generator {label!r}."
+                ) from exc
+            return False
+        for key, expansion in single.expansions_by_key.items():
+            algebraic_metadata_index.expansions_by_key[str(key)] = expansion
+        for key_label, keys in single.label_to_keys.items():
+            merged = list(algebraic_metadata_index.label_to_keys.get(str(key_label), ()))
+            for key in keys:
+                if str(key) not in merged:
+                    merged.append(str(key))
+            algebraic_metadata_index.label_to_keys[str(key_label)] = tuple(merged)
+        return True
+
+    def _algebraic_context_terms(
+        *,
+        selected_ops_now: Sequence[AnsatzTerm],
+        window_terms: Sequence[AnsatzTerm],
+    ) -> list[AnsatzTerm]:
+        out: list[AnsatzTerm] = []
+        seen: set[str] = set()
+        for term in list(window_terms):
+            label = str(getattr(term, "label", ""))
+            if label and label not in seen:
+                out.append(term)
+                seen.add(label)
+        recent_budget = max(1, int(adapt_window_size_val))
+        for term in list(selected_ops_now)[-recent_budget:]:
+            label = str(getattr(term, "label", ""))
+            if label and label not in seen:
+                out.append(term)
+                seen.add(label)
+        return out
+
+    def _algebraic_payload_for_candidate(
+        *,
+        candidate_term: AnsatzTerm,
+        selected_ops_now: Sequence[AnsatzTerm],
+        window_terms: Sequence[AnsatzTerm],
+    ) -> dict[str, Any]:
+        if algebraic_metadata_index is None:
+            return {
+                "algebraic_lane": LANE_MIX,
+                "algebraic_quality": "inactive",
+                "algebraic_context_counts": {"n_flat": 0, "n_curv": 0, "n_disj": 0, "n_approx": 0},
+                "algebraic_context_labels": [],
+            }
+        _ensure_algebraic_expansion_for_term(candidate_term)
+        context_terms = _algebraic_context_terms(
+            selected_ops_now=selected_ops_now,
+            window_terms=window_terms,
+        )
+        context_labels: list[str] = []
+        for term in context_terms:
+            _ensure_algebraic_expansion_for_term(term)
+            label = str(getattr(term, "label", ""))
+            if label:
+                context_labels.append(label)
+        if not context_labels:
+            return {
+                "algebraic_lane": LANE_MIX,
+                "algebraic_quality": "exact",
+                "algebraic_context_counts": {"n_flat": 0, "n_curv": 0, "n_disj": 0, "n_approx": 0},
+                "algebraic_context_labels": [],
+            }
+        summary = algebraic_metadata_index.summarize_local_context(
+            str(getattr(candidate_term, "label", "")),
+            context_labels,
+        )
+        return {
+            "algebraic_lane": str(summary.lane),
+            "algebraic_quality": str(summary.quality),
+            "algebraic_context_counts": {
+                "n_flat": int(summary.n_flat),
+                "n_curv": int(summary.n_curv),
+                "n_disj": int(summary.n_disj),
+                "n_approx": int(summary.n_approx),
+            },
+            "algebraic_context_labels": [str(x) for x in summary.context_labels],
+        }
+
+    def _old_pre_indices_from_post_window(
+        *,
+        post_indices: Sequence[int],
+        position_id: int,
+    ) -> list[int]:
+        out: list[int] = []
+        seen: set[int] = set()
+        for post_index in post_indices:
+            old_index = map_post_to_pre_old_index(int(post_index), int(position_id))
+            if old_index is None or int(old_index) in seen:
+                continue
+            seen.add(int(old_index))
+            out.append(int(old_index))
+        return out
+
+    def _attach_phase1_selector_metadata(
+        *,
+        feat_obj: CandidateFeatures,
+        candidate_term: AnsatzTerm,
+        selected_ops_now: Sequence[AnsatzTerm],
+        window_terms: Sequence[AnsatzTerm],
+        nested_window: NestedRefitWindow,
+    ) -> tuple[CandidateFeatures, dict[str, Any]]:
+        if not bool(algebraic_lane_policy_active):
+            return feat_obj, {}
+        algebraic_payload = _algebraic_payload_for_candidate(
+            candidate_term=candidate_term,
+            selected_ops_now=selected_ops_now,
+            window_terms=window_terms,
+        )
+        nested_payload = serialize_nested_window(nested_window)
+        window_new_old_pre_indices = _old_pre_indices_from_post_window(
+            post_indices=nested_window.window_new_post_indices,
+            position_id=int(nested_window.position_id),
+        )
+        window_age_old_pre_indices = _old_pre_indices_from_post_window(
+            post_indices=nested_window.window_age_post_indices,
+            position_id=int(nested_window.position_id),
+        )
+        updates: dict[str, Any] = {
+            **dict(algebraic_payload),
+            "nested_refit_window": dict(nested_payload),
+            "inherited_refit_window_indices": [int(x) for x in nested_window.old_pre_indices],
+            "active_post_refit_indices": [int(x) for x in nested_window.active_post_indices],
+            "window_origin": str(nested_window.origin),
+            # CandidateFeatures window fields stay in the inherited old-pre basis.
+            "window_new_indices": [int(x) for x in window_new_old_pre_indices],
+            "window_age_indices": [int(x) for x in window_age_old_pre_indices],
+        }
+        return _candidate_feature_with_updates(feat_obj, updates), dict(updates)
+
+    def _selector_int_list(value: Any) -> list[int]:
+        if value is None or isinstance(value, (str, bytes, bytearray)):
+            return []
+        if not isinstance(value, Sequence):
+            return []
+        out: list[int] = []
+        for raw in value:
+            try:
+                out.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _nested_validation_status(reason: str) -> str:
+        cleaned = "".join(
+            ch if ch.isalnum() else "_"
+            for ch in str(reason).strip().lower()
+        ).strip("_")
+        if not cleaned:
+            cleaned = "unknown"
+        return f"invalid_payload_{cleaned[:80]}"
+
+    def _validated_selected_nested_window(
+        *,
+        raw_payload: Mapping[str, Any] | None,
+        source_inherited_indices: Sequence[int],
+        source_active_post_indices: Sequence[int],
+        selected_position: int,
+        n_theta_logical: int,
+    ) -> tuple[list[int], list[int], str]:
+        if not bool(algebraic_lane_policy_active):
+            return [], [], "policy_inactive"
+        if not isinstance(raw_payload, Mapping):
+            return [], [], "missing_payload"
+        try:
+            pre_n = int(raw_payload.get("pre_parameter_count", int(n_theta_logical) - 1))
+            post_n = int(raw_payload.get("post_parameter_count", int(n_theta_logical)))
+            window = NestedRefitWindow(
+                window_version=str(raw_payload.get("window_version", "nested_refit_window_v1")),
+                origin=str(raw_payload.get("origin", "nested_inherited_v1")),
+                policy_requested=str(raw_payload.get("policy_requested", "unknown")),
+                policy_effective=str(raw_payload.get("policy_effective", "unknown")),
+                pre_parameter_count=int(pre_n),
+                post_parameter_count=int(post_n),
+                position_id=int(raw_payload.get("position_id", selected_position)),
+                candidate_post_index=int(raw_payload.get("candidate_post_index", selected_position)),
+                old_pre_indices=tuple(_selector_int_list(raw_payload.get("old_pre_indices"))),
+                old_post_indices=tuple(_selector_int_list(raw_payload.get("old_post_indices"))),
+                active_post_indices=tuple(_selector_int_list(raw_payload.get("active_post_indices"))),
+                window_new_post_indices=tuple(_selector_int_list(raw_payload.get("window_new_post_indices"))),
+                window_age_post_indices=tuple(_selector_int_list(raw_payload.get("window_age_post_indices"))),
+                periodic_full_refit_triggered=bool(raw_payload.get("periodic_full_refit_triggered", False)),
+            )
+            if int(window.post_parameter_count) != int(n_theta_logical):
+                raise NestedWindowError(
+                    "post count does not match current logical theta length"
+                )
+            if int(window.position_id) != int(selected_position):
+                raise NestedWindowError("position_id does not match selected position")
+            if int(window.candidate_post_index) != int(selected_position):
+                raise NestedWindowError(
+                    "candidate_post_index does not match selected position"
+                )
+            if int(selected_position) not in {int(i) for i in window.active_post_indices}:
+                raise NestedWindowError("selected position is absent from active_post_indices")
+            validate_nested_window(
+                window,
+                allowed_old_pre_indices=list(range(max(0, int(window.pre_parameter_count)))),
+            )
+            if source_inherited_indices and tuple(int(x) for x in source_inherited_indices) != tuple(window.old_pre_indices):
+                raise NestedWindowError("source inherited indices do not match payload")
+            if source_active_post_indices and tuple(int(x) for x in source_active_post_indices) != tuple(window.active_post_indices):
+                raise NestedWindowError("source active-post indices do not match payload")
+            return (
+                [int(x) for x in window.old_pre_indices],
+                [int(x) for x in window.active_post_indices],
+                "ready",
+            )
+        except Exception as exc:
+            return [], [], _nested_validation_status(str(exc))
+
+    def _phase2_inherited_selector_updates(feat_base: Any) -> dict[str, Any]:
+        if not isinstance(feat_base, CandidateFeatures):
+            return {}
+        return {
+            "algebraic_lane": feat_base.algebraic_lane,
+            "algebraic_quality": feat_base.algebraic_quality,
+            "algebraic_context_counts": dict(feat_base.algebraic_context_counts),
+            "algebraic_context_labels": [str(x) for x in feat_base.algebraic_context_labels],
+            "nested_refit_window": (
+                dict(feat_base.nested_refit_window)
+                if isinstance(feat_base.nested_refit_window, Mapping)
+                else None
+            ),
+            "inherited_refit_window_indices": [int(x) for x in feat_base.inherited_refit_window_indices],
+            "active_post_refit_indices": [int(x) for x in feat_base.active_post_refit_indices],
+            "window_origin": str(feat_base.window_origin),
+            "window_new_indices": [int(x) for x in feat_base.window_new_indices],
+            "window_age_indices": [int(x) for x in feat_base.window_age_indices],
+        }
+
     phase3_enable_rescue_requested = bool(phase3_enable_rescue)
     phase3_enable_rescue_effective = bool(
         phase3_enable_rescue_requested and (not phase3_oracle_inner_objective_enabled)
@@ -2976,6 +3369,27 @@ def _run_hardcoded_adapt_vqe(
     def _phase1_shortlist_score_key() -> str:
         return "simple_score"
 
+    def _notify_legacy_shortlist_hook(
+        records: Sequence[Mapping[str, Any]],
+        *,
+        score_key: str,
+        tie_break_score_key: str | None = None,
+    ) -> None:
+        records_list = [dict(rec) for rec in records]
+        if not records_list:
+            return
+        legacy_cfg = replace(
+            phase2_score_cfg,
+            shortlist_fraction=1.0,
+            shortlist_size=max(1, len(records_list)),
+        )
+        shortlist_records(
+            records_list,
+            cfg=legacy_cfg,
+            score_key=score_key,
+            tie_break_score_key=tie_break_score_key,
+        )
+
     def _phase_shortlist_with_legacy_hook(
         records: Sequence[Mapping[str, Any]],
         *,
@@ -2989,18 +3403,11 @@ def _run_hardcoded_adapt_vqe(
         records_list = [dict(rec) for rec in records]
         if int(cap) <= 0:
             return []
-        if records_list:
-            legacy_cfg = replace(
-                phase2_score_cfg,
-                shortlist_fraction=1.0,
-                shortlist_size=max(1, len(records_list)),
-            )
-            shortlist_records(
-                records_list,
-                cfg=legacy_cfg,
-                score_key=score_key,
-                tie_break_score_key=tie_break_score_key,
-            )
+        _notify_legacy_shortlist_hook(
+            records_list,
+            score_key=score_key,
+            tie_break_score_key=tie_break_score_key,
+        )
         shortlisted = phase_shortlist_records(
             records_list,
             score_key=score_key,
@@ -3022,6 +3429,110 @@ def _run_hardcoded_adapt_vqe(
             frontier_ratio=0.0,
             tie_break_score_key=tie_break_score_key,
             shortlist_flag=shortlist_flag,
+        )
+
+    def _phase1_lane_shortlist_with_legacy_hook(
+        records: Sequence[Mapping[str, Any]],
+        *,
+        score_key: str,
+        threshold: float,
+        cap: int,
+        frontier_ratio: float,
+        tie_break_score_key: str | None = None,
+        shortlist_flag: str | None = None,
+    ) -> list[dict[str, Any]]:
+        records_list = [dict(rec) for rec in records]
+        if not bool(algebraic_lane_policy_active):
+            return _phase_shortlist_with_legacy_hook(
+                records_list,
+                score_key=score_key,
+                threshold=threshold,
+                cap=cap,
+                frontier_ratio=frontier_ratio,
+                tie_break_score_key=tie_break_score_key,
+                shortlist_flag=shortlist_flag,
+            )
+        if int(cap) <= 0:
+            return []
+        _notify_legacy_shortlist_hook(
+            records_list,
+            score_key=score_key,
+            tie_break_score_key=tie_break_score_key,
+        )
+        shortlisted = phase1_lane_shortlist_records(
+            records_list,
+            score_key=score_key,
+            threshold=threshold,
+            cap=cap,
+            frontier_ratio=frontier_ratio,
+            tie_break_score_key=tie_break_score_key,
+            shortlist_flag=shortlist_flag,
+            feature_updater=_candidate_feature_with_updates,
+        )
+        if shortlisted:
+            return shortlisted
+        return phase1_lane_shortlist_records(
+            records_list,
+            score_key=score_key,
+            threshold=float("-inf"),
+            cap=1,
+            frontier_ratio=0.0,
+            tie_break_score_key=tie_break_score_key,
+            shortlist_flag=shortlist_flag,
+            feature_updater=_candidate_feature_with_updates,
+        )
+
+    def _phase2_lane_health_shortlist_with_legacy_hook(
+        records: Sequence[Mapping[str, Any]],
+        *,
+        score_key: str,
+        threshold: float,
+        cap: int,
+        frontier_ratio: float,
+        tie_break_score_key: str | None = None,
+        shortlist_flag: str | None = None,
+    ) -> list[dict[str, Any]]:
+        records_list = [dict(rec) for rec in records]
+        if not bool(algebraic_lane_policy_active):
+            return _phase_shortlist_with_legacy_hook(
+                records_list,
+                score_key=score_key,
+                threshold=threshold,
+                cap=cap,
+                frontier_ratio=frontier_ratio,
+                tie_break_score_key=tie_break_score_key,
+                shortlist_flag=shortlist_flag,
+            )
+        if int(cap) <= 0:
+            return []
+        _notify_legacy_shortlist_hook(
+            records_list,
+            score_key=score_key,
+            tie_break_score_key=tie_break_score_key,
+        )
+        shortlisted = phase2_lane_health_shortlist_records(
+            records_list,
+            score_key=score_key,
+            threshold=threshold,
+            cap=cap,
+            frontier_ratio=frontier_ratio,
+            lane_rel_threshold=0.0,
+            tie_break_score_key=tie_break_score_key,
+            shortlist_flag=shortlist_flag,
+            feature_updater=_candidate_feature_with_updates,
+        )
+        if shortlisted:
+            return shortlisted
+        return phase2_lane_health_shortlist_records(
+            records_list,
+            score_key=score_key,
+            threshold=float("-inf"),
+            cap=1,
+            frontier_ratio=0.0,
+            lane_rel_threshold=0.0,
+            tie_break_score_key=tie_break_score_key,
+            shortlist_flag=shortlist_flag,
+            feature_updater=_candidate_feature_with_updates,
         )
 
     def _selection_record_key(rec: Mapping[str, Any]) -> tuple[str, int, int]:
@@ -3445,6 +3956,9 @@ def _run_hardcoded_adapt_vqe(
             "energy_after_prune": float(energy),
             "energy_after_post_refit": float(energy),
             "post_refit_executed": False,
+            "typed_prune_ladder_active": False,
+            "typed_prune_ladder_status": "deferred_sliceB_low_risk_guard",
+            "typed_prune_ladder_note": "typed algebraic prune rungs are not wired in Slice B; recoverability acceptance semantics are unchanged",
         })
 
     def _fallback_prune_metadata(*, label: str, theta_value: float) -> ScaffoldCoordinateMetadata:
@@ -7340,7 +7854,7 @@ def _run_hardcoded_adapt_vqe(
                 records_inner: list[dict[str, Any]] = []
                 for idx in shortlist_local:
                     for pos in positions_considered_local:
-                        active_window_guess = _predict_reopt_window_for_position(
+                        nested_window_guess = _predict_nested_refit_window_for_position(
                             theta=np.asarray(theta_logical_branch, dtype=float),
                             position_id=int(pos),
                             policy=str(adapt_reopt_policy_key),
@@ -7348,9 +7862,8 @@ def _run_hardcoded_adapt_vqe(
                             window_topk=int(adapt_window_topk_val),
                             periodic_full_refit_triggered=False,
                         )
-                        inherited_window_guess = [
-                            int(i) for i in active_window_guess if int(i) != int(pos)
-                        ]
+                        inherited_window_guess = [int(i) for i in nested_window_guess.old_pre_indices]
+                        active_post_refit_guess = [int(i) for i in nested_window_guess.active_post_indices]
                         compile_est = phase1_compile_oracle.estimate(
                             candidate_term_count=int(len(pool_compiled[int(idx)].terms)),
                             position_id=int(pos),
@@ -7437,10 +7950,16 @@ def _run_hardcoded_adapt_vqe(
                             controller_snapshot=controller_pre_snapshot_local_dict,
                             family_repeat_cost=float(family_repeat_cost),
                         )
-                        window_terms, window_labels = _window_terms_for_position(
+                        window_terms, window_labels = _window_terms_for_pre_indices(
                             selected_ops=list(branch.selected_ops),
-                            refit_window_indices=[int(i) for i in inherited_window_guess],
-                            position_id=int(pos),
+                            old_pre_indices=[int(i) for i in inherited_window_guess],
+                        )
+                        feat_obj, selector_meta = _attach_phase1_selector_metadata(
+                            feat_obj=feat_obj,
+                            candidate_term=pool[int(idx)],
+                            selected_ops_now=list(branch.selected_ops),
+                            window_terms=list(window_terms),
+                            nested_window=nested_window_guess,
                         )
                         score_val = float(feat_obj.simple_score or float("-inf"))
                         records_inner.append(
@@ -7452,6 +7971,7 @@ def _run_hardcoded_adapt_vqe(
                                 "candidate_term": pool[int(idx)],
                                 "window_terms": list(window_terms),
                                 "window_labels": list(window_labels),
+                                **dict(selector_meta),
                             }
                         )
                         if int(pos) == int(append_position_local) and score_val > append_best_score_inner:
@@ -7570,7 +8090,7 @@ def _run_hardcoded_adapt_vqe(
                 depth_value=int(depth + 1),
                 scope_qualifiers=branch_scope_qualifiers,
             )
-            phase1_shortlisted_records_local = _phase_shortlist_with_legacy_hook(
+            phase1_shortlisted_records_local = _phase1_lane_shortlist_with_legacy_hook(
                 phase1_records_local,
                 score_key="simple_score",
                 threshold=_controller_threshold(controller_snapshot_local, "phase1"),
@@ -7767,6 +8287,10 @@ def _run_hardcoded_adapt_vqe(
                             remaining_evaluations_proxy_mode=str(feat_base.remaining_evaluations_proxy_mode),
                             controller_snapshot=feat_base.controller_snapshot,
                             family_repeat_cost=float(feat_base.family_repeat_cost),
+                        )
+                        feat_candidate_base = _candidate_feature_with_updates(
+                            feat_candidate_base,
+                            _phase2_inherited_selector_updates(feat_base),
                         )
                         if str(runtime_split_mode_value) != "off":
                             feat_candidate_base = CandidateFeatures(
@@ -8179,7 +8703,7 @@ def _run_hardcoded_adapt_vqe(
                     depth_value=int(depth + 1),
                     scope_qualifiers=branch_scope_qualifiers,
                 )
-                phase2_shortlisted_records_local = _phase_shortlist_with_legacy_hook(
+                phase2_shortlisted_records_local = _phase2_lane_health_shortlist_with_legacy_hook(
                     full_records,
                     score_key="phase2_raw_score",
                     threshold=_controller_threshold(controller_snapshot_local, "phase2"),
@@ -10176,7 +10700,7 @@ def _run_hardcoded_adapt_vqe(
                             phase3_enabled=phase3_enabled,
                         )
                         for pos in positions_considered_local:
-                            active_window_guess = _predict_reopt_window_for_position(
+                            nested_window_guess = _predict_nested_refit_window_for_position(
                                 theta=np.asarray(theta_logical_current, dtype=float),
                                 position_id=int(pos),
                                 policy=str(adapt_reopt_policy_key),
@@ -10184,11 +10708,13 @@ def _run_hardcoded_adapt_vqe(
                                 window_topk=int(adapt_window_topk_val),
                                 periodic_full_refit_triggered=False,
                             )
+                            inherited_window_guess = [int(i) for i in nested_window_guess.old_pre_indices]
+                            active_post_refit_guess = [int(i) for i in nested_window_guess.active_post_indices]
                             proxy_compile_est = phase1_compile_oracle.estimate(
                                 candidate_term_count=int(len(pool_compiled[int(idx)].terms)),
                                 position_id=int(pos),
                                 append_position=int(append_position),
-                                refit_active_count=int(len(active_window_guess)),
+                                refit_active_count=int(len(inherited_window_guess)),
                                 candidate_term=pool[int(idx)],
                             )
                             compile_est = (
@@ -10253,7 +10779,7 @@ def _run_hardcoded_adapt_vqe(
                                 gradient_signed=float(gradients[int(idx)]),
                                 metric_proxy=float(candidate_metric_proxy),
                                 sigma_hat=float(candidate_sigma_hat),
-                                refit_window_indices=[int(i) for i in active_window_guess],
+                                refit_window_indices=[int(i) for i in inherited_window_guess],
                                 compile_cost=compile_est,
                                 measurement_stats=meas_stats,
                                 leakage_penalty=0.0,
@@ -10282,10 +10808,16 @@ def _run_hardcoded_adapt_vqe(
                                 controller_snapshot=controller_pre_snapshot_dict,
                                 family_repeat_cost=float(family_repeat_cost),
                             )
-                            window_terms, window_labels = _window_terms_for_position(
+                            window_terms, window_labels = _window_terms_for_pre_indices(
                                 selected_ops=list(selected_ops),
-                                refit_window_indices=[int(i) for i in active_window_guess],
-                                position_id=int(pos),
+                                old_pre_indices=[int(i) for i in inherited_window_guess],
+                            )
+                            feat_obj, selector_meta = _attach_phase1_selector_metadata(
+                                feat_obj=feat_obj,
+                                candidate_term=pool[int(idx)],
+                                selected_ops_now=list(selected_ops),
+                                window_terms=list(window_terms),
+                                nested_window=nested_window_guess,
                             )
                             feat = dict(feat_obj.__dict__)
                             score_val = float(feat.get("simple_score", float("-inf")))
@@ -10301,6 +10833,7 @@ def _run_hardcoded_adapt_vqe(
                                     "candidate_term": pool[int(idx)],
                                     "window_terms": list(window_terms),
                                     "window_labels": list(window_labels),
+                                    **dict(selector_meta),
                                 }
                             )
                             if int(pos) == int(append_position) and score_val > append_best_score_local:
@@ -10424,7 +10957,7 @@ def _run_hardcoded_adapt_vqe(
                     records=phase1_records,
                     depth_value=int(depth + 1),
                 )
-                phase1_shortlisted_records = _phase_shortlist_with_legacy_hook(
+                phase1_shortlisted_records = _phase1_lane_shortlist_with_legacy_hook(
                     phase1_records,
                     score_key=phase1_shortlist_score_key,
                     threshold=_controller_threshold(controller_snapshot, "phase1"),
@@ -10623,6 +11156,10 @@ def _run_hardcoded_adapt_vqe(
                                 remaining_evaluations_proxy_mode=str(feat_base.remaining_evaluations_proxy_mode),
                                 controller_snapshot=feat_base.controller_snapshot,
                                 family_repeat_cost=float(feat_base.family_repeat_cost),
+                            )
+                            feat_candidate_base = _candidate_feature_with_updates(
+                                feat_candidate_base,
+                                _phase2_inherited_selector_updates(feat_base),
                             )
                             if str(runtime_split_mode_value) != "off":
                                 feat_candidate_base = CandidateFeatures(
@@ -11270,7 +11807,7 @@ def _run_hardcoded_adapt_vqe(
                         records=full_records,
                         depth_value=int(depth + 1),
                     )
-                    phase2_shortlisted_records = _phase_shortlist_with_legacy_hook(
+                    phase2_shortlisted_records = _phase2_lane_health_shortlist_with_legacy_hook(
                         full_records,
                         score_key="phase2_raw_score",
                         threshold=_controller_threshold(controller_snapshot, "phase2"),
@@ -11905,6 +12442,39 @@ def _run_hardcoded_adapt_vqe(
                 selected_batch_positions.append(int(selected_position))
                 selected_batch_indices.append(int(best_idx))
                 selected_batch_measurement_keys.extend(measurement_group_keys_for_term(pool[int(best_idx)]))
+            selected_nested_refit_window_payload: dict[str, Any] | None = None
+            selected_nested_inherited_indices: list[int] = []
+            selected_nested_active_post_indices: list[int] = []
+            nested_refit_window_status = "not_available"
+            nested_refit_window_applied = False
+            if phase1_enabled and selected_batch_records_for_history:
+                if not bool(algebraic_lane_policy_active):
+                    nested_refit_window_status = "policy_inactive"
+                elif bool(phase2_last_batch_selected) or len(selected_batch_records_for_history) > 1:
+                    nested_refit_window_status = "deferred_batch"
+                else:
+                    nested_source = dict(selected_batch_records_for_history[0])
+                    raw_nested_payload = nested_source.get("nested_refit_window")
+                    if isinstance(raw_nested_payload, Mapping):
+                        selected_nested_refit_window_payload = dict(raw_nested_payload)
+                    selected_nested_inherited_indices = _selector_int_list(
+                        nested_source.get("inherited_refit_window_indices")
+                    )
+                    if not selected_nested_inherited_indices and isinstance(raw_nested_payload, Mapping):
+                        selected_nested_inherited_indices = _selector_int_list(
+                            raw_nested_payload.get("old_pre_indices")
+                        )
+                    selected_nested_active_post_indices = _selector_int_list(
+                        nested_source.get("active_post_refit_indices")
+                    )
+                    if not selected_nested_active_post_indices and isinstance(raw_nested_payload, Mapping):
+                        selected_nested_active_post_indices = _selector_int_list(
+                            raw_nested_payload.get("active_post_indices")
+                        )
+                    nested_refit_window_status = (
+                        "ready_unvalidated" if selected_nested_active_post_indices else "missing_active_indices"
+                    )
+
             if adapt_state_backend_key == "compiled":
                 selected_executor = _build_compiled_executor(selected_ops)
             else:
@@ -11973,6 +12543,31 @@ def _run_hardcoded_adapt_vqe(
                 window_topk=adapt_window_topk_val,
                 periodic_full_refit_triggered=periodic_full_refit_triggered,
             )
+            if selected_nested_active_post_indices:
+                if bool(periodic_full_refit_triggered):
+                    selected_nested_active_post_indices = [int(i) for i in reopt_active_indices]
+                    nested_refit_window_applied = False
+                    nested_refit_window_status = "superseded_by_periodic_full"
+                else:
+                    nested_old_pre_valid, nested_active_valid, nested_validation_status = _validated_selected_nested_window(
+                        raw_payload=selected_nested_refit_window_payload,
+                        source_inherited_indices=list(selected_nested_inherited_indices),
+                        source_active_post_indices=list(selected_nested_active_post_indices),
+                        selected_position=int(selected_position),
+                        n_theta_logical=int(n_theta_logical),
+                    )
+                    if nested_validation_status == "ready" and nested_active_valid:
+                        reopt_active_indices = [int(i) for i in nested_active_valid]
+                        reopt_policy_effective = f"{reopt_policy_effective}+nested_window_v1"
+                        selected_nested_inherited_indices = [int(i) for i in nested_old_pre_valid]
+                        selected_nested_active_post_indices = [int(i) for i in nested_active_valid]
+                        nested_refit_window_applied = True
+                        nested_refit_window_status = "applied"
+                    else:
+                        selected_nested_active_post_indices = []
+                        selected_nested_inherited_indices = []
+                        nested_refit_window_applied = False
+                        nested_refit_window_status = str(nested_validation_status)
             reopt_runtime_active_indices = runtime_indices_for_logical_indices(
                 selected_layout,
                 reopt_active_indices,
@@ -11982,10 +12577,16 @@ def _run_hardcoded_adapt_vqe(
                 if (not phase1_enabled) or int(i) != int(selected_position)
             ]
             if phase1_enabled and isinstance(phase1_feature_selected, dict):
-                phase1_feature_selected["refit_window_indices"] = [int(i) for i in inherited_reopt_indices]
+                phase1_feature_selected["nested_refit_window_applied"] = bool(nested_refit_window_applied)
+                phase1_feature_selected["nested_refit_window_status"] = str(nested_refit_window_status)
+                phase1_feature_selected["active_post_refit_indices"] = [int(i) for i in selected_nested_active_post_indices]
+                phase1_feature_selected["inherited_refit_window_indices"] = [int(i) for i in selected_nested_inherited_indices]
             if phase1_enabled and selected_batch_records_for_history:
                 for rec in selected_batch_records_for_history:
-                    rec["refit_window_indices"] = [int(i) for i in inherited_reopt_indices]
+                    rec["nested_refit_window_applied"] = bool(nested_refit_window_applied)
+                    rec["nested_refit_window_status"] = str(nested_refit_window_status)
+                    rec["active_post_refit_indices"] = [int(i) for i in selected_nested_active_post_indices]
+                    rec["inherited_refit_window_indices"] = [int(i) for i in selected_nested_inherited_indices]
             _obj_opt, opt_x0 = _make_reduced_objective(theta, reopt_runtime_active_indices, _obj)
             phase2_active_memory = None
             phase2_last_optimizer_memory_reused = False
@@ -12365,6 +12966,17 @@ def _run_hardcoded_adapt_vqe(
                     else (int(len(selected_batch_labels)) if selected_batch_labels else 1)
                 ),
                 "reopt_periodic_full_refit_triggered": bool(periodic_full_refit_triggered),
+                "nested_refit_window_applied": bool(nested_refit_window_applied),
+                "nested_refit_window_status": str(nested_refit_window_status),
+                "nested_refit_window": (
+                    dict(selected_nested_refit_window_payload)
+                    if isinstance(selected_nested_refit_window_payload, Mapping)
+                    else None
+                ),
+                "inherited_refit_window_indices": [int(i) for i in selected_nested_inherited_indices],
+                "active_post_refit_indices": [int(i) for i in selected_nested_active_post_indices],
+                "active_post_refit_count": int(len(selected_nested_active_post_indices)),
+                "compile_refit_active_count_basis": "old_pre_inherited",
             }
             if phase1_enabled:
                 history_row.update(
@@ -12487,6 +13099,47 @@ def _run_hardcoded_adapt_vqe(
                             else None
                         ),
                         "refit_window_indices": [int(i) for i in reopt_active_indices],
+                        "algebraic_lane": (
+                            str(phase1_feature_selected.get("algebraic_lane"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("algebraic_lane") is not None
+                            else None
+                        ),
+                        "algebraic_quality": (
+                            str(phase1_feature_selected.get("algebraic_quality"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("algebraic_quality") is not None
+                            else None
+                        ),
+                        "algebraic_context_counts": (
+                            dict(phase1_feature_selected.get("algebraic_context_counts", {}))
+                            if isinstance(phase1_feature_selected, dict)
+                            and isinstance(phase1_feature_selected.get("algebraic_context_counts"), Mapping)
+                            else {}
+                        ),
+                        "algebraic_context_labels": (
+                            [str(x) for x in phase1_feature_selected.get("algebraic_context_labels", [])]
+                            if isinstance(phase1_feature_selected, dict)
+                            else []
+                        ),
+                        "algebraic_lane_health": (
+                            float(phase1_feature_selected.get("algebraic_lane_health"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("algebraic_lane_health") is not None
+                            else None
+                        ),
+                        "algebraic_lane_relative_health": (
+                            float(phase1_feature_selected.get("algebraic_lane_relative_health"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("algebraic_lane_relative_health") is not None
+                            else None
+                        ),
+                        "algebraic_lane_live": (
+                            bool(phase1_feature_selected.get("algebraic_lane_live"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("algebraic_lane_live") is not None
+                            else None
+                        ),
                         "compile_cost_proxy": (
                             dict(phase1_feature_selected.get("compiled_position_cost_proxy", {}))
                             if isinstance(phase1_feature_selected, dict)
@@ -14477,7 +15130,9 @@ def _run_hardcoded_adapt_vqe(
             "reoptimization_backend": str(phase3_oracle_inner_backend_name),
             "phase3_enable_rescue_requested": bool(phase3_enable_rescue_requested),
             "phase3_enable_rescue_effective": bool(phase3_enable_rescue_effective),
+            "phase3_selector_policy": str(phase3_selector_policy_key),
             "stage_controller": dict(stage_controller_payload),
+            "algebraic_lane_policy": dict(algebraic_metadata_summary),
             "stage_events": [dict(row) for row in phase1_stage_events],
             "phase1_feature_rows": [dict(row) for row in phase1_features_history[-200:]],
             "last_probe_reason": str(phase1_last_probe_reason),
@@ -14970,6 +15625,7 @@ def _run_hardcoded_adapt_vqe(
                             if phase3_enabled
                             else ("phase2_v1_proxy" if phase2_enabled else "phase1_v1_proxy")
                         ),
+                        "refit_active_count_basis": "old_pre_inherited",
                         "components": [
                             "new_pauli_actions",
                             "new_rotation_steps",
