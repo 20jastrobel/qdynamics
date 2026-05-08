@@ -175,11 +175,16 @@ from pipelines.static_adapt.algebraic_metadata import (
     phase2_lane_health_shortlist_records,
 )
 from pipelines.static_adapt.nested_windows import (
+    COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
     NestedRefitWindow,
+    NestedWindowAccounting,
     NestedWindowError,
+    build_nested_window_accounting,
     map_post_to_pre_old_index,
+    nested_window_accounting_from_json,
     predict_nested_refit_window,
     serialize_nested_window,
+    serialize_nested_window_accounting,
     validate_nested_window,
 )
 from pipelines.static_adapt.hh_backend_compile_oracle import (
@@ -2623,6 +2628,11 @@ def _run_hardcoded_adapt_vqe(
             window_terms=window_terms,
         )
         nested_payload = serialize_nested_window(nested_window)
+        accounting = build_nested_window_accounting(
+            nested_window,
+            compile_proxy_basis=COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+        )
+        accounting_payload = serialize_nested_window_accounting(accounting)
         window_new_old_pre_indices = _old_pre_indices_from_post_window(
             post_indices=nested_window.window_new_post_indices,
             position_id=int(nested_window.position_id),
@@ -2633,9 +2643,18 @@ def _run_hardcoded_adapt_vqe(
         )
         updates: dict[str, Any] = {
             **dict(algebraic_payload),
+            "phase3_selector_policy": str(phase3_selector_policy_key),
+            "phase3_score_policy": "reduced_window_geometry_v1",
             "nested_refit_window": dict(nested_payload),
+            "nested_window_accounting": dict(accounting_payload),
+            "nested_refit_window_status": "predicted",
             "inherited_refit_window_indices": [int(x) for x in nested_window.old_pre_indices],
             "active_post_refit_indices": [int(x) for x in nested_window.active_post_indices],
+            "selection_inherited_old_indices": [int(x) for x in accounting.selection_inherited_old_indices],
+            "optimizer_active_refit_indices": [int(x) for x in accounting.optimizer_active_refit_indices],
+            "optimizer_active_refit_count": int(accounting.optimizer_active_refit_count),
+            "compile_proxy_basis": str(accounting.compile_proxy_basis),
+            "compile_proxy_refit_count": int(accounting.compile_proxy_refit_count),
             "window_origin": str(nested_window.origin),
             # CandidateFeatures window fields stay in the inherited old-pre basis.
             "window_new_indices": [int(x) for x in window_new_old_pre_indices],
@@ -2670,13 +2689,14 @@ def _run_hardcoded_adapt_vqe(
         raw_payload: Mapping[str, Any] | None,
         source_inherited_indices: Sequence[int],
         source_active_post_indices: Sequence[int],
+        source_accounting_payload: Mapping[str, Any] | None,
         selected_position: int,
         n_theta_logical: int,
-    ) -> tuple[list[int], list[int], str]:
+    ) -> tuple[list[int], list[int], NestedWindowAccounting | None, str]:
         if not bool(algebraic_lane_policy_active):
-            return [], [], "policy_inactive"
+            return [], [], None, "policy_inactive"
         if not isinstance(raw_payload, Mapping):
-            return [], [], "missing_payload"
+            return [], [], None, "missing_payload"
         try:
             pre_n = int(raw_payload.get("pre_parameter_count", int(n_theta_logical) - 1))
             post_n = int(raw_payload.get("post_parameter_count", int(n_theta_logical)))
@@ -2716,13 +2736,49 @@ def _run_hardcoded_adapt_vqe(
                 raise NestedWindowError("source inherited indices do not match payload")
             if source_active_post_indices and tuple(int(x) for x in source_active_post_indices) != tuple(window.active_post_indices):
                 raise NestedWindowError("source active-post indices do not match payload")
+            source_accounting: NestedWindowAccounting | None = None
+            if isinstance(source_accounting_payload, Mapping):
+                source_accounting = nested_window_accounting_from_json(source_accounting_payload)
+                if tuple(source_accounting.old_pre_indices) != tuple(window.old_pre_indices):
+                    raise NestedWindowError("source accounting old_pre_indices do not match payload")
+                if tuple(source_accounting.active_post_indices) != tuple(window.active_post_indices):
+                    raise NestedWindowError("source accounting active_post_indices do not match payload")
+                if int(source_accounting.candidate_post_index) != int(window.candidate_post_index):
+                    raise NestedWindowError("source accounting candidate_post_index does not match payload")
+            basis = (
+                str(source_accounting.compile_proxy_basis)
+                if source_accounting is not None
+                else COMPILE_PROXY_BASIS_OLD_PRE_INHERITED
+            )
+            accounting = build_nested_window_accounting(
+                window,
+                compile_proxy_basis=str(basis),
+            )
+            if source_accounting is not None:
+                if int(source_accounting.compile_proxy_refit_count) != int(accounting.compile_proxy_refit_count):
+                    raise NestedWindowError("source accounting compile_proxy_refit_count does not match payload")
+                if int(source_accounting.optimizer_active_refit_count) != int(accounting.optimizer_active_refit_count):
+                    raise NestedWindowError("source accounting optimizer_active_refit_count does not match payload")
             return (
                 [int(x) for x in window.old_pre_indices],
                 [int(x) for x in window.active_post_indices],
+                accounting,
                 "ready",
             )
         except Exception as exc:
-            return [], [], _nested_validation_status(str(exc))
+            return [], [], None, _nested_validation_status(str(exc))
+
+    def _compile_proxy_refit_count_for_feature(feat_base: Any) -> int:
+        refit_window = list(getattr(feat_base, "refit_window_indices", []) or [])
+        if not bool(algebraic_lane_policy_active):
+            return int(len(refit_window))
+        accounting_payload = getattr(feat_base, "nested_window_accounting", None)
+        if isinstance(accounting_payload, Mapping):
+            return int(nested_window_accounting_from_json(accounting_payload).compile_proxy_refit_count)
+        basis = str(getattr(feat_base, "compile_proxy_basis", "legacy"))
+        if basis != "legacy":
+            return int(getattr(feat_base, "compile_proxy_refit_count", 0))
+        return int(len(refit_window))
 
     def _phase2_inherited_selector_updates(feat_base: Any) -> dict[str, Any]:
         if not isinstance(feat_base, CandidateFeatures):
@@ -2732,13 +2788,26 @@ def _run_hardcoded_adapt_vqe(
             "algebraic_quality": feat_base.algebraic_quality,
             "algebraic_context_counts": dict(feat_base.algebraic_context_counts),
             "algebraic_context_labels": [str(x) for x in feat_base.algebraic_context_labels],
+            "phase3_selector_policy": str(feat_base.phase3_selector_policy),
+            "phase3_score_policy": str(feat_base.phase3_score_policy),
             "nested_refit_window": (
                 dict(feat_base.nested_refit_window)
                 if isinstance(feat_base.nested_refit_window, Mapping)
                 else None
             ),
+            "nested_window_accounting": (
+                dict(feat_base.nested_window_accounting)
+                if isinstance(feat_base.nested_window_accounting, Mapping)
+                else None
+            ),
+            "nested_refit_window_status": str(feat_base.nested_refit_window_status),
             "inherited_refit_window_indices": [int(x) for x in feat_base.inherited_refit_window_indices],
             "active_post_refit_indices": [int(x) for x in feat_base.active_post_refit_indices],
+            "selection_inherited_old_indices": [int(x) for x in feat_base.selection_inherited_old_indices],
+            "optimizer_active_refit_indices": [int(x) for x in feat_base.optimizer_active_refit_indices],
+            "optimizer_active_refit_count": int(feat_base.optimizer_active_refit_count),
+            "compile_proxy_basis": str(feat_base.compile_proxy_basis),
+            "compile_proxy_refit_count": int(feat_base.compile_proxy_refit_count),
             "window_origin": str(feat_base.window_origin),
             "window_new_indices": [int(x) for x in feat_base.window_new_indices],
             "window_age_indices": [int(x) for x in feat_base.window_age_indices],
@@ -7862,13 +7931,17 @@ def _run_hardcoded_adapt_vqe(
                             window_topk=int(adapt_window_topk_val),
                             periodic_full_refit_triggered=False,
                         )
+                        nested_accounting_guess = build_nested_window_accounting(
+                            nested_window_guess,
+                            compile_proxy_basis=COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+                        )
                         inherited_window_guess = [int(i) for i in nested_window_guess.old_pre_indices]
                         active_post_refit_guess = [int(i) for i in nested_window_guess.active_post_indices]
                         compile_est = phase1_compile_oracle.estimate(
                             candidate_term_count=int(len(pool_compiled[int(idx)].terms)),
                             position_id=int(pos),
                             append_position=int(append_position_local),
-                            refit_active_count=int(len(inherited_window_guess)),
+                            refit_active_count=int(nested_accounting_guess.compile_proxy_refit_count),
                         )
                         meas_stats = branch.phase1_measure_cache.estimate([str(pool[int(idx)].label)])
                         is_residual_candidate = bool(int(idx) in phase1_residual_indices)
@@ -8245,7 +8318,7 @@ def _run_hardcoded_adapt_vqe(
                             candidate_term_count=int(len(compiled_candidate.terms)),
                             position_id=int(feat_base.position_id),
                             append_position=int(feat_base.append_position),
-                            refit_active_count=int(len(feat_base.refit_window_indices)),
+                            refit_active_count=_compile_proxy_refit_count_for_feature(feat_base),
                         )
                         measurement_stats_candidate = branch.phase1_measure_cache.estimate(
                             [str(candidate_label)]
@@ -10708,13 +10781,17 @@ def _run_hardcoded_adapt_vqe(
                                 window_topk=int(adapt_window_topk_val),
                                 periodic_full_refit_triggered=False,
                             )
+                            nested_accounting_guess = build_nested_window_accounting(
+                                nested_window_guess,
+                                compile_proxy_basis=COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+                            )
                             inherited_window_guess = [int(i) for i in nested_window_guess.old_pre_indices]
                             active_post_refit_guess = [int(i) for i in nested_window_guess.active_post_indices]
                             proxy_compile_est = phase1_compile_oracle.estimate(
                                 candidate_term_count=int(len(pool_compiled[int(idx)].terms)),
                                 position_id=int(pos),
                                 append_position=int(append_position),
-                                refit_active_count=int(len(inherited_window_guess)),
+                                refit_active_count=int(nested_accounting_guess.compile_proxy_refit_count),
                                 candidate_term=pool[int(idx)],
                             )
                             compile_est = (
@@ -11096,7 +11173,7 @@ def _run_hardcoded_adapt_vqe(
                                 candidate_term_count=int(len(compiled_candidate.terms)),
                                 position_id=int(feat_base.position_id),
                                 append_position=int(feat_base.append_position),
-                                refit_active_count=int(len(feat_base.refit_window_indices)),
+                                refit_active_count=_compile_proxy_refit_count_for_feature(feat_base),
                                 candidate_term=candidate_term,
                             )
                             compile_est_candidate = (
@@ -12443,8 +12520,13 @@ def _run_hardcoded_adapt_vqe(
                 selected_batch_indices.append(int(best_idx))
                 selected_batch_measurement_keys.extend(measurement_group_keys_for_term(pool[int(best_idx)]))
             selected_nested_refit_window_payload: dict[str, Any] | None = None
+            selected_nested_accounting_payload: dict[str, Any] | None = None
+            selected_nested_accounting: NestedWindowAccounting | None = None
             selected_nested_inherited_indices: list[int] = []
             selected_nested_active_post_indices: list[int] = []
+            selected_compile_proxy_basis = "legacy"
+            selected_compile_proxy_refit_count = 0
+            selected_optimizer_active_refit_count = 0
             nested_refit_window_status = "not_available"
             nested_refit_window_applied = False
             if phase1_enabled and selected_batch_records_for_history:
@@ -12455,22 +12537,47 @@ def _run_hardcoded_adapt_vqe(
                 else:
                     nested_source = dict(selected_batch_records_for_history[0])
                     raw_nested_payload = nested_source.get("nested_refit_window")
+                    raw_accounting_payload = nested_source.get("nested_window_accounting")
                     if isinstance(raw_nested_payload, Mapping):
                         selected_nested_refit_window_payload = dict(raw_nested_payload)
+                    if isinstance(raw_accounting_payload, Mapping):
+                        selected_nested_accounting_payload = dict(raw_accounting_payload)
                     selected_nested_inherited_indices = _selector_int_list(
-                        nested_source.get("inherited_refit_window_indices")
+                        nested_source.get("selection_inherited_old_indices")
                     )
+                    if not selected_nested_inherited_indices:
+                        selected_nested_inherited_indices = _selector_int_list(
+                            nested_source.get("inherited_refit_window_indices")
+                        )
                     if not selected_nested_inherited_indices and isinstance(raw_nested_payload, Mapping):
                         selected_nested_inherited_indices = _selector_int_list(
                             raw_nested_payload.get("old_pre_indices")
                         )
                     selected_nested_active_post_indices = _selector_int_list(
-                        nested_source.get("active_post_refit_indices")
+                        nested_source.get("optimizer_active_refit_indices")
                     )
+                    if not selected_nested_active_post_indices:
+                        selected_nested_active_post_indices = _selector_int_list(
+                            nested_source.get("active_post_refit_indices")
+                        )
                     if not selected_nested_active_post_indices and isinstance(raw_nested_payload, Mapping):
                         selected_nested_active_post_indices = _selector_int_list(
                             raw_nested_payload.get("active_post_indices")
                         )
+                    if isinstance(selected_nested_accounting_payload, Mapping):
+                        try:
+                            selected_nested_accounting = nested_window_accounting_from_json(
+                                selected_nested_accounting_payload
+                            )
+                            selected_compile_proxy_basis = str(selected_nested_accounting.compile_proxy_basis)
+                            selected_compile_proxy_refit_count = int(
+                                selected_nested_accounting.compile_proxy_refit_count
+                            )
+                            selected_optimizer_active_refit_count = int(
+                                selected_nested_accounting.optimizer_active_refit_count
+                            )
+                        except NestedWindowError:
+                            selected_nested_accounting = None
                     nested_refit_window_status = (
                         "ready_unvalidated" if selected_nested_active_post_indices else "missing_active_indices"
                     )
@@ -12546,13 +12653,15 @@ def _run_hardcoded_adapt_vqe(
             if selected_nested_active_post_indices:
                 if bool(periodic_full_refit_triggered):
                     selected_nested_active_post_indices = [int(i) for i in reopt_active_indices]
+                    selected_optimizer_active_refit_count = int(len(selected_nested_active_post_indices))
                     nested_refit_window_applied = False
                     nested_refit_window_status = "superseded_by_periodic_full"
                 else:
-                    nested_old_pre_valid, nested_active_valid, nested_validation_status = _validated_selected_nested_window(
+                    nested_old_pre_valid, nested_active_valid, nested_accounting_valid, nested_validation_status = _validated_selected_nested_window(
                         raw_payload=selected_nested_refit_window_payload,
                         source_inherited_indices=list(selected_nested_inherited_indices),
                         source_active_post_indices=list(selected_nested_active_post_indices),
+                        source_accounting_payload=selected_nested_accounting_payload,
                         selected_position=int(selected_position),
                         n_theta_logical=int(n_theta_logical),
                     )
@@ -12561,11 +12670,23 @@ def _run_hardcoded_adapt_vqe(
                         reopt_policy_effective = f"{reopt_policy_effective}+nested_window_v1"
                         selected_nested_inherited_indices = [int(i) for i in nested_old_pre_valid]
                         selected_nested_active_post_indices = [int(i) for i in nested_active_valid]
+                        selected_nested_accounting = nested_accounting_valid
+                        if selected_nested_accounting is not None:
+                            selected_nested_accounting_payload = serialize_nested_window_accounting(
+                                selected_nested_accounting
+                            )
+                            selected_compile_proxy_basis = str(selected_nested_accounting.compile_proxy_basis)
+                            selected_compile_proxy_refit_count = int(
+                                selected_nested_accounting.compile_proxy_refit_count
+                            )
+                            selected_optimizer_active_refit_count = int(
+                                selected_nested_accounting.optimizer_active_refit_count
+                            )
                         nested_refit_window_applied = True
                         nested_refit_window_status = "applied"
                     else:
                         selected_nested_active_post_indices = []
-                        selected_nested_inherited_indices = []
+                        selected_optimizer_active_refit_count = 0
                         nested_refit_window_applied = False
                         nested_refit_window_status = str(nested_validation_status)
             reopt_runtime_active_indices = runtime_indices_for_logical_indices(
@@ -12576,17 +12697,34 @@ def _run_hardcoded_adapt_vqe(
                 int(i) for i in reopt_active_indices
                 if (not phase1_enabled) or int(i) != int(selected_position)
             ]
+            if not selected_optimizer_active_refit_count and selected_nested_active_post_indices:
+                selected_optimizer_active_refit_count = int(len(selected_nested_active_post_indices))
+            selected_phase3_score_policy = (
+                "reduced_window_geometry_v1" if bool(algebraic_lane_policy_active) else "legacy_phase3_v1"
+            )
+            selected_nested_update = {
+                "phase3_selector_policy": str(phase3_selector_policy_key),
+                "phase3_score_policy": str(selected_phase3_score_policy),
+                "nested_refit_window_applied": bool(nested_refit_window_applied),
+                "nested_refit_window_status": str(nested_refit_window_status),
+                "nested_window_accounting": (
+                    dict(selected_nested_accounting_payload)
+                    if isinstance(selected_nested_accounting_payload, Mapping)
+                    else None
+                ),
+                "active_post_refit_indices": [int(i) for i in selected_nested_active_post_indices],
+                "inherited_refit_window_indices": [int(i) for i in selected_nested_inherited_indices],
+                "selection_inherited_old_indices": [int(i) for i in selected_nested_inherited_indices],
+                "optimizer_active_refit_indices": [int(i) for i in selected_nested_active_post_indices],
+                "optimizer_active_refit_count": int(selected_optimizer_active_refit_count),
+                "compile_proxy_basis": str(selected_compile_proxy_basis),
+                "compile_proxy_refit_count": int(selected_compile_proxy_refit_count),
+            }
             if phase1_enabled and isinstance(phase1_feature_selected, dict):
-                phase1_feature_selected["nested_refit_window_applied"] = bool(nested_refit_window_applied)
-                phase1_feature_selected["nested_refit_window_status"] = str(nested_refit_window_status)
-                phase1_feature_selected["active_post_refit_indices"] = [int(i) for i in selected_nested_active_post_indices]
-                phase1_feature_selected["inherited_refit_window_indices"] = [int(i) for i in selected_nested_inherited_indices]
+                phase1_feature_selected.update(dict(selected_nested_update))
             if phase1_enabled and selected_batch_records_for_history:
                 for rec in selected_batch_records_for_history:
-                    rec["nested_refit_window_applied"] = bool(nested_refit_window_applied)
-                    rec["nested_refit_window_status"] = str(nested_refit_window_status)
-                    rec["active_post_refit_indices"] = [int(i) for i in selected_nested_active_post_indices]
-                    rec["inherited_refit_window_indices"] = [int(i) for i in selected_nested_inherited_indices]
+                    rec.update(dict(selected_nested_update))
             _obj_opt, opt_x0 = _make_reduced_objective(theta, reopt_runtime_active_indices, _obj)
             phase2_active_memory = None
             phase2_last_optimizer_memory_reused = False
@@ -12966,6 +13104,8 @@ def _run_hardcoded_adapt_vqe(
                     else (int(len(selected_batch_labels)) if selected_batch_labels else 1)
                 ),
                 "reopt_periodic_full_refit_triggered": bool(periodic_full_refit_triggered),
+                "phase3_selector_policy": str(phase3_selector_policy_key),
+                "phase3_score_policy": str(selected_phase3_score_policy),
                 "nested_refit_window_applied": bool(nested_refit_window_applied),
                 "nested_refit_window_status": str(nested_refit_window_status),
                 "nested_refit_window": (
@@ -12973,9 +13113,19 @@ def _run_hardcoded_adapt_vqe(
                     if isinstance(selected_nested_refit_window_payload, Mapping)
                     else None
                 ),
+                "nested_window_accounting": (
+                    dict(selected_nested_accounting_payload)
+                    if isinstance(selected_nested_accounting_payload, Mapping)
+                    else None
+                ),
                 "inherited_refit_window_indices": [int(i) for i in selected_nested_inherited_indices],
                 "active_post_refit_indices": [int(i) for i in selected_nested_active_post_indices],
                 "active_post_refit_count": int(len(selected_nested_active_post_indices)),
+                "selection_inherited_old_indices": [int(i) for i in selected_nested_inherited_indices],
+                "optimizer_active_refit_indices": [int(i) for i in selected_nested_active_post_indices],
+                "optimizer_active_refit_count": int(selected_optimizer_active_refit_count),
+                "compile_proxy_basis": str(selected_compile_proxy_basis),
+                "compile_proxy_refit_count": int(selected_compile_proxy_refit_count),
                 "compile_refit_active_count_basis": "old_pre_inherited",
             }
             if phase1_enabled:

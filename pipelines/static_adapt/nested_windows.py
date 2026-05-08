@@ -9,11 +9,25 @@ pipeline wiring remains deferred.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 
 class NestedWindowError(ValueError):
     """Raised when a nested refit window violates index invariants."""
+
+
+COMPILE_PROXY_BASIS_OLD_PRE_INHERITED = "old_pre_inherited"
+COMPILE_PROXY_BASIS_OPTIMIZER_ACTIVE_POST = "optimizer_active_post"
+_COMPILE_PROXY_BASIS_ALIASES = {
+    "old_pre": COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+    "old_pre_inherited": COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+    "selection_inherited_old": COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+    "selection_inherited_old_pre": COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+    "active_post": COMPILE_PROXY_BASIS_OPTIMIZER_ACTIVE_POST,
+    "optimizer_active_post": COMPILE_PROXY_BASIS_OPTIMIZER_ACTIVE_POST,
+    "optimizer_active_refit": COMPILE_PROXY_BASIS_OPTIMIZER_ACTIVE_POST,
+    "optimizer_active_refit_post": COMPILE_PROXY_BASIS_OPTIMIZER_ACTIVE_POST,
+}
 
 
 @dataclass(frozen=True)
@@ -32,6 +46,30 @@ class NestedRefitWindow:
     window_new_post_indices: tuple[int, ...]
     window_age_post_indices: tuple[int, ...]
     periodic_full_refit_triggered: bool = False
+
+
+@dataclass(frozen=True)
+class NestedWindowAccounting:
+    """Explicit accounting for one nested ADAPT admission window.
+
+    ``selection_inherited_old_*`` is the old-coordinate basis used by reduced
+    selector geometry. ``optimizer_active_refit_*`` is the post-insertion basis
+    passed to the optimizer. ``compile_proxy_refit_count`` is intentionally
+    derived from the named ``compile_proxy_basis`` so compile-cost telemetry does
+    not silently conflate those two coordinate systems.
+    """
+
+    accounting_version: str
+    window_version: str
+    compile_proxy_basis: str
+    candidate_post_index: int
+    old_pre_indices: tuple[int, ...]
+    active_post_indices: tuple[int, ...]
+    selection_inherited_old_indices: tuple[int, ...]
+    optimizer_active_refit_indices: tuple[int, ...]
+    selection_inherited_old_count: int
+    optimizer_active_refit_count: int
+    compile_proxy_refit_count: int
 
 
 def _unique_ints(values: Sequence[int] | None) -> tuple[int, ...]:
@@ -54,6 +92,25 @@ def _validate_pre_index(index: int, *, pre_parameter_count: int) -> None:
             f"Old coordinate index {index!r} is outside pre-insertion range "
             f"[0, {int(pre_parameter_count)})."
         )
+
+
+def _int_tuple(values: Sequence[Any] | None) -> tuple[int, ...]:
+    if values is None:
+        return ()
+    if isinstance(values, (str, bytes, bytearray)):
+        raise NestedWindowError("Index payload must be a sequence of integers, not a string.")
+    return tuple(int(x) for x in values)
+
+
+def _normalize_compile_proxy_basis(basis: str | None) -> str:
+    key = str(basis or COMPILE_PROXY_BASIS_OLD_PRE_INHERITED).strip().lower()
+    normalized = _COMPILE_PROXY_BASIS_ALIASES.get(key)
+    if normalized is None:
+        raise NestedWindowError(
+            f"Unknown compile_proxy_basis {basis!r}; expected one of "
+            f"{sorted(set(_COMPILE_PROXY_BASIS_ALIASES.values()))}."
+        )
+    return str(normalized)
 
 
 def map_pre_to_post_index(pre_index: int, position_id: int) -> int:
@@ -268,6 +325,98 @@ def validate_nested_window(
             )
 
 
+def build_nested_window_accounting(
+    window: NestedRefitWindow,
+    *,
+    compile_proxy_basis: str = COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+) -> NestedWindowAccounting:
+    """Build explicit count/basis accounting for ``window``.
+
+    The default compile proxy basis is the inherited old-pre window. That matches
+    the current static-ADAPT proxy convention: candidate synthesis is counted in
+    the new-generator terms, while the refit proxy counts old coordinates whose
+    amplitudes may be re-estimated. If a caller wants to model optimizer active
+    dimensions directly, it must opt into ``optimizer_active_post`` explicitly.
+    """
+
+    validate_nested_window(window)
+    basis = _normalize_compile_proxy_basis(compile_proxy_basis)
+    old_pre = tuple(int(x) for x in window.old_pre_indices)
+    active_post = tuple(int(x) for x in window.active_post_indices)
+    if basis == COMPILE_PROXY_BASIS_OLD_PRE_INHERITED:
+        compile_count = int(len(old_pre))
+    elif basis == COMPILE_PROXY_BASIS_OPTIMIZER_ACTIVE_POST:
+        compile_count = int(len(active_post))
+    else:  # pragma: no cover - _normalize_compile_proxy_basis guards this.
+        raise NestedWindowError(f"Unsupported compile_proxy_basis {basis!r}.")
+    accounting = NestedWindowAccounting(
+        accounting_version="nested_window_accounting_v1",
+        window_version=str(window.window_version),
+        compile_proxy_basis=str(basis),
+        candidate_post_index=int(window.candidate_post_index),
+        old_pre_indices=old_pre,
+        active_post_indices=active_post,
+        selection_inherited_old_indices=old_pre,
+        optimizer_active_refit_indices=active_post,
+        selection_inherited_old_count=int(len(old_pre)),
+        optimizer_active_refit_count=int(len(active_post)),
+        compile_proxy_refit_count=int(compile_count),
+    )
+    validate_nested_window_accounting(accounting, window=window)
+    return accounting
+
+
+def validate_nested_window_accounting(
+    accounting: NestedWindowAccounting,
+    *,
+    window: NestedRefitWindow | None = None,
+) -> None:
+    """Validate nested-window accounting counts and optional window agreement."""
+
+    basis = _normalize_compile_proxy_basis(accounting.compile_proxy_basis)
+    old_pre = tuple(int(x) for x in accounting.old_pre_indices)
+    active_post = tuple(int(x) for x in accounting.active_post_indices)
+    selection_old = tuple(int(x) for x in accounting.selection_inherited_old_indices)
+    optimizer_active = tuple(int(x) for x in accounting.optimizer_active_refit_indices)
+    if basis != str(accounting.compile_proxy_basis):
+        raise NestedWindowError(
+            f"compile_proxy_basis must be normalized to {basis!r}, got {accounting.compile_proxy_basis!r}."
+        )
+    if old_pre != selection_old:
+        raise NestedWindowError("old_pre_indices must equal selection_inherited_old_indices.")
+    if active_post != optimizer_active:
+        raise NestedWindowError("active_post_indices must equal optimizer_active_refit_indices.")
+    if len(set(old_pre)) != len(old_pre):
+        raise NestedWindowError("Accounting old_pre_indices must not contain duplicates.")
+    if len(set(active_post)) != len(active_post):
+        raise NestedWindowError("Accounting active_post_indices must not contain duplicates.")
+    if int(accounting.candidate_post_index) not in set(active_post):
+        raise NestedWindowError("Accounting active_post_indices must include candidate_post_index.")
+    if int(accounting.selection_inherited_old_count) != len(selection_old):
+        raise NestedWindowError("selection_inherited_old_count does not match selection_inherited_old_indices.")
+    if int(accounting.optimizer_active_refit_count) != len(optimizer_active):
+        raise NestedWindowError("optimizer_active_refit_count does not match optimizer_active_refit_indices.")
+    expected_compile_count = (
+        len(selection_old)
+        if basis == COMPILE_PROXY_BASIS_OLD_PRE_INHERITED
+        else len(optimizer_active)
+    )
+    if int(accounting.compile_proxy_refit_count) != int(expected_compile_count):
+        raise NestedWindowError(
+            "compile_proxy_refit_count does not match compile_proxy_basis."
+        )
+    if window is not None:
+        validate_nested_window(window)
+        if str(accounting.window_version) != str(window.window_version):
+            raise NestedWindowError("Accounting window_version does not match nested window.")
+        if int(accounting.candidate_post_index) != int(window.candidate_post_index):
+            raise NestedWindowError("Accounting candidate_post_index does not match nested window.")
+        if old_pre != tuple(int(x) for x in window.old_pre_indices):
+            raise NestedWindowError("Accounting old_pre_indices do not match nested window.")
+        if active_post != tuple(int(x) for x in window.active_post_indices):
+            raise NestedWindowError("Accounting active_post_indices do not match nested window.")
+
+
 def serialize_nested_window(window: NestedRefitWindow) -> dict[str, Any]:
     """Return a JSON-safe telemetry payload for a nested window."""
 
@@ -276,6 +425,45 @@ def serialize_nested_window(window: NestedRefitWindow) -> dict[str, Any]:
         if isinstance(value, tuple):
             payload[key] = [int(x) for x in value]
     return payload
+
+
+def serialize_nested_window_accounting(accounting: NestedWindowAccounting) -> dict[str, Any]:
+    """Return a JSON-safe telemetry payload for nested-window accounting."""
+
+    validate_nested_window_accounting(accounting)
+    payload = asdict(accounting)
+    for key, value in list(payload.items()):
+        if isinstance(value, tuple):
+            payload[key] = [int(x) for x in value]
+    return payload
+
+
+def nested_window_accounting_from_json(payload: Mapping[str, Any]) -> NestedWindowAccounting:
+    """Round-trip a JSON payload back into ``NestedWindowAccounting``."""
+
+    if not isinstance(payload, Mapping):
+        raise NestedWindowError("Nested-window accounting payload must be a mapping.")
+    accounting = NestedWindowAccounting(
+        accounting_version=str(payload.get("accounting_version", "nested_window_accounting_v1")),
+        window_version=str(payload.get("window_version", "nested_refit_window_v1")),
+        compile_proxy_basis=_normalize_compile_proxy_basis(
+            str(payload.get("compile_proxy_basis", COMPILE_PROXY_BASIS_OLD_PRE_INHERITED))
+        ),
+        candidate_post_index=int(payload.get("candidate_post_index", -1)),
+        old_pre_indices=_int_tuple(payload.get("old_pre_indices")),
+        active_post_indices=_int_tuple(payload.get("active_post_indices")),
+        selection_inherited_old_indices=_int_tuple(
+            payload.get("selection_inherited_old_indices", payload.get("old_pre_indices"))
+        ),
+        optimizer_active_refit_indices=_int_tuple(
+            payload.get("optimizer_active_refit_indices", payload.get("active_post_indices"))
+        ),
+        selection_inherited_old_count=int(payload.get("selection_inherited_old_count", -1)),
+        optimizer_active_refit_count=int(payload.get("optimizer_active_refit_count", -1)),
+        compile_proxy_refit_count=int(payload.get("compile_proxy_refit_count", -1)),
+    )
+    validate_nested_window_accounting(accounting)
+    return accounting
 
 
 def _map_original_old_index_after_insertions(pre_index: int, positions: Sequence[int]) -> int:

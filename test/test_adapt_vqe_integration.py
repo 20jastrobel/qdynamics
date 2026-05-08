@@ -3798,9 +3798,11 @@ class TestHHPhase1Continuation:
         assert policy["enabled"] is False
         assert policy["status"] == "inactive"
         row = payload["history"][0]
+        assert row["phase3_selector_policy"] == "legacy_phase3_v1"
         assert row["nested_refit_window_applied"] is False
         assert row["nested_refit_window_status"] == "policy_inactive"
         assert not row["active_post_refit_indices"]
+        assert not row["optimizer_active_refit_indices"]
 
     def test_pipeline_nested_window_reserves_topk_age_slot(self):
         window = _adapt_mod._predict_nested_refit_window_for_position(
@@ -4465,21 +4467,35 @@ class TestHHPhase3Continuation:
         assert row["algebraic_lane"] in {"flat", "curv", "disj", "mix"}
         assert row["algebraic_quality"] == "exact"
         assert isinstance(row["algebraic_context_counts"], dict)
+        assert row["phase3_selector_policy"] == "algebraic_nested_v1"
+        assert row["phase3_score_policy"] == "reduced_window_geometry_v1"
         assert isinstance(row["nested_refit_window"], dict)
+        assert isinstance(row["nested_window_accounting"], dict)
         assert row["nested_refit_window_applied"] is True
         assert row["nested_refit_window_status"] == "applied"
         assert row["active_post_refit_indices"] == row["reopt_active_indices"]
+        assert row["optimizer_active_refit_indices"] == row["reopt_active_indices"]
+        assert row["selection_inherited_old_indices"] == row["inherited_refit_window_indices"]
         assert row["active_post_refit_count"] == len(row["active_post_refit_indices"])
+        assert row["optimizer_active_refit_count"] == len(row["optimizer_active_refit_indices"])
         assert row["refit_window_indices"] == row["reopt_active_indices"]
-        assert row["compile_cost_proxy"]["refit_active_count"] == len(row["inherited_refit_window_indices"])
+        assert row["compile_proxy_basis"] == "old_pre_inherited"
+        assert row["compile_proxy_refit_count"] == len(row["selection_inherited_old_indices"])
+        assert row["compile_cost_proxy"]["refit_active_count"] == row["compile_proxy_refit_count"]
         assert row["compile_refit_active_count_basis"] == "old_pre_inherited"
         assert row["reopt_policy_effective"].endswith("+nested_window_v1")
 
         selected = row["selected_feature_rows"][0]
         assert selected["algebraic_lane"] == row["algebraic_lane"]
+        assert selected["phase3_selector_policy"] == "algebraic_nested_v1"
+        assert selected["phase3_score_policy"] == "reduced_window_geometry_v1"
         assert selected["nested_refit_window_applied"] is True
         assert selected["refit_window_indices"] == selected["inherited_refit_window_indices"]
+        assert selected["selection_inherited_old_indices"] == selected["inherited_refit_window_indices"]
         assert selected["active_post_refit_indices"] == row["active_post_refit_indices"]
+        assert selected["optimizer_active_refit_indices"] == row["optimizer_active_refit_indices"]
+        assert selected["compile_proxy_basis"] == "old_pre_inherited"
+        assert selected["compile_proxy_refit_count"] == row["compile_proxy_refit_count"]
 
         retained = row["retained_shortlist_records"]
         admitted = row["admitted_records"][0]
