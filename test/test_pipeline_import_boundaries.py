@@ -26,6 +26,7 @@ PHASE3_POLICY_OPTUNA = REPO_ROOT / "pipelines" / "static_adapt" / "optimization"
 PROBLEM_REGISTRY = REPO_ROOT / "pipelines" / "static_adapt" / "builders" / "problem_registry.py"
 CORE_VQE = REPO_ROOT / "src" / "quantum" / "vqe_latex_python_pairs.py"
 CORE_COMPILED_POLY = REPO_ROOT / "src" / "quantum" / "compiled_polynomial.py"
+CORE_QNSPSA = REPO_ROOT / "src" / "quantum" / "qnspsa_optimizer.py"
 
 
 def _import_targets(path: Path) -> list[str]:
@@ -184,9 +185,11 @@ def test_qiskit_is_isolated_to_exact_bench_not_core_static_adapt() -> None:
         PROBLEM_REGISTRY,
         CORE_VQE,
         CORE_COMPILED_POLY,
+        CORE_QNSPSA,
         *STATIC_ADAPT_HELPERS,
     ]
     for path in guarded_paths:
-        offenders = _root_descendant_offenders(path, forbidden_root="qiskit")
         rel_path = path.relative_to(REPO_ROOT)
-        assert offenders == [], f"{rel_path} must not import qiskit; found {offenders!r}"
+        for forbidden_root in ("qiskit", "qiskit_algorithms"):
+            offenders = _root_descendant_offenders(path, forbidden_root=forbidden_root)
+            assert offenders == [], f"{rel_path} must not import {forbidden_root}; found {offenders!r}"

@@ -19,6 +19,7 @@ for benchmarking the hardcoded quantum algorithms.
 | `generic_static_hea_qiskit_vqe.py` | First-slice Hamiltonian-generic external HEA VQE row for one feasible non-HH case per family (`hubbard_L2`, `ionic_hubbard_L2`, `extended_hubbard_L2`, `ttprime_hubbard_L2`, `spinless_tv_L2`, `spin_boson_L1`, `bose_hubbard_L2`, `harmonic_kerr_chain_L2`, and H2 `molecular_restricted_closed_shell_L2`), using optional benchmark-local Qiskit state preparation plus repo-native VQE minimization; fixed-count and truncated-boson leakage diagnostics are reporting-only after optimization |
 | `generic_static_ed_reference.py` | Hamiltonian-generic static ED reference row over existing `ResolvedProblemContext.exact_target.resolve_energy(...)`, with molecular dense-resource guards |
 | `qiskit_hea_adapter.py` | Lazy optional Qiskit HEA statevector adapter, isolated to exact-benchmark paths |
+| `qnspsa_reference.py` | Lazy optional Qiskit QNSPSA benchmark/reference sanity harness; exact-bench only |
 | `external_adapt/` | Benchmark-local provenance/fetch/adapter scaffold for external ADAPT competitors; keeps CEO/TETRIS/Overlap rows separate from Phase3 |
 | `hh_noise_hardware_validation.py` | HH noisy/hardware-facing validation runner |
 | `hh_noise_robustness_seq_report.py` | Sequential HH robustness report workflow |

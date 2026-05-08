@@ -22,13 +22,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-import pipelines.exact_bench.noise_oracle_runtime as _raw_runtime
-import pipelines.static_adapt.engine_support as _engine_support_mod
-
 # Ensure repo root is on path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+import pipelines.exact_bench.noise_oracle_runtime as _raw_runtime
+import pipelines.static_adapt.engine_support as _engine_support_mod
 
 from src.quantum.hubbard_latex_python_pairs import (
     build_hubbard_hamiltonian,
@@ -1215,6 +1215,19 @@ class TestAdaptResolvedProblemContext:
 
 class TestAdaptCLIParsing:
     """CLI parsing includes newly supported ADAPT pool options."""
+
+    def test_parse_accepts_qnspsa_opt_in_and_default_stays_spsa(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
+        args_default = _adapt_mod.parse_args()
+        assert str(args_default.adapt_inner_optimizer) == "SPSA"
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--adapt-inner-optimizer", "QNSPSA"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.adapt_inner_optimizer) == "QNSPSA"
 
     def test_parse_accepts_uccsd_paop_lf_full_pool(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -3037,6 +3050,63 @@ class TestAdaptSPSAHeartbeats:
             heartbeat_events = [ev for ev in events if ev[0] == "hardcoded_adapt_spsa_heartbeat"]
             assert len(heartbeat_events) > 0
             assert any(str(ev[1].get("stage", "")).startswith("depth_") for ev in heartbeat_events)
+        finally:
+            monkeypatch.setattr(_adapt_mod, "_ai_log", original_ai_log)
+
+
+class TestAdaptQNSPSAOptIn:
+    """QNSPSA is opt-in and uses native ADAPT state fidelity without Qiskit."""
+
+    def test_qnspsa_static_adapt_smoke_emits_heartbeat(self, monkeypatch: pytest.MonkeyPatch):
+        h_poly = build_hubbard_hamiltonian(
+            dims=2, t=1.0, U=4.0, v=0.0,
+            repr_mode="JW", indexing="blocked", pbc=True,
+        )
+        events: list[tuple[str, dict[str, object]]] = []
+        original_ai_log = _adapt_mod._ai_log
+
+        def _capture(event: str, **fields: object) -> None:
+            events.append((str(event), dict(fields)))
+
+        monkeypatch.setattr(_adapt_mod, "_ai_log", _capture)
+        try:
+            payload, _ = _run_hardcoded_adapt_vqe(
+                h_poly=h_poly,
+                num_sites=2,
+                ordering="blocked",
+                problem="hubbard",
+                adapt_pool="uccsd",
+                t=1.0,
+                u=4.0,
+                dv=0.0,
+                boundary="periodic",
+                omega0=0.0,
+                g_ep=0.0,
+                n_ph_max=1,
+                boson_encoding="binary",
+                max_depth=1,
+                eps_grad=1e-6,
+                eps_energy=1e-10,
+                maxiter=8,
+                seed=11,
+                adapt_inner_optimizer="QNSPSA",
+                adapt_spsa_callback_every=1,
+                adapt_spsa_progress_every_s=0.0,
+                allow_repeats=False,
+                finite_angle_fallback=True,
+                finite_angle=0.1,
+                finite_angle_min_improvement=1e-12,
+            )
+            assert payload["success"] is True
+            assert str(payload["adapt_inner_optimizer"]) == "QNSPSA"
+            assert np.isfinite(float(payload["energy"]))
+            heartbeat_events = [ev for ev in events if ev[0] == "hardcoded_adapt_qnspsa_heartbeat"]
+            assert len(heartbeat_events) > 0
+            start_events = [ev for ev in events if ev[0] == "hardcoded_adapt_vqe_start"]
+            assert start_events and str(start_events[0][1]["adapt_inner_optimizer"]) == "QNSPSA"
+            iter_done_events = [ev[1] for ev in events if ev[0] == "hardcoded_adapt_iter_done"]
+            for ev_fields in iter_done_events:
+                assert float(ev_fields["delta_e"]) <= 1e-14
         finally:
             monkeypatch.setattr(_adapt_mod, "_ai_log", original_ai_log)
 
@@ -5413,7 +5483,8 @@ class TestHHPhase3Continuation:
                 phase3_oracle_inner_objective_mode="noisy_v1",
             )
 
-    def test_phase3_oracle_inner_objective_mode_requires_spsa(self):
+    @pytest.mark.parametrize("optimizer", ["POWELL", "QNSPSA"])
+    def test_phase3_oracle_inner_objective_mode_requires_spsa(self, optimizer: str):
         with pytest.raises(ValueError, match="requires adapt_inner_optimizer='SPSA'"):
             _run_hardcoded_adapt_vqe(
                 h_poly=self._hh_h(),
@@ -5434,7 +5505,7 @@ class TestHHPhase3Continuation:
                 eps_energy=1e-8,
                 maxiter=10,
                 seed=7,
-                adapt_inner_optimizer="POWELL",
+                adapt_inner_optimizer=str(optimizer),
                 allow_repeats=True,
                 finite_angle_fallback=False,
                 finite_angle=0.1,

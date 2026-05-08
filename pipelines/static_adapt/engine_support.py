@@ -537,7 +537,7 @@ def _adapt_energy_fn(
 
 
 _VALID_REOPT_POLICIES = {"append_only", "full", "windowed"}
-_VALID_ADAPT_INNER_OPTIMIZERS = frozenset({"COBYLA", "POWELL", "SPSA"})
+_VALID_ADAPT_INNER_OPTIMIZERS = frozenset({"COBYLA", "POWELL", "SPSA", "QNSPSA"})
 
 
 def _scipy_adapt_heartbeat_event(method_key: str) -> str:
@@ -632,6 +632,42 @@ def _resolve_reopt_active_indices(
     return active, "windowed"
 
 
+def _make_reduced_parameter_expander(
+    full_theta: np.ndarray,
+    active_indices: list[int],
+) -> tuple[Any, np.ndarray]:
+    """Build a reduced-to-full theta expander and reduced initial point."""
+    frozen_theta = np.array(full_theta, dtype=float, copy=True).reshape(-1)
+    active_idx = [int(i) for i in active_indices]
+    n_full = int(frozen_theta.size)
+    if len(set(active_idx)) != len(active_idx):
+        raise ValueError("active_indices must be unique")
+    for idx in active_idx:
+        if int(idx) < 0 or int(idx) >= n_full:
+            raise ValueError("active_indices entries must be in range for full_theta")
+    full_identity_active = bool(active_idx == list(range(n_full)))
+    x0 = np.array([float(frozen_theta[i]) for i in active_idx], dtype=float)
+
+    def _expand(x_active: np.ndarray) -> np.ndarray:
+        x_arr = np.asarray(x_active, dtype=float).ravel()
+        if full_identity_active:
+            if int(x_arr.size) != n_full:
+                raise ValueError(
+                    f"reduced theta length mismatch: got {int(x_arr.size)}, expected {n_full}"
+                )
+            return np.asarray(x_arr, dtype=float).copy()
+        if int(x_arr.size) != len(active_idx):
+            raise ValueError(
+                f"reduced theta length mismatch: got {int(x_arr.size)}, expected {len(active_idx)}"
+            )
+        full = np.array(frozen_theta, copy=True)
+        for k, idx in enumerate(active_idx):
+            full[int(idx)] = float(x_arr[int(k)])
+        return full
+
+    return _expand, x0
+
+
 def _make_reduced_objective(
     full_theta: np.ndarray,
     active_indices: list[int],
@@ -644,20 +680,15 @@ def _make_reduced_objective(
         and calls obj_fn(full_theta)
       - x0_reduced = full_theta[active_indices]
     """
-    frozen_theta = np.array(full_theta, copy=True)
-    active_idx = list(active_indices)
-    n_active = len(active_idx)
-    x0 = np.array([float(frozen_theta[i]) for i in active_idx], dtype=float)
+    expand_active, x0 = _make_reduced_parameter_expander(full_theta, active_indices)
+    frozen_theta = np.array(full_theta, dtype=float, copy=True).reshape(-1)
+    active_idx = [int(i) for i in active_indices]
 
-    if n_active == len(frozen_theta):
+    if active_idx == list(range(int(frozen_theta.size))):
         return obj_fn, np.array(frozen_theta, copy=True)
 
     def _reduced(x_active: np.ndarray) -> float:
-        full = np.array(frozen_theta, copy=True)
-        x_arr = np.asarray(x_active, dtype=float).ravel()
-        for k, idx in enumerate(active_idx):
-            full[idx] = float(x_arr[k])
-        return float(obj_fn(full))
+        return float(obj_fn(expand_active(x_active)))
 
     return _reduced, x0
 

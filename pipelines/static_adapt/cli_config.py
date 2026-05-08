@@ -822,7 +822,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     )
     p.add_argument(
         "--adapt-inner-optimizer",
-        choices=["COBYLA", "POWELL", "SPSA"],
+        choices=["COBYLA", "POWELL", "SPSA", "QNSPSA"],
         default="SPSA",
         help="Inner re-optimizer for HH seed pre-opt and per-depth ADAPT re-optimization.",
     )

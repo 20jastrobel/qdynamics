@@ -84,6 +84,7 @@ from src.quantum.compiled_polynomial import (
 )
 from src.quantum.pauli_actions import CompiledPauliAction
 from src.quantum.pauli_polynomial_class import PauliPolynomial
+from src.quantum.qnspsa_optimizer import qnspsa_minimize
 from src.quantum.spsa_optimizer import spsa_minimize
 from src.quantum.vqe_latex_python_pairs import (
     AnsatzTerm,
@@ -318,6 +319,7 @@ from pipelines.static_adapt.engine_support import (
     _parse_seq2p_step_label,
     _logical_theta_alias,
     _make_reduced_objective,
+    _make_reduced_parameter_expander,
     _prepare_adapt_state,
     _proposal_fingerprint,
     _resolve_beam_local_reopt_seed_inputs,
@@ -360,6 +362,9 @@ _PHASE3_NOVELTY_ABLATION_MODES = {"off", "no_phase2", "no_phase3", "all"}
 _PHASE3_WINDOW_RELAXATION_MODES = {"reduced", "no_relaxation"}
 _SHADOW_LEGACY_GEOMETRY_MODES = {"off", "proxy_reduced", "exact_reduced"}
 _SHADOW_LEGACY_BRIDGE_CACHE: dict[str, Any] = {}
+# Native stochastic inner optimizers handled by the shared SPSA/QNSPSA dispatcher;
+# SciPy-backed valid optimizers remain outside this subset.
+_STOCHASTIC_ADAPT_INNER_OPTIMIZERS = {"SPSA", "QNSPSA"}
 _TYPED_ALGEBRAIC_LIVE_PRUNE_RUNG_POLICY = "typed_algebraic_nested_live_v1"
 _TYPED_ALGEBRAIC_LIVE_PRUNE_RHO_SCHEDULE = (0.0, 1.0, 1.0, 1.0, 1.0)
 
@@ -1620,8 +1625,8 @@ def _run_hardcoded_adapt_vqe(
     if phase3_parent_collapse_debug_max_depth_val < 0:
         raise ValueError("phase3_parent_collapse_debug_max_depth must be >= 0.")
     adapt_inner_optimizer_key = str(adapt_inner_optimizer).strip().upper()
-    if adapt_inner_optimizer_key not in {"COBYLA", "POWELL", "SPSA"}:
-        raise ValueError("adapt_inner_optimizer must be one of {'COBYLA','POWELL','SPSA'}.")
+    if adapt_inner_optimizer_key not in _VALID_ADAPT_INNER_OPTIMIZERS:
+        raise ValueError("adapt_inner_optimizer must be one of {'COBYLA','POWELL','SPSA','QNSPSA'}.")
     adapt_spsa_eval_agg_key = str(adapt_spsa_eval_agg).strip().lower()
     if adapt_spsa_eval_agg_key not in {"mean", "median"}:
         raise ValueError("adapt_spsa_eval_agg must be one of {'mean','median'}.")
@@ -3021,6 +3026,113 @@ def _run_hardcoded_adapt_vqe(
             coefficient_tolerance=1e-12,
             sort_terms=True,
         )
+
+    def _state_fidelity_for_reduced_params(
+        *,
+        ops_now: Sequence[AnsatzTerm],
+        theta_full: np.ndarray,
+        active_runtime_indices: Sequence[int],
+        executor_now: CompiledAnsatzExecutor | None,
+        parameter_layout_now: AnsatzParameterLayout,
+    ) -> Any:
+        expand_active, _x0_active = _make_reduced_parameter_expander(
+            np.asarray(theta_full, dtype=float),
+            [int(i) for i in active_runtime_indices],
+        )
+
+        def _fidelity(x_left: np.ndarray, x_right: np.ndarray) -> float:
+            theta_left = expand_active(np.asarray(x_left, dtype=float))
+            theta_right = expand_active(np.asarray(x_right, dtype=float))
+            psi_left = _prepare_selected_state(
+                ops_now=list(ops_now),
+                theta_now=np.asarray(theta_left, dtype=float),
+                executor_now=executor_now,
+                parameter_layout_now=parameter_layout_now,
+            )
+            psi_right = _prepare_selected_state(
+                ops_now=list(ops_now),
+                theta_now=np.asarray(theta_right, dtype=float),
+                executor_now=executor_now,
+                parameter_layout_now=parameter_layout_now,
+            )
+            norm_left = float(np.vdot(psi_left, psi_left).real)
+            norm_right = float(np.vdot(psi_right, psi_right).real)
+            denom = float(norm_left * norm_right)
+            if (not math.isfinite(denom)) or denom <= 0.0:
+                raise ValueError("QNSPSA reduced-state fidelity encountered a zero-norm state.")
+            value = float(abs(np.vdot(psi_left, psi_right)) ** 2 / denom)
+            if not math.isfinite(value):
+                raise ValueError("QNSPSA reduced-state fidelity produced a non-finite value.")
+            return float(min(1.0, max(0.0, value)))
+
+        return _fidelity
+
+    def _stochastic_heartbeat_event() -> str:
+        return (
+            "hardcoded_adapt_qnspsa_heartbeat"
+            if adapt_inner_optimizer_key == "QNSPSA"
+            else "hardcoded_adapt_spsa_heartbeat"
+        )
+
+    def _run_stochastic_inner_optimizer(
+        *,
+        fun: Any,
+        x0: np.ndarray,
+        fidelity: Any | None,
+        maxiter_value: int,
+        seed_value: int,
+        callback: Any | None = None,
+        memory: Mapping[str, Any] | None = None,
+        precondition_mode: str = "none",
+    ) -> Any:
+        if adapt_inner_optimizer_key == "SPSA":
+            return spsa_minimize(
+                fun=fun,
+                x0=np.asarray(x0, dtype=float),
+                maxiter=int(maxiter_value),
+                seed=int(seed_value),
+                a=float(adapt_spsa_a),
+                c=float(adapt_spsa_c),
+                alpha=float(adapt_spsa_alpha),
+                gamma=float(adapt_spsa_gamma),
+                A=float(adapt_spsa_A),
+                bounds=None,
+                project="none",
+                eval_repeats=int(adapt_spsa_eval_repeats),
+                eval_agg=str(adapt_spsa_eval_agg_key),
+                avg_last=int(adapt_spsa_avg_last),
+                callback=callback,
+                callback_every=int(adapt_spsa_callback_every),
+                memory=(dict(memory) if isinstance(memory, Mapping) else None),
+                refresh_every=0,
+                precondition_mode=str(precondition_mode),
+            )
+        if adapt_inner_optimizer_key == "QNSPSA":
+            if fidelity is None:
+                raise ValueError("QNSPSA requires a repo-native state fidelity callable.")
+            return qnspsa_minimize(
+                fun=fun,
+                fidelity=fidelity,
+                x0=np.asarray(x0, dtype=float),
+                maxiter=int(maxiter_value),
+                seed=int(seed_value),
+                a=float(adapt_spsa_a),
+                c=float(adapt_spsa_c),
+                alpha=float(adapt_spsa_alpha),
+                gamma=float(adapt_spsa_gamma),
+                A=float(adapt_spsa_A),
+                bounds=None,
+                project="none",
+                eval_repeats=int(adapt_spsa_eval_repeats),
+                eval_agg=str(adapt_spsa_eval_agg_key),
+                avg_last=int(adapt_spsa_avg_last),
+                callback=callback,
+                callback_every=int(adapt_spsa_callback_every),
+                memory=None,
+                refresh_every=0,
+                precondition_mode="qnspsa",
+            )
+        raise ValueError(f"Unsupported stochastic ADAPT inner optimizer: {adapt_inner_optimizer_key}")
 
     # ADAPT-VQE main loop
     selected_ops: list[AnsatzTerm] = []
@@ -4725,29 +4837,30 @@ def _run_hardcoded_adapt_vqe(
             if not active_runtime_indices:
                 return np.asarray(theta_full, dtype=float), float(_obj_prune_live(theta_full)), dict(optimizer_memory_in)
             _obj_reduced, opt_x0 = _make_reduced_objective(theta_full, active_runtime_indices, _obj_prune_live)
-            if adapt_inner_optimizer_key == "SPSA":
-                refit_memory = phase2_memory_adapter.select_active(
-                    optimizer_memory_in,
-                    active_indices=list(active_runtime_indices),
-                    source="adapt.live_prune_refit.active_subset",
-                ) if phase2_enabled else None
-                res = spsa_minimize(
+            if adapt_inner_optimizer_key in _STOCHASTIC_ADAPT_INNER_OPTIMIZERS:
+                refit_memory = None
+                if phase2_enabled and adapt_inner_optimizer_key == "SPSA":
+                    refit_memory = phase2_memory_adapter.select_active(
+                        optimizer_memory_in,
+                        active_indices=list(active_runtime_indices),
+                        source="adapt.live_prune_refit.active_subset",
+                    )
+                fidelity_reduced = None
+                if adapt_inner_optimizer_key == "QNSPSA":
+                    fidelity_reduced = _state_fidelity_for_reduced_params(
+                        ops_now=ops_refit,
+                        theta_full=theta_full,
+                        active_runtime_indices=active_runtime_indices,
+                        executor_now=executor_refit,
+                        parameter_layout_now=layout_refit,
+                    )
+                res = _run_stochastic_inner_optimizer(
                     fun=_obj_reduced,
                     x0=opt_x0,
-                    maxiter=int(max(25, min(int(maxiter), 120))),
-                    seed=int(seed) + 800000 + int(len(ops_refit)),
-                    a=float(adapt_spsa_a),
-                    c=float(adapt_spsa_c),
-                    alpha=float(adapt_spsa_alpha),
-                    gamma=float(adapt_spsa_gamma),
-                    A=float(adapt_spsa_A),
-                    bounds=None,
-                    project="none",
-                    eval_repeats=int(adapt_spsa_eval_repeats),
-                    eval_agg=str(adapt_spsa_eval_agg_key),
-                    avg_last=int(adapt_spsa_avg_last),
+                    fidelity=fidelity_reduced,
+                    maxiter_value=int(max(25, min(int(maxiter), 120))),
+                    seed_value=int(seed) + 800000 + int(len(ops_refit)),
                     memory=(dict(refit_memory) if isinstance(refit_memory, Mapping) else None),
-                    refresh_every=0,
                     precondition_mode=("diag_rms_grad" if phase2_enabled else "none"),
                 )
                 theta_out = np.asarray(theta_full, dtype=float).copy()
@@ -4756,17 +4869,24 @@ def _run_hardcoded_adapt_vqe(
                     theta_out[int(idx_active)] = float(result_x[k])
                 optimizer_out = dict(optimizer_memory_in)
                 if phase2_enabled:
-                    optimizer_out = phase2_memory_adapter.merge_active(
-                        optimizer_memory_in,
-                        active_indices=list(active_runtime_indices),
-                        active_state=phase2_memory_adapter.from_result(
-                            res,
+                    if adapt_inner_optimizer_key == "SPSA":
+                        optimizer_out = phase2_memory_adapter.merge_active(
+                            optimizer_memory_in,
+                            active_indices=list(active_runtime_indices),
+                            active_state=phase2_memory_adapter.from_result(
+                                res,
+                                method=str(adapt_inner_optimizer_key),
+                                parameter_count=int(len(active_runtime_indices)),
+                                source="adapt.live_prune_refit.result",
+                            ),
+                            source="adapt.live_prune_refit.merge",
+                        )
+                    else:
+                        optimizer_out = phase2_memory_adapter.unavailable(
                             method=str(adapt_inner_optimizer_key),
-                            parameter_count=int(len(active_runtime_indices)),
-                            source="adapt.live_prune_refit.result",
-                        ),
-                        source="adapt.live_prune_refit.merge",
-                    )
+                            parameter_count=int(theta_out.size),
+                            reason="qnspsa_memory_reuse_disabled_in_slice",
+                        )
                 return theta_out, float(res.fun), optimizer_out
             res = _run_scipy_adapt_optimizer(
                 method_key=str(adapt_inner_optimizer_key),
@@ -6348,11 +6468,11 @@ def _run_hardcoded_adapt_vqe(
                 )
                 return
 
-            if adapt_inner_optimizer_key == "SPSA":
+            if adapt_inner_optimizer_key in _STOCHASTIC_ADAPT_INNER_OPTIMIZERS:
                 active_memory = None
                 optimizer_memory_reused = False
                 optimizer_memory_source = "unavailable"
-                if phase2_enabled:
+                if phase2_enabled and adapt_inner_optimizer_key == "SPSA":
                     active_memory = phase2_memory_adapter.select_active(
                         phase2_optimizer_memory,
                         active_indices=list(range(int(theta_before_refit.size))),
@@ -6360,23 +6480,22 @@ def _run_hardcoded_adapt_vqe(
                     )
                     optimizer_memory_reused = bool(active_memory.get("reused", False))
                     optimizer_memory_source = str(active_memory.get("source", "unavailable"))
-                result_refit = spsa_minimize(
+                fidelity_refit = None
+                if adapt_inner_optimizer_key == "QNSPSA":
+                    fidelity_refit = _state_fidelity_for_reduced_params(
+                        ops_now=selected_ops,
+                        theta_full=theta_before_refit,
+                        active_runtime_indices=list(range(int(theta_before_refit.size))),
+                        executor_now=selected_executor,
+                        parameter_layout_now=selected_layout,
+                    )
+                result_refit = _run_stochastic_inner_optimizer(
                     fun=_obj_resume_refit,
                     x0=theta_before_refit,
-                    maxiter=int(maxiter),
-                    seed=int(seed) + 700000 + int(theta_before_refit.size),
-                    a=float(adapt_spsa_a),
-                    c=float(adapt_spsa_c),
-                    alpha=float(adapt_spsa_alpha),
-                    gamma=float(adapt_spsa_gamma),
-                    A=float(adapt_spsa_A),
-                    bounds=None,
-                    project="none",
-                    eval_repeats=int(adapt_spsa_eval_repeats),
-                    eval_agg=str(adapt_spsa_eval_agg_key),
-                    avg_last=int(adapt_spsa_avg_last),
+                    fidelity=fidelity_refit,
+                    maxiter_value=int(maxiter),
+                    seed_value=int(seed) + 700000 + int(theta_before_refit.size),
                     memory=(dict(active_memory) if isinstance(active_memory, Mapping) else None),
-                    refresh_every=0,
                     precondition_mode=("diag_rms_grad" if phase2_enabled else "none"),
                 )
             else:
@@ -6407,18 +6526,25 @@ def _run_hardcoded_adapt_vqe(
             if accepted:
                 theta = np.asarray(refit_theta, dtype=float)
                 energy_current = float(refit_energy)
-                if phase2_enabled and adapt_inner_optimizer_key == "SPSA":
-                    phase2_optimizer_memory = phase2_memory_adapter.merge_active(
-                        phase2_optimizer_memory,
-                        active_indices=list(range(int(theta.size))),
-                        active_state=phase2_memory_adapter.from_result(
-                            result_refit,
+                if phase2_enabled:
+                    if adapt_inner_optimizer_key == "SPSA":
+                        phase2_optimizer_memory = phase2_memory_adapter.merge_active(
+                            phase2_optimizer_memory,
+                            active_indices=list(range(int(theta.size))),
+                            active_state=phase2_memory_adapter.from_result(
+                                result_refit,
+                                method=str(adapt_inner_optimizer_key),
+                                parameter_count=int(theta.size),
+                                source="adapt.resume_boundary_refit.result",
+                            ),
+                            source="adapt.resume_boundary_refit.merge",
+                        )
+                    elif adapt_inner_optimizer_key == "QNSPSA":
+                        phase2_optimizer_memory = phase2_memory_adapter.unavailable(
                             method=str(adapt_inner_optimizer_key),
                             parameter_count=int(theta.size),
-                            source="adapt.resume_boundary_refit.result",
-                        ),
-                        source="adapt.resume_boundary_refit.merge",
-                    )
+                            reason="qnspsa_memory_reuse_disabled_in_slice",
+                        )
             else:
                 theta = np.asarray(theta_before_refit, dtype=float)
                 energy_current = float(energy_before_refit)
@@ -6526,7 +6652,7 @@ def _run_hardcoded_adapt_vqe(
                     return float(seed_energy_val)
 
                 seed_maxiter = int(max(100, min(int(maxiter), 600)))
-                if adapt_inner_optimizer_key == "SPSA":
+                if adapt_inner_optimizer_key in _STOCHASTIC_ADAPT_INNER_OPTIMIZERS:
                     seed_last_hb_t = seed_opt_t0
 
                     def _seed_spsa_callback(ev: dict[str, Any]) -> None:
@@ -6536,7 +6662,7 @@ def _run_hardcoded_adapt_vqe(
                             return
                         seed_best = float(ev.get("best_fun", float("nan")))
                         _ai_log(
-                            "hardcoded_adapt_spsa_heartbeat",
+                            _stochastic_heartbeat_event(),
                             stage="hh_seed_preopt",
                             depth=0,
                             iter=int(ev.get("iter", 0)),
@@ -6547,23 +6673,22 @@ def _run_hardcoded_adapt_vqe(
                         )
                         seed_last_hb_t = now
 
-                    seed_result = spsa_minimize(
+                    seed_fidelity = None
+                    if adapt_inner_optimizer_key == "QNSPSA":
+                        seed_fidelity = _state_fidelity_for_reduced_params(
+                            ops_now=seed_ops,
+                            theta_full=theta_seed0,
+                            active_runtime_indices=list(range(int(theta_seed0.size))),
+                            executor_now=seed_executor,
+                            parameter_layout_now=seed_layout,
+                        )
+                    seed_result = _run_stochastic_inner_optimizer(
                         fun=_seed_obj,
                         x0=theta_seed0,
-                        maxiter=int(seed_maxiter),
-                        seed=int(seed) + 90000,
-                        a=float(adapt_spsa_a),
-                        c=float(adapt_spsa_c),
-                        alpha=float(adapt_spsa_alpha),
-                        gamma=float(adapt_spsa_gamma),
-                        A=float(adapt_spsa_A),
-                        bounds=None,
-                        project="none",
-                        eval_repeats=int(adapt_spsa_eval_repeats),
-                        eval_agg=str(adapt_spsa_eval_agg_key),
-                        avg_last=int(adapt_spsa_avg_last),
+                        fidelity=seed_fidelity,
+                        maxiter_value=int(seed_maxiter),
+                        seed_value=int(seed) + 90000,
                         callback=_seed_spsa_callback,
-                        callback_every=int(adapt_spsa_callback_every),
                     )
                     seed_theta = np.asarray(seed_result.x, dtype=float)
                     seed_energy = float(seed_result.fun)
@@ -6605,7 +6730,11 @@ def _run_hardcoded_adapt_vqe(
                         phase2_optimizer_memory = phase2_memory_adapter.unavailable(
                             method=str(adapt_inner_optimizer_key),
                             parameter_count=int(theta.size),
-                            reason="non_spsa_seed_preopt",
+                            reason=(
+                                "qnspsa_memory_reuse_disabled_in_slice"
+                                if adapt_inner_optimizer_key == "QNSPSA"
+                                else "non_spsa_seed_preopt"
+                            ),
                         )
                 if not allow_repeats:
                     for idx in seed_indices:
@@ -9752,7 +9881,7 @@ def _run_hardcoded_adapt_vqe(
                 child.phase2_last_optimizer_memory_reused = False
                 child.phase2_last_optimizer_memory_source = "unavailable"
 
-            if adapt_inner_optimizer_key == "SPSA":
+            if adapt_inner_optimizer_key in _STOCHASTIC_ADAPT_INNER_OPTIMIZERS:
                 proposal_fingerprint_local = _proposal_fingerprint(parent=base_branch, plan=plan)
                 beam_local_seed_policy_local, beam_local_seed_proposal_fingerprint_local = (
                     _resolve_beam_local_reopt_seed_inputs(
@@ -9776,7 +9905,7 @@ def _run_hardcoded_adapt_vqe(
                         return
                     local_best = float(ev.get("best_fun", float("nan")))
                     _ai_log(
-                        "hardcoded_adapt_spsa_heartbeat",
+                        _stochastic_heartbeat_event(),
                         stage="beam_local_reopt",
                         depth=int(depth + 1),
                         branch_id=int(child.branch_id),
@@ -9797,32 +9926,30 @@ def _run_hardcoded_adapt_vqe(
                     )
                     local_last_hb_t = now
 
-                result_local = spsa_minimize(
+                fidelity_local = None
+                if adapt_inner_optimizer_key == "QNSPSA":
+                    fidelity_local = _state_fidelity_for_reduced_params(
+                        ops_now=list(child.selected_ops),
+                        theta_full=np.asarray(child.theta, dtype=float),
+                        active_runtime_indices=reopt_runtime_active_indices_local,
+                        executor_now=executor_local,
+                        parameter_layout_now=child_layout_after,
+                    )
+                result_local = _run_stochastic_inner_optimizer(
                     fun=_obj_opt_local,
                     x0=opt_x0_local,
-                    maxiter=int(maxiter),
-                    seed=int(beam_local_optimizer_seed_local),
-                    a=float(adapt_spsa_a),
-                    c=float(adapt_spsa_c),
-                    alpha=float(adapt_spsa_alpha),
-                    gamma=float(adapt_spsa_gamma),
-                    A=float(adapt_spsa_A),
-                    bounds=None,
-                    project="none",
-                    eval_repeats=int(adapt_spsa_eval_repeats),
-                    eval_agg=str(adapt_spsa_eval_agg_key),
-                    avg_last=int(adapt_spsa_avg_last),
+                    fidelity=fidelity_local,
+                    maxiter_value=int(maxiter),
+                    seed_value=int(beam_local_optimizer_seed_local),
                     callback=_beam_local_spsa_callback,
-                    callback_every=int(adapt_spsa_callback_every),
                     memory=(dict(phase2_active_memory_local) if isinstance(phase2_active_memory_local, Mapping) else None),
-                    refresh_every=0,
                     precondition_mode=("diag_rms_grad" if phase2_enabled else "none"),
                 )
-                if len(reopt_active_indices_local) == n_theta_local:
+                if len(reopt_runtime_active_indices_local) == int(child.theta.size):
                     child.theta = np.asarray(result_local.x, dtype=float)
                 else:
                     result_x_local = np.asarray(result_local.x, dtype=float).ravel()
-                    for k, idx in enumerate(reopt_active_indices_local):
+                    for k, idx in enumerate(reopt_runtime_active_indices_local):
                         child.theta[int(idx)] = float(result_x_local[int(k)])
                 child.energy_current = float(result_local.fun)
                 nfev_opt_local = int(result_local.nfev)
@@ -9830,17 +9957,24 @@ def _run_hardcoded_adapt_vqe(
                 opt_success_local = bool(result_local.success)
                 opt_message_local = str(result_local.message)
                 if phase2_enabled:
-                    child.phase2_optimizer_memory = phase2_memory_adapter.merge_active(
-                        child.phase2_optimizer_memory,
-                        active_indices=list(reopt_active_indices_local),
-                        active_state=phase2_memory_adapter.from_result(
-                            result_local,
+                    if adapt_inner_optimizer_key == "SPSA":
+                        child.phase2_optimizer_memory = phase2_memory_adapter.merge_active(
+                            child.phase2_optimizer_memory,
+                            active_indices=list(reopt_runtime_active_indices_local),
+                            active_state=phase2_memory_adapter.from_result(
+                                result_local,
+                                method=str(adapt_inner_optimizer_key),
+                                parameter_count=int(len(reopt_runtime_active_indices_local)),
+                                source=f"beam.depth{int(depth + 1)}.spsa_result",
+                            ),
+                            source=f"beam.depth{int(depth + 1)}.merge",
+                        )
+                    else:
+                        child.phase2_optimizer_memory = phase2_memory_adapter.unavailable(
                             method=str(adapt_inner_optimizer_key),
-                            parameter_count=int(len(reopt_active_indices_local)),
-                            source=f"beam.depth{int(depth + 1)}.spsa_result",
-                        ),
-                        source=f"beam.depth{int(depth + 1)}.merge",
-                    )
+                            parameter_count=int(child.theta.size),
+                            reason="qnspsa_memory_reuse_disabled_in_slice",
+                        )
             else:
                 beam_local_seed_policy_local = "not_applicable"
                 beam_local_optimizer_seed_local = None
@@ -9853,11 +9987,11 @@ def _run_hardcoded_adapt_vqe(
                     context_label="ADAPT inner optimizer",
                     scipy_minimize_fn=scipy_minimize,
                 )
-                if len(reopt_active_indices_local) == n_theta_local:
+                if len(reopt_runtime_active_indices_local) == int(child.theta.size):
                     child.theta = np.asarray(result_local.x, dtype=float)
                 else:
                     result_x_local = np.asarray(result_local.x, dtype=float).ravel()
-                    for k, idx in enumerate(reopt_active_indices_local):
+                    for k, idx in enumerate(reopt_runtime_active_indices_local):
                         child.theta[int(idx)] = float(result_x_local[int(k)])
                 child.energy_current = float(result_local.fun)
                 nfev_opt_local = int(getattr(result_local, "nfev", 0))
@@ -13002,7 +13136,7 @@ def _run_hardcoded_adapt_vqe(
                 phase2_last_optimizer_memory_reused = bool(phase2_active_memory.get("reused", False))
                 phase2_last_optimizer_memory_source = str(phase2_active_memory.get("source", "unavailable"))
 
-            if adapt_inner_optimizer_key == "SPSA":
+            if adapt_inner_optimizer_key in _STOCHASTIC_ADAPT_INNER_OPTIMIZERS:
                 spsa_last_hb_t = optimizer_t0
 
                 def _depth_spsa_callback(ev: dict[str, Any]) -> None:
@@ -13012,7 +13146,7 @@ def _run_hardcoded_adapt_vqe(
                         return
                     best_fun = float(ev.get("best_fun", float("nan")))
                     _ai_log(
-                        "hardcoded_adapt_spsa_heartbeat",
+                        _stochastic_heartbeat_event(),
                         stage="depth_opt",
                         depth=int(depth + 1),
                         iter=int(ev.get("iter", 0)),
@@ -13023,25 +13157,23 @@ def _run_hardcoded_adapt_vqe(
                     )
                     spsa_last_hb_t = now
 
-                result = spsa_minimize(
+                fidelity_depth = None
+                if adapt_inner_optimizer_key == "QNSPSA":
+                    fidelity_depth = _state_fidelity_for_reduced_params(
+                        ops_now=selected_ops,
+                        theta_full=np.asarray(theta, dtype=float),
+                        active_runtime_indices=reopt_runtime_active_indices,
+                        executor_now=selected_executor,
+                        parameter_layout_now=selected_layout,
+                    )
+                result = _run_stochastic_inner_optimizer(
                     fun=_obj_opt,
                     x0=opt_x0,
-                    maxiter=int(maxiter),
-                    seed=int(seed) + int(depth),
-                    a=float(adapt_spsa_a),
-                    c=float(adapt_spsa_c),
-                    alpha=float(adapt_spsa_alpha),
-                    gamma=float(adapt_spsa_gamma),
-                    A=float(adapt_spsa_A),
-                    bounds=None,
-                    project="none",
-                    eval_repeats=int(adapt_spsa_eval_repeats),
-                    eval_agg=str(adapt_spsa_eval_agg_key),
-                    avg_last=int(adapt_spsa_avg_last),
+                    fidelity=fidelity_depth,
+                    maxiter_value=int(maxiter),
+                    seed_value=int(seed) + int(depth),
                     callback=_depth_spsa_callback,
-                    callback_every=int(adapt_spsa_callback_every),
                     memory=(dict(phase2_active_memory) if isinstance(phase2_active_memory, Mapping) else None),
-                    refresh_every=0,
                     precondition_mode=("diag_rms_grad" if phase2_enabled else "none"),
                 )
                 # Reconstruct full theta from reduced optimizer result
@@ -13058,17 +13190,24 @@ def _run_hardcoded_adapt_vqe(
                 opt_success = bool(result.success)
                 opt_message = str(result.message)
                 if phase2_enabled:
-                    phase2_optimizer_memory = phase2_memory_adapter.merge_active(
-                        phase2_optimizer_memory,
-                        active_indices=list(reopt_runtime_active_indices),
-                        active_state=phase2_memory_adapter.from_result(
-                            result,
+                    if adapt_inner_optimizer_key == "SPSA":
+                        phase2_optimizer_memory = phase2_memory_adapter.merge_active(
+                            phase2_optimizer_memory,
+                            active_indices=list(reopt_runtime_active_indices),
+                            active_state=phase2_memory_adapter.from_result(
+                                result,
+                                method=str(adapt_inner_optimizer_key),
+                                parameter_count=int(len(reopt_runtime_active_indices)),
+                                source=f"adapt.depth{int(depth + 1)}.spsa_result",
+                            ),
+                            source=f"adapt.depth{int(depth + 1)}.merge",
+                        )
+                    else:
+                        phase2_optimizer_memory = phase2_memory_adapter.unavailable(
                             method=str(adapt_inner_optimizer_key),
-                            parameter_count=int(len(reopt_runtime_active_indices)),
-                            source=f"adapt.depth{int(depth + 1)}.spsa_result",
-                        ),
-                        source=f"adapt.depth{int(depth + 1)}.merge",
-                    )
+                            parameter_count=int(theta.size),
+                            reason="qnspsa_memory_reuse_disabled_in_slice",
+                        )
             else:
                 if scipy_minimize is None:
                     raise RuntimeError(
@@ -14059,31 +14198,30 @@ def _run_hardcoded_adapt_vqe(
                     return float(energy_obj_val)
 
                 final_x0 = np.array(theta, copy=True)
-                if adapt_inner_optimizer_key == "SPSA":
+                if adapt_inner_optimizer_key in _STOCHASTIC_ADAPT_INNER_OPTIMIZERS:
                     final_memory = None
-                    if phase2_enabled:
+                    if phase2_enabled and adapt_inner_optimizer_key == "SPSA":
                         final_memory = phase2_memory_adapter.select_active(
                             phase2_optimizer_memory,
                             active_indices=list(range(int(theta.size))),
                             source="adapt.final_full_refit.active_subset",
                         )
-                    final_result = spsa_minimize(
+                    final_fidelity = None
+                    if adapt_inner_optimizer_key == "QNSPSA":
+                        final_fidelity = _state_fidelity_for_reduced_params(
+                            ops_now=selected_ops,
+                            theta_full=final_x0,
+                            active_runtime_indices=list(range(int(final_x0.size))),
+                            executor_now=selected_executor,
+                            parameter_layout_now=selected_layout,
+                        )
+                    final_result = _run_stochastic_inner_optimizer(
                         fun=_obj_final,
                         x0=final_x0,
-                        maxiter=int(maxiter),
-                        seed=int(seed) + int(max_depth) + 1,
-                        a=float(adapt_spsa_a),
-                        c=float(adapt_spsa_c),
-                        alpha=float(adapt_spsa_alpha),
-                        gamma=float(adapt_spsa_gamma),
-                        A=float(adapt_spsa_A),
-                        bounds=None,
-                        project="none",
-                        eval_repeats=int(adapt_spsa_eval_repeats),
-                        eval_agg=str(adapt_spsa_eval_agg_key),
-                        avg_last=int(adapt_spsa_avg_last),
+                        fidelity=final_fidelity,
+                        maxiter_value=int(maxiter),
+                        seed_value=int(seed) + int(max_depth) + 1,
                         memory=(dict(final_memory) if isinstance(final_memory, Mapping) else None),
-                        refresh_every=0,
                         precondition_mode=("diag_rms_grad" if phase2_enabled else "none"),
                     )
                 else:
@@ -14115,18 +14253,25 @@ def _run_hardcoded_adapt_vqe(
                 else:
                     theta = np.asarray(final_result.x, dtype=float)
                     energy_current = float(final_energy)
-                    if phase2_enabled and adapt_inner_optimizer_key == "SPSA":
-                        phase2_optimizer_memory = phase2_memory_adapter.merge_active(
-                            phase2_optimizer_memory,
-                            active_indices=list(range(int(theta.size))),
-                            active_state=phase2_memory_adapter.from_result(
-                                final_result,
+                    if phase2_enabled:
+                        if adapt_inner_optimizer_key == "SPSA":
+                            phase2_optimizer_memory = phase2_memory_adapter.merge_active(
+                                phase2_optimizer_memory,
+                                active_indices=list(range(int(theta.size))),
+                                active_state=phase2_memory_adapter.from_result(
+                                    final_result,
+                                    method=str(adapt_inner_optimizer_key),
+                                    parameter_count=int(theta.size),
+                                    source="adapt.final_full_refit.result",
+                                ),
+                                source="adapt.final_full_refit.merge",
+                            )
+                        elif adapt_inner_optimizer_key == "QNSPSA":
+                            phase2_optimizer_memory = phase2_memory_adapter.unavailable(
                                 method=str(adapt_inner_optimizer_key),
                                 parameter_count=int(theta.size),
-                                source="adapt.final_full_refit.result",
-                            ),
-                            source="adapt.final_full_refit.merge",
-                        )
+                                reason="qnspsa_memory_reuse_disabled_in_slice",
+                            )
 
                 nfev_total += final_nfev
                 final_full_refit_meta["executed"] = True
@@ -14444,31 +14589,30 @@ def _run_hardcoded_adapt_vqe(
                     active_runtime_indices,
                     _obj_prune,
                 )
-                if adapt_inner_optimizer_key == "SPSA":
+                if adapt_inner_optimizer_key in _STOCHASTIC_ADAPT_INNER_OPTIMIZERS:
                     refit_memory = None
-                    if phase2_enabled:
+                    if phase2_enabled and adapt_inner_optimizer_key == "SPSA":
                         refit_memory = phase2_memory_adapter.select_active(
                             phase2_optimizer_memory,
                             active_indices=list(active_runtime_indices),
                             source="adapt.post_prune_refit.active_subset",
                         )
-                    res = spsa_minimize(
+                    prune_fidelity = None
+                    if adapt_inner_optimizer_key == "QNSPSA":
+                        prune_fidelity = _state_fidelity_for_reduced_params(
+                            ops_now=ops_refit,
+                            theta_full=np.asarray(theta_full, dtype=float),
+                            active_runtime_indices=active_runtime_indices,
+                            executor_now=executor_refit,
+                            parameter_layout_now=layout_refit,
+                        )
+                    res = _run_stochastic_inner_optimizer(
                         fun=_obj_prune_reduced,
                         x0=opt_x0,
-                        maxiter=int(max(25, min(int(maxiter), 120))),
-                        seed=int(seed) + 700000 + int(len(ops_refit)),
-                        a=float(adapt_spsa_a),
-                        c=float(adapt_spsa_c),
-                        alpha=float(adapt_spsa_alpha),
-                        gamma=float(adapt_spsa_gamma),
-                        A=float(adapt_spsa_A),
-                        bounds=None,
-                        project="none",
-                        eval_repeats=int(adapt_spsa_eval_repeats),
-                        eval_agg=str(adapt_spsa_eval_agg_key),
-                        avg_last=int(adapt_spsa_avg_last),
+                        fidelity=prune_fidelity,
+                        maxiter_value=int(max(25, min(int(maxiter), 120))),
+                        seed_value=int(seed) + 700000 + int(len(ops_refit)),
                         memory=(dict(refit_memory) if isinstance(refit_memory, Mapping) else None),
-                        refresh_every=0,
                         precondition_mode=("diag_rms_grad" if phase2_enabled else "none"),
                     )
                     theta_out = np.asarray(theta_full, dtype=float).copy()
@@ -14480,17 +14624,24 @@ def _run_hardcoded_adapt_vqe(
                             theta_out[int(idx_active)] = float(result_x[k])
                     energy_out = float(res.fun)
                     if phase2_enabled:
-                        phase2_optimizer_memory = phase2_memory_adapter.merge_active(
-                            phase2_optimizer_memory,
-                            active_indices=list(active_runtime_indices),
-                            active_state=phase2_memory_adapter.from_result(
-                                res,
+                        if adapt_inner_optimizer_key == "SPSA":
+                            phase2_optimizer_memory = phase2_memory_adapter.merge_active(
+                                phase2_optimizer_memory,
+                                active_indices=list(active_runtime_indices),
+                                active_state=phase2_memory_adapter.from_result(
+                                    res,
+                                    method=str(adapt_inner_optimizer_key),
+                                    parameter_count=int(len(active_runtime_indices)),
+                                    source="adapt.post_prune_refit.result",
+                                ),
+                                source="adapt.post_prune_refit.merge",
+                            )
+                        else:
+                            phase2_optimizer_memory = phase2_memory_adapter.unavailable(
                                 method=str(adapt_inner_optimizer_key),
-                                parameter_count=int(len(active_runtime_indices)),
-                                source="adapt.post_prune_refit.result",
-                            ),
-                            source="adapt.post_prune_refit.merge",
-                        )
+                                parameter_count=int(theta_out.size),
+                                reason="qnspsa_memory_reuse_disabled_in_slice",
+                            )
                     return np.asarray(theta_out, dtype=float), float(energy_out)
                 res = _run_scipy_adapt_optimizer(
                     method_key=str(adapt_inner_optimizer_key),
