@@ -116,7 +116,8 @@ _DEFAULT_MOLECULAR_BENCHMARK_ASSETS: tuple[_DefaultMolecularBenchmarkAsset, ...]
 )
 _HEAVY_BOSONIC_CUTOFF2_FAMILIES = frozenset({"hh", "bose_hubbard", "harmonic_kerr_chain", "spin_boson"})
 _BOSON_ILLEGAL_PROBABILITY_FAIL_THRESHOLD = 1e-4
-_ARCHIVAL_INNER_OPTIMIZERS = ("POWELL", "COBYLA", "SPSA")
+_ARCHIVAL_INNER_OPTIMIZERS = ("POWELL", "COBYLA", "SPSA", "QNSPSA")
+_SPSA_SCHEDULE_INNER_OPTIMIZERS = frozenset({"SPSA", "QNSPSA"})
 _ACTIVE_INNER_OPTIMIZER = os.environ.get("PHASE3_POLICY_INNER_OPTIMIZER", "SPSA").strip().upper()
 if _ACTIVE_INNER_OPTIMIZER not in _ARCHIVAL_INNER_OPTIMIZERS:
     raise ValueError(
@@ -481,7 +482,9 @@ def _normalize_fixed_inner_optimizer(value: str | None = None) -> str:
 
 
 def _is_spsa_optimizer(value: str | None) -> bool:
-    return str(value or "").strip().upper() == "SPSA"
+    """Return whether the optimizer consumes the ADAPT SPSA-schedule knobs."""
+
+    return str(value or "").strip().upper() in _SPSA_SCHEDULE_INNER_OPTIMIZERS
 
 
 def _normalize_active_policy(
@@ -489,7 +492,7 @@ def _normalize_active_policy(
     *,
     fixed_inner_optimizer: str | None = None,
 ) -> AlgorithmPolicy:
-    """Coerce active generated policies to the SPSA-only route identity."""
+    """Coerce generated policies to this process's fixed inner-optimizer route."""
 
     fixed = _normalize_fixed_inner_optimizer(fixed_inner_optimizer)
     inner = replace(policy.inner_optimizer, inner_optimizer=fixed, final_optimizer_type=fixed)

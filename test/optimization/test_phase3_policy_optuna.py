@@ -506,6 +506,22 @@ def _assert_spsa_only_command(command: list[str]) -> None:
     assert "COBYLA" not in tokens
 
 
+def _assert_qnspsa_command(command: list[str]) -> None:
+    tokens = [str(token) for token in command]
+    assert tokens.count("--adapt-inner-optimizer") == 1
+    assert _arg_value(tuple(tokens), "--adapt-inner-optimizer") == "QNSPSA"
+    for flag in (
+        "--adapt-spsa-a",
+        "--adapt-spsa-c",
+        "--adapt-spsa-A",
+        "--adapt-spsa-alpha",
+        "--adapt-spsa-gamma",
+    ):
+        assert flag in tokens
+    assert "POWELL" not in tokens
+    assert "COBYLA" not in tokens
+
+
 def test_default_static_suite_contains_l2_l3_and_spin_boson_l1() -> None:
     suite = default_static_benchmark_suite()
     by_id = {spec.benchmark_id: spec for spec in suite}
@@ -789,6 +805,62 @@ def test_non_spsa_lane_does_not_sample_or_emit_spsa(
     rows = {row["knob"]: row for row in audit["rows"]}
     assert rows["spsa_a"]["status"] == "inactive"
     assert rows["spsa_a"]["reason"] == "non_spsa_inner_optimizer"
+
+
+def test_qnspsa_lane_samples_and_emits_spsa_schedule_knobs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(p3opt, "_ACTIVE_INNER_OPTIMIZER", "QNSPSA")
+    monkeypatch.setattr(p3opt, "_INNER_OPTIMIZER_POLICY_LABEL", "fixed_qnspsa_phase3_v1")
+
+    class _RecordingTrial(_FakeTrial):
+        def __init__(self) -> None:
+            super().__init__()
+            self.float_names: list[str] = []
+
+        def suggest_float(self, name: str, low: float, high: float, log: bool = False) -> float:
+            self.float_names.append(str(name))
+            return super().suggest_float(name, low, high, log=log)
+
+    trial = _RecordingTrial()
+    policy = p3opt.sample_policy_from_trial(trial)
+    command = p3opt.build_static_command(
+        python_bin=sys.executable,
+        spec=_spec("hubbard"),
+        policy=policy,
+        output_json=tmp_path / "result.json",
+    )
+
+    assert policy.inner_optimizer.inner_optimizer == "QNSPSA"
+    assert policy.inner_optimizer.final_optimizer_type == "QNSPSA"
+    for name in ("spsa_a", "spsa_c", "spsa_A", "spsa_alpha", "spsa_gamma"):
+        assert name in trial.float_names
+    _assert_qnspsa_command(command)
+    runtime_payload = {
+        "adapt_vqe": {
+            "adapt_inner_optimizer": "QNSPSA",
+            "adapt_spsa": {
+                "a": float(policy.inner_optimizer.spsa_a),
+                "c": float(policy.inner_optimizer.spsa_c),
+                "A": float(policy.inner_optimizer.spsa_A),
+                "alpha": float(policy.inner_optimizer.spsa_alpha),
+                "gamma": float(policy.inner_optimizer.spsa_gamma),
+            },
+        }
+    }
+    audit = p3opt.build_policy_roundtrip_audit(
+        sampled_params={
+            name: getattr(policy.inner_optimizer, name)
+            for name in ("spsa_a", "spsa_c", "spsa_A", "spsa_alpha", "spsa_gamma")
+        },
+        policy=policy,
+        spec=_spec("hubbard"),
+        emitted_command=command,
+        result_payload=runtime_payload,
+    )
+    rows = {row["knob"]: row for row in audit["rows"]}
+    assert rows["spsa_a"]["status"] == "ok"
 
 
 def test_command_generation_coerces_manual_and_base_optimizer_requests(tmp_path: Path) -> None:
