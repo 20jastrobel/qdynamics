@@ -146,6 +146,7 @@ def test_apply_policy_to_pipeline_args_replaces_existing_values_and_toggles() ->
     )
     assert args.count("--adapt-max-depth") == 1
     assert args[args.index("--adapt-max-depth") + 1] == str(policy.static.adapt_max_depth)
+    assert args[args.index("--phase3-selector-policy") + 1] == "algebraic_nested_v1"
     assert "--phase2-no-batching" in args
     assert "--phase2-enable-batching" not in args
     assert "--adapt-no-repeats" in args
@@ -672,6 +673,7 @@ def test_default_trial_params_warm_start_surface_is_complete() -> None:
         "phase2_batch_target_size",
         "phase1_prune_mode",
         "phase1_prune_policy",
+        "phase3_selector_policy",
         "phase1_prune_amplitude_witness_required",
         "phase1_prune_collapse_ratio",
         "phase1_maturity_cap_min_fraction",
@@ -692,6 +694,8 @@ def test_default_trial_params_warm_start_surface_is_complete() -> None:
         assert key in params
     assert params["inner_optimizer"] == "SPSA"
     assert params["phase1_prune_policy"] == "recoverability_ladder_v1"
+    assert params["phase3_selector_policy"] == "algebraic_nested_v1"
+    assert params["phase2_enable_batching"] is False
     assert "rescue_expand_factor" not in params
 
 
@@ -925,7 +929,8 @@ def test_historical_cli_command_maps_to_trial_params() -> None:
     assert params["adapt_beam_children_per_parent"] == 5
     assert params["adapt_window_size"] == 96
     assert params["adapt_allow_repeats"] is False
-    assert params["phase2_enable_batching"] is True
+    assert params["phase3_selector_policy"] == "algebraic_nested_v1"
+    assert params["phase2_enable_batching"] is False
     assert params["phase1_prune_enabled"] is True
     assert params["phase1_prune_mode"] == "live"
     assert params["phase1_prune_policy"] == "recoverability_ladder_v1"

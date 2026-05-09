@@ -125,6 +125,8 @@ if _ACTIVE_INNER_OPTIMIZER not in _ARCHIVAL_INNER_OPTIMIZERS:
         f"{_ARCHIVAL_INNER_OPTIMIZERS}; got {_ACTIVE_INNER_OPTIMIZER!r}."
     )
 _INNER_OPTIMIZER_POLICY_LABEL = f"fixed_{_ACTIVE_INNER_OPTIMIZER.lower()}_phase3_v1"
+_DEFAULT_PHASE3_SELECTOR_POLICY = "algebraic_nested_v1"
+_PHASE3_SELECTOR_POLICY_CHOICES = (_DEFAULT_PHASE3_SELECTOR_POLICY,)
 _DEFAULT_PHASE1_PRUNE_POLICY = "recoverability_ladder_v1"
 _PHASE1_PRUNE_POLICY_CHOICES = (_DEFAULT_PHASE1_PRUNE_POLICY,)
 _ARCHIVAL_PHASE1_PRUNE_POLICY_CHOICES = (_DEFAULT_PHASE1_PRUNE_POLICY, "legacy_small_angle_v1")
@@ -436,6 +438,7 @@ class StaticScaffoldPolicy:
     adapt_drop_min_depth: int = 16
     adapt_eps_grad: float = 1e-9
     adapt_eps_energy: float = 1e-13
+    phase3_selector_policy: str = _DEFAULT_PHASE3_SELECTOR_POLICY
     phase3_selector_geometry_mode: str = "reduced"
     phase3_novelty_ablation_mode: str = "off"
     phase3_window_relaxation_mode: str = "reduced"
@@ -499,11 +502,27 @@ def _normalize_active_policy(
     static = policy.static
     batch_cap = max(1, int(static.phase2_batch_size_cap))
     batch_target = min(max(1, int(static.phase2_batch_target_size)), int(batch_cap))
-    if batch_cap != int(static.phase2_batch_size_cap) or batch_target != int(static.phase2_batch_target_size):
+    phase3_selector_policy = str(
+        getattr(static, "phase3_selector_policy", _DEFAULT_PHASE3_SELECTOR_POLICY)
+        or _DEFAULT_PHASE3_SELECTOR_POLICY
+    ).strip().lower()
+    if phase3_selector_policy not in set(_PHASE3_SELECTOR_POLICY_CHOICES):
+        phase3_selector_policy = _DEFAULT_PHASE3_SELECTOR_POLICY
+    phase2_enable_batching = bool(static.phase2_enable_batching)
+    if phase3_selector_policy == "algebraic_nested_v1":
+        phase2_enable_batching = False
+    if (
+        batch_cap != int(static.phase2_batch_size_cap)
+        or batch_target != int(static.phase2_batch_target_size)
+        or phase3_selector_policy != str(static.phase3_selector_policy)
+        or phase2_enable_batching != bool(static.phase2_enable_batching)
+    ):
         static = replace(
             static,
             phase2_batch_size_cap=int(batch_cap),
             phase2_batch_target_size=int(batch_target),
+            phase2_enable_batching=bool(phase2_enable_batching),
+            phase3_selector_policy=str(phase3_selector_policy),
         )
     if inner == policy.inner_optimizer and static == policy.static:
         return policy
@@ -994,6 +1013,7 @@ def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) 
     args = _set_option(args, "--phase3-tie-beam-max-branches", static.phase3_tie_beam_max_branches)
     args = _set_option(args, "--phase3-tie-beam-max-late-coordinate", static.phase3_tie_beam_max_late_coordinate)
     args = _set_option(args, "--phase3-tie-beam-min-depth-left", static.phase3_tie_beam_min_depth_left)
+    args = _set_option(args, "--phase3-selector-policy", static.phase3_selector_policy)
     args = _set_option(args, "--phase3-selector-geometry-mode", static.phase3_selector_geometry_mode)
     args = _set_option(args, "--phase3-novelty-ablation-mode", static.phase3_novelty_ablation_mode)
     args = _set_option(args, "--phase3-window-relaxation-mode", static.phase3_window_relaxation_mode)
@@ -2331,6 +2351,7 @@ def default_trial_params(policy_search_profile: str | None = "default") -> dict[
         "phase1_probe_max_positions": 6,
         "phase2_shortlist_fraction": 0.25,
         "phase2_enable_batching": False,
+        "phase3_selector_policy": _DEFAULT_PHASE3_SELECTOR_POLICY,
         "phase2_batch_target_size": 8,
         "phase2_batch_size_cap": 16,
         "phase2_batch_near_degenerate_ratio": 0.98,
@@ -2483,6 +2504,7 @@ def trial_params_from_cli_command(
         "adapt_reopt_policy": "adapt_reopt_policy",
         "adapt_insertion_mode": "adapt_insertion_mode",
         "adapt_rollback_mode": "adapt_rollback_mode",
+        "phase3_selector_policy": "phase3_selector_policy",
         "phase1_prune_policy": "phase1_prune_policy",
         "adapt_inner_optimizer": "inner_optimizer",
     }
@@ -2767,11 +2789,14 @@ def _sanitize_trial_params(
         "adapt_rollback_mode": {"structural", "parameter", "off"},
         "phase1_prune_mode": {"live", "final", "both"},
         "phase1_prune_policy": set(_PHASE1_PRUNE_POLICY_CHOICES),
+        "phase3_selector_policy": set(_PHASE3_SELECTOR_POLICY_CHOICES),
         "inner_optimizer": set(_ARCHIVAL_INNER_OPTIMIZERS),
     }
     defaults = default_trial_params()
     if "phase1_prune_policy" not in out:
         out["phase1_prune_policy"] = _DEFAULT_PHASE1_PRUNE_POLICY
+    if "phase3_selector_policy" not in out:
+        out["phase3_selector_policy"] = _DEFAULT_PHASE3_SELECTOR_POLICY
     for key, choices in categories.items():
         if key in out and out[key] not in choices:
             out[key] = defaults[key]
@@ -2791,6 +2816,8 @@ def _sanitize_trial_params(
             else force_inner_optimizer
         )
         out["inner_optimizer"] = _normalize_fixed_inner_optimizer(effective_force)
+    if str(out.get("phase3_selector_policy", "")).strip().lower() == "algebraic_nested_v1":
+        out["phase2_enable_batching"] = False
     return out
 
 
@@ -3185,6 +3212,20 @@ def build_policy_roundtrip_audit(
                     reason="non_spsa_inner_optimizer",
                 )
             )
+
+    rows.append(
+        _roundtrip_audit_row(
+            knob="phase3_selector_policy",
+            sampled_params=sampled,
+            policy_value=str(static.phase3_selector_policy),
+            emitted_options=emitted_options,
+            parsed_cli_params=parsed_cli_params,
+            result_payload=result_payload,
+            emitted_flag="--phase3-selector-policy",
+            parsed_param_key="phase3_selector_policy",
+            runtime_path="adapt_vqe.continuation.phase3_selector_policy",
+        )
+    )
 
     for key, flag, policy_value, runtime_path in (
         (
