@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the generic exact-bench Qiskit HEA static VQE slice."""
+"""Tests for the generic exact-bench Qiskit HEA static VQE suite."""
 
 from __future__ import annotations
 
@@ -127,17 +127,22 @@ def _fake_spin_boson_context() -> SimpleNamespace:
     )
 
 
-def test_default_static_hea_case_ids_first_slice_only() -> None:
-    assert hea.default_static_hea_case_ids("hubbard") == ("hubbard_L2",)
-    assert hea.default_static_hea_case_ids("ionic_hubbard") == ("ionic_hubbard_L2",)
-    assert hea.default_static_hea_case_ids("extended_hubbard") == ("extended_hubbard_L2",)
-    assert hea.default_static_hea_case_ids("ttprime_hubbard") == ("ttprime_hubbard_L2",)
-    assert hea.default_static_hea_case_ids("spinless_tv") == ("spinless_tv_L2",)
+def test_default_static_hea_case_ids_cover_train_suite() -> None:
+    assert hea.default_static_hea_case_ids("hubbard") == ("hubbard_L2", "hubbard_L3")
+    assert hea.default_static_hea_case_ids("ionic_hubbard") == ("ionic_hubbard_L2", "ionic_hubbard_L3")
+    assert hea.default_static_hea_case_ids("extended_hubbard") == ("extended_hubbard_L2", "extended_hubbard_L3")
+    assert hea.default_static_hea_case_ids("ttprime_hubbard") == ("ttprime_hubbard_L2", "ttprime_hubbard_L3")
+    assert hea.default_static_hea_case_ids("spinless_tv") == ("spinless_tv_L2", "spinless_tv_L3")
     assert hea.default_static_hea_case_ids("spin_boson") == ("spin_boson_L1",)
-    assert hea.default_static_hea_case_ids("bose_hubbard") == ("bose_hubbard_L2",)
-    assert hea.default_static_hea_case_ids("harmonic_kerr_chain") == ("harmonic_kerr_chain_L2",)
+    assert hea.default_static_hea_case_ids("bose_hubbard") == ("bose_hubbard_L2", "bose_hubbard_L3")
+    assert hea.default_static_hea_case_ids("harmonic_kerr_chain") == (
+        "harmonic_kerr_chain_L2",
+        "harmonic_kerr_chain_L3",
+    )
     assert hea.default_static_hea_case_ids("molecular_restricted_closed_shell") == (
         "molecular_restricted_closed_shell_L2",
+        "molecular_restricted_closed_shell_lih_sto3g_L6",
+        "molecular_restricted_closed_shell_h2o_sto3g_L7",
     )
 
 

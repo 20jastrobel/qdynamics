@@ -170,6 +170,15 @@ class CandidateFeatures:
     confidence_factor: float = 1.0
     phase2_raw_overlap_max: float | None = None
     phase2_raw_novelty: float | None = None
+    phase2_novelty_mode: str = "collective_span_v1"
+    phase2_novelty_source: str = "collective_span_v1"
+    phase2_novelty_fallback_reason: str | None = None
+    phase2_span_projection_z: float | None = None
+    phase2_novelty_ridge_used: float | None = None
+    phase2_raw_F_effective: float | None = None
+    phase2_legacy_pairwise_novelty: float | None = None
+    phase2_confidence_applied: bool = False
+    phase2_raw_score_formula: str = "DeltaE_TR_raw * N2 / (1 + K2)"
     phase2_raw_trust_gain: float | None = None
     phase2_raw_score: float | None = None
     phase2_burden_total: float | None = None
@@ -199,8 +208,17 @@ class CandidateFeatures:
     algebraic_lane_relative_health: float | None = None
     algebraic_lane_live: bool | None = None
     nested_refit_window: dict[str, Any] | None = None
+    nested_window_accounting: dict[str, Any] | None = None
+    nested_refit_window_status: str = "policy_inactive"
     inherited_refit_window_indices: list[int] = field(default_factory=list)
     active_post_refit_indices: list[int] = field(default_factory=list)
+    selection_inherited_old_indices: list[int] = field(default_factory=list)
+    optimizer_active_refit_indices: list[int] = field(default_factory=list)
+    optimizer_active_refit_count: int = 0
+    compile_proxy_basis: str = "legacy"
+    compile_proxy_refit_count: int = 0
+    phase3_selector_policy: str = "legacy_phase3_v1"
+    phase3_score_policy: str = "legacy_phase3_v1"
 
 
 @dataclass(frozen=True)
@@ -299,6 +317,18 @@ class PruneDecision:
     amplitude_drop_abs: float | None = None
     amplitude_collapse_ratio: float | None = None
     amplitude_observation_count: int | None = None
+    rung_index: int | None = None
+    rung_kind: str | None = None
+    confidence_model: str = "deterministic_sigma0"
+    confidence_sigma: float = 0.0
+    confidence_upper_regression: float | None = None
+    confidence_guard_ok: bool = True
+    curvature_guard_mode: str = "off"
+    curvature_guard_active: bool = False
+    curvature_guard_ok: bool = True
+    curvature_guard_reason: str = "guard_off"
+    acceptance_source: str = "remove_refit_energy_safety"
+    surrogate_used_for_acceptance: bool = False
 
 
 @dataclass(frozen=True)

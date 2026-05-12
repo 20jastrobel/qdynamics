@@ -572,8 +572,9 @@ def _lane_budget_allocation(
         return budgets
     if lane_budgets is not None:
         for lane in LANES_PHASE1:
-            if grouped.get(lane):
-                budgets[lane] = int(max(0, lane_budgets.get(lane, 0)))
+            available = len(grouped.get(lane, ()))
+            if available > 0:
+                budgets[lane] = int(min(available, max(0, lane_budgets.get(lane, 0))))
         total = sum(budgets.values())
         if total > cap_eff:
             remaining = cap_eff
@@ -601,6 +602,159 @@ def _lane_budget_allocation(
         if not progressed:
             break
     return budgets
+
+
+def algebraic_lane_quota_pressure_budgets(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    cap: int,
+    score_key: str,
+    threshold: float = float("-inf"),
+    pressure: float = 1.0,
+    lane_key: str = "algebraic_lane",
+    lane_abs_threshold: float | None = None,
+    lane_rel_threshold: float = 0.0,
+    tie_break_score_key: str | None = None,
+) -> dict[str, int]:
+    """Allocate deterministic lane budgets from one quota-pressure scalar.
+
+    ``pressure=1`` reserves one slot for every live lane when the cap allows.
+    Lower pressure reserves fewer lanes, then globally refills by score so the
+    strongest lanes can consume more of the shortlist cap.  Returned budgets
+    always sum to ``min(cap, eligible_count)`` unless there are no eligible
+    records, and no lane budget exceeds that lane's available records.
+    """
+
+    cap_eff = int(max(0, cap))
+    budgets = {lane: 0 for lane in LANES_PHASE1}
+    if cap_eff <= 0:
+        return budgets
+    eligible = [
+        dict(record)
+        for record in records
+        if _finite_record_score(record, score_key) >= float(threshold)
+    ]
+    if not eligible:
+        eligible = [dict(record) for record in records]
+    if not eligible:
+        return budgets
+
+    grouped: dict[str, list[dict[str, Any]]] = {lane: [] for lane in LANES_PHASE1}
+    for record in eligible:
+        grouped[_record_lane(record, lane_key)].append(dict(record))
+    for lane in LANES_PHASE1:
+        grouped[lane] = sorted(
+            grouped[lane],
+            key=lambda record: _record_rank_key(
+                record,
+                score_key=score_key,
+                tie_break_score_key=tie_break_score_key,
+            ),
+        )
+
+    lane_health = {
+        lane: (_finite_record_score(grouped[lane][0], score_key, default=0.0) if grouped[lane] else 0.0)
+        for lane in LANES_PHASE1
+    }
+    health_star = max(lane_health.values()) if lane_health else 0.0
+    abs_floor = float(threshold if lane_abs_threshold is None else lane_abs_threshold)
+    rel_floor = float(max(0.0, min(1.0, lane_rel_threshold)))
+    live_lanes: list[str] = []
+    for lane in LANES_PHASE1:
+        if not grouped[lane]:
+            continue
+        rel = float(lane_health[lane] / health_star) if health_star > 0.0 else 0.0
+        if lane_health[lane] >= abs_floor and rel >= rel_floor:
+            live_lanes.append(lane)
+    if not live_lanes:
+        return budgets
+
+    live_records = [row for lane in live_lanes for row in grouped[lane]]
+    target = int(min(cap_eff, len(live_records)))
+    if target <= 0:
+        return budgets
+
+    ranked_lanes = sorted(
+        live_lanes,
+        key=lambda lane: _record_rank_key(
+            grouped[lane][0],
+            score_key=score_key,
+            tie_break_score_key=tie_break_score_key,
+        ),
+    )
+    pressure_val = float(max(0.0, min(1.0, pressure)))
+    reserved_lane_count = int(math.ceil(pressure_val * len(ranked_lanes)))
+    reserved_lane_count = int(min(target, len(ranked_lanes), max(0, reserved_lane_count)))
+    for lane in ranked_lanes[:reserved_lane_count]:
+        budgets[lane] = 1
+
+    remaining = int(target - sum(budgets.values()))
+    globally_ranked = sorted(
+        (
+            record
+            for lane in live_lanes
+            for record in grouped[lane][int(budgets.get(lane, 0)) :]
+        ),
+        key=lambda record: _record_rank_key(
+            record,
+            score_key=score_key,
+            tie_break_score_key=tie_break_score_key,
+        ),
+    )
+    for record in globally_ranked:
+        if remaining <= 0:
+            break
+        lane = _record_lane(record, lane_key)
+        if lane not in live_lanes:
+            continue
+        if budgets[lane] >= len(grouped[lane]):
+            continue
+        budgets[lane] += 1
+        remaining -= 1
+    return budgets
+
+
+def _record_identity(record: Mapping[str, Any]) -> tuple[str, str, int, int]:
+    return (
+        str(record.get("candidate_label", "")),
+        str(record.get("generator_id", "")),
+        int(record.get("candidate_pool_index", -1)),
+        int(record.get("position_id", -1)),
+    )
+
+
+def _global_refill_shortlist(
+    selected: Sequence[Mapping[str, Any]],
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    score_key: str,
+    cap: int,
+    tie_break_score_key: str | None = None,
+) -> list[dict[str, Any]]:
+    cap_eff = int(max(0, cap))
+    out = [dict(row) for row in selected]
+    if cap_eff <= 0:
+        return []
+    target = int(min(cap_eff, len(candidates)))
+    if len(out) >= target:
+        return out[:target]
+    seen = {_record_identity(row) for row in out}
+    for row in sorted(
+        [dict(candidate) for candidate in candidates],
+        key=lambda record: _record_rank_key(
+            record,
+            score_key=score_key,
+            tie_break_score_key=tie_break_score_key,
+        ),
+    ):
+        key = _record_identity(row)
+        if key in seen:
+            continue
+        out.append(dict(row))
+        seen.add(key)
+        if len(out) >= target:
+            break
+    return out
 
 
 def _frontier_take(
@@ -702,6 +856,13 @@ def phase1_lane_shortlist_records(
                 frontier_ratio=float(frontier_ratio),
             )
         )
+    selected = _global_refill_shortlist(
+        selected,
+        filtered,
+        score_key=score_key,
+        cap=cap_eff,
+        tie_break_score_key=tie_break_score_key,
+    )
     if not selected and filtered:
         selected = [
             sorted(
@@ -786,6 +947,7 @@ def phase2_lane_health_shortlist_records(
         lane_budgets=lane_budgets,
     )
     selected: list[dict[str, Any]] = []
+    live_candidates: list[dict[str, Any]] = []
     for lane in LANES_PHASE1:
         if lane not in live_lanes:
             continue
@@ -793,6 +955,7 @@ def phase2_lane_health_shortlist_records(
             row for row in grouped[lane]
             if _finite_record_score(row, score_key) >= float(threshold)
         ]
+        live_candidates.extend(dict(row) for row in candidates)
         selected.extend(
             _frontier_take(
                 candidates,
@@ -801,6 +964,13 @@ def phase2_lane_health_shortlist_records(
                 frontier_ratio=float(frontier_ratio),
             )
         )
+    selected = _global_refill_shortlist(
+        selected,
+        live_candidates,
+        score_key=score_key,
+        cap=cap_eff,
+        tie_break_score_key=tie_break_score_key,
+    )
     if not selected:
         fallback = sorted(
             [dict(row) for row in records],

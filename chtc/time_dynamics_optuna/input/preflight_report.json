@@ -1,82 +1,30 @@
 {
   "clean_staged": true,
   "failed_records": [],
-  "generated_utc": "2026-05-02T19:41:56.095707+00:00",
+  "generated_utc": "2026-05-12T22:21:13.061733+00:00",
   "ok": true,
-  "record_count": 5,
-  "record_list": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/hubbard_hh_prune_recoverability_records.txt",
+  "record_count": 1,
+  "record_list": "chtc/time_dynamics_optuna/input/class_policy_bosonic_retry_records.txt",
   "records": [
     {
-      "artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p2_t8_dt321_prune_recoverability_v1.json",
+      "artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_class_policy_bosonic_A0p6_strict_append_prune_candidate_retry1.json",
       "errors": [],
       "ok": true,
-      "record_id": "td_hubbard_A0p2_t8_dt321_prune_recoverability_v1",
-      "source_artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p2_t8_dt321_prune_recoverability_v1.json",
-      "source_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p2_t8_dt321_prune_recoverability_v1.json",
+      "record_id": "td_class_policy_bosonic_A0p6_strict_append_prune_candidate_retry1",
+      "source_artifact_json": "chtc/generic_time_dynamics_table/input/seed_artifacts_table_lock_available_phase3/spin_boson_A0p6_table_lock_seed.json",
+      "source_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/generic_time_dynamics_table/input/seed_artifacts_table_lock_available_phase3/spin_boson_A0p6_table_lock_seed.json",
       "staged_artifact_exists": true,
-      "staged_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p2_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_size_bytes": 14018288,
-      "study_profile": "append_prune_recoverability_l2_v1",
-      "validation_profile": "generic_exact_v1",
-      "warnings": []
-    },
-    {
-      "artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "errors": [],
-      "ok": true,
-      "record_id": "td_hubbard_A0p6_t8_dt321_prune_recoverability_v1",
-      "source_artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "source_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_exists": true,
-      "staged_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hubbard_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_size_bytes": 14018288,
-      "study_profile": "append_prune_recoverability_l2_v1",
-      "validation_profile": "generic_exact_v1",
-      "warnings": []
-    },
-    {
-      "artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p2_t8_dt321_prune_recoverability_v1.json",
-      "errors": [],
-      "ok": true,
-      "record_id": "td_hh_goodseed_A0p2_t8_dt321_prune_recoverability_v1",
-      "source_artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p2_t8_dt321_prune_recoverability_v1.json",
-      "source_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p2_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_exists": true,
-      "staged_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p2_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_size_bytes": 20003501,
-      "study_profile": "append_prune_recoverability_l2_v1",
-      "validation_profile": "generic_exact_v1",
-      "warnings": []
-    },
-    {
-      "artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "errors": [],
-      "ok": true,
-      "record_id": "td_hh_goodseed_A0p6_t8_dt321_prune_recoverability_v1",
-      "source_artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "source_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_exists": true,
-      "staged_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p6_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_size_bytes": 20003501,
-      "study_profile": "append_prune_recoverability_l2_v1",
-      "validation_profile": "generic_exact_v1",
-      "warnings": []
-    },
-    {
-      "artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p55_w2_tbar4_t8_dt321_prune_recoverability_v1.json",
-      "errors": [],
-      "ok": true,
-      "record_id": "td_hh_goodseed_A0p55_w2_tbar4_t8_dt321_prune_recoverability_v1",
-      "source_artifact_json": "chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p55_w2_tbar4_t8_dt321_prune_recoverability_v1.json",
-      "source_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p55_w2_tbar4_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_exists": true,
-      "staged_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_hh_goodseed_A0p55_w2_tbar4_t8_dt321_prune_recoverability_v1.json",
-      "staged_artifact_size_bytes": 20003501,
-      "study_profile": "append_prune_recoverability_l2_v1",
-      "validation_profile": "generic_exact_v1",
+      "staged_artifact_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/seed_artifacts/td_class_policy_bosonic_A0p6_strict_append_prune_candidate_retry1.json",
+      "staged_artifact_size_bytes": 3573,
+      "study_profile": "strict_qpu_faithful_append_prune_recoverability_v1",
+      "validation_profile": "strict_qpu_faithful",
       "warnings": []
     }
   ],
   "records_path": "/Users/jakestrobel/Documents/Holstein_implementation/Holstein_test_fullclone_3/chtc/time_dynamics_optuna/input/records.tsv",
-  "removed_stale_artifacts": []
+  "removed_stale_artifacts": [
+    "chtc/time_dynamics_optuna/input/seed_artifacts/td_class_policy_bosonic_A0p6_strict_append_prune_candidate_v1.json",
+    "chtc/time_dynamics_optuna/input/seed_artifacts/td_class_policy_fermionic_A0p6_strict_append_prune_candidate_v1.json",
+    "chtc/time_dynamics_optuna/input/seed_artifacts/td_class_policy_mixed_A0p6_strict_append_prune_candidate_v1.json"
+  ]
 }

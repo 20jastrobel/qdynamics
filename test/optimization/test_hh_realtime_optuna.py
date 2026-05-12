@@ -347,9 +347,29 @@ def test_optuna_parser_accepts_generic_and_legacy_strict_profiles() -> None:
     for profile in (
         realtime_optuna._STRICT_QPU_FAITHFUL_RECOVERABILITY_PROFILE,
         realtime_optuna._STRICT_QPU_HH_RECOVERABILITY_PROFILE,
+        realtime_optuna._STRICT_QPU_FAITHFUL_APPEND_PRUNE_PROFILE,
     ):
         args = parser.parse_args(["--artifact-json", "artifact.json", "--study-profile", profile])
         assert args.study_profile == profile
+
+
+def test_optuna_parser_accepts_coarse_class_tuning_surface() -> None:
+    parser = realtime_optuna.build_parser()
+    args = parser.parse_args(
+        [
+            "--artifact-json",
+            "artifact.json",
+            "--tuning-class",
+            "fermionic",
+            "--class-settings-source",
+            "paper_ii_class_tuning_defaults_v1",
+            "--class-settings-output",
+            "class_settings.json",
+        ]
+    )
+    assert args.tuning_class == "fermionic"
+    assert args.class_settings_source == "paper_ii_class_tuning_defaults_v1"
+    assert args.class_settings_output == Path("class_settings.json")
 
 
 @pytest.mark.parametrize(
@@ -396,6 +416,62 @@ def test_strict_qpu_faithful_profile_tokens_are_qpu_faithful_and_exact_free(
     # strictness is enforced by the decision contract, not by disabling
     # measurement-compatible guardrails.
     assert cfg.append_no_harm_guard_enabled is True
+
+
+def test_strict_append_prune_profile_forwards_safe_append_prune_knobs_and_exact_free() -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_APPEND_PRUNE_PROFILE
+    params = _baseline_trial_params(profile=profile)
+    tokens = _build_realtime_tokens(
+        base_cfg=BaseRunConfig(artifact_json=Path("artifact.json"), study_profile=profile),
+        params=params,
+        output_json=Path("out.json"),
+        run_tag="strict_append_prune_trial",
+    )
+
+    assert "--checkpoint-controller-strict-qpu-faithful" in tokens
+    assert tokens[tokens.index("--checkpoint-controller-reference-mode") + 1] == "off"
+    assert tokens[tokens.index("--checkpoint-controller-exact-input-mode") + 1] == "off"
+    assert tokens[tokens.index("--checkpoint-controller-prune-mode") + 1] == "schur_projected_shadow_v1"
+    assert "--checkpoint-controller-prune-projection-mode" in tokens
+    assert "--checkpoint-controller-prune-shadow-enabled" in tokens
+    assert "--checkpoint-controller-append-no-harm-guard-enabled" in tokens
+    assert not any("exact_v1" in token for token in tokens)
+    assert not any("benchmark_exact" in token for token in tokens)
+    assert not any("exact-forecast" in token for token in tokens)
+
+    args = build_realtime_parser().parse_args(tokens)
+    cfg = build_controller_config(args)
+    assert cfg.prune_mode == "schur_projected_shadow_v1"
+    assert cfg.prune_projection_mode == "state_tangent_ls_v1"
+    assert cfg.append_no_harm_guard_enabled is True
+
+
+def test_strict_append_prune_objective_uses_opportunity_gated_shortfalls(tmp_path: Path) -> None:
+    profile = realtime_optuna._STRICT_QPU_FAITHFUL_APPEND_PRUNE_PROFILE
+    payload = _strict_synthetic_payload(family="hubbard", strict_qpu_hh=False)
+    payload["summary"].update({"high_miss_count": 1, "append_count": 0, "prune_count": 0})
+    payload["ledger"][1]["proposed_action_kind"] = "append_candidate"
+    payload["ledger"][2]["prune_candidates"] = [{"coordinate": 0}]
+    output_json = tmp_path / "strict_append_prune.json"
+    output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    _, metrics = _trial_metrics_from_payload(
+        payload=payload,
+        output_json=output_json,
+        base_cfg=BaseRunConfig(
+            artifact_json=Path("artifact.json"),
+            study_profile=profile,
+            t_final=2.0,
+            num_times=3,
+        ),
+    )
+    weights = ObjectiveWeights(append_count=0.08, prune_count=0.05)
+    improved = dict(metrics)
+    improved["append_count"] = 1
+    improved["prune_count"] = 1
+
+    assert metrics["append_opportunity_count"] == 1
+    assert metrics["prune_opportunity_count"] == 1
+    assert _objective_value(metrics, weights) > _objective_value(improved, weights)
 
 
 def test_strict_qpu_faithful_profile_with_drive_forwards_drive_args_and_exact_free() -> None:
@@ -1969,7 +2045,7 @@ def test_append_prune_noharm_profile_exposes_append_cleanup_knobs() -> None:
     assert space["prune_mode"] == ["off", "exact_local_v1"]
     assert space["prune_appended_origin_target_policy"] == ["append_only"]
     assert space["prune_appended_origin_bias_enabled"] == [True]
-    assert space["integrator_condition_max"] == [1.0e12]
+    assert space["integrator_condition_max"] == [1.0e10, 1.0e12, 1.0e14]
     assert False in space["include_tangent_secant_proposal"]
     params = _baseline_trial_params(profile="append_prune_noharm_l2_v1")
     assert params.high_miss_no_admit_policy == "bounded_stay_advance"
@@ -1983,7 +2059,7 @@ def test_append_prune_recoverability_profile_uses_schur_projection_without_prune
     space = _search_space(profile=profile)
     assert space["prune_mode"] == ["off", "schur_projected_shadow_v1"]
     assert space["prune_appended_origin_target_policy"] == ["prefer_append", "bias_only"]
-    assert space["integrator_condition_max"] == [1.0e12]
+    assert space["integrator_condition_max"] == [1.0e10, 1.0e12, 1.0e14]
     assert space["prune_persistence_required"] == [2]
     params = _baseline_trial_params(profile=profile)
     assert params.prune_mode == "schur_projected_shadow_v1"

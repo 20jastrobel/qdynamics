@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import sys
 from pathlib import Path
 
@@ -366,6 +367,209 @@ def _scaffold_context(
         pauli_action_cache={},
     )
     return scaffold_context, h_compiled
+
+
+def _phase2_raw_base_feature(*, sigma_hat: float = 1.0):
+    cost = Phase1CompileCostOracle().estimate(
+        candidate_term_count=1,
+        position_id=0,
+        append_position=0,
+        refit_active_count=1,
+    )
+    mstats = MeasurementCacheAudit().estimate(["x"])
+    return build_candidate_features(
+        stage_name="core",
+        candidate_label="x",
+        candidate_family="core",
+        candidate_pool_index=0,
+        position_id=0,
+        append_position=0,
+        positions_considered=[0],
+        gradient_signed=2.0,
+        metric_proxy=2.0,
+        sigma_hat=float(sigma_hat),
+        refit_window_indices=[0],
+        compile_cost=cost,
+        measurement_stats=mstats,
+        leakage_penalty=0.0,
+        stage_gate_open=True,
+        leakage_gate_open=True,
+        trough_probe_triggered=False,
+        trough_detected=False,
+        cfg=SimpleScoreConfig(z_alpha=0.0),
+        cheap_score_cfg=FullScoreConfig(wD=0.0, wG=0.0, wC=0.0, wP=0.0, wc=0.0),
+    )
+
+
+def test_phase2_collective_span_novelty_penalizes_span_redundancy_missed_by_pairwise() -> None:
+    feat = _phase2_raw_base_feature()
+    cfg = FullScoreConfig(
+        phase2_novelty_mode="collective_span_v1",
+        novelty_eps=1e-12,
+        metric_floor=1e-12,
+        z_alpha=0.5,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+    )
+
+    raw = scoring_mod.phase2_raw_geometry_score(
+        feat,
+        F_raw=2.0,
+        h_raw=0.0,
+        q_window=[1.0, 1.0],
+        Q_window=np.eye(2),
+        cfg=cfg,
+    )
+
+    assert raw["phase2_novelty_mode"] == "collective_span_v1"
+    assert raw["phase2_novelty_source"] == "collective_span_v1"
+    assert raw["phase2_confidence_applied"] is False
+    assert raw["phase2_raw_score_formula"] == "DeltaE_TR_raw * N2 / (1 + K2)"
+    assert raw["phase2_raw_novelty"] < 1e-6
+    assert raw["phase2_legacy_pairwise_novelty"] == pytest.approx(1.0 - 1.0 / np.sqrt(2.0))
+    assert raw["phase2_span_projection_z"] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_phase2_legacy_pairwise_mode_remains_explicit_archival_route() -> None:
+    feat = _phase2_raw_base_feature()
+    cfg = FullScoreConfig(
+        phase2_novelty_mode="legacy_pairwise_v1",
+        novelty_eps=1e-12,
+        metric_floor=1e-12,
+        z_alpha=0.5,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+    )
+
+    raw = scoring_mod.phase2_raw_geometry_score(
+        feat,
+        F_raw=2.0,
+        h_raw=0.0,
+        q_window=[1.0, 1.0],
+        Q_window=np.eye(2),
+        cfg=cfg,
+    )
+
+    assert raw["phase2_novelty_mode"] == "legacy_pairwise_v1"
+    assert raw["phase2_novelty_source"] == "legacy_pairwise_v1"
+    assert raw["phase2_confidence_applied"] is True
+    assert raw["phase2_raw_score_formula"] == "DeltaE_TR_raw * confidence_factor * N2_pairwise / (1 + K2)"
+    assert raw["phase2_raw_novelty"] == pytest.approx(1.0 - 1.0 / np.sqrt(2.0))
+    assert raw["confidence_factor"] == pytest.approx(0.75)
+
+
+def test_phase2_collective_span_empty_window_is_canonical_not_fallback() -> None:
+    feat = _phase2_raw_base_feature()
+    cfg = FullScoreConfig(phase2_novelty_mode="collective_span_v1", novelty_eps=1e-12, metric_floor=1e-12)
+
+    raw = scoring_mod.phase2_raw_geometry_score(
+        feat,
+        F_raw=2.0,
+        h_raw=0.0,
+        q_window=[],
+        Q_window=np.zeros((0, 0)),
+        cfg=cfg,
+    )
+
+    assert raw["phase2_novelty_source"] == "collective_span_empty_window_v1"
+    assert raw["phase2_novelty_fallback_reason"] is None
+    assert raw["phase2_raw_novelty"] == pytest.approx(1.0)
+    assert raw["phase2_novelty_ridge_used"] is None
+    assert raw["phase2_confidence_applied"] is False
+
+
+def test_phase2_collective_span_empty_q_with_malformed_Q_reports_fallback_not_clean_empty_window() -> None:
+    feat = _phase2_raw_base_feature()
+    cfg = FullScoreConfig(phase2_novelty_mode="collective_span_v1", novelty_eps=1e-12, metric_floor=1e-12)
+
+    raw = scoring_mod.phase2_raw_geometry_score(
+        feat,
+        F_raw=2.0,
+        h_raw=0.0,
+        q_window=[],
+        Q_window=np.eye(1),
+        cfg=cfg,
+    )
+
+    assert raw["phase2_novelty_source"] == "legacy_pairwise_fallback_v1"
+    assert raw["phase2_novelty_fallback_reason"] == "q_window_Q_window_shape_mismatch"
+    assert raw["phase2_confidence_applied"] is False
+
+
+def test_phase2_collective_span_fallback_uses_legacy_pairwise_without_confidence() -> None:
+    feat = _phase2_raw_base_feature()
+    cfg = FullScoreConfig(
+        phase2_novelty_mode="collective_span_v1",
+        novelty_eps=1e-12,
+        metric_floor=1e-12,
+        z_alpha=0.5,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+    )
+
+    raw = scoring_mod.phase2_raw_geometry_score(
+        feat,
+        F_raw=2.0,
+        h_raw=0.0,
+        q_window=[1.0],
+        Q_window=np.eye(2),
+        cfg=cfg,
+    )
+
+    assert raw["phase2_novelty_source"] == "legacy_pairwise_fallback_v1"
+    assert raw["phase2_novelty_fallback_reason"] == "q_window_Q_window_shape_mismatch"
+    assert raw["phase2_confidence_applied"] is False
+    assert raw["phase2_raw_novelty"] == pytest.approx(1.0 - 1.0 / np.sqrt(2.0))
+
+
+def test_rescore_candidate_feature_does_not_apply_phase2_confidence_to_canonical_raw_score() -> None:
+    cfg = FullScoreConfig(phase2_novelty_mode="collective_span_v1", z_alpha=0.5)
+    feat = replace(
+        _phase2_raw_base_feature(),
+        confidence_factor=0.75,
+        phase2_raw_score=None,
+        phase2_raw_trust_gain=8.0,
+        phase2_raw_novelty=1.0,
+        phase2_burden_total=2.0,
+        phase2_novelty_mode="collective_span_v1",
+        phase2_confidence_applied=False,
+        phase2_raw_score_formula="DeltaE_TR_raw * N2 / (1 + K2)",
+    )
+
+    rescored = scoring_mod.rescore_candidate_feature(feat, cfg, selector_geometry_mode="raw_exact")
+
+    assert rescored["phase2_raw_recomputed"] is True
+    assert rescored["phase2_raw_score"] == pytest.approx(4.0)
+    assert rescored["selector_score"] == pytest.approx(4.0)
+
+
+def test_rescore_candidate_feature_preserves_existing_phase2_raw_score() -> None:
+    cfg = FullScoreConfig(phase2_novelty_mode="collective_span_v1", z_alpha=0.5)
+    feat = replace(
+        _phase2_raw_base_feature(),
+        confidence_factor=0.75,
+        phase2_raw_score=123.0,
+        phase2_raw_trust_gain=8.0,
+        phase2_raw_novelty=1.0,
+        phase2_burden_total=2.0,
+        phase2_novelty_mode="collective_span_v1",
+        phase2_confidence_applied=False,
+    )
+
+    rescored = scoring_mod.rescore_candidate_feature(feat, cfg, selector_geometry_mode="raw_exact")
+
+    assert rescored["phase2_raw_recomputed"] is False
+    assert rescored["phase2_raw_score"] == pytest.approx(123.0)
+    assert rescored["selector_score"] == pytest.approx(123.0)
 
 
 def test_raw_f_metric_from_state_matches_centered_generator_variance() -> None:

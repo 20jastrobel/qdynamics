@@ -1,0 +1,225 @@
+{
+  "algorithm_ids": [
+    "static_hea_qiskit_vqe",
+    "static_family_informed_vqe",
+    "static_qiskit_adapt_vqe",
+    "static_qubit_qeb_adapt_vqe",
+    "static_tetris_qubit_adapt_vqe",
+    "static_geo_qubit_adapt_vqe",
+    "static_pos_geo_adapt_vqe"
+  ],
+  "include_snake": false,
+  "job_count": 82,
+  "method_labels": {
+    "static_family_informed_vqe": "family-informed VQE",
+    "static_geo_qubit_adapt_vqe": "full-meta metric ADAPT (Geo-style)",
+    "static_hea_qiskit_vqe": "HEA VQE",
+    "static_pos_geo_adapt_vqe": "Pos-Geo-ADAPT-VQE",
+    "static_qiskit_adapt_vqe": "append-only ADAPT",
+    "static_qubit_qeb_adapt_vqe": "Qubit/QEB-ADAPT-VQE",
+    "static_tetris_qubit_adapt_vqe": "TETRIS-ADAPT-VQE"
+  },
+  "paths": {
+    "record_ids_txt": "chtc/phase3_optuna/input/generic_static_table_record_ids.txt",
+    "records_tsv": "chtc/phase3_optuna/input/generic_static_table_records.tsv",
+    "smoke_record_ids_txt": "chtc/phase3_optuna/input/generic_static_table_smoke_record_ids.txt",
+    "smoke_records_tsv": "chtc/phase3_optuna/input/generic_static_table_smoke_records.tsv",
+    "summary_json": "chtc/phase3_optuna/input/generic_static_table_records_summary.json"
+  },
+  "runnable_record_count": 82,
+  "schema": "generic_static_table_chtc_records_v1",
+  "smoke_record_count": 16,
+  "status_by_algorithm": {
+    "static_family_informed_vqe": {
+      "runnable": 10
+    },
+    "static_geo_qubit_adapt_vqe": {
+      "runnable": 10
+    },
+    "static_hea_qiskit_vqe": {
+      "runnable": 22
+    },
+    "static_pos_geo_adapt_vqe": {
+      "runnable": 10
+    },
+    "static_qiskit_adapt_vqe": {
+      "runnable": 10
+    },
+    "static_qubit_qeb_adapt_vqe": {
+      "runnable": 10
+    },
+    "static_tetris_qubit_adapt_vqe": {
+      "runnable": 10
+    }
+  },
+  "table_i": {
+    "algorithm_ids": [
+      "static_hea_qiskit_vqe",
+      "static_family_informed_vqe",
+      "static_qiskit_adapt_vqe",
+      "static_qubit_qeb_adapt_vqe",
+      "static_tetris_qubit_adapt_vqe",
+      "static_geo_qubit_adapt_vqe",
+      "static_pos_geo_adapt_vqe"
+    ],
+    "catalog_algorithm_ids": [
+      "static_hea_qiskit_vqe",
+      "static_family_informed_vqe",
+      "static_qiskit_adapt_vqe",
+      "static_qubit_qeb_adapt_vqe",
+      "static_tetris_qubit_adapt_vqe",
+      "static_geo_qubit_adapt_vqe",
+      "static_pos_geo_adapt_vqe",
+      "static_family_native_adapt_phase3"
+    ],
+    "catalog_families": [
+      "hubbard",
+      "ionic_hubbard",
+      "extended_hubbard",
+      "ttprime_hubbard",
+      "spinless_tv",
+      "molecular_restricted_closed_shell",
+      "bose_hubbard",
+      "harmonic_kerr_chain",
+      "hh",
+      "spin_boson"
+    ],
+    "catalog_method_labels": {
+      "static_family_informed_vqe": "family-informed VQE",
+      "static_family_native_adapt_phase3": "SNAKE",
+      "static_geo_qeb_adapt_vqe": "Geo-ADAPT-VQE (QEB reference)",
+      "static_geo_qubit_adapt_vqe": "full-meta metric ADAPT (Geo-style)",
+      "static_hea_qiskit_vqe": "HEA VQE",
+      "static_pos_geo_adapt_vqe": "Pos-Geo-ADAPT-VQE",
+      "static_qiskit_adapt_vqe": "append-only ADAPT",
+      "static_qubit_qeb_adapt_vqe": "Qubit/QEB-ADAPT-VQE",
+      "static_tetris_qubit_adapt_vqe": "TETRIS-ADAPT-VQE"
+    },
+    "families": [
+      "hubbard",
+      "ionic_hubbard",
+      "extended_hubbard",
+      "ttprime_hubbard",
+      "spinless_tv",
+      "molecular_restricted_closed_shell",
+      "bose_hubbard",
+      "harmonic_kerr_chain",
+      "hh",
+      "spin_boson"
+    ],
+    "method_labels": {
+      "static_family_informed_vqe": "family-informed VQE",
+      "static_geo_qubit_adapt_vqe": "full-meta metric ADAPT (Geo-style)",
+      "static_hea_qiskit_vqe": "HEA VQE",
+      "static_pos_geo_adapt_vqe": "Pos-Geo-ADAPT-VQE",
+      "static_qiskit_adapt_vqe": "append-only ADAPT",
+      "static_qubit_qeb_adapt_vqe": "Qubit/QEB-ADAPT-VQE",
+      "static_tetris_qubit_adapt_vqe": "TETRIS-ADAPT-VQE"
+    },
+    "runnable_case_count_by_method": {
+      "HEA VQE": 22,
+      "Pos-Geo-ADAPT-VQE": 10,
+      "Qubit/QEB-ADAPT-VQE": 10,
+      "TETRIS-ADAPT-VQE": 10,
+      "append-only ADAPT": 10,
+      "family-informed VQE": 10,
+      "full-meta metric ADAPT (Geo-style)": 10
+    },
+    "schema": "table_i_static_benchmark_summary_v1",
+    "status_by_class_method": {
+      "bosonic": {
+        "HEA VQE": {
+          "runnable": 4
+        },
+        "Pos-Geo-ADAPT-VQE": {
+          "runnable": 2
+        },
+        "Qubit/QEB-ADAPT-VQE": {
+          "runnable": 2
+        },
+        "TETRIS-ADAPT-VQE": {
+          "runnable": 2
+        },
+        "append-only ADAPT": {
+          "runnable": 2
+        },
+        "family-informed VQE": {
+          "runnable": 2
+        },
+        "full-meta metric ADAPT (Geo-style)": {
+          "runnable": 2
+        }
+      },
+      "fermion-boson": {
+        "HEA VQE": {
+          "runnable": 5
+        },
+        "Pos-Geo-ADAPT-VQE": {
+          "runnable": 2
+        },
+        "Qubit/QEB-ADAPT-VQE": {
+          "runnable": 2
+        },
+        "TETRIS-ADAPT-VQE": {
+          "runnable": 2
+        },
+        "append-only ADAPT": {
+          "runnable": 2
+        },
+        "family-informed VQE": {
+          "runnable": 2
+        },
+        "full-meta metric ADAPT (Geo-style)": {
+          "runnable": 2
+        }
+      },
+      "fermionic": {
+        "HEA VQE": {
+          "runnable": 13
+        },
+        "Pos-Geo-ADAPT-VQE": {
+          "runnable": 6
+        },
+        "Qubit/QEB-ADAPT-VQE": {
+          "runnable": 6
+        },
+        "TETRIS-ADAPT-VQE": {
+          "runnable": 6
+        },
+        "append-only ADAPT": {
+          "runnable": 6
+        },
+        "family-informed VQE": {
+          "runnable": 6
+        },
+        "full-meta metric ADAPT (Geo-style)": {
+          "runnable": 6
+        }
+      }
+    },
+    "status_by_method": {
+      "HEA VQE": {
+        "runnable": 22
+      },
+      "Pos-Geo-ADAPT-VQE": {
+        "runnable": 10
+      },
+      "Qubit/QEB-ADAPT-VQE": {
+        "runnable": 10
+      },
+      "TETRIS-ADAPT-VQE": {
+        "runnable": 10
+      },
+      "append-only ADAPT": {
+        "runnable": 10
+      },
+      "family-informed VQE": {
+        "runnable": 10
+      },
+      "full-meta metric ADAPT (Geo-style)": {
+        "runnable": 10
+      }
+    },
+    "table_label": "main_condensed Table I / tab:static_claims"
+  }
+}

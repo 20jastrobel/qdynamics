@@ -14,6 +14,8 @@ from pipelines.static_adapt.builders.problem_registry import (
 from pipelines.static_adapt.builders.problem_setup import _HH_STAGED_CONTINUATION_MODES
 from pipelines.static_adapt.engine_support import _resolve_cli_adapt_continuation_mode
 
+_PHASE2_NOVELTY_MODE_CHOICES = ("collective_span_v1", "legacy_pairwise_v1")
+
 
 @dataclass(frozen=True)
 class Phase3OracleGradientConfig:
@@ -954,6 +956,20 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.add_argument("--phase1-prune-min-candidates", type=int, default=1)
     p.add_argument("--phase1-prune-max-candidates", type=int, default=6)
     p.add_argument("--phase1-prune-max-regression", type=float, default=1e-8)
+    p.add_argument(
+        "--phase1-prune-tolerance-mode",
+        choices=["auto", "fixed", "adaptive_v1"],
+        default="auto",
+        help=(
+            "Prune regression tolerance mode. auto keeps legacy small-angle fixed "
+            "and uses adaptive_v1 for recoverability_ladder_v1."
+        ),
+    )
+    p.add_argument("--phase1-prune-tolerance-shot-coeff", type=float, default=0.0)
+    p.add_argument("--phase1-prune-tolerance-screen-coeff", type=float, default=0.01)
+    p.add_argument("--phase1-prune-tolerance-chem", type=float, default=0.0)
+    p.add_argument("--phase1-prune-tolerance-rel-coeff", type=float, default=0.0)
+    p.add_argument("--phase1-prune-tolerance-target-energy", type=float, default=None)
     p.add_argument("--phase1-prune-retained-gain-ratio", type=float, default=0.5)
     p.add_argument("--phase1-prune-protect-steps", type=int, default=2)
     p.add_argument("--phase1-prune-stale-age", type=int, default=2)
@@ -995,6 +1011,24 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         type=int,
         default=12,
         help="Maximum phase-2 shortlist size after cheap screening.",
+    )
+    p.add_argument(
+        "--algebraic-phase2-lane-rel-threshold",
+        type=float,
+        default=0.10,
+        help="Relative lane-health floor for algebraic nested Phase-2 shortlist survival.",
+    )
+    p.add_argument(
+        "--algebraic-phase1-lane-quota-pressure",
+        type=float,
+        default=0.70,
+        help="Quota pressure for algebraic Phase-1 lane budgets; 1 preserves all live lanes when cap allows.",
+    )
+    p.add_argument(
+        "--algebraic-phase2-lane-quota-pressure",
+        type=float,
+        default=0.70,
+        help="Quota pressure for algebraic Phase-2 lane-health budgets; lower values favor global score rank.",
     )
     p.add_argument("--phase1-maturity-cap-min", type=int, default=None)
     p.add_argument("--phase1-maturity-cap-max", type=int, default=None)
@@ -1061,6 +1095,16 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     p.add_argument("--phase2-reuse-ref", type=float, default=1.0)
     p.add_argument("--phase2-family-ref", type=float, default=1.0)
     p.add_argument("--phase2-novelty-eps", type=float, default=1e-6)
+    p.add_argument(
+        "--phase2-novelty-mode",
+        choices=_PHASE2_NOVELTY_MODE_CHOICES,
+        default="collective_span_v1",
+        help=(
+            "Phase-II raw novelty mode. collective_span_v1 is the Math.md canonical "
+            "inherited-window tangent-span residual; legacy_pairwise_v1 restores the old "
+            "pairwise overlap proxy with its historical confidence multiplier."
+        ),
+    )
     p.add_argument("--phase2-cheap-score-eps", type=float, default=1e-12)
     p.add_argument("--phase2-metric-floor", type=float, default=1e-12)
     p.add_argument("--phase2-reduced-metric-collapse-rel-tol", type=float, default=1e-8)
@@ -2207,6 +2251,14 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase1_prune_min_candidates": int(args.phase1_prune_min_candidates),
         "phase1_prune_max_candidates": int(args.phase1_prune_max_candidates),
         "phase1_prune_max_regression": float(args.phase1_prune_max_regression),
+        "phase1_prune_tolerance_mode": str(args.phase1_prune_tolerance_mode),
+        "phase1_prune_tolerance_shot_coeff": float(args.phase1_prune_tolerance_shot_coeff),
+        "phase1_prune_tolerance_screen_coeff": float(args.phase1_prune_tolerance_screen_coeff),
+        "phase1_prune_tolerance_chem": float(args.phase1_prune_tolerance_chem),
+        "phase1_prune_tolerance_rel_coeff": float(args.phase1_prune_tolerance_rel_coeff),
+        "phase1_prune_tolerance_target_energy": (
+            None if args.phase1_prune_tolerance_target_energy is None else float(args.phase1_prune_tolerance_target_energy)
+        ),
         "phase1_prune_retained_gain_ratio": float(args.phase1_prune_retained_gain_ratio),
         "phase1_prune_protect_steps": int(args.phase1_prune_protect_steps),
         "phase1_prune_stale_age": int(args.phase1_prune_stale_age),
@@ -2233,6 +2285,9 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase1_prune_collapse_min_observations": int(args.phase1_prune_collapse_min_observations),
         "phase2_shortlist_fraction": float(args.phase2_shortlist_fraction),
         "phase2_shortlist_size": int(args.phase2_shortlist_size),
+        "algebraic_phase2_lane_rel_threshold": float(args.algebraic_phase2_lane_rel_threshold),
+        "algebraic_phase1_lane_quota_pressure": float(args.algebraic_phase1_lane_quota_pressure),
+        "algebraic_phase2_lane_quota_pressure": float(args.algebraic_phase2_lane_quota_pressure),
         "phase1_maturity_cap_min": None if args.phase1_maturity_cap_min is None else int(args.phase1_maturity_cap_min),
         "phase1_maturity_cap_max": None if args.phase1_maturity_cap_max is None else int(args.phase1_maturity_cap_max),
         "phase2_maturity_cap_min": None if args.phase2_maturity_cap_min is None else int(args.phase2_maturity_cap_min),
@@ -2267,6 +2322,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase2_reuse_ref": float(args.phase2_reuse_ref),
         "phase2_family_ref": float(args.phase2_family_ref),
         "phase2_novelty_eps": float(args.phase2_novelty_eps),
+        "phase2_novelty_mode": str(args.phase2_novelty_mode),
         "phase2_cheap_score_eps": float(args.phase2_cheap_score_eps),
         "phase2_metric_floor": float(args.phase2_metric_floor),
         "phase2_reduced_metric_collapse_rel_tol": float(

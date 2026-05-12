@@ -13,6 +13,11 @@ from pipelines.scaffold.hh_continuation_types import PruneDecision
 
 PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1 = "legacy_small_angle_v1"
 PRUNE_POLICY_RECOVERABILITY_LADDER_V1 = "recoverability_ladder_v1"
+PRUNE_TOLERANCE_AUTO = "auto"
+PRUNE_TOLERANCE_FIXED = "fixed"
+PRUNE_TOLERANCE_ADAPTIVE_V1 = "adaptive_v1"
+PRUNE_CURVATURE_GUARD_OFF = "off"
+PRUNE_CURVATURE_GUARD_CONSERVATIVE_V1 = "conservative_v1"
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,13 @@ class PruneConfig:
     surrogate_psd_floor: float = 1e-12
     surrogate_curvature_eta: float = 1e-8
     surrogate_monotonicity_tol: float = 1e-10
+    tolerance_mode_requested: str = PRUNE_TOLERANCE_AUTO
+    tolerance_mode: str = PRUNE_TOLERANCE_FIXED
+    tolerance_shot_coeff: float = 0.0
+    tolerance_screen_coeff: float = 0.01
+    tolerance_chem: float = 0.0
+    tolerance_rel_coeff: float = 0.0
+    tolerance_target_energy: float | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +96,346 @@ def _normalized_prune_policy(policy: str | None) -> str:
     if raw not in {PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1, PRUNE_POLICY_RECOVERABILITY_LADDER_V1}:
         raise ValueError(f"Unsupported prune policy: {policy}")
     return str(raw)
+
+
+def resolve_prune_tolerance_mode(*, mode: str | None, prune_policy: str | None) -> str:
+    """Resolve public prune tolerance mode to an effective implementation mode.
+
+    ``auto`` follows the manuscript route: adaptive tolerance is active only for
+    recoverability-ladder pruning; legacy small-angle pruning stays fixed unless
+    explicitly overridden.
+    """
+
+    raw = str(mode or PRUNE_TOLERANCE_AUTO).strip().lower()
+    aliases = {
+        "legacy": PRUNE_TOLERANCE_FIXED,
+        "none": PRUNE_TOLERANCE_FIXED,
+        "off": PRUNE_TOLERANCE_FIXED,
+        "adaptive": PRUNE_TOLERANCE_ADAPTIVE_V1,
+        "scale_aware": PRUNE_TOLERANCE_ADAPTIVE_V1,
+        "scale-aware": PRUNE_TOLERANCE_ADAPTIVE_V1,
+    }
+    raw = aliases.get(raw, raw)
+    if raw == PRUNE_TOLERANCE_AUTO:
+        policy_eff = _normalized_prune_policy(prune_policy)
+        return (
+            PRUNE_TOLERANCE_ADAPTIVE_V1
+            if policy_eff == PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+            else PRUNE_TOLERANCE_FIXED
+        )
+    if raw not in {PRUNE_TOLERANCE_FIXED, PRUNE_TOLERANCE_ADAPTIVE_V1}:
+        raise ValueError(f"Unsupported prune tolerance mode: {mode}")
+    return str(raw)
+
+
+def _finite_nonnegative_or_none(value: float | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(out) or out < 0.0:
+        return None
+    return float(out)
+
+
+def compute_prune_regression_tolerance(
+    *,
+    delta_num: float,
+    mode: str,
+    sigma_e: float | None = None,
+    delta_scr: float | None = None,
+    delta_chem: float | None = None,
+    current_energy: float | None = None,
+    target_energy: float | None = None,
+    c_shot: float = 0.0,
+    c_scr: float = 0.0,
+    c_rel: float = 0.0,
+) -> dict[str, Any]:
+    """Compute the scale-aware prune regression tolerance.
+
+    This helper only produces the scalar gate and audit telemetry.  The
+    authoritative delete/no-delete decision remains the remove-refit energy
+    safety check in :func:`apply_pruning` and
+    :func:`recoverability_prune_ladder`.
+    """
+
+    mode_eff = str(mode or PRUNE_TOLERANCE_FIXED).strip().lower()
+    if mode_eff not in {PRUNE_TOLERANCE_FIXED, PRUNE_TOLERANCE_ADAPTIVE_V1}:
+        raise ValueError(f"Unsupported effective prune tolerance mode: {mode}")
+    delta_num_f = _finite_nonnegative_or_none(delta_num)
+    delta_num_f = 0.0 if delta_num_f is None else float(delta_num_f)
+    components: dict[str, dict[str, Any]] = {
+        "delta_num": {
+            "value": float(delta_num_f),
+            "source": "phase1_prune_max_regression",
+        }
+    }
+    dropped: dict[str, str] = {}
+
+    def _add_scaled_component(
+        name: str,
+        *,
+        raw_value: float | None,
+        coeff: float,
+    ) -> None:
+        coeff_f = _finite_nonnegative_or_none(coeff)
+        raw_f = _finite_nonnegative_or_none(raw_value)
+        if coeff_f is None or coeff_f <= 0.0:
+            dropped[name] = "coefficient_zero_or_unavailable"
+            return
+        if raw_f is None or raw_f <= 0.0:
+            dropped[name] = "raw_value_unavailable"
+            return
+        components[name] = {
+            "value": float(coeff_f * raw_f),
+            "raw": float(raw_f),
+            "coeff": float(coeff_f),
+        }
+
+    if mode_eff == PRUNE_TOLERANCE_ADAPTIVE_V1:
+        _add_scaled_component("shot", raw_value=sigma_e, coeff=c_shot)
+        _add_scaled_component("screen", raw_value=delta_scr, coeff=c_scr)
+        chem_f = _finite_nonnegative_or_none(delta_chem)
+        if chem_f is not None and chem_f > 0.0:
+            components["chem"] = {
+                "value": float(chem_f),
+                "source": "explicit_phase1_prune_tolerance_chem",
+            }
+        else:
+            dropped["chem"] = "explicit_value_zero_or_unavailable"
+        coeff_rel_f = _finite_nonnegative_or_none(c_rel)
+        if coeff_rel_f is None or coeff_rel_f <= 0.0:
+            dropped["relative_target"] = "coefficient_zero_or_unavailable"
+        elif current_energy is None or target_energy is None:
+            dropped["relative_target"] = "target_energy_unavailable"
+        else:
+            try:
+                rel_raw = abs(float(current_energy) - float(target_energy))
+            except (TypeError, ValueError):
+                rel_raw = math.nan
+            rel_raw_f = _finite_nonnegative_or_none(rel_raw)
+            if rel_raw_f is None or rel_raw_f <= 0.0:
+                dropped["relative_target"] = "raw_value_unavailable"
+            else:
+                components["relative_target"] = {
+                    "value": float(coeff_rel_f * rel_raw_f),
+                    "raw": float(rel_raw_f),
+                    "coeff": float(coeff_rel_f),
+                }
+    else:
+        dropped.update(
+            {
+                "shot": "fixed_mode",
+                "screen": "fixed_mode",
+                "chem": "fixed_mode",
+                "relative_target": "fixed_mode",
+            }
+        )
+
+    used_name, used_payload = max(
+        components.items(),
+        key=lambda item: float(item[1].get("value", 0.0)),
+    )
+    return {
+        "schema": "prune_regression_tolerance_v1",
+        "mode": str(mode_eff),
+        "effective_tolerance": float(used_payload.get("value", 0.0)),
+        "delta_num": float(delta_num_f),
+        "components": components,
+        "dropped_components": dropped,
+        "used_component": str(used_name),
+    }
+
+
+def evaluate_prune_permission(
+    *,
+    policy: str | None,
+    mode_enabled: bool,
+    has_min_scaffold: bool,
+    mature_open: bool,
+    stable_refit: bool = True,
+    accepted_admission: bool = False,
+    plateau: bool = False,
+    checkpoint_due: bool = False,
+    terminal: bool = False,
+    snr_low_enough: bool = False,
+    snr_adm: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate Prune-0 permission for static ADAPT pruning.
+
+    For the recoverability-ladder policy, low SNR is only a pressure signal; it
+    does not open the deletion cadence.  Legacy small-angle pruning keeps the
+    old low-SNR/checkpoint cadence.
+    """
+
+    policy_eff = _normalized_prune_policy(policy)
+    base_gates = {
+        "mode_enabled": bool(mode_enabled),
+        "has_min_scaffold": bool(has_min_scaffold),
+        "stable_refit": bool(stable_refit),
+        "mature_open": bool(mature_open),
+    }
+    base_ok = bool(all(base_gates.values()))
+    permission_triggers = {
+        "accepted_admission": bool(accepted_admission),
+        "plateau": bool(plateau),
+        "checkpoint_due": bool(checkpoint_due),
+        "terminal": bool(terminal),
+    }
+    pressure_signals = {
+        "snr_low_enough": bool(snr_low_enough),
+        "snr_adm": None if snr_adm is None else float(snr_adm),
+    }
+
+    reason = "open"
+    permission_open = False
+    if not base_ok:
+        for key, value in base_gates.items():
+            if not bool(value):
+                reason = str(key)
+                break
+    elif policy_eff == PRUNE_POLICY_RECOVERABILITY_LADDER_V1:
+        for key in ("accepted_admission", "plateau", "checkpoint_due", "terminal"):
+            if bool(permission_triggers[key]):
+                permission_open = True
+                reason = str(key)
+                break
+        if not permission_open:
+            reason = "awaiting_recoverability_cadence"
+    else:
+        if bool(checkpoint_due):
+            permission_open = True
+            reason = "checkpoint_due"
+        elif bool(snr_low_enough):
+            permission_open = True
+            reason = "legacy_low_snr"
+        else:
+            reason = "legacy_admitted_gain_resolved"
+
+    return {
+        "permission_schema": "static_prune_permission_v1",
+        "permission_policy": str(policy_eff),
+        "permission_open": bool(permission_open),
+        "permission_reason": str(reason),
+        "permission_base_gates": dict(base_gates),
+        "permission_triggers": dict(permission_triggers),
+        "pressure_signals": dict(pressure_signals),
+    }
+
+
+def _normalized_curvature_guard_mode(mode: str | None) -> str:
+    raw = str(mode or PRUNE_CURVATURE_GUARD_OFF).strip().lower()
+    aliases = {
+        "none": PRUNE_CURVATURE_GUARD_OFF,
+        "disabled": PRUNE_CURVATURE_GUARD_OFF,
+        "conservative": PRUNE_CURVATURE_GUARD_CONSERVATIVE_V1,
+        "conservative-v1": PRUNE_CURVATURE_GUARD_CONSERVATIVE_V1,
+    }
+    raw = aliases.get(raw, raw)
+    if raw not in {PRUNE_CURVATURE_GUARD_OFF, PRUNE_CURVATURE_GUARD_CONSERVATIVE_V1}:
+        raise ValueError(f"Unsupported prune curvature guard mode: {mode}")
+    return str(raw)
+
+
+def evaluate_recoverability_curvature_guard(
+    *,
+    rung_index: int,
+    rung_kind: str,
+    confidence_upper_regression: float,
+    regression_threshold: float,
+    mode: str | None = PRUNE_CURVATURE_GUARD_OFF,
+    context: Mapping[str, Any] | None = None,
+    retained_gain: float | None = None,
+    admitted_gain: float | None = None,
+    retained_gain_ratio: float = 0.0,
+) -> dict[str, Any]:
+    """Guard high/curvature-compensated prune rungs.
+
+    The guard is intentionally inactive by default so existing callers preserve
+    behavior.  In conservative mode it only applies to noncommuting/terminal
+    recoverability rungs, and uses the confidence upper regression.
+    """
+
+    mode_eff = _normalized_curvature_guard_mode(mode)
+    ctx = dict(context or {})
+    rung_kind_eff = str(rung_kind or "")
+    rung_kind_key = rung_kind_eff.strip().lower()
+    curvature_compensated = bool(
+        int(rung_index) >= 3
+        or rung_kind_key in {"comm_corr_nc_refit", "terminal_refit"}
+        or "nc" in rung_kind_key
+    )
+    terminal_rung_s4 = bool(int(rung_index) >= 4 or rung_kind_key == "terminal_refit")
+    if mode_eff == PRUNE_CURVATURE_GUARD_OFF or not curvature_compensated:
+        return {
+            "curvature_guard_mode": str(mode_eff),
+            "curvature_guard_active": False,
+            "curvature_guard_ok": True,
+            "curvature_guard_reason": "guard_off" if mode_eff == PRUNE_CURVATURE_GUARD_OFF else "flat_or_commuting_rung",
+            "curvature_compensated_rung": bool(curvature_compensated),
+            "strict_regression_ok": True,
+            "near_terminal_breadth": False,
+            "compression_mode": bool(ctx.get("compression_mode", False)),
+            "terminal_full": bool(ctx.get("terminal_full", False)),
+            "terminal_rung_s4": bool(terminal_rung_s4),
+            "strong_retained_gain_ok": False,
+            "active_window_fraction": float(ctx.get("active_window_fraction", 0.0) or 0.0),
+        }
+
+    upper = float(confidence_upper_regression)
+    threshold = float(max(0.0, regression_threshold))
+    gamma_curv = float(max(0.0, ctx.get("gamma_curv", ctx.get("strict_regression_factor", 0.25))))
+    strict_regression_ok = bool(math.isfinite(upper) and upper <= float(gamma_curv * threshold))
+    active_window_fraction = float(max(0.0, min(1.0, ctx.get("active_window_fraction", 0.0) or 0.0)))
+    near_terminal_threshold = float(max(0.0, min(1.0, ctx.get("near_terminal_window_fraction", 0.75))))
+    near_terminal_breadth = bool(active_window_fraction >= near_terminal_threshold)
+    compression_mode = bool(ctx.get("compression_mode", False))
+    terminal_full = bool(ctx.get("terminal_full", False))
+
+    admitted = None if admitted_gain is None else float(admitted_gain)
+    retained = None if retained_gain is None else float(retained_gain)
+    activation = float(max(0.0, ctx.get("retained_gain_activation", 0.0) or 0.0))
+    strong_ratio = float(max(1.0, ctx.get("strong_retained_gain_ratio", max(1.0, retained_gain_ratio))))
+    strong_retained_gain_ok = bool(
+        admitted is not None
+        and retained is not None
+        and math.isfinite(admitted)
+        and math.isfinite(retained)
+        and admitted > max(activation, 0.0)
+        and retained >= float(strong_ratio * admitted)
+    )
+    reasons = []
+    if strict_regression_ok:
+        reasons.append("strict_regression")
+    if terminal_rung_s4:
+        reasons.append("terminal_rung_s4")
+    if compression_mode:
+        reasons.append("compression_mode")
+    if near_terminal_breadth:
+        reasons.append("compression_broad_window" if compression_mode else "near_terminal_breadth")
+    if terminal_full:
+        reasons.append("terminal_full")
+    if strong_retained_gain_ok:
+        reasons.append("strong_retained_gain")
+    ok = bool(reasons)
+    return {
+        "curvature_guard_mode": str(mode_eff),
+        "curvature_guard_active": True,
+        "curvature_guard_ok": bool(ok),
+        "curvature_guard_reason": str(reasons[0] if reasons else "curvature_compensated_guard_failed"),
+        "curvature_compensated_rung": True,
+        "strict_regression_ok": bool(strict_regression_ok),
+        "near_terminal_breadth": bool(near_terminal_breadth),
+        "compression_mode": bool(compression_mode),
+        "terminal_full": bool(terminal_full),
+        "terminal_rung_s4": bool(terminal_rung_s4),
+        "strong_retained_gain_ok": bool(strong_retained_gain_ok),
+        "active_window_fraction": float(active_window_fraction),
+        "gamma_curv": float(gamma_curv),
+        "strong_retained_gain_ratio": float(strong_ratio),
+    }
 
 
 def cheap_prune_score(*, frozen_regression: float, selector_burden: float) -> float:
@@ -693,6 +1045,8 @@ def _prune_reason(
     retained_ok: bool,
     amplitude_witness_ok: bool,
     amplitude_witness_reason: str | None,
+    curvature_guard_ok: bool = True,
+    curvature_guard_reason: str | None = None,
 ) -> str:
     failures: list[str] = []
     if not bool(safe_regression_ok):
@@ -701,6 +1055,8 @@ def _prune_reason(
         failures.append("retained_gain_below_ratio")
     if not bool(amplitude_witness_ok):
         failures.append(str(amplitude_witness_reason or "amplitude_witness_failed"))
+    if not bool(curvature_guard_ok):
+        failures.append(str(curvature_guard_reason or "curvature_guard_failed"))
     return "accepted" if not failures else "_and_".join(failures)
 
 
@@ -719,6 +1075,8 @@ def recoverability_prune_ladder(
     retained_gain_activation: float | None = None,
     amplitude_witness_by_index: Mapping[int, Mapping[str, Any]] | None = None,
     amplitude_witness_required: bool = False,
+    curvature_guard_mode: str = PRUNE_CURVATURE_GUARD_OFF,
+    curvature_guard_context: Mapping[str, Any] | None = None,
 ) -> tuple[np.ndarray, list[str], list[PruneDecision], float, list[dict[str, Any]]]:
     """Run the static ADAPT recoverability remove-refit ladder.
 
@@ -786,6 +1144,8 @@ def recoverability_prune_ladder(
             trial_energy_f = float(trial_energy)
             regression = float(trial_energy_f - energy0)
             safe_regression_ok = bool(regression <= max_reg)
+            confidence_sigma = 0.0
+            confidence_upper_regression = float(regression)
             retained_gain = (
                 None
                 if retained_reference_energy is None
@@ -799,12 +1159,39 @@ def recoverability_prune_ladder(
             retained_ok = True
             if retained_guard_active and retained_gain is not None and retained_gain_threshold is not None:
                 retained_ok = bool(float(retained_gain) >= float(retained_gain_threshold))
-            accepted = bool(safe_regression_ok) and bool(retained_ok) and bool(amplitude_witness_gate_ok)
+            guard_context = dict(curvature_guard_context or {})
+            if "active_window_fraction" not in guard_context:
+                survivor_count = max(1, len(cur_labels) - 1)
+                guard_context["active_window_fraction"] = float(
+                    min(1.0, max(0.0, len(active_indices) / float(survivor_count)))
+                )
+            if retained_activation is not None and "retained_gain_activation" not in guard_context:
+                guard_context["retained_gain_activation"] = float(retained_activation)
+            curvature_guard = evaluate_recoverability_curvature_guard(
+                rung_index=int(rung_idx),
+                rung_kind=str(rung_kind),
+                confidence_upper_regression=float(confidence_upper_regression),
+                regression_threshold=float(max_reg),
+                mode=str(curvature_guard_mode),
+                context=guard_context,
+                retained_gain=retained_gain,
+                admitted_gain=admitted,
+                retained_gain_ratio=float(retained_gain_ratio),
+            )
+            curvature_guard_ok = bool(curvature_guard.get("curvature_guard_ok", True))
+            accepted = (
+                bool(safe_regression_ok)
+                and bool(retained_ok)
+                and bool(amplitude_witness_gate_ok)
+                and bool(curvature_guard_ok)
+            )
             reason = _prune_reason(
                 safe_regression_ok=bool(safe_regression_ok),
                 retained_ok=bool(retained_ok),
                 amplitude_witness_ok=bool(amplitude_witness_gate_ok),
                 amplitude_witness_reason=amplitude_witness_reason,
+                curvature_guard_ok=bool(curvature_guard_ok),
+                curvature_guard_reason=str(curvature_guard.get("curvature_guard_reason", "")),
             )
             decision = PruneDecision(
                 index=int(original_idx),
@@ -848,6 +1235,18 @@ def recoverability_prune_ladder(
                     if witness.get("observation_count") is None
                     else int(witness.get("observation_count"))
                 ),
+                rung_index=int(rung_idx),
+                rung_kind=str(rung_kind),
+                confidence_model="deterministic_sigma0",
+                confidence_sigma=float(confidence_sigma),
+                confidence_upper_regression=float(confidence_upper_regression),
+                confidence_guard_ok=bool(safe_regression_ok),
+                curvature_guard_mode=str(curvature_guard.get("curvature_guard_mode", curvature_guard_mode)),
+                curvature_guard_active=bool(curvature_guard.get("curvature_guard_active", False)),
+                curvature_guard_ok=bool(curvature_guard_ok),
+                curvature_guard_reason=str(curvature_guard.get("curvature_guard_reason", "")),
+                acceptance_source="remove_refit_energy_safety",
+                surrogate_used_for_acceptance=False,
             )
             decisions.append(decision)
             ladder_rows.append(
@@ -860,6 +1259,11 @@ def recoverability_prune_ladder(
                     "energy_before": float(energy0),
                     "energy_after": float(trial_energy_f),
                     "regression": float(regression),
+                    "paired_energy_regression": float(regression),
+                    "confidence_model": "deterministic_sigma0",
+                    "confidence_sigma": float(confidence_sigma),
+                    "confidence_upper_regression": float(confidence_upper_regression),
+                    "confidence_guard_ok": bool(safe_regression_ok),
                     "regression_threshold": float(max_reg),
                     "safe_regression_ok": bool(safe_regression_ok),
                     "retained_gain": (None if retained_gain is None else float(retained_gain)),
@@ -870,6 +1274,15 @@ def recoverability_prune_ladder(
                     "retained_gain_ok": bool(retained_ok),
                     "amplitude_witness_required": bool(amplitude_witness_required),
                     "amplitude_witness_ok": bool(amplitude_witness_ok),
+                    "curvature_guard_mode": str(curvature_guard.get("curvature_guard_mode", curvature_guard_mode)),
+                    "curvature_guard_active": bool(curvature_guard.get("curvature_guard_active", False)),
+                    "curvature_guard_ok": bool(curvature_guard_ok),
+                    "curvature_guard_reason": str(curvature_guard.get("curvature_guard_reason", "")),
+                    "curvature_compensated_rung": bool(curvature_guard.get("curvature_compensated_rung", False)),
+                    "active_window_fraction": float(curvature_guard.get("active_window_fraction", guard_context.get("active_window_fraction", 0.0))),
+                    "compression_mode": bool(curvature_guard.get("compression_mode", guard_context.get("compression_mode", False))),
+                    "terminal_full": bool(curvature_guard.get("terminal_full", guard_context.get("terminal_full", False))),
+                    "terminal_rung_s4": bool(curvature_guard.get("terminal_rung_s4", False)),
                     "accepted": bool(accepted),
                     "reason": str(reason),
                     "acceptance_source": "remove_refit_energy_safety",

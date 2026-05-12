@@ -10,20 +10,18 @@ import numpy as np
 
 from pipelines.time_dynamics.benchmarks import common
 from pipelines.time_dynamics.benchmarks.common import (
-    _active_hamiltonian_terms,
     _build_layout_for_terms,
     _candidate_pool_completeness,
     _compile_audit_from_resources,
     _compiled_executor_for_terms,
     _copy_theta_by_layout_blocks,
-    _exact_states_for_times,
     _float_or_none,
     _generic_parameter_manifest,
     _max_or_none,
     _metadata_float,
     _metadata_optional_int,
+    _native_hamiltonian_flow,
     _normalize_state,
-    _observable_context_from_runtime_input,
     _prepare_scaffold_state,
     _runtime_variational_bundle,
     _scaffold_resources_for_layouts,
@@ -35,10 +33,10 @@ from pipelines.time_dynamics.benchmarks.common import (
 from pipelines.time_dynamics.dynamics_benchmark_contract import (
     DynamicsBenchmarkCase,
     DynamicsBenchmarkRow,
+    build_dynamics_tuning_provenance,
     json_safe,
 )
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
-from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 
 def _solve_avqds_tangent_step(
@@ -146,19 +144,20 @@ def _build_avqds_payload(
     runtime_input: Any,
     command: Sequence[str],
 ) -> dict[str, Any]:
-    terms = _active_hamiltonian_terms(runtime_input.h_poly)
-    hmat = np.asarray(hamiltonian_matrix(runtime_input.h_poly), dtype=complex)
+    flow = _native_hamiltonian_flow(case, runtime_input)
+    terms = flow.terms_for_interval(float(flow.times[0]), float(flow.times[min(1, len(flow.times) - 1)]))
+    hmat = np.asarray(flow.static_hmat, dtype=complex)
     psi_initial = _normalize_state(runtime_input.psi_initial)
     if hmat.shape[0] != psi_initial.size:
         raise ValueError(
             f"Hamiltonian dimension {hmat.shape} does not match state size {psi_initial.size}"
         )
     current_terms, layout, theta, psi_ref, executor = _runtime_variational_bundle(runtime_input)
-    times = np.linspace(0.0, float(case.t_final), int(case.num_times))
+    times = flow.times
     if int(times.size) < 2:
         raise ValueError("AVQDS comparator requires at least two time points")
-    exact_states = _exact_states_for_times(hmat=hmat, psi_initial=psi_initial, times=times)
-    observable_context = _observable_context_from_runtime_input(runtime_input)
+    exact_states = flow.exact_states
+    observable_context = dict(flow.observable_context or {})
     regularization_lambda = _metadata_float(case, "avqds_regularization_lambda", 1.0e-8, minimum=0.0)
     pinv_relative_cutoff = _metadata_float(case, "avqds_pinv_relative_cutoff", 1.0e-10, minimum=0.0)
     append_threshold = _metadata_float(
@@ -181,7 +180,7 @@ def _build_avqds_payload(
             method_kind="avqds",
             state=current_state,
             exact_state=exact_states[0],
-            hmat=hmat,
+            hmat=flow.hmat_at_time(float(times[0])),
             **observable_context,
             extra={
                 "runtime_parameter_count": int(theta_current.size),
@@ -202,11 +201,12 @@ def _build_avqds_payload(
 
     for interval_index, (left, right) in enumerate(zip(times[:-1], times[1:])):
         dt = float(right - left)
+        hmat_step = flow.hmat_for_interval(float(left), float(right))
         base_theta, base_state, base_fit = _solve_avqds_tangent_step(
             executor=executor,
             psi_ref=psi_ref,
             theta_start=theta_current,
-            hmat=hmat,
+            hmat=hmat_step,
             dt=dt,
             regularization_lambda=regularization_lambda,
             pinv_relative_cutoff=pinv_relative_cutoff,
@@ -242,7 +242,7 @@ def _build_avqds_payload(
                     executor=candidate_executor,
                     psi_ref=psi_ref,
                     theta_start=candidate_theta,
-                    hmat=hmat,
+                    hmat=hmat_step,
                     dt=dt,
                     regularization_lambda=regularization_lambda,
                     pinv_relative_cutoff=pinv_relative_cutoff,
@@ -311,7 +311,7 @@ def _build_avqds_payload(
                 method_kind="avqds",
                 state=current_state,
                 exact_state=exact_states[int(interval_index) + 1],
-                hmat=hmat,
+                hmat=flow.hmat_at_time(float(right)),
                 **observable_context,
                 extra={
                     "runtime_parameter_count": int(theta_current.size),
@@ -347,6 +347,7 @@ def _build_avqds_payload(
     metrics = {
         "method_kind": "avqds",
         "decision_mode": "generic_rhs_tangent_v1",
+        "decision_data_flow": "ideal_mclachlan_tangent_observable_estimator",
         "candidate_pool_complete": True,
         "candidate_pool_completeness": _candidate_pool_completeness(runtime_input),
         "candidate_pool_size": int(len(candidate_pool)),
@@ -359,24 +360,52 @@ def _build_avqds_payload(
         "avqds_state_prep_total": int(state_prep_total),
         "rhs_residual_ratio_final": _float_or_none(rhs_ratios[-1]) if rhs_ratios else None,
         "rhs_residual_ratio_max": _max_or_none(rhs_ratios),
+        "uses_statevector_as_ideal_observable_estimator": True,
         "exact_fields_reporting_only": True,
     }
+    tuning = build_dynamics_tuning_provenance(
+        case=case,
+        algorithm_id=ALGORITHM_ID,
+        settings_kind="comparator",
+        settings_payload={
+            "regularization_lambda": float(regularization_lambda),
+            "pinv_relative_cutoff": float(pinv_relative_cutoff),
+            "append_rhs_residual_ratio_threshold": float(append_threshold),
+            "append_min_residual_ratio_gain": float(append_min_gain),
+            "append_candidate_limit": None if candidate_limit is None else int(candidate_limit),
+        },
+        settings_source=common.metadata_override_settings_source(
+            case,
+            (
+                "avqds_regularization_lambda",
+                "avqds_pinv_relative_cutoff",
+                "avqds_append_rhs_residual_ratio_threshold",
+                "avqds_append_min_residual_ratio_gain",
+                "avqds_append_candidate_limit",
+            ),
+        ),
+        locked=False,
+    )
+    parameter_manifest = _generic_parameter_manifest(
+        case=case,
+        runtime_input=runtime_input,
+        algorithm_id=ALGORITHM_ID,
+        times=times,
+        terms=terms,
+        flow=flow,
+    )
+    parameter_manifest["tuning_provenance"] = dict(tuning)
     return json_safe(
         {
             "schema_version": "generic_avqds_benchmark_v1",
             "case": case.to_dict(),
             "row_contract": {
-                "qpu_faithful": False,
+                "qpu_faithful": True,
                 "exact_assisted": False,
                 "diagnostic": True,
             },
-            "parameter_manifest": _generic_parameter_manifest(
-                case=case,
-                runtime_input=runtime_input,
-                algorithm_id="dyn_avqds",
-                times=times,
-                terms=terms,
-            ),
+            "parameter_manifest": parameter_manifest,
+            "tuning_provenance": tuning,
             "command": list(command),
             "trajectory": trajectory,
             "avqds_steps": avqds_steps,
@@ -390,13 +419,15 @@ def _build_avqds_payload(
                 "route_module": "pipelines.time_dynamics.benchmarks.avqds",
                 "benchmark_only": True,
                 "runner_module": "pipelines.time_dynamics.benchmarks.avqds",
-                "exact_data_policy": "benchmark_exact_reporting_and_offline_row_scoring_only_not_controller_input",
+                "exact_data_policy": "diagnostic_exact_reference_reporting_only_not_tangent_decision",
                 "comparator_kernel": "repo_native_avqds_rhs_tangent",
+                "decision_data_flow": "ideal_mclachlan_tangent_observable_estimator",
                 "controller_paths_called": False,
                 "controller_decisions_modified": False,
                 "exact_reference_controller_inputs": False,
                 "exact_fields_reporting_only": True,
                 "append_scoring_uses_exact_reference": False,
+                "uses_statevector_as_ideal_observable_estimator": True,
             },
         }
     )

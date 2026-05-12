@@ -322,6 +322,50 @@ def _token_value(tokens: Sequence[Any], flag: str) -> str | None:
     return text[idx + 1]
 
 
+_CANDIDATE_EXACT_LEAK_VALUES = {"exact", "exact_v1", "benchmark_exact"}
+
+
+def _validate_strict_class_candidate(
+    record_dir: Path,
+    *,
+    expected_tuning_class: str,
+    result: ValidationResult,
+) -> None:
+    candidate_path = record_dir / "run" / "class_settings_candidate.json"
+    if not candidate_path.exists():
+        result.error(f"strict class-policy candidate missing: {_relative_for_error(candidate_path, record_dir)}")
+        return
+    payload = _load_json(candidate_path)
+    candidate = payload
+    if isinstance(payload, Mapping) and isinstance(payload.get("class_settings_candidate"), Mapping):
+        candidate = payload["class_settings_candidate"]
+    if not isinstance(candidate, Mapping):
+        result.error("strict class-policy candidate is not a JSON object")
+        return
+    if candidate.get("schema") != "dynamics_class_settings_candidate_v1":
+        result.error(f"strict class-policy candidate schema {candidate.get('schema')!r} is not dynamics_class_settings_candidate_v1")
+    if expected_tuning_class and str(candidate.get("tuning_class", "")).strip() != expected_tuning_class:
+        result.error(
+            f"strict class-policy candidate tuning_class {candidate.get('tuning_class')!r} != record {expected_tuning_class!r}"
+        )
+    if str(candidate.get("algorithm_id", "dyn_controller_full")) != "dyn_controller_full":
+        result.error("strict class-policy candidate algorithm_id is not dyn_controller_full")
+    if str(candidate.get("settings_kind", "controller")) != "controller":
+        result.error("strict class-policy candidate settings_kind is not controller")
+    if candidate.get("strict_online_feedback_exact_free") is not True:
+        result.error("strict class-policy candidate strict_online_feedback_exact_free is not true")
+    settings_payload = candidate.get("settings_payload", {})
+    if not isinstance(settings_payload, Mapping):
+        result.error("strict class-policy candidate settings_payload is not a mapping")
+        return
+    for key, value in settings_payload.items():
+        key_text = str(key).strip().lower()
+        if "exact_forecast" in key_text or "exact-v1" in key_text or "exact_v1" in key_text:
+            result.error(f"strict class-policy candidate contains exact-assisted payload key {key!r}")
+        if isinstance(value, str) and value.strip().lower() in _CANDIDATE_EXACT_LEAK_VALUES:
+            result.error(f"strict class-policy candidate payload key {key!r} uses exact-assisted value {value!r}")
+
+
 def _validate_strict_tokens(tokens_path: Path, result: ValidationResult) -> None:
     if not tokens_path.exists():
         result.error(f"strict input_tokens.json missing: {tokens_path}")
@@ -339,10 +383,12 @@ def _validate_strict_tokens(tokens_path: Path, result: ValidationResult) -> None
     if "--checkpoint-controller-strict-qpu-faithful" not in tokens:
         result.error("strict tokens missing --checkpoint-controller-strict-qpu-faithful")
     required_pairs = {
-        "--checkpoint-controller-mode": "oracle_v1",
         "--checkpoint-controller-reference-mode": "off",
         "--checkpoint-controller-exact-input-mode": "off",
     }
+    mode = _token_value(tokens, "--checkpoint-controller-mode")
+    if mode not in {"oracle_v1", "observable_v1"}:
+        result.error(f"strict token --checkpoint-controller-mode expected oracle_v1/observable_v1, got {mode!r}")
     for flag, expected in required_pairs.items():
         actual = _token_value(tokens, flag)
         if actual != expected:
@@ -357,6 +403,28 @@ def _validate_strict_tokens(tokens_path: Path, result: ValidationResult) -> None
 
 
 def _validate_strict(record_dir: Path, record: Mapping[str, Any], summary: Mapping[str, Any], best_obs: Mapping[str, Any] | None, completed: Sequence[Mapping[str, Any]], result: ValidationResult) -> None:
+    strict_append_prune_profile = (
+        str(record.get("study_profile", "")).strip()
+        == "strict_qpu_faithful_append_prune_recoverability_v1"
+    )
+    expected_tuning_class = str(record.get("tuning_class", "")).strip()
+    if expected_tuning_class and str(summary.get("tuning_class", "")).strip() != expected_tuning_class:
+        result.error(
+            f"summary tuning_class {summary.get('tuning_class')!r} != record {expected_tuning_class!r}"
+        )
+    provenance = summary.get("class_tuning_provenance", {})
+    if expected_tuning_class and isinstance(provenance, Mapping):
+        if str(provenance.get("tuning_class", "")).strip() != expected_tuning_class:
+            result.error(
+                "summary class_tuning_provenance.tuning_class "
+                f"{provenance.get('tuning_class')!r} != record {expected_tuning_class!r}"
+            )
+    if strict_append_prune_profile:
+        _validate_strict_class_candidate(
+            record_dir,
+            expected_tuning_class=expected_tuning_class,
+            result=result,
+        )
     min_completed = _as_int(record.get("min_completed_trials"), 1)
     if len(completed) < min_completed:
         result.error(f"completed trial count {len(completed)} < min_completed_trials {min_completed}")
@@ -405,6 +473,20 @@ def _validate_strict(record_dir: Path, record: Mapping[str, Any], summary: Mappi
         exact_keys = sorted(_STRICT_EXACT_FEEDBACK_KEYS.intersection(metrics.keys()))
         if exact_keys:
             result.error(f"trial {trial_number}: strict metrics contain exact-feedback keys {exact_keys}")
+        if strict_append_prune_profile:
+            for key in (
+                "append_opportunity_count",
+                "proposed_append_count",
+                "prune_opportunity_count",
+                "prune_candidate_checkpoint_count",
+                "prune_candidate_count",
+            ):
+                if not _finite(metrics.get(key)):
+                    result.error(f"trial {trial_number}: strict append/prune metric {key!r} is missing or non-finite")
+            if _as_int(metrics.get("append_opportunity_count"), 0) <= 0:
+                result.warnings.append(f"trial {trial_number}: no measured append opportunity was observed")
+            if _as_int(metrics.get("prune_opportunity_count"), 0) <= 0:
+                result.warnings.append(f"trial {trial_number}: no measured prune opportunity was observed")
         output_path = resolve_fetched_path(obs.get("output_json"), record_dir)
         if output_path is None or not output_path.exists():
             result.error(f"trial {trial_number}: output_json missing after remap")

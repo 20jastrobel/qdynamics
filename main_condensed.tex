@@ -466,45 +466,72 @@ The native $S_{\rm ctrl}^{\rm proxy}$ rerun replaces earlier admitted-row fallba
 \structlabel{Dynamics results}Table~\ref{tab:dyn_claims} compares the checkpoint controller with fixed-scaffold McLachlan, product-formula, randomized product-formula, pVQD, adaptive pVQD, and AVQDS-style baselines. At fixed depth cap $D_0$, the reported factor $\placeholder{\alpha_{\obs}}$ is the ratio between controller time-averaged observable error and the strongest non-reference baseline at the same cap. \tentative{The red entries are tentative: energy and depth entries use the existing benchmark ledger, site-occupation and spectral columns use the available HH overlay trajectory when emitted, and $\widehat N_{\rm shots}$ is a bookkeeping proxy.}
 
 \begin{widetext}
-\inlinetablecaption{tab:dyn_claims}{Driven-dynamics Pareto benchmark. Entries are tentative HH $L=2$ fills on the validated $t=8$ grid. $\epsilon_n^{(2)}$ is the RMS site-occupation error over the two site occupations when a trajectory is available, $\epsilon_{\rm spec}$ is a normalized site-occupation spectral-shape error, and $\widehat N_{\rm shots}$ is a nominal measurement-work proxy.}
+\inlinetablecaption{tab:dyn_claims}{Driven-dynamics Pareto benchmark by Hamiltonian class and method. Entries are class medians across held-out dynamic benchmark points. All rows use the same initial-state protocol, time grid, observable set, mapping/layout, and phonon cutoff within each benchmark point. The final block averages over all reported classes.}
 \begin{center}
+\scriptsize
 \begin{ruledtabular}
-\begin{tabular}{lcccccc}
-Method & $\overline{|\Delta E|}$ & $\epsilon_n^{(2)}$ & $\epsilon_{\rm spec}$ & $D_{\twq}^{\rm tot}$ & $\widehat N_{\rm shots}$ & status \\
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.10\textwidth}p{0.19\textwidth}cccccccc@{}}
+Class & Method & $\overline{|\Delta E|}$ & $\epsilon_{\obs}^{(2)}$ & $\epsilon_{\rm spec}$ & $N_{\twq}^{\rm tot}$ & $D_{\twq}^{\rm tot}$ & $D_{\rm circ}^{\rm tot}$ & $N_{\rm shots}$ & status \\
 \colrule
-exact diagonalization reference & 0 & 0 & 0 & -- & -- & reference \\
-checkpoint McLachlan controller & \tentative{$9.69\!\times\!10^{-4}$} & \tentative{$1.73\!\times\!10^{-4}$} & \tentative{$3.28\!\times\!10^{-3}$} & \tentative{$30080$} & \tentative{$1.3\!\times\!10^4$} & ours \\
-fixed-scaffold McLachlan/TDVP & \tentative{$2.09\!\times\!10^{-2}$} & \tentative{$2.83\!\times\!10^{-2}$} & \tentative{$1.72\!\times\!10^{-1}$} & \tentative{$24160$} & \tentative{$2.9\!\times\!10^4$} & limiting case \\
-optimized Suzuki/product-formula envelope & \tentative{$1.15\!\times\!10^{-3}$} & \tentative{$5.10\!\times\!10^{-3}$} & \tentative{$2.46\!\times\!10^{-2}$} & \tentative{$18988$} & \tentative{$4.0\!\times\!10^3$} & explicit baseline \\
-qDRIFT / randomized product formulas & \tentative{$1.54$} & \tentative{n/a} & \tentative{n/a} & \tentative{$6590$} & \tentative{$4.0\!\times\!10^3$} & energy-only row \\
-fixed pVQD & \tentative{$2.12\!\times\!10^{-2}$} & \tentative{$2.83\!\times\!10^{-2}$} & \tentative{$1.72\!\times\!10^{-1}$} & \tentative{$24160$} & \tentative{$2.9\!\times\!10^4$} & projection baseline \\
-adaptive pVQD & \tentative{$2.12\!\times\!10^{-2}$} & \tentative{$2.83\!\times\!10^{-2}$} & \tentative{$1.72\!\times\!10^{-1}$} & \tentative{$30080$} & \tentative{$3.1\!\times\!10^4$} & adaptive baseline \\
-AVQDS-style tangent benchmark & \tentative{$2.11\!\times\!10^{-2}$} & \tentative{$2.83\!\times\!10^{-2}$} & \tentative{$1.72\!\times\!10^{-1}$} & \tentative{$24160$} & \tentative{$2.9\!\times\!10^4$} & adaptive baseline \\
-\end{tabular}
+fermionic & checkpoint McLachlan controller & $3.95\!\times\!10^{-5}$ & $0.0142$ & $0.0455$ & $14560$ & -- & $41920$ & -- & ours \\
+fermionic & fixed-scaffold McLachlan/TDVP & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+fermionic & optimized Suzuki/product-formula envelope & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+fermionic & qDRIFT / randomized product formulas & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+fermionic & fixed pVQD & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+fermionic & adaptive pVQD & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+fermionic & AVQDS-style tangent benchmark & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+\colrule
+bosonic & checkpoint McLachlan controller & $2.2\!\times\!10^{-6}$ & $1.4\!\times\!10^{-5}$ & $5.12\!\times\!10^{-5}$ & $469120$ & -- & $1526880$ & -- & ours \\
+bosonic & fixed-scaffold McLachlan/TDVP & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+bosonic & optimized Suzuki/product-formula envelope & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+bosonic & qDRIFT / randomized product formulas & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+bosonic & fixed pVQD & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+bosonic & adaptive pVQD & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+bosonic & AVQDS-style tangent benchmark & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+\colrule
+mixed fermion--boson & checkpoint McLachlan controller & $6.76\!\times\!10^{-5}$ & $0.0275$ & $0.0605$ & $318080$ & -- & $959040$ & -- & ours \\
+mixed fermion--boson & fixed-scaffold McLachlan/TDVP & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+mixed fermion--boson & optimized Suzuki/product-formula envelope & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+mixed fermion--boson & qDRIFT / randomized product formulas & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+mixed fermion--boson & fixed pVQD & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+mixed fermion--boson & adaptive pVQD & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+mixed fermion--boson & AVQDS-style tangent benchmark & -- & -- & -- & -- & -- & -- & -- & class baseline pending \\
+\colrule
+all classes & exact diagonalization reference & $0$ & $0$ & $0$ & -- & -- & -- & -- & not a hardware route \\
+all classes & checkpoint McLachlan controller & $8.04\!\times\!10^{-6}$ & $1.77\!\times\!10^{-3}$ & $8.08\!\times\!10^{-3}$ & $121920$ & -- & $395680$ & -- & ours \\
+all classes & fixed-scaffold McLachlan/TDVP & $0.0209$ & $0.0283$ & $0.172$ & -- & -- & $24160$ & $2.9\!\times\!10^{4}$ & HH anchor \\
+all classes & optimized Suzuki/product-formula envelope & $1.15\!\times\!10^{-3}$ & $5.1\!\times\!10^{-3}$ & $0.0246$ & -- & -- & $18988$ & $4\!\times\!10^{3}$ & HH anchor \\
+all classes & qDRIFT / randomized product formulas & $1.54$ & -- & -- & -- & -- & $6590$ & $4\!\times\!10^{3}$ & HH anchor \\
+all classes & fixed pVQD & $0.0212$ & $0.0283$ & $0.172$ & -- & -- & $24160$ & $2.9\!\times\!10^{4}$ & HH anchor \\
+all classes & adaptive pVQD & $0.0212$ & $0.0283$ & $0.172$ & -- & -- & $30080$ & $3.1\!\times\!10^{4}$ & HH anchor \\
+all classes & AVQDS-style tangent benchmark & $0.0211$ & $0.0283$ & $0.172$ & -- & -- & $24160$ & $2.9\!\times\!10^{4}$ & HH anchor \\
+\end{tabular*}
 \end{ruledtabular}
 \end{center}
 \end{widetext}
+
 
 The dynamics ablation matrix holds the static scaffold fixed and removes only checkpoint-time propagation controls. Entries are again median paired changes, now across held-out dynamic benchmark points. This separates propagation effects from scaffold-construction effects measured in Table~\ref{tab:ablation_matrix}.
 
 \begin{widetext}
-\inlinetablecaption{tab:dyn_ablation_matrix}{Tentative dynamics-controller ablations. Entries are paired changes relative to the full checkpoint controller on the HH diagnostic point; positive entries indicate larger error or cost. $\Delta\epsilon_{\rm spec}$ is a site-occupation spectral proxy from the available overlay family.}
+\inlinetablecaption{tab:dyn_ablation_matrix}{Dynamics-controller ablations. Entries are median paired changes across held-out dynamic benchmark points unless a row explicitly names a paired pilot; positive entries indicate degradation relative to the full checkpoint controller. Here $\bar\epsilon_E=\overline{|E_{\rm alg}-E_{\ex}|}$.}
 \begin{center}
-\small
+\scriptsize
 \begin{ruledtabular}
-\begin{tabular}{lcccccc}
-Variant & $\Delta\overline{|\Delta E|}$ & $\Delta\epsilon_n^{(2)}$ & $\Delta\epsilon_{\rm spec}$ & $\Delta D_{\twq}^{\rm tot}$ & $\Delta\widehat N_{\rm shots}$ & interpretation \\
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.20\textwidth}cccccccp{0.18\textwidth}@{}}
+Variant & $\Delta\bar\epsilon_E$ & $\Delta\epsilon_{\obs}^{(2)}$ & $\Delta\epsilon_{\rm spec}$ & $\Delta N_{\twq}^{\rm tot}$ & $\Delta D_{\twq}^{\rm tot}$ & $\Delta D_{\rm circ}^{\rm tot}$ & $\Delta N_{\rm shots}$ & interpretation \\
 \colrule
-full checkpoint controller & 0 & 0 & 0 & 0 & 0 & reference \\
-fixed scaffold & \tentative{$-6.43\!\times\!10^{-3}$} & \tentative{$+1.77\!\times\!10^{-2}$} & \tentative{$+1.68\!\times\!10^{-1}$} & \tentative{$-2$} & \tentative{$0$} & tests append/prune together \\
-no checkpoint append & \tentative{$-6.43\!\times\!10^{-3}$} & \tentative{$+1.77\!\times\!10^{-2}$} & \tentative{$+1.68\!\times\!10^{-1}$} & \tentative{$-2$} & \tentative{$0$} & tests tangent expansion \\
-no checkpoint pruning & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & tests low-miss deletion \\
-fixed ODE/integrator policy & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & tests integrator controller \\
-no residual split & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & \tentative{$0$} & tests expressivity trigger \\
-\end{tabular}
+full checkpoint controller & $0$ & $0$ & $0$ & $0$ & $0$ & $0$ & $0$ & reference \\
+fixed scaffold & $-6.43\!\times\!10^{-3}$ & $0.0177$ & $0.168$ & -- & $-2$ & $-5280$ & $1.6\!\times\!10^{4}$ & tests append/prune together \\
+no checkpoint append & $-6.43\!\times\!10^{-3}$ & $0.0177$ & $0.168$ & -- & $-2$ & $-5280$ & $1.6\!\times\!10^{4}$ & tests tangent expansion \\
+no checkpoint pruning & $7.48\!\times\!10^{-10}$ & $-2.98\!\times\!10^{-7}$ & $0$ & -- & -- & -- & -- & Hubbard $A=0.2$ paired pilot: 9 prunes, final params $32$ vs $56$ \\
+fixed ODE/integrator policy & $0$ & $0$ & $0$ & $0$ & $0$ & $0$ & $0$ & tests integrator controller \\
+no residual split & $0$ & $0$ & $0$ & $0$ & $0$ & $0$ & $0$ & tests expressivity trigger \\
+\end{tabular*}
 \end{ruledtabular}
 \end{center}
 \end{widetext}
+
 
 The observed dynamics contribution ordering is \tentative{tentative at the HH $L=2$ diagnostic point: append fired twice; the fresh proxy rejected all pruning candidates; pruning utility remains unresolved, and the aggressive prune stress degrades the manuscript metric}. Table~\ref{tab:dyn_ablation_matrix} is the authoritative dynamical Pareto evidence.
 

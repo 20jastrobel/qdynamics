@@ -1,0 +1,19 @@
+{
+  "boson_cutoff": 1,
+  "created_by": "agent",
+  "exact_reference_boson_cutoff": 0,
+  "families": [
+    "hh",
+    "spin_boson"
+  ],
+  "full_record_id": "routeA_spsa_mixed_hhL2_spinbosonL1_nph1_train_smallrobust_target5e5_v1",
+  "historical_ledger": null,
+  "n_trials_full": 48,
+  "objective": "mixed canonical Route A, same-cutoff L/nph train route",
+  "route": "A_current_collective",
+  "selection_note": "sizes intentionally blank because spin_boson is registry-supported at L=1 while HH train remains L=2 through canonical_lane=mixed, canonical_lane_stage=train",
+  "smoke_record_id": "routeA_spsa_mixed_hhL2_spinbosonL1_nph1_train_smoke_v1",
+  "source_record_id": "tripartite_spsa_A_current_collective_mixed_smallrobust_target5e5_v1",
+  "target_abs_delta_e": 5e-05,
+  "warm_start_note": "Historical ledger file is absent in this checkout; run uses oracle-summary warm starts from chtc/phase3_optuna/input/global_oracle_summaries/current."
+}

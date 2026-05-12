@@ -284,9 +284,16 @@ def test_no_append_variant_uses_append_disabled_cli_and_diagnostic_exact_only(
     assert row["provenance"]["controller_exact_input_mode"] == "off"
     assert row["provenance"]["diagnostic_exact_reference_mode"] == "benchmark_exact"
     assert row["provenance"]["exact_references_reporting_only"] is True
+    assert row["provenance"]["tuning_granularity"] == "coarse_hamiltonian_class"
+    assert row["provenance"]["source_table_class"] == "fermionic_lattice"
+    assert row["provenance"]["tuning_class"] == "fermionic"
+    assert row["provenance"]["controller_settings_id"] == row["provenance"]["settings_id"]
+    assert row["provenance"]["static_scaffold_scope"] == "benchmark_point"
+    assert row["provenance"]["class_tuned_result_locked"] is False
     assert row["table_fields"]["table_status_label"] == "no append"
     raw = json.loads((tmp_path / "no_append" / "raw_payload.json").read_text(encoding="utf-8"))
     assert raw["row_contract"] == {"qpu_faithful": True, "exact_assisted": False, "diagnostic": True}
+    assert raw["parameter_manifest"]["tuning_provenance"]["settings_id"] == row["provenance"]["settings_id"]
 
 
 def test_ablation_matrix_retains_failed_variant_and_table_skip_behavior(
@@ -319,3 +326,118 @@ def test_ablation_matrix_retains_failed_variant_and_table_skip_behavior(
     assert failed_table_row["paired_full_status"] == "completed"
     assert failed_table_row["delta_mean_abs_energy_total_error_disabled_minus_full"] is None
     assert (tmp_path / "matrix" / "tab_dyn_ablation_matrix.json").exists()
+
+
+def test_ablation_runner_inherits_locked_full_policy_before_no_append_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    settings_manifest = tmp_path / "class_settings.json"
+    settings_manifest.write_text(
+        json.dumps(
+            {
+                "schema": "dynamics_class_settings_lock_manifest_v1",
+                "lock_status": "locked",
+                "settings": [
+                    {
+                        "tuning_class": "fermionic",
+                        "algorithm_id": "dyn_controller_full",
+                        "settings_kind": "controller",
+                        "variant_id": "full_controller",
+                        "settings_source": "unit_class_optuna_v1",
+                        "class_tuned_result_locked": True,
+                        "settings_payload": {
+                            "miss_threshold": 0.37,
+                            "gain_ratio_threshold": 0.013,
+                            "append_enabled": True,
+                            "prune_mode": "schur_projected_shadow_v1",
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    captured = {}
+
+    def fake_run_from_args(args):
+        captured["args"] = args
+        return _strict_payload(append_count=0, prune_count=1)
+
+    monkeypatch.setattr(ablate.realtime, "run_from_args", fake_run_from_args)
+    case = ablate.with_class_settings_lock_manifest(
+        _case(tmp_path),
+        manifest_path=settings_manifest,
+        require_locked=True,
+    )
+
+    row = ablate.run_generic_controller_ablation_row(
+        case=case,
+        variant_id="no_append",
+        output_dir=tmp_path / "no_append_locked",
+    ).to_dict()
+
+    assert captured["args"].checkpoint_controller_miss_threshold == pytest.approx(0.37)
+    assert captured["args"].checkpoint_controller_gain_ratio_threshold == pytest.approx(0.013)
+    assert captured["args"].checkpoint_controller_append_enabled is False
+    assert row["provenance"]["ablation_base_policy_algorithm_id"] == "dyn_controller_full"
+    assert row["provenance"]["ablation_base_policy_variant_id"] == "full_controller"
+    assert row["provenance"]["class_tuned_result_locked"] is True
+    assert row["provenance"]["settings_source"] == "unit_class_optuna_v1"
+
+
+def test_ablation_runner_applies_class_locked_controller_cli_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    settings_manifest = tmp_path / "class_settings.json"
+    settings_manifest.write_text(
+        json.dumps(
+            {
+                "schema": "dynamics_class_settings_lock_manifest_v1",
+                "lock_status": "locked",
+                "settings": [
+                    {
+                        "tuning_class": "fermionic",
+                        "algorithm_id": "dyn_controller_full",
+                        "settings_kind": "controller",
+                        "variant_id": "full_controller",
+                        "settings_source": "unit_class_optuna_v1",
+                        "class_tuned_result_locked": True,
+                        "settings_payload": {
+                            "miss_threshold": 0.37,
+                            "gain_ratio_threshold": 0.013,
+                            "append_enabled": True,
+                            "prune_mode": "schur_projected_shadow_v1",
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    captured = {}
+
+    def fake_run_from_args(args):
+        captured["args"] = args
+        return _strict_payload(append_count=1, prune_count=1)
+
+    monkeypatch.setattr(ablate.realtime, "run_from_args", fake_run_from_args)
+    case = ablate.with_class_settings_lock_manifest(
+        _case(tmp_path),
+        manifest_path=settings_manifest,
+        require_locked=True,
+    )
+
+    row = ablate.run_generic_controller_ablation_row(
+        case=case,
+        variant_id="full_controller",
+        output_dir=tmp_path / "full_locked",
+    ).to_dict()
+
+    assert captured["args"].checkpoint_controller_miss_threshold == pytest.approx(0.37)
+    assert captured["args"].checkpoint_controller_gain_ratio_threshold == pytest.approx(0.013)
+    assert captured["args"].checkpoint_controller_append_enabled is True
+    assert row["provenance"]["class_tuned_result_locked"] is True
+    assert row["provenance"]["settings_source"] == "unit_class_optuna_v1"
+    assert row["provenance"]["same_seed_comparator_group_id"] == "unit_hubbard"

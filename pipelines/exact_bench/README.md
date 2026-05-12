@@ -17,8 +17,10 @@ for benchmarking the hardcoded quantum algorithms.
 | `cross_check_suite.py` | Exact benchmark matrix across ansatz/VQE modes with JSON/PDF outputs |
 | `hh_static_ground_state_benchmark.py` | Static/no-drive HH ground-state matrix runner with normalized row/proxy sidecars |
 | `generic_static_hea_qiskit_vqe.py` | First-slice Hamiltonian-generic external HEA VQE row for one feasible non-HH case per family (`hubbard_L2`, `ionic_hubbard_L2`, `extended_hubbard_L2`, `ttprime_hubbard_L2`, `spinless_tv_L2`, `spin_boson_L1`, `bose_hubbard_L2`, `harmonic_kerr_chain_L2`, and H2 `molecular_restricted_closed_shell_L2`), using optional benchmark-local Qiskit state preparation plus repo-native VQE minimization; fixed-count and truncated-boson leakage diagnostics are reporting-only after optimization |
+| `generic_static_qiskit_adapt_vqe.py` | Exact-bench-only Qiskit Algorithms AdaptVQE append-only ADAPT reference row for one generic static first-slice case per non-HH family; Hamiltonian Pauli terms become unit-coefficient operator-pool entries, exact references are reporting-only after optimization, and Phase3/SNAKE/static_adapt controller code is not called |
 | `generic_static_ed_reference.py` | Hamiltonian-generic static ED reference row over existing `ResolvedProblemContext.exact_target.resolve_energy(...)`, with molecular dense-resource guards |
 | `qiskit_hea_adapter.py` | Lazy optional Qiskit HEA statevector adapter, isolated to exact-benchmark paths |
+| `qiskit_adaptvqe_adapter.py` | Lazy optional Qiskit/qiskit-algorithms AdaptVQE imports plus repo Pauli-polynomial conversion helpers, isolated to exact-benchmark paths |
 | `qnspsa_reference.py` | Lazy optional Qiskit QNSPSA benchmark/reference sanity harness; exact-bench only |
 | `external_adapt/` | Benchmark-local provenance/fetch/adapter scaffold for external ADAPT competitors; keeps CEO/TETRIS/Overlap rows separate from Phase3 |
 | `hh_noise_hardware_validation.py` | HH noisy/hardware-facing validation runner |
@@ -44,5 +46,7 @@ Example:
 External ADAPT implementations are treated as benchmark inputs, not production
 dependencies.  The `external_adapt/` package stores the reference catalog and
 fetch helpers; third-party checkouts live outside the repo by default under
-`~/.cache/holstein_external_competitors/`.  CEO, TETRIS, and Overlap-ADAPT rows
-remain explicit skips until a conformance-tested adapter is wired.
+`~/.cache/holstein_external_competitors/`.  CEO and TETRIS public-code rows are
+wired for the Hubbard first slice only; Overlap-ADAPT remains request-only /
+explicitly skipped.  Do not emulate CEO, TETRIS, QEB, or Geo-style competitors
+by toggling Phase3/static_adapt controller policies.

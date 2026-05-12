@@ -31,7 +31,8 @@ Note: the overnight postprocessor collected `86` benchmark rows. The Chapter 17A
 - Dynamics `state_at_time_2q/depth/size` and `full_horizon_horizon_2q/full_horizon_depth_serial` are compiled circuit-cost fields where available.
 - Current dynamics benchmark rows do not emit shot counts; treat shot accounting as a follow-up instrumentation task, not as present data.
 - Static algorithm IDs ending in `_legacy` use `continuation_mode="legacy"`. They are archival/compatibility ADAPT baselines, not the current manuscript `phase3_v1` route.
-- Static algorithm IDs ending in `_phase3` use `continuation_mode="phase3_v1"`, but the named CEO/TETRIS/Overlap variants are benchmark variants of the Phase 3 selector, not automatically the exact public manuscript route.
+- Static algorithm IDs ending in `_phase3` use `continuation_mode="phase3_v1"` only for the project controller and explicit append-only ADAPT limit rows. CEO/TETRIS/Overlap are **not** emulated through Phase3; they remain skipped until independently implemented as genuine external benchmark routes.
+- `static_hea_qiskit_vqe` now has a first non-HH external slice for `hubbard_L2`: Qiskit supplies only the benchmark-local HEA state preparation, the repo-native VQE objective/minimizer is used, and exact references are reporting-only after optimization.
 - Several dynamics comparators are explicitly diagnostic/non-QPU-faithful. Do not describe exact-assisted or exact-trained rows as strict NISQ/QPU-faithful algorithms.
 - qDRIFT rows should be treated as stochastic diagnostics unless an ensemble/budget sweep is cited. The original `s=16, seed=7` row is a low-budget pilot, not a representative qDRIFT envelope.
 

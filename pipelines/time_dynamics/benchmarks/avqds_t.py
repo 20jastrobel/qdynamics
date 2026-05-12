@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Repo-native AVQDS(T) target-tangent generic dynamics benchmark.
 
-This is an exact-assisted/spec-faithful comparator only.  Exact interval targets
-are used to build target tangents for comparator scoring; no production
-controller decisions are called or modified.
+The target tangent is built from a product-formula circuit step applied to the
+current prepared state.  Exact ED/reference trajectories are diagnostics only.
 """
 
 from __future__ import annotations
@@ -16,21 +15,20 @@ import numpy as np
 from pipelines.time_dynamics.benchmarks import common
 from pipelines.time_dynamics.benchmarks.avqds import _candidate_indices_for_avqds
 from pipelines.time_dynamics.benchmarks.common import (
-    _active_hamiltonian_terms,
+    _apply_product_formula_step,
     _build_layout_for_terms,
     _candidate_pool_completeness,
     _compile_audit_from_resources,
     _compiled_executor_for_terms,
+    _compiled_pauli_actions_by_label,
     _copy_theta_by_layout_blocks,
-    _exact_step_from_eigendecomp,
-    _exact_states_for_times,
     _float_or_none,
     _generic_parameter_manifest,
     _max_or_none,
     _metadata_float,
     _metadata_optional_int,
+    _native_hamiltonian_flow,
     _normalize_state,
-    _observable_context_from_runtime_input,
     _prepare_scaffold_state,
     _runtime_variational_bundle,
     _scaffold_resources_for_layouts,
@@ -42,10 +40,10 @@ from pipelines.time_dynamics.benchmarks.common import (
 from pipelines.time_dynamics.dynamics_benchmark_contract import (
     DynamicsBenchmarkCase,
     DynamicsBenchmarkRow,
+    build_dynamics_tuning_provenance,
     json_safe,
 )
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
-from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 ALGORITHM_ID = "dyn_avqds_t"
 
@@ -156,8 +154,9 @@ def _build_avqds_t_payload(
     runtime_input: Any,
     command: Sequence[str],
 ) -> dict[str, Any]:
-    terms = _active_hamiltonian_terms(runtime_input.h_poly)
-    hmat = np.asarray(hamiltonian_matrix(runtime_input.h_poly), dtype=complex)
+    flow = _native_hamiltonian_flow(case, runtime_input)
+    terms = flow.terms_for_interval(float(flow.times[0]), float(flow.times[min(1, len(flow.times) - 1)]))
+    hmat = np.asarray(flow.static_hmat, dtype=complex)
     psi_initial = _normalize_state(runtime_input.psi_initial)
     if hmat.shape[0] != psi_initial.size:
         raise ValueError(
@@ -165,16 +164,18 @@ def _build_avqds_t_payload(
         )
     current_terms, layout, theta, psi_ref, executor = _runtime_variational_bundle(runtime_input)
     candidate_pool = tuple(getattr(runtime_input, "candidate_pool_terms", ()) or ())
-    times = np.linspace(0.0, float(case.t_final), int(case.num_times))
+    times = flow.times
     if int(times.size) < 2:
         raise ValueError("AVQDS-T comparator requires at least two time points")
-    exact_states = _exact_states_for_times(hmat=hmat, psi_initial=psi_initial, times=times)
-    observable_context = _observable_context_from_runtime_input(runtime_input)
-    hermitian = 0.5 * (hmat + hmat.conj().T)
-    evals, evecs = np.linalg.eigh(hermitian)
+    exact_states = flow.exact_states
+    observable_context = dict(flow.observable_context or {})
+    action_by_label: dict[str, Any] = {}
 
     regularization_lambda = _metadata_float(case, "avqds_t_regularization_lambda", 1.0e-8, minimum=0.0)
     pinv_relative_cutoff = _metadata_float(case, "avqds_t_pinv_relative_cutoff", 1.0e-10, minimum=0.0)
+    target_order = _metadata_optional_int(case, "avqds_t_target_product_formula_order", 2, minimum=1)
+    if target_order is None:
+        target_order = 2
     append_threshold = _metadata_float(
         case,
         "avqds_t_append_target_tangent_residual_ratio_threshold",
@@ -194,7 +195,7 @@ def _build_avqds_t_payload(
             method_kind="avqds_t",
             state=current_state,
             exact_state=exact_states[0],
-            hmat=hmat,
+            hmat=flow.hmat_at_time(float(times[0])),
             **observable_context,
             extra={
                 "runtime_parameter_count": int(theta_current.size),
@@ -215,11 +216,15 @@ def _build_avqds_t_payload(
 
     for interval_index, (left, right) in enumerate(zip(times[:-1], times[1:])):
         dt = float(right - left)
-        target = _exact_step_from_eigendecomp(
-            evals=evals,
-            evecs=evecs,
+        terms_step = flow.terms_for_interval(float(left), float(right))
+        for label, action in _compiled_pauli_actions_by_label(terms_step).items():
+            action_by_label.setdefault(str(label), action)
+        target = _apply_product_formula_step(
+            terms=terms_step,
+            action_by_label=action_by_label,
             psi=current_state,
-            dt=dt,
+            dt=float(dt),
+            order=int(target_order),
         )
         base_theta, base_state, base_fit = _solve_avqds_t_target_tangent_step(
             executor=executor,
@@ -309,6 +314,8 @@ def _build_avqds_t_payload(
             "dt": float(dt),
             "append_accepted": bool(append_accepted),
             "append_candidate_evaluations": int(candidate_eval_count),
+            "target_policy": "product_formula_circuit_step",
+            "target_product_formula_order": int(target_order),
             "append_target_tangent_residual_ratio_threshold": float(append_threshold),
             "append_min_residual_ratio_gain": float(append_min_gain),
             **fit,
@@ -334,7 +341,7 @@ def _build_avqds_t_payload(
                 method_kind="avqds_t",
                 state=current_state,
                 exact_state=exact_states[int(interval_index) + 1],
-                hmat=hmat,
+                hmat=flow.hmat_at_time(float(right)),
                 **observable_context,
                 extra={
                     "runtime_parameter_count": int(theta_current.size),
@@ -369,7 +376,8 @@ def _build_avqds_t_payload(
     )
     metrics = {
         "method_kind": "avqds_t",
-        "decision_mode": "generic_exact_target_tangent_v1",
+        "decision_mode": "generic_product_formula_target_tangent_v1",
+        "decision_data_flow": "ideal_target_tangent_estimator_for_product_formula_target_circuit",
         "candidate_pool_complete": True,
         "candidate_pool_completeness": _candidate_pool_completeness(runtime_input),
         "candidate_pool_size": int(len(candidate_pool)),
@@ -382,26 +390,59 @@ def _build_avqds_t_payload(
         "avqds_t_state_prep_total": int(state_prep_total),
         "target_tangent_residual_ratio_final": _float_or_none(residual_ratios[-1]) if residual_ratios else None,
         "target_tangent_residual_ratio_max": _max_or_none(residual_ratios),
-        "exact_tangent_target_depends_on_exact_interval_propagation": True,
-        "append_scoring_uses_exact_reference": True,
-        "exact_fields_reporting_only": False,
+        "exact_tangent_target_depends_on_exact_interval_propagation": False,
+        "target_tangent_policy": "product_formula_circuit_step",
+        "target_product_formula_order": int(target_order),
+        "append_scoring_uses_exact_reference": False,
+        "uses_statevector_as_ideal_target_tangent_estimator": True,
+        "exact_fields_reporting_only": True,
     }
+    tuning = build_dynamics_tuning_provenance(
+        case=case,
+        algorithm_id=ALGORITHM_ID,
+        settings_kind="comparator",
+        settings_payload={
+            "regularization_lambda": float(regularization_lambda),
+            "pinv_relative_cutoff": float(pinv_relative_cutoff),
+            "target_policy": "product_formula_circuit_step",
+            "target_product_formula_order": int(target_order),
+            "append_target_tangent_residual_ratio_threshold": float(append_threshold),
+            "append_min_residual_ratio_gain": float(append_min_gain),
+            "append_candidate_limit": None if candidate_limit is None else int(candidate_limit),
+        },
+        settings_source=common.metadata_override_settings_source(
+            case,
+            (
+                "avqds_t_regularization_lambda",
+                "avqds_t_pinv_relative_cutoff",
+                "avqds_t_target_product_formula_order",
+                "avqds_t_append_target_tangent_residual_ratio_threshold",
+                "avqds_t_append_min_residual_ratio_gain",
+                "avqds_t_append_candidate_limit",
+            ),
+        ),
+        locked=False,
+    )
+    parameter_manifest = _generic_parameter_manifest(
+        case=case,
+        runtime_input=runtime_input,
+        algorithm_id=ALGORITHM_ID,
+        times=times,
+        terms=terms,
+        flow=flow,
+    )
+    parameter_manifest["tuning_provenance"] = dict(tuning)
     return json_safe(
         {
             "schema_version": "generic_avqds_t_benchmark_v1",
             "case": case.to_dict(),
             "row_contract": {
-                "qpu_faithful": False,
-                "exact_assisted": True,
+                "qpu_faithful": True,
+                "exact_assisted": False,
                 "diagnostic": True,
             },
-            "parameter_manifest": _generic_parameter_manifest(
-                case=case,
-                runtime_input=runtime_input,
-                algorithm_id=ALGORITHM_ID,
-                times=times,
-                terms=terms,
-            ),
+            "parameter_manifest": parameter_manifest,
+            "tuning_provenance": tuning,
             "command": list(command),
             "trajectory": trajectory,
             "avqds_t_steps": avqds_t_steps,
@@ -415,14 +456,16 @@ def _build_avqds_t_payload(
                 "route_module": "pipelines.time_dynamics.benchmarks.avqds_t",
                 "benchmark_only": True,
                 "runner_module": "pipelines.time_dynamics.benchmarks.avqds_t",
-                "exact_data_policy": "exact_tangent_target_for_comparator",
-                "comparator_kernel": "repo_native_avqds_t_exact_target_tangent",
+                "exact_data_policy": "diagnostic_exact_reference_reporting_only_not_target_tangent",
+                "comparator_kernel": "repo_native_avqds_t_product_formula_target_tangent",
+                "decision_data_flow": "ideal_target_tangent_estimator_for_product_formula_target_circuit",
                 "controller_paths_called": False,
                 "controller_decisions_modified": False,
                 "exact_reference_controller_inputs": False,
-                "exact_tangent_targets_used_by_comparator": True,
-                "append_scoring_uses_exact_reference": True,
-                "exact_fields_reporting_only": False,
+                "exact_tangent_targets_used_by_comparator": False,
+                "append_scoring_uses_exact_reference": False,
+                "uses_statevector_as_ideal_target_tangent_estimator": True,
+                "exact_fields_reporting_only": True,
             },
         }
     )

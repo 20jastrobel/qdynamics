@@ -6,12 +6,18 @@ import csv
 import json
 import math
 import shutil
+import sys
 from datetime import datetime, timezone
 
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from pipelines.time_dynamics.dynamics_benchmark_contract import (  # noqa: E402
+    validate_dynamics_tuning_class,
+)
 DEFAULT_RECORDS = Path(__file__).resolve().parent / "input" / "records.tsv"
 REPORT_NAME = "preflight_report.json"
 SEED_ARTIFACTS_REL = Path("chtc") / "time_dynamics_optuna" / "input" / "seed_artifacts"
@@ -22,11 +28,41 @@ _EXPECTED_VALIDATION_PROFILE = {
     "append_prune_recoverability_l2_v1": "generic_exact_v1",
     "append_live_guard_l2_v1": "generic_exact_v1",
     "strict_qpu_faithful_recoverability_v1": "strict_qpu_faithful",
+    "strict_qpu_faithful_append_prune_recoverability_v1": "strict_qpu_faithful",
     "strict_qpu_hh_recoverability_v1": "strict_qpu_hh",
 }
 _TRUE = {"1", "true", "yes", "on", "y"}
 _FALSE = {"0", "false", "no", "off", "n", ""}
 _DRIVE_TIME_SAMPLING = {"", "left", "midpoint", "right"}
+_STRICT_APPEND_PRUNE_PROFILE = "strict_qpu_faithful_append_prune_recoverability_v1"
+_STRICT_EXACT_ONLY_OPTION_KEYS = {
+    "invalid_max_mean_energy_mae",
+    "invalid_max_final_energy_mae",
+    "invalid_min_fidelity",
+    "invalid_max_mean_total_occupation_mae",
+    "invalid_max_primary_observable_mae_over_span",
+    "objective_weight_site_mae",
+    "objective_weight_energy_mae",
+    "objective_weight_energy_bias_abs",
+    "objective_weight_energy_max_abs",
+    "objective_weight_energy_under_response_mean",
+    "objective_weight_energy_under_response_max",
+    "objective_weight_fidelity_defect",
+    "objective_weight_pair_mae_over_span",
+    "objective_weight_epsilon_osc",
+    "objective_weight_peak_omega",
+    "objective_weight_pair_corr_defect",
+}
+
+
+def _nonzero_text(value: Any) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    try:
+        return float(text) != 0.0
+    except ValueError:
+        return True
 
 
 def _now_utc() -> str:
@@ -143,14 +179,23 @@ def validate_record_row(
         "invalid_max_primary_observable_mae_over_span",
         errors,
     )
+    is_strict_validation = str(row.get("validation_profile", "")).strip() in {"strict_qpu_faithful", "strict_qpu_hh"}
     if (
-        str(row.get("validation_profile", "")).strip() in {"strict_qpu_faithful", "strict_qpu_hh"}
+        is_strict_validation
         and str(row.get("invalid_max_primary_observable_mae_over_span", "")).strip()
     ):
         errors.append(
             "invalid_max_primary_observable_mae_over_span is diagnostic exact-v1 only; "
             "strict/QPU-faithful records must leave it blank"
         )
+    if is_strict_validation:
+        for key in sorted(_STRICT_EXACT_ONLY_OPTION_KEYS):
+            if key == "invalid_max_primary_observable_mae_over_span":
+                continue
+            if _nonzero_text(row.get(key, "")):
+                errors.append(
+                    f"{key} is exact-reference objective/gate feedback; strict/QPU-faithful records must leave it blank or zero"
+                )
     try:
         enable_drive = parse_bool(row.get("enable_drive"), default=False)
         disable_drive = parse_bool(row.get("disable_drive"), default=False)
@@ -160,6 +205,14 @@ def validate_record_row(
         enable_drive = False
         errors.append(str(exc))
     family = str(row.get("family", "")).strip()
+    tuning_class = str(row.get("tuning_class", "")).strip()
+    if str(row.get("study_profile", "")).strip() == _STRICT_APPEND_PRUNE_PROFILE and not tuning_class:
+        errors.append("strict append/prune class-policy records must set tuning_class")
+    if tuning_class:
+        try:
+            validate_dynamics_tuning_class(family=family, tuning_class=tuning_class)
+        except ValueError as exc:
+            errors.append(str(exc))
     if (
         str(row.get("study_profile", "")).strip() == "generic_l2_exact_v1"
         and family in _BOSON_DRIVEN_FAMILIES

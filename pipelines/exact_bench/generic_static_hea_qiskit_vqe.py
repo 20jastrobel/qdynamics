@@ -44,18 +44,24 @@ from src.quantum.vqe_latex_python_pairs import vqe_minimize
 
 SCHEMA_VERSION = "generic_static_hea_qiskit_vqe_v1"
 _METHOD_ID = "static_hea_qiskit_vqe"
-_FIRST_SLICE_CASES_BY_FAMILY: dict[str, tuple[str, ...]] = {
-    "hubbard": ("hubbard_L2",),
-    "ionic_hubbard": ("ionic_hubbard_L2",),
-    "extended_hubbard": ("extended_hubbard_L2",),
-    "ttprime_hubbard": ("ttprime_hubbard_L2",),
-    "spinless_tv": ("spinless_tv_L2",),
-    "spin_boson": ("spin_boson_L1",),
-    "bose_hubbard": ("bose_hubbard_L2",),
-    "harmonic_kerr_chain": ("harmonic_kerr_chain_L2",),
-    "molecular_restricted_closed_shell": ("molecular_restricted_closed_shell_L2",),
-}
 _SECTOR_LEAK_THRESHOLD = 1e-8
+_DEFAULT_SHOTS_PER_PAULI_TERM_PROXY = 1024
+_HEA_SHOT_PROXY_FORMULA = (
+    "shots_total = shots_per_pauli_term_proxy * hamiltonian_pauli_term_count * energy_eval_count_proxy"
+)
+_COMPILED_BASIS_GATES = (
+    "id",
+    "x",
+    "sx",
+    "rx",
+    "ry",
+    "rz",
+    "h",
+    "s",
+    "sdg",
+    "cx",
+    "cz",
+)
 
 
 def _json_default(value: Any) -> Any:
@@ -80,21 +86,18 @@ def _utc_now() -> str:
 def default_static_hea_case_ids(family: str) -> tuple[str, ...]:
     """Return implemented generic HEA case IDs for a problem family.
 
-    The generic first slice covers one canonical case per feasible non-HH
-    family.  HH uses its existing HH-specific HEA path through
-    ``hh_static_ground_state_benchmark``.  Fixed-count and truncated-boson
-    leakage diagnostics are reporting-only fields computed after optimization.
+    The generic non-HH row now covers all default static train cases for each
+    feasible family, not only a smoke first slice.  HH uses its existing
+    HH-specific HEA path through ``hh_static_ground_state_benchmark``.
+    Fixed-count and truncated-boson leakage diagnostics are reporting-only
+    fields computed after optimization.
     """
     family_key = str(family).strip()
-    requested = _FIRST_SLICE_CASES_BY_FAMILY.get(family_key, ())
-    if not requested:
-        return ()
-    available = {
+    return tuple(
         str(spec.benchmark_id)
         for spec in default_static_benchmark_suite(split="train")
         if str(spec.family) == family_key
-    }
-    return tuple(case_id for case_id in requested if case_id in available)
+    )
 
 
 def _spec_by_case_id(family: str, case_id: str) -> HamiltonianBenchmarkSpec:
@@ -418,8 +421,8 @@ def _skip_payload(*, family: str, case_id: str, output_dir: Path, reason: str) -
         "qiskit_available": False,
         "reason": reason,
         "table_i": {
-            "tex_label": "tab:benchmark_suite",
-            "first_slice": True,
+            "tex_label": "tab:static_claims",
+            "static_train_suite": True,
             "sweep_complete": False,
         },
         "guardrails": {
@@ -440,6 +443,122 @@ def _skip_payload(*, family: str, case_id: str, output_dir: Path, reason: str) -
     _write_json(output_dir / "generic_static_single.json", payload)
     write_proxy_sidecars([row], output_dir, summary_extras={"schema_source": SCHEMA_VERSION})
     return payload
+
+
+def _circuit_stats_from_qiskit_circuit(circuit: Any) -> dict[str, Any]:
+    try:
+        depth = int(circuit.depth())
+    except Exception:
+        depth = None
+    try:
+        op_counts = {str(k): int(v) for k, v in dict(circuit.count_ops()).items()}
+    except Exception:
+        op_counts = {}
+    count_2q = 0
+    try:
+        for item in circuit.data:
+            operation = getattr(item, "operation", None)
+            if operation is None and isinstance(item, (tuple, list)) and item:
+                operation = item[0]
+            if int(getattr(operation, "num_qubits", 0)) == 2:
+                count_2q += 1
+    except Exception:
+        count_2q = int(op_counts.get("cx", 0) + op_counts.get("cz", 0))
+    return {"depth": depth, "count_2q": int(count_2q), "op_counts": op_counts}
+
+
+def _compiled_circuit_stats(circuit: Any | None) -> dict[str, Any]:
+    empty = {
+        "compiled_depth_total": None,
+        "compiled_count_2q_total": None,
+        "compiled_op_counts": None,
+        "compiled_circuit_stats_status": "not_available",
+        "compiled_circuit_stats_error": None,
+        "compiled_basis_gates": list(_COMPILED_BASIS_GATES),
+    }
+    if circuit is None:
+        out = dict(empty)
+        out["compiled_circuit_stats_status"] = "not_available_no_circuit"
+        return out
+    try:
+        from qiskit import transpile
+    except Exception as exc:  # pragma: no cover - optional-dep failure varies
+        out = dict(empty)
+        out.update(
+            {
+                "compiled_circuit_stats_status": "qiskit_transpile_unavailable",
+                "compiled_circuit_stats_error": str(exc),
+            }
+        )
+        return out
+    try:
+        try:
+            decomposed = circuit.decompose(reps=10)
+        except Exception:
+            decomposed = circuit
+        compiled = transpile(
+            decomposed,
+            basis_gates=list(_COMPILED_BASIS_GATES),
+            optimization_level=0,
+        )
+        stats = _circuit_stats_from_qiskit_circuit(compiled)
+        return {
+            "compiled_depth_total": stats["depth"],
+            "compiled_count_2q_total": stats["count_2q"],
+            "compiled_op_counts": stats["op_counts"],
+            "compiled_circuit_stats_status": "ok",
+            "compiled_circuit_stats_error": None,
+            "compiled_basis_gates": list(_COMPILED_BASIS_GATES),
+        }
+    except Exception as exc:
+        out = dict(empty)
+        out.update(
+            {
+                "compiled_circuit_stats_status": "failed",
+                "compiled_circuit_stats_error": str(exc),
+            }
+        )
+        return out
+
+
+def _hamiltonian_pauli_term_count(hamiltonian: Any, *, tol: float = 1e-12) -> int:
+    try:
+        terms = list(hamiltonian.return_polynomial())
+    except Exception:
+        return 0
+    seen: set[str] = set()
+    for term in terms:
+        try:
+            coeff = complex(term.p_coeff)
+            label = str(term.pw2strng()).lower()
+        except Exception:
+            continue
+        if abs(coeff) <= float(tol):
+            continue
+        if not label or label == "e" * len(label):
+            continue
+        seen.add(label)
+    return int(len(seen))
+
+
+def _hea_shot_proxy_fields(
+    *,
+    hamiltonian_pauli_term_count: int,
+    energy_eval_count: int | None,
+    shots_per_pauli_term_proxy: int = _DEFAULT_SHOTS_PER_PAULI_TERM_PROXY,
+) -> dict[str, Any]:
+    h_count = max(0, int(hamiltonian_pauli_term_count))
+    energy_count = max(1, int(energy_eval_count or 0))
+    shots_per_term = max(0, int(shots_per_pauli_term_proxy))
+    return {
+        "shots_total": int(shots_per_term * h_count * energy_count),
+        "static_shot_estimate_status": "deterministic_proxy_not_physical_shots",
+        "shot_proxy_formula": _HEA_SHOT_PROXY_FORMULA,
+        "shot_proxy_note": "Benchmark-table deterministic proxy only; it is not a hardware shot allocation.",
+        "shots_per_pauli_term_proxy": shots_per_term,
+        "hamiltonian_pauli_term_count": h_count,
+        "energy_eval_count_proxy": energy_count,
+    }
 
 
 def _failure_payload(
@@ -483,8 +602,8 @@ def _failure_payload(
         "reason": reason,
         "exception_type": exception_type,
         "table_i": {
-            "tex_label": "tab:benchmark_suite",
-            "first_slice": True,
+            "tex_label": "tab:static_claims",
+            "static_train_suite": True,
             "sweep_complete": False,
         },
         "guardrails": {
@@ -564,6 +683,12 @@ def _run_static_hea_qiskit_vqe_single_impl(
     sector = sector_probability(context, psi_final)
     walltime = float(time.perf_counter() - t0)
     finished_utc = _utc_now()
+    hamiltonian_pauli_term_count = _hamiltonian_pauli_term_count(context.hamiltonian)
+    shot_proxy = _hea_shot_proxy_fields(
+        hamiltonian_pauli_term_count=hamiltonian_pauli_term_count,
+        energy_eval_count=int(opt.nfev),
+    )
+    compiled_stats = _compiled_circuit_stats(getattr(ansatz, "circuit", None))
 
     row = {
         "run_id": f"{case_key}::{_METHOD_ID}",
@@ -586,9 +711,8 @@ def _run_static_hea_qiskit_vqe_single_impl(
         "abs_delta_e": abs_delta,
         "infidelity_exact": None,
         "infidelity_status": "not_available_exact_state_not_exposed_by_problem_context",
-        "observable_error_status": "not_implemented_first_slice",
-        "static_shot_estimate_status": "not_implemented_first_slice",
-        "shots_total": None,
+        "observable_error_status": "not_implemented_static_train_suite",
+        **shot_proxy,
         "num_qubits": int(context.layout.total_qubits),
         "num_parameters": int(ansatz.num_parameters),
         "vqe_reps": int(reps),
@@ -605,6 +729,7 @@ def _run_static_hea_qiskit_vqe_single_impl(
         "depth_proxy": stats.depth,
         "circuit_depth": stats.depth,
         "qiskit_op_counts": stats.op_counts,
+        **compiled_stats,
         "sector_probability": sector["sector_probability"],
         "sector_leak_probability": sector["sector_leak_probability"],
         "sector_leak_flag": sector["sector_leak_flag"],
@@ -635,8 +760,8 @@ def _run_static_hea_qiskit_vqe_single_impl(
         "qiskit_available": True,
         "runner": "pipelines.exact_bench.generic_static_hea_qiskit_vqe.run_static_hea_qiskit_vqe_single",
         "table_i": {
-            "tex_label": "tab:benchmark_suite",
-            "first_slice": True,
+            "tex_label": "tab:static_claims",
+            "static_train_suite": True,
             "sweep_complete": False,
         },
         "guardrails": {

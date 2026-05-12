@@ -12,9 +12,9 @@ RSYNC_SSH="ssh -o ControlMaster=auto -o ControlPersist=10m -o ControlPath=$SSH_C
 preflight() {
   local list="$1"
   if [[ "$list" == "all" ]]; then
-    python "$LOCAL_ROOT/$HARNESS/preflight_inputs.py" --records "$LOCAL_ROOT/$HARNESS/input/records.tsv" --repo-root "$LOCAL_ROOT" --all
+    python "$LOCAL_ROOT/$HARNESS/preflight_inputs.py" --records "$LOCAL_ROOT/$HARNESS/input/records.tsv" --repo-root "$LOCAL_ROOT" --all --keep-stale-staged
   else
-    python "$LOCAL_ROOT/$HARNESS/preflight_inputs.py" --records "$LOCAL_ROOT/$HARNESS/input/records.tsv" --repo-root "$LOCAL_ROOT" --record-list "$LOCAL_ROOT/$HARNESS/input/$list"
+    python "$LOCAL_ROOT/$HARNESS/preflight_inputs.py" --records "$LOCAL_ROOT/$HARNESS/input/records.tsv" --repo-root "$LOCAL_ROOT" --record-list "$LOCAL_ROOT/$HARNESS/input/$list" --keep-stale-staged
   fi
 }
 
@@ -44,8 +44,14 @@ case "$ACTION" in
   hubbard-hh-prune-recoverability)
     preflight hubbard_hh_prune_recoverability_records.txt
     ;;
+  hubbard-hh-energybias)
+    preflight hubbard_hh_energybias_records.txt
+    ;;
+  hh-highdrive-append-forensics)
+    preflight hh_highdrive_append_forensics_records.txt
+    ;;
   *)
-    echo "usage: $0 {upload-only|image-build|smoke|pilot|pilot-dt321-append-prune|full|full-dt321-append-prune|retry|hubbard-hh-prune-recoverability}" >&2
+    echo "usage: $0 {upload-only|image-build|smoke|pilot|pilot-dt321-append-prune|full|full-dt321-append-prune|retry|hubbard-hh-prune-recoverability|hubbard-hh-energybias|hh-highdrive-append-forensics}" >&2
     exit 2
     ;;
 esac
@@ -57,9 +63,13 @@ case "$ACTION" in
     echo "Removing remote image before rebuild."
     ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "rm -f '$REMOTE_BASE/chtc/time_dynamics_optuna/image.sif'"
     ;;
-  smoke|pilot|pilot-dt321-append-prune|full|full-dt321-append-prune|retry|hubbard-hh-prune-recoverability)
+  smoke|pilot|pilot-dt321-append-prune|full|full-dt321-append-prune|retry|hubbard-hh-prune-recoverability|hubbard-hh-energybias|hh-highdrive-append-forensics)
+    if [[ "${CHTC_CLEAR_REMOTE_SEED_CACHE:-0}" == "1" ]]; then
     echo "Removing remote staged seed cache for selected queue."
     ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "rm -rf '$REMOTE_BASE/chtc/time_dynamics_optuna/input/seed_artifacts'"
+    else
+      echo "Keeping remote staged seed cache; set CHTC_CLEAR_REMOTE_SEED_CACHE=1 to prune it."
+    fi
     ;;
 esac
 rsync -az -e "$RSYNC_SSH" \
@@ -105,5 +115,11 @@ case "$ACTION" in
     ;;
   hubbard-hh-prune-recoverability)
     ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/time_dynamics_optuna/image.sif && condor_submit chtc/time_dynamics_optuna/submit_hubbard_hh_prune_recoverability.sub"
+    ;;
+  hubbard-hh-energybias)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/time_dynamics_optuna/image.sif && condor_submit chtc/time_dynamics_optuna/submit_hubbard_hh_energybias.sub"
+    ;;
+  hh-highdrive-append-forensics)
+    ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "cd '$REMOTE_BASE' && test -f chtc/time_dynamics_optuna/image.sif && condor_submit chtc/time_dynamics_optuna/submit_hh_highdrive_append_forensics.sub"
     ;;
 esac

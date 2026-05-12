@@ -39,6 +39,17 @@ Conditional scope:
 - `MATH/` is out of default scope for generic coding tasks, but mandatory for
   ADAPT, HH, time-dynamics, reporting, or any task that changes mathematical
   defaults or route identity.
+- The current research-output objective is to fill the evidence package for
+  three journal-facing papers under `MATH/paper_details/`: static ADAPT ansatz
+  construction, checkpoint-adaptive McLachlan dynamics, and geometry-aware QSE /
+  excited-state dynamics. Coding, reporting, and benchmark changes that affect
+  these claims must keep the corresponding `MATH/` source notes and paper
+  support documents in scope.
+- For any manuscript-facing work under `MATH/`, agents must use the versioned
+  repo-local `MATH/skills/journal-math-manuscript-refiner/SKILL.md` before suggesting edits,
+  drafting replacement prose, reviewing paper text, changing addenda, or editing
+  `.tex`/PDF-facing assets. This applies to advice-only responses as well as
+  file edits; do not wait until an edit is being applied.
 
 If the user narrows scope further, obey the user's narrower scope over this
 default.
@@ -50,7 +61,10 @@ default.
 3. Machine-readable config/default modules - executable source of truth when present.
 4. `run_guide.md` - operational runbook.
 5. `README.md` - orientation.
-6. Triggered `MATH/` notes - required when conditional scope applies.
+6. Repo-local manuscript skill
+   `MATH/skills/journal-math-manuscript-refiner/SKILL.md` - required before
+   manuscript-facing suggestions or edits.
+7. Triggered `MATH/` notes - required when conditional scope applies.
 
 Stop and ask the user only when docs, code, or tests disagree on numerical
 conventions, user-visible defaults, artifact semantics, or edit scope. For

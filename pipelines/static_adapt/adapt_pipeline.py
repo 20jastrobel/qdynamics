@@ -140,6 +140,10 @@ from pipelines.scaffold.hh_continuation_scoring import (
     CompatibilityPenaltyOracle,
     FullScoreConfig,
     MeasurementCacheAudit,
+    PHASE2_CANONICAL_RAW_SCORE_FORMULA,
+    PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA,
+    PHASE2_NOVELTY_COLLECTIVE_SPAN_V1,
+    PHASE2_NOVELTY_LEGACY_PAIRWISE_V1,
     PHASE3_CANONICAL_SCORE_FORMULA,
     Phase2CurvatureOracle,
     Phase1CompileCostOracle,
@@ -151,6 +155,7 @@ from pipelines.scaffold.hh_continuation_scoring import (
     greedy_batch_select,
     measurement_group_keys_for_term,
     normalize_phase2_batch_selection_mode,
+    normalize_phase2_novelty_mode,
     phase_shortlist_records,
     raw_f_metric_from_state,
     select_phase2_batch_records,
@@ -159,13 +164,17 @@ from pipelines.scaffold.hh_continuation_scoring import (
 from pipelines.scaffold.hh_continuation_pruning import (
     PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1,
     PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+    PRUNE_TOLERANCE_AUTO,
     PruneConfig,
     amplitude_collapse_witness,
     apply_pruning,
     cheap_prune_score,
+    compute_prune_regression_tolerance,
+    evaluate_prune_permission,
     post_prune_refit,
     rank_prune_candidates,
     recoverability_prune_ladder,
+    resolve_prune_tolerance_mode,
 )
 from pipelines.static_adapt.prune_ladder import (
     PruneLadderError,
@@ -176,7 +185,9 @@ from pipelines.static_adapt.prune_ladder import (
 from pipelines.static_adapt.algebraic_metadata import (
     AlgebraicMetadataError,
     AlgebraicMetadataIndex,
+    LANES_PHASE1,
     LANE_MIX,
+    algebraic_lane_quota_pressure_budgets,
     build_exact_expansion_index,
     phase1_lane_shortlist_records,
     phase2_lane_health_shortlist_records,
@@ -1187,6 +1198,12 @@ def _run_hardcoded_adapt_vqe(
     phase1_prune_min_candidates: int = 1,
     phase1_prune_max_candidates: int = 6,
     phase1_prune_max_regression: float = 1e-8,
+    phase1_prune_tolerance_mode: str = PRUNE_TOLERANCE_AUTO,
+    phase1_prune_tolerance_shot_coeff: float = 0.0,
+    phase1_prune_tolerance_screen_coeff: float = 0.01,
+    phase1_prune_tolerance_chem: float = 0.0,
+    phase1_prune_tolerance_rel_coeff: float = 0.0,
+    phase1_prune_tolerance_target_energy: float | None = None,
     phase1_prune_retained_gain_ratio: float = 0.5,
     phase1_prune_protect_steps: int = 2,
     phase1_prune_stale_age: int = 2,
@@ -1207,6 +1224,9 @@ def _run_hardcoded_adapt_vqe(
     phase1_prune_collapse_min_observations: int = 3,
     phase2_shortlist_fraction: float = 0.2,
     phase2_shortlist_size: int = 12,
+    algebraic_phase2_lane_rel_threshold: float = 0.10,
+    algebraic_phase1_lane_quota_pressure: float = 0.70,
+    algebraic_phase2_lane_quota_pressure: float = 0.70,
     phase1_maturity_cap_min: int | None = None,
     phase1_maturity_cap_max: int | None = None,
     phase2_maturity_cap_min: int | None = None,
@@ -1237,6 +1257,7 @@ def _run_hardcoded_adapt_vqe(
     phase2_reuse_ref: float = 1.0,
     phase2_family_ref: float = 1.0,
     phase2_novelty_eps: float = 1e-6,
+    phase2_novelty_mode: str = PHASE2_NOVELTY_COLLECTIVE_SPAN_V1,
     phase2_cheap_score_eps: float = 1e-12,
     phase2_metric_floor: float = 1e-12,
     phase2_reduced_metric_collapse_rel_tol: float = 1e-8,
@@ -1424,6 +1445,25 @@ def _run_hardcoded_adapt_vqe(
     if (not math.isfinite(phase2_shortlist_fraction_val)) or phase2_shortlist_fraction_val < 0.0:
         raise ValueError("phase2_shortlist_fraction must be finite and >= 0.")
 
+    def _unit_interval_control(value: float, *, name: str) -> float:
+        out = float(value)
+        if (not math.isfinite(out)) or out < 0.0 or out > 1.0:
+            raise ValueError(f"{name} must be finite and in [0, 1].")
+        return float(out)
+
+    algebraic_phase2_lane_rel_threshold_val = _unit_interval_control(
+        algebraic_phase2_lane_rel_threshold,
+        name="algebraic_phase2_lane_rel_threshold",
+    )
+    algebraic_phase1_lane_quota_pressure_val = _unit_interval_control(
+        algebraic_phase1_lane_quota_pressure,
+        name="algebraic_phase1_lane_quota_pressure",
+    )
+    algebraic_phase2_lane_quota_pressure_val = _unit_interval_control(
+        algebraic_phase2_lane_quota_pressure,
+        name="algebraic_phase2_lane_quota_pressure",
+    )
+
     def _resolve_maturity_cap_pair(
         *,
         name: str,
@@ -1581,6 +1621,12 @@ def _run_hardcoded_adapt_vqe(
     phase2_novelty_eps_val = float(phase2_novelty_eps)
     if (not math.isfinite(phase2_novelty_eps_val)) or phase2_novelty_eps_val < 0.0:
         raise ValueError("phase2_novelty_eps must be finite and >= 0.")
+    phase2_novelty_mode_key = normalize_phase2_novelty_mode(phase2_novelty_mode)
+    phase2_raw_score_formula = (
+        PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA
+        if phase2_novelty_mode_key == PHASE2_NOVELTY_LEGACY_PAIRWISE_V1
+        else PHASE2_CANONICAL_RAW_SCORE_FORMULA
+    )
     phase2_cheap_score_eps_val = float(phase2_cheap_score_eps)
     if (not math.isfinite(phase2_cheap_score_eps_val)) or phase2_cheap_score_eps_val <= 0.0:
         raise ValueError("phase2_cheap_score_eps must be finite and > 0.")
@@ -2473,6 +2519,22 @@ def _run_hardcoded_adapt_vqe(
             if bool(algebraic_lane_policy_active)
             else "legacy_reopt_policy"
         ),
+        "shortlist_controls": {
+            "schema": "algebraic_shortlist_controls_v1",
+            "phase2_lane_rel_threshold": float(algebraic_phase2_lane_rel_threshold_val),
+            "phase1_lane_quota_pressure": float(algebraic_phase1_lane_quota_pressure_val),
+            "phase2_lane_quota_pressure": float(algebraic_phase2_lane_quota_pressure_val),
+            "phase1_lane_budget_mode": "quota_pressure_v1",
+            "phase2_lane_budget_mode": "quota_pressure_v1",
+        },
+        "shortlist_runtime": {
+            "phase1_last_lane_budgets": {lane: 0 for lane in LANES_PHASE1},
+            "phase2_last_lane_budgets": {lane: 0 for lane in LANES_PHASE1},
+            "phase1_last_budget_target": 0,
+            "phase2_last_budget_target": 0,
+            "phase1_last_shortlist_size": 0,
+            "phase2_last_shortlist_size": 0,
+        },
         "expansion_count": 0,
         "error": None,
     }
@@ -3273,6 +3335,7 @@ def _run_hardcoded_adapt_vqe(
         reuse_ref=float(phase2_reuse_ref_val),
         family_ref=float(phase2_family_ref_val),
         novelty_eps=float(phase2_novelty_eps_val),
+        phase2_novelty_mode=str(phase2_novelty_mode_key),
         cheap_score_eps=float(phase2_cheap_score_eps_val),
         leakage_cap=float(phase2_leakage_cap_val),
         metric_floor=float(phase2_metric_floor_val),
@@ -3620,6 +3683,21 @@ def _run_hardcoded_adapt_vqe(
             shortlist_flag=shortlist_flag,
         )
 
+    def _record_algebraic_shortlist_runtime(
+        phase: str,
+        *,
+        lane_budgets: Mapping[str, int],
+        shortlist_size: int,
+    ) -> None:
+        runtime = algebraic_metadata_summary.setdefault("shortlist_runtime", {})
+        normalized = {
+            str(lane): int(max(0, lane_budgets.get(str(lane), 0)))
+            for lane in LANES_PHASE1
+        }
+        runtime[f"{phase}_last_lane_budgets"] = normalized
+        runtime[f"{phase}_last_budget_target"] = int(sum(normalized.values()))
+        runtime[f"{phase}_last_shortlist_size"] = int(max(0, shortlist_size))
+
     def _phase1_lane_shortlist_with_legacy_hook(
         records: Sequence[Mapping[str, Any]],
         *,
@@ -3648,28 +3726,57 @@ def _run_hardcoded_adapt_vqe(
             score_key=score_key,
             tie_break_score_key=tie_break_score_key,
         )
+        lane_budgets = algebraic_lane_quota_pressure_budgets(
+            records_list,
+            score_key=score_key,
+            threshold=threshold,
+            cap=cap,
+            pressure=float(algebraic_phase1_lane_quota_pressure_val),
+            tie_break_score_key=tie_break_score_key,
+        )
         shortlisted = phase1_lane_shortlist_records(
             records_list,
             score_key=score_key,
             threshold=threshold,
             cap=cap,
             frontier_ratio=frontier_ratio,
+            lane_budgets=lane_budgets,
             tie_break_score_key=tie_break_score_key,
             shortlist_flag=shortlist_flag,
             feature_updater=_candidate_feature_with_updates,
         )
         if shortlisted:
+            _record_algebraic_shortlist_runtime(
+                "phase1",
+                lane_budgets=lane_budgets,
+                shortlist_size=len(shortlisted),
+            )
             return shortlisted
-        return phase1_lane_shortlist_records(
+        fallback_budgets = algebraic_lane_quota_pressure_budgets(
+            records_list,
+            score_key=score_key,
+            threshold=float("-inf"),
+            cap=1,
+            pressure=float(algebraic_phase1_lane_quota_pressure_val),
+            tie_break_score_key=tie_break_score_key,
+        )
+        fallback = phase1_lane_shortlist_records(
             records_list,
             score_key=score_key,
             threshold=float("-inf"),
             cap=1,
             frontier_ratio=0.0,
+            lane_budgets=fallback_budgets,
             tie_break_score_key=tie_break_score_key,
             shortlist_flag=shortlist_flag,
             feature_updater=_candidate_feature_with_updates,
         )
+        _record_algebraic_shortlist_runtime(
+            "phase1",
+            lane_budgets=fallback_budgets,
+            shortlist_size=len(fallback),
+        )
+        return fallback
 
     def _phase2_lane_health_shortlist_with_legacy_hook(
         records: Sequence[Mapping[str, Any]],
@@ -3699,30 +3806,61 @@ def _run_hardcoded_adapt_vqe(
             score_key=score_key,
             tie_break_score_key=tie_break_score_key,
         )
+        lane_budgets = algebraic_lane_quota_pressure_budgets(
+            records_list,
+            score_key=score_key,
+            threshold=threshold,
+            cap=cap,
+            pressure=float(algebraic_phase2_lane_quota_pressure_val),
+            lane_rel_threshold=float(algebraic_phase2_lane_rel_threshold_val),
+            tie_break_score_key=tie_break_score_key,
+        )
         shortlisted = phase2_lane_health_shortlist_records(
             records_list,
             score_key=score_key,
             threshold=threshold,
             cap=cap,
             frontier_ratio=frontier_ratio,
-            lane_rel_threshold=0.0,
+            lane_rel_threshold=float(algebraic_phase2_lane_rel_threshold_val),
+            lane_budgets=lane_budgets,
             tie_break_score_key=tie_break_score_key,
             shortlist_flag=shortlist_flag,
             feature_updater=_candidate_feature_with_updates,
         )
         if shortlisted:
+            _record_algebraic_shortlist_runtime(
+                "phase2",
+                lane_budgets=lane_budgets,
+                shortlist_size=len(shortlisted),
+            )
             return shortlisted
-        return phase2_lane_health_shortlist_records(
+        fallback_budgets = algebraic_lane_quota_pressure_budgets(
+            records_list,
+            score_key=score_key,
+            threshold=float("-inf"),
+            cap=1,
+            pressure=float(algebraic_phase2_lane_quota_pressure_val),
+            lane_rel_threshold=0.0,
+            tie_break_score_key=tie_break_score_key,
+        )
+        fallback = phase2_lane_health_shortlist_records(
             records_list,
             score_key=score_key,
             threshold=float("-inf"),
             cap=1,
             frontier_ratio=0.0,
             lane_rel_threshold=0.0,
+            lane_budgets=fallback_budgets,
             tie_break_score_key=tie_break_score_key,
             shortlist_flag=shortlist_flag,
             feature_updater=_candidate_feature_with_updates,
         )
+        _record_algebraic_shortlist_runtime(
+            "phase2",
+            lane_budgets=fallback_budgets,
+            shortlist_size=len(fallback),
+        )
+        return fallback
 
     def _selection_record_key(rec: Mapping[str, Any]) -> tuple[str, int, int]:
         return (
@@ -4037,6 +4175,46 @@ def _run_hardcoded_adapt_vqe(
     phase1_prune_checkpoint_period = int(max(1, phase1_prune_checkpoint_period))
     phase1_prune_maturity_threshold = float(max(0.0, phase1_prune_maturity_threshold))
     phase1_prune_snr_threshold = float(max(0.0, phase1_prune_snr_threshold))
+    phase1_prune_tolerance_mode_requested = str(
+        phase1_prune_tolerance_mode or PRUNE_TOLERANCE_AUTO
+    ).strip().lower()
+    phase1_prune_tolerance_mode_effective = resolve_prune_tolerance_mode(
+        mode=phase1_prune_tolerance_mode_requested,
+        prune_policy=str(phase1_prune_policy or PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1),
+    )
+
+    def _nonnegative_finite_config(value: float | None, *, name: str) -> float:
+        if value is None:
+            return 0.0
+        out = float(value)
+        if not math.isfinite(out) or out < 0.0:
+            raise ValueError(f"{name} must be finite and non-negative")
+        return float(out)
+
+    phase1_prune_tolerance_shot_coeff = _nonnegative_finite_config(
+        phase1_prune_tolerance_shot_coeff,
+        name="phase1_prune_tolerance_shot_coeff",
+    )
+    phase1_prune_tolerance_screen_coeff = _nonnegative_finite_config(
+        phase1_prune_tolerance_screen_coeff,
+        name="phase1_prune_tolerance_screen_coeff",
+    )
+    phase1_prune_tolerance_chem = _nonnegative_finite_config(
+        phase1_prune_tolerance_chem,
+        name="phase1_prune_tolerance_chem",
+    )
+    phase1_prune_max_regression = _nonnegative_finite_config(
+        phase1_prune_max_regression,
+        name="phase1_prune_max_regression",
+    )
+    phase1_prune_tolerance_rel_coeff = _nonnegative_finite_config(
+        phase1_prune_tolerance_rel_coeff,
+        name="phase1_prune_tolerance_rel_coeff",
+    )
+    if phase1_prune_tolerance_target_energy is not None and not math.isfinite(
+        float(phase1_prune_tolerance_target_energy)
+    ):
+        raise ValueError("phase1_prune_tolerance_target_energy must be finite when provided")
 
     def _build_phase1_prune_cfg() -> PruneConfig:
         return PruneConfig(
@@ -4045,6 +4223,17 @@ def _run_hardcoded_adapt_vqe(
             min_candidates=int(max(1, phase1_prune_min_candidates)),
             fraction_candidates=float(max(0.0, phase1_prune_fraction)),
             max_regression=float(max(0.0, phase1_prune_max_regression)),
+            tolerance_mode_requested=str(phase1_prune_tolerance_mode_requested),
+            tolerance_mode=str(phase1_prune_tolerance_mode_effective),
+            tolerance_shot_coeff=float(phase1_prune_tolerance_shot_coeff),
+            tolerance_screen_coeff=float(phase1_prune_tolerance_screen_coeff),
+            tolerance_chem=float(phase1_prune_tolerance_chem),
+            tolerance_rel_coeff=float(phase1_prune_tolerance_rel_coeff),
+            tolerance_target_energy=(
+                None
+                if phase1_prune_tolerance_target_energy is None
+                else float(phase1_prune_tolerance_target_energy)
+            ),
             retained_gain_ratio=float(max(0.0, phase1_prune_retained_gain_ratio)),
             protect_steps=int(max(0, phase1_prune_protect_steps)),
             stale_age=int(max(0, phase1_prune_stale_age)),
@@ -4086,6 +4275,18 @@ def _run_hardcoded_adapt_vqe(
                 "max_candidates": int(phase1_prune_cfg.max_candidates),
                 "fraction_candidates": float(phase1_prune_cfg.fraction_candidates),
                 "max_regression": float(phase1_prune_cfg.max_regression),
+                "max_regression_effective": float(phase1_prune_cfg.max_regression),
+                "phase1_prune_tolerance_mode_requested": str(phase1_prune_cfg.tolerance_mode_requested),
+                "phase1_prune_tolerance_mode": str(phase1_prune_cfg.tolerance_mode),
+                "phase1_prune_tolerance_shot_coeff": float(phase1_prune_cfg.tolerance_shot_coeff),
+                "phase1_prune_tolerance_screen_coeff": float(phase1_prune_cfg.tolerance_screen_coeff),
+                "phase1_prune_tolerance_chem": float(phase1_prune_cfg.tolerance_chem),
+                "phase1_prune_tolerance_rel_coeff": float(phase1_prune_cfg.tolerance_rel_coeff),
+                "phase1_prune_tolerance_target_energy": (
+                    None
+                    if phase1_prune_cfg.tolerance_target_energy is None
+                    else float(phase1_prune_cfg.tolerance_target_energy)
+                ),
                 "retained_gain_ratio": float(phase1_prune_cfg.retained_gain_ratio),
                 "protect_steps": int(phase1_prune_cfg.protect_steps),
                 "stale_age": int(phase1_prune_cfg.stale_age),
@@ -4105,6 +4306,139 @@ def _run_hardcoded_adapt_vqe(
             }
         )
         return summary
+
+    def _prune_authority_telemetry(
+        *,
+        amplitude_effective_required: bool,
+        typed_compensator_active: bool | None = None,
+    ) -> dict[str, Any]:
+        recoverability_policy = bool(
+            str(phase1_prune_cfg.policy) == PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+        )
+        typed_active = (
+            bool(algebraic_lane_policy_active and recoverability_policy)
+            if typed_compensator_active is None
+            else bool(typed_compensator_active)
+        )
+        if not bool(amplitude_effective_required):
+            amplitude_authority = "diagnostic_only"
+        elif bool(recoverability_policy):
+            amplitude_authority = "recoverability_ladder_acceptance_gate"
+        else:
+            amplitude_authority = "legacy_acceptance_gate"
+        return {
+            "screen_authority": "nomination_only",
+            "deletion_authority": "remove_refit_energy_safety",
+            "surrogate_used_for_acceptance": False,
+            "amplitude_witness_config_required": bool(phase1_prune_cfg.amplitude_witness_required),
+            "amplitude_witness_effective_required": bool(amplitude_effective_required),
+            "amplitude_witness_authority": str(amplitude_authority),
+            "nomination_lanes": {
+                "amplitude_activity": {
+                    "active": True,
+                    "authority": "nomination_only",
+                },
+                "recoverability_broad_rank": {
+                    "active": recoverability_policy,
+                    "authority": "nomination_only",
+                },
+                "cached_schur": {
+                    "active": False,
+                    "authority": "nomination_only",
+                    "reason": "no_valid_static_prune_schur_cache_wired_in_this_slice",
+                },
+                "cached_tangent_fubini": {
+                    "active": False,
+                    "authority": "nomination_only",
+                    "reason": "no_valid_tangent_fubini_cache_wired_in_this_slice",
+                },
+            },
+            "compensator_window_authority": {
+                "typed_compensator_window": {
+                    "active": bool(typed_active),
+                    "authority": "window_selection_and_escalation_only",
+                    "reason": (
+                        "typed compensator windows define remove-refit rung breadth, "
+                        "not deletion-target nomination lanes"
+                    ),
+                }
+            },
+        }
+
+    def _prune_nomination_sources(
+        *,
+        indices: Sequence[int],
+        labels_now: Sequence[str],
+        amplitude_effective_required: bool,
+        typed_compensator_active: bool | None = None,
+        lane_membership: Mapping[str, Sequence[int] | set[int]] | None = None,
+    ) -> list[dict[str, Any]]:
+        authority = _prune_authority_telemetry(
+            amplitude_effective_required=bool(amplitude_effective_required),
+            typed_compensator_active=typed_compensator_active,
+        )
+        active_lanes = {
+            str(key): payload
+            for key, payload in authority.get("nomination_lanes", {}).items()
+            if isinstance(payload, Mapping)
+            and bool(payload.get("active", False))
+            and str(key) != "typed_compensator_window"
+        }
+        membership = {
+            str(key): {int(x) for x in vals}
+            for key, vals in (lane_membership or {}).items()
+        }
+        out: list[dict[str, Any]] = []
+        for idx in indices:
+            idx_i = int(idx)
+            lanes = [
+                str(key)
+                for key in active_lanes
+                if idx_i in membership.get(str(key), set())
+            ]
+            out.append({
+                "index": int(idx),
+                "label": str(labels_now[int(idx)]) if 0 <= int(idx) < len(labels_now) else "",
+                "lanes": [str(x) for x in lanes],
+                "authority": "nomination_only",
+            })
+        return out
+
+    def _evaluate_prune_tolerance(
+        *,
+        sigma_e: float | None,
+        delta_scr: float | None,
+        current_energy: float | None,
+    ) -> dict[str, Any]:
+        return compute_prune_regression_tolerance(
+            delta_num=float(phase1_prune_cfg.max_regression),
+            mode=str(phase1_prune_cfg.tolerance_mode),
+            sigma_e=sigma_e,
+            delta_scr=delta_scr,
+            delta_chem=float(phase1_prune_cfg.tolerance_chem),
+            current_energy=current_energy,
+            target_energy=phase1_prune_cfg.tolerance_target_energy,
+            c_shot=float(phase1_prune_cfg.tolerance_shot_coeff),
+            c_scr=float(phase1_prune_cfg.tolerance_screen_coeff),
+            c_rel=float(phase1_prune_cfg.tolerance_rel_coeff),
+        )
+
+    def _attach_prune_tolerance(
+        summary: dict[str, Any],
+        *,
+        sigma_e: float | None,
+        delta_scr: float | None,
+        current_energy: float | None,
+    ) -> tuple[float, dict[str, Any]]:
+        tolerance = _evaluate_prune_tolerance(
+            sigma_e=sigma_e,
+            delta_scr=delta_scr,
+            current_energy=current_energy,
+        )
+        effective = float(tolerance.get("effective_tolerance", phase1_prune_cfg.max_regression))
+        summary["max_regression_effective"] = float(effective)
+        summary["prune_tolerance"] = dict(tolerance)
+        return float(effective), dict(tolerance)
 
     def _default_prune_summary(*, reason: str, energy: float) -> dict[str, Any]:
         return _populate_prune_policy_fields({
@@ -4164,6 +4498,10 @@ def _run_hardcoded_adapt_vqe(
             ),
             "recovery_class": None,
             "recovery_classification": None,
+            **_prune_authority_telemetry(
+                amplitude_effective_required=bool(phase1_prune_cfg.amplitude_witness_required)
+            ),
+            "candidate_nomination_sources": [],
         })
 
     def _fallback_prune_metadata(*, label: str, theta_value: float) -> ScaffoldCoordinateMetadata:
@@ -4610,6 +4948,21 @@ def _run_hardcoded_adapt_vqe(
             "active": bool(typed_live_prune_active),
         }
         if (not phase1_prune_live_mode) or int(len(ops_now)) <= 1:
+            summary.update(
+                evaluate_prune_permission(
+                    policy=str(phase1_prune_cfg.policy),
+                    mode_enabled=bool(phase1_prune_live_mode),
+                    has_min_scaffold=bool(int(len(ops_now)) > 1),
+                    stable_refit=True,
+                    mature_open=False,
+                    accepted_admission=False,
+                    plateau=False,
+                    checkpoint_due=False,
+                    terminal=False,
+                    snr_low_enough=False,
+                    snr_adm=None,
+                )
+            )
             if bool(typed_live_prune_active):
                 summary["typed_prune_ladder_status"] = (
                     "live_mode_disabled" if not phase1_prune_live_mode else "not_enough_coordinates"
@@ -4639,7 +4992,21 @@ def _run_hardcoded_adapt_vqe(
         snr_adm = float(max(0.0, admitted_gain) / max(noise_scale, 1e-12))
         checkpoint_due = bool(int(selector_step) % int(max(1, phase1_prune_checkpoint_period)) == 0)
         mature_open = bool(float(u_sat) >= float(phase1_prune_maturity_threshold))
-        permission_open = bool(mature_open and (float(snr_adm) <= float(phase1_prune_snr_threshold) or checkpoint_due))
+        snr_low_enough = bool(float(snr_adm) <= float(phase1_prune_snr_threshold))
+        permission_telemetry = evaluate_prune_permission(
+            policy=str(phase1_prune_cfg.policy),
+            mode_enabled=bool(phase1_prune_live_mode),
+            has_min_scaffold=bool(int(len(ops_now)) > 1),
+            stable_refit=True,
+            mature_open=bool(mature_open),
+            accepted_admission=True,
+            plateau=False,
+            checkpoint_due=bool(checkpoint_due),
+            terminal=False,
+            snr_low_enough=bool(snr_low_enough),
+            snr_adm=float(snr_adm),
+        )
+        permission_open = bool(permission_telemetry.get("permission_open", False))
         summary["runway_ratio"] = float(runway_ratio)
         summary["u_sat"] = float(u_sat)
         summary["mature_open"] = bool(mature_open)
@@ -4649,11 +5016,8 @@ def _run_hardcoded_adapt_vqe(
         summary["gain_ewma_recent"] = float(gain_ewma_recent)
         summary["snr_adm"] = float(snr_adm)
         summary["snr_threshold"] = float(phase1_prune_snr_threshold)
-        summary["snr_low_enough"] = bool(float(snr_adm) <= float(phase1_prune_snr_threshold))
-        summary["permission_open"] = bool(permission_open)
-        summary["permission_reason"] = (
-            "checkpoint" if checkpoint_due and mature_open else ("low_snr" if permission_open else ("immature" if not mature_open else "admitted_gain_resolved"))
-        )
+        summary["snr_low_enough"] = bool(snr_low_enough)
+        summary.update(dict(permission_telemetry))
 
         labels_now = [str(op.label) for op in ops_now]
         layout_now = _build_selected_layout(ops_now)
@@ -4793,6 +5157,27 @@ def _run_hardcoded_adapt_vqe(
         summary["probe_indices"] = [int(x) for x in candidate_indices]
         summary["probe_labels"] = [str(labels_now[int(i)]) for i in candidate_indices]
         summary["amplitude_witness_rows"] = [dict(x) for x in amplitude_witness_rows]
+        live_amplitude_effective_required = bool(phase1_prune_cfg.amplitude_witness_required)
+        summary.update(
+            _prune_authority_telemetry(
+                amplitude_effective_required=bool(live_amplitude_effective_required),
+                typed_compensator_active=bool(typed_live_prune_active),
+            )
+        )
+        summary["candidate_nomination_sources"] = _prune_nomination_sources(
+            indices=[int(x) for x in candidate_indices],
+            labels_now=list(labels_now),
+            amplitude_effective_required=bool(live_amplitude_effective_required),
+            typed_compensator_active=bool(typed_live_prune_active),
+            lane_membership={
+                "amplitude_activity": set(int(x) for x in small_angle_pool_indices),
+                "recoverability_broad_rank": (
+                    set(int(x) for x in candidate_indices)
+                    if str(phase1_prune_cfg.policy) == PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+                    else set()
+                ),
+            },
+        )
         if not candidate_indices:
             if bool(typed_live_prune_active):
                 summary["typed_prune_ladder_status"] = "no_candidates"
@@ -4973,6 +5358,12 @@ def _run_hardcoded_adapt_vqe(
             if bool(typed_live_prune_active) and bool(recoverability_prune_policy)
             else ("local_then_full_refit_v1" if recoverability_prune_policy else "legacy_best_frozen_single_refit_v1")
         )
+        max_regression_effective, _prune_tolerance = _attach_prune_tolerance(
+            summary,
+            sigma_e=(float(sigma_phase3) if math.isfinite(float(sigma_phase3)) and float(sigma_phase3) > 0.0 else None),
+            delta_scr=float(max(float(gain_floor), float(phase1_prune_cfg.max_regression))),
+            current_energy=float(energy_now),
+        )
 
         def _eval_with_removal_live(
             idx_remove: int,
@@ -4995,7 +5386,7 @@ def _run_hardcoded_adapt_vqe(
                     if active_logical_indices is not None
                     else [int(x) for x in best_trial_window_logical]
                 ),
-                dict(optimizer_memory_now),
+                copy.deepcopy(optimizer_memory_now),
             )
             return float(energy_trial), np.asarray(theta_trial_opt, dtype=float)
 
@@ -5029,6 +5420,16 @@ def _run_hardcoded_adapt_vqe(
                     for idx_probe in candidate_indices
                     if int(idx_probe) in typed_plan_payload_by_index
                 ]
+                summary["candidate_nomination_sources"] = _prune_nomination_sources(
+                    indices=[int(x) for x in candidate_indices],
+                    labels_now=list(labels_now),
+                    amplitude_effective_required=bool(live_amplitude_effective_required),
+                    typed_compensator_active=True,
+                    lane_membership={
+                        "amplitude_activity": set(int(x) for x in small_angle_pool_indices),
+                        "recoverability_broad_rank": set(int(x) for x in candidate_indices),
+                    },
+                )
             else:
                 for idx_probe in candidate_indices:
                     local_window = [int(x) for x in trial_rows_by_index.get(int(idx_probe), {}).get("refit_window_indices", [])]
@@ -5044,13 +5445,24 @@ def _run_hardcoded_adapt_vqe(
                 rung_windows_by_index=dict(rung_windows_by_index),
                 eval_with_removal_window=_eval_with_removal_live,
                 energy_before=float(energy_now),
-                max_regression=float(phase1_prune_cfg.max_regression),
+                max_regression=float(max_regression_effective),
                 retained_reference_energy=float(retained_reference_energy),
                 admitted_gain=float(max(0.0, admitted_gain)),
                 retained_gain_ratio=float(phase1_prune_cfg.retained_gain_ratio),
                 retained_gain_activation=float(max(float(phase1_prune_cfg.max_regression), float(gain_floor), 1e-12)),
                 amplitude_witness_by_index=dict(amplitude_witness_by_index),
-                amplitude_witness_required=False,
+                amplitude_witness_required=bool(live_amplitude_effective_required),
+                curvature_guard_mode=(
+                    "conservative_v1" if bool(typed_live_prune_active) else "off"
+                ),
+                curvature_guard_context={
+                    "compression_mode": bool(checkpoint_due),
+                    "terminal_full": False,
+                    "gamma_curv": 0.25,
+                    "retained_gain_activation": float(
+                        max(float(phase1_prune_cfg.max_regression), float(gain_floor), 1e-12)
+                    ),
+                },
             )
             if bool(typed_live_prune_active):
                 enriched_ladder_rows: list[dict[str, Any]] = []
@@ -5107,7 +5519,7 @@ def _run_hardcoded_adapt_vqe(
                 candidate_indices=([int(best_candidate_index)] if best_candidate_index is not None else []),
                 eval_with_removal=_eval_with_removal_live,
                 energy_before=float(energy_now),
-                max_regression=float(phase1_prune_cfg.max_regression),
+                max_regression=float(max_regression_effective),
                 retained_reference_energy=float(retained_reference_energy),
                 admitted_gain=float(max(0.0, admitted_gain)),
                 retained_gain_ratio=float(phase1_prune_cfg.retained_gain_ratio),
@@ -5157,6 +5569,20 @@ def _run_hardcoded_adapt_vqe(
                 else None
             ),
         ).__dict__)
+        summary["rollback_snapshot_restored"] = bool(prune_decisions and accepted_count == 0)
+        summary["rollback_mutation_scope"] = (
+            "committed_prune"
+            if accepted_count > 0
+            else (
+                "branch_state_restored_candidate_cooldown_applied"
+                if bool(prune_decisions and best_candidate_index is not None)
+                else "none"
+            )
+        )
+        summary["optimizer_state_restored"] = bool(prune_decisions and accepted_count == 0)
+        summary["candidate_cooldown_applied"] = bool(
+            accepted_count == 0 and best_candidate_index is not None
+        )
 
         metadata_out = [ScaffoldCoordinateMetadata(**dict(x.__dict__)) for x in metadata_live]
         first_seen_out = {str(k): int(v) for k, v in first_seen_steps.items()}
@@ -7068,6 +7494,21 @@ def _run_hardcoded_adapt_vqe(
                 "u_sat": float(summary.get("u_sat", 0.0) or 0.0),
                 "probe_indices": [int(x) for x in summary.get("probe_indices", [])],
                 "small_angle_pool_indices": [int(x) for x in summary.get("small_angle_pool_indices", [])],
+                "max_regression": float(summary.get("max_regression", 0.0) or 0.0),
+                "max_regression_effective": float(
+                    summary.get("max_regression_effective", summary.get("max_regression", 0.0)) or 0.0
+                ),
+                "phase1_prune_tolerance_mode": str(summary.get("phase1_prune_tolerance_mode", "fixed")),
+                "prune_tolerance_effective": float(
+                    dict(summary.get("prune_tolerance", {}) or {}).get(
+                        "effective_tolerance",
+                        summary.get("max_regression_effective", summary.get("max_regression", 0.0)),
+                    )
+                    or 0.0
+                ),
+                "prune_tolerance_used_component": str(
+                    dict(summary.get("prune_tolerance", {}) or {}).get("used_component", "delta_num")
+                ),
             }
 
         def _surface_rows_summary(rows_raw: Sequence[Mapping[str, Any]] | None) -> dict[str, Any]:
@@ -7215,6 +7656,37 @@ def _run_hardcoded_adapt_vqe(
                     float(_feat_get("phase2_raw_novelty"))
                     if _feat_get("phase2_raw_novelty") is not None
                     else None
+                ),
+                "phase2_novelty_mode": str(
+                    _feat_get("phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
+                ),
+                "phase2_novelty_source": str(
+                    _feat_get("phase2_novelty_source", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
+                ),
+                "phase2_novelty_fallback_reason": _feat_get("phase2_novelty_fallback_reason"),
+                "phase2_span_projection_z": (
+                    float(_feat_get("phase2_span_projection_z"))
+                    if _feat_get("phase2_span_projection_z") is not None
+                    else None
+                ),
+                "phase2_novelty_ridge_used": (
+                    float(_feat_get("phase2_novelty_ridge_used"))
+                    if _feat_get("phase2_novelty_ridge_used") is not None
+                    else None
+                ),
+                "phase2_raw_F_effective": (
+                    float(_feat_get("phase2_raw_F_effective"))
+                    if _feat_get("phase2_raw_F_effective") is not None
+                    else None
+                ),
+                "phase2_legacy_pairwise_novelty": (
+                    float(_feat_get("phase2_legacy_pairwise_novelty"))
+                    if _feat_get("phase2_legacy_pairwise_novelty") is not None
+                    else None
+                ),
+                "phase2_confidence_applied": bool(_feat_get("phase2_confidence_applied", False)),
+                "phase2_raw_score_formula": str(
+                    _feat_get("phase2_raw_score_formula", PHASE2_CANONICAL_RAW_SCORE_FORMULA)
                 ),
                 "phase3_reduced_novelty": (
                     float(_feat_get("phase3_reduced_novelty"))
@@ -7556,6 +8028,10 @@ def _run_hardcoded_adapt_vqe(
                     "reuse_ref": float(getattr(phase2_score_cfg, "reuse_ref", 1.0)),
                     "family_ref": float(getattr(phase2_score_cfg, "family_ref", 1.0)),
                     "novelty_eps": float(getattr(phase2_score_cfg, "novelty_eps", 0.0)),
+                    "phase2_novelty_mode": str(
+                        getattr(phase2_score_cfg, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
+                    ),
+                    "phase2_raw_score_formula": phase2_raw_score_formula,
                     "cheap_score_eps": float(getattr(phase2_score_cfg, "cheap_score_eps", 0.0)),
                     "metric_floor": float(getattr(phase2_score_cfg, "metric_floor", 0.0)),
                     "reduced_metric_collapse_rel_tol": float(
@@ -14489,7 +14965,7 @@ def _run_hardcoded_adapt_vqe(
             pre_prune_layout = _build_selected_layout(pre_prune_ops)
             pre_prune_theta = np.asarray(theta, dtype=float).copy()
             pre_prune_energy = float(energy_current)
-            pre_prune_memory = dict(phase2_optimizer_memory) if phase2_enabled else None
+            pre_prune_memory = copy.deepcopy(phase2_optimizer_memory) if phase2_enabled else None
             pre_prune_generator_meta = (
                 selected_generator_metadata_for_labels(
                     [str(op.label) for op in pre_prune_ops],
@@ -14544,14 +15020,75 @@ def _run_hardcoded_adapt_vqe(
             amplitude_witness_by_index = {
                 int(row["index"]): dict(row) for row in amplitude_witness_rows
             }
-            prune_summary["permission_reason"] = "final_checkpoint"
+            final_permission = evaluate_prune_permission(
+                policy=str(prune_cfg.policy),
+                mode_enabled=bool(phase1_prune_final_mode),
+                has_min_scaffold=bool(int(len(selected_ops)) > 1),
+                stable_refit=True,
+                mature_open=bool(int(len(history)) >= int(prune_cfg.stale_age)),
+                accepted_admission=False,
+                plateau=False,
+                checkpoint_due=False,
+                terminal=True,
+                snr_low_enough=False,
+                snr_adm=None,
+            )
+            prune_summary.update(dict(final_permission))
+            # Preserve the public final-checkpoint label while exposing the new
+            # terminal cadence through permission_triggers["terminal"].
             prune_summary["permission_open"] = bool(int(len(history)) >= int(prune_cfg.stale_age))
+            prune_summary["permission_reason"] = "final_checkpoint"
+            prune_summary["permission_cadence_reason"] = "terminal"
             prune_summary["candidate_count"] = int(len(candidate_indices))
             prune_summary["marginal_proxy_benefit"] = [float(x) for x in prune_proxy_benefit]
             prune_summary["probe_indices"] = [int(x) for x in candidate_indices]
             prune_summary["probe_labels"] = [str(selected_ops[int(i)].label) for i in candidate_indices]
             prune_summary["amplitude_witness_rows"] = [dict(x) for x in amplitude_witness_rows]
             prune_summary["metadata"] = [dict(meta.__dict__) for meta in prune_metadata]
+            final_amplitude_effective_required = bool(prune_cfg.amplitude_witness_required)
+            prune_summary.update(
+                _prune_authority_telemetry(
+                    amplitude_effective_required=bool(final_amplitude_effective_required),
+                    typed_compensator_active=False,
+                )
+            )
+            theta_abs_final = [
+                float(abs((float(theta_val) + math.pi) % (2.0 * math.pi) - math.pi))
+                for theta_val in np.asarray(theta_logical_prune_current, dtype=float).reshape(-1).tolist()
+            ]
+            theta_small_final = float(max(0.0, prune_cfg.small_theta_abs))
+            if theta_abs_final:
+                theta_small_final = float(
+                    max(
+                        theta_small_final,
+                        float(max(0.0, prune_cfg.small_theta_relative))
+                        * float(np.median(theta_abs_final)),
+                    )
+                )
+            final_amplitude_members = (
+                set(int(x) for x in candidate_indices)
+                if str(prune_cfg.policy) != PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+                else {
+                    int(i)
+                    for i in candidate_indices
+                    if 0 <= int(i) < len(theta_abs_final)
+                    and float(theta_abs_final[int(i)]) <= float(theta_small_final) + 1e-15
+                }
+            )
+            prune_summary["candidate_nomination_sources"] = _prune_nomination_sources(
+                indices=[int(x) for x in candidate_indices],
+                labels_now=[str(op.label) for op in selected_ops],
+                amplitude_effective_required=bool(final_amplitude_effective_required),
+                typed_compensator_active=False,
+                lane_membership={
+                    "amplitude_activity": final_amplitude_members,
+                    "recoverability_broad_rank": (
+                        set(int(x) for x in candidate_indices)
+                        if str(prune_cfg.policy) == PRUNE_POLICY_RECOVERABILITY_LADDER_V1
+                        else set()
+                    ),
+                },
+            )
 
             def _refit_given_ops(
                 ops_refit: list[AnsatzTerm],
@@ -14785,6 +15322,12 @@ def _run_hardcoded_adapt_vqe(
             prune_summary["recoverability_rung_policy"] = (
                 "final_local_then_full_refit_v1" if final_recoverability_prune_policy else "legacy_best_frozen_single_refit_v1"
             )
+            max_regression_effective, _prune_tolerance = _attach_prune_tolerance(
+                prune_summary,
+                sigma_e=None,
+                delta_scr=float(max(float(admitted_gain), float(prune_cfg.max_regression))),
+                current_energy=float(energy_current),
+            )
 
             def _eval_with_removal(
                 idx_remove: int,
@@ -14793,21 +15336,27 @@ def _run_hardcoded_adapt_vqe(
                 active_logical_indices: list[int] | None = None,
                 rung_kind: str = "local_refit",
             ) -> tuple[float, np.ndarray]:
+                nonlocal phase2_optimizer_memory
+                trial_memory_snapshot = copy.deepcopy(phase2_optimizer_memory) if phase2_enabled else None
                 ops_current = _ops_from_labels(list(labels_cur))
                 layout_current = _build_selected_layout(ops_current)
                 runtime_remove_indices = runtime_indices_for_logical_indices(layout_current, [int(idx_remove)])
                 ops_trial = list(ops_current)
                 del ops_trial[int(idx_remove)]
                 theta_trial0 = np.delete(np.asarray(theta_cur, dtype=float), runtime_remove_indices)
-                theta_trial_opt, e_trial = _refit_given_ops(
-                    ops_trial,
-                    theta_trial0,
-                    active_logical_indices=(
-                        [int(x) for x in active_logical_indices]
-                        if active_logical_indices is not None
-                        else [int(x) for x in best_trial_window_logical]
-                    ),
-                )
+                try:
+                    theta_trial_opt, e_trial = _refit_given_ops(
+                        ops_trial,
+                        theta_trial0,
+                        active_logical_indices=(
+                            [int(x) for x in active_logical_indices]
+                            if active_logical_indices is not None
+                            else [int(x) for x in best_trial_window_logical]
+                        ),
+                    )
+                finally:
+                    if phase2_enabled and isinstance(trial_memory_snapshot, dict):
+                        phase2_optimizer_memory = copy.deepcopy(trial_memory_snapshot)
                 return float(e_trial), np.asarray(theta_trial_opt, dtype=float)
 
             if final_recoverability_prune_policy:
@@ -14830,13 +15379,13 @@ def _run_hardcoded_adapt_vqe(
                     rung_windows_by_index=dict(rung_windows_by_index),
                     eval_with_removal_window=_eval_with_removal,
                     energy_before=float(energy_current),
-                    max_regression=float(prune_cfg.max_regression),
+                    max_regression=float(max_regression_effective),
                     retained_reference_energy=float(retained_reference_energy),
                     admitted_gain=float(admitted_gain),
                     retained_gain_ratio=float(prune_cfg.retained_gain_ratio),
                     retained_gain_activation=float(max(float(prune_cfg.max_regression), 1e-12)),
                     amplitude_witness_by_index=dict(amplitude_witness_by_index),
-                    amplitude_witness_required=False,
+                    amplitude_witness_required=bool(final_amplitude_effective_required),
                 )
                 prune_summary["recoverability_ladder_rows"] = [dict(x) for x in ladder_rows]
                 accepted_decision = next((d for d in prune_decisions if bool(d.accepted)), None)
@@ -14859,7 +15408,7 @@ def _run_hardcoded_adapt_vqe(
                     candidate_indices=([int(best_candidate_index)] if best_candidate_index is not None else []),
                     eval_with_removal=_eval_with_removal,
                     energy_before=float(energy_current),
-                    max_regression=float(prune_cfg.max_regression),
+                    max_regression=float(max_regression_effective),
                     retained_reference_energy=float(retained_reference_energy),
                     admitted_gain=float(admitted_gain),
                     retained_gain_ratio=float(prune_cfg.retained_gain_ratio),
@@ -14923,6 +15472,20 @@ def _run_hardcoded_adapt_vqe(
                     ),
                 ).__dict__
             )
+            prune_summary["rollback_snapshot_restored"] = bool(prune_decisions and accepted_count == 0)
+            prune_summary["rollback_mutation_scope"] = (
+                "committed_prune"
+                if accepted_count > 0
+                else (
+                    "branch_state_restored_candidate_cooldown_applied"
+                    if bool(prune_decisions and best_candidate_index is not None)
+                    else "none"
+                )
+            )
+            prune_summary["optimizer_state_restored"] = bool(prune_decisions and accepted_count == 0)
+            prune_summary["candidate_cooldown_applied"] = bool(
+                accepted_count == 0 and best_candidate_index is not None
+            )
             if accepted_count > 0:
                 accepted_remove_indices = [int(d.index) for d in prune_decisions if bool(d.accepted)]
                 accepted_runtime_remove_indices = runtime_indices_for_logical_indices(
@@ -14931,7 +15494,7 @@ def _run_hardcoded_adapt_vqe(
                 )
                 if phase2_enabled:
                     phase2_optimizer_memory = phase2_memory_adapter.remap_remove(
-                        phase2_optimizer_memory,
+                        copy.deepcopy(pre_prune_memory) if isinstance(pre_prune_memory, dict) else phase2_optimizer_memory,
                         indices=list(accepted_runtime_remove_indices),
                     )
                 label_to_ops: dict[str, list[AnsatzTerm]] = {}
@@ -14980,14 +15543,19 @@ def _run_hardcoded_adapt_vqe(
                         theta = np.asarray(pre_prune_theta, dtype=float)
                         energy_current = float(pre_prune_energy)
                         if phase2_enabled and isinstance(pre_prune_memory, dict):
-                            phase2_optimizer_memory = dict(pre_prune_memory)
+                            phase2_optimizer_memory = copy.deepcopy(pre_prune_memory)
                         if adapt_state_backend_key == "compiled":
                             selected_executor = _build_compiled_executor(selected_ops) if len(selected_ops) > 0 else None
                         else:
                             selected_executor = None
                         prune_summary["rolled_back"] = True
                         prune_summary["rollback_reason"] = "symmetry_verify_failed"
+                        prune_summary["rollback_snapshot_restored"] = True
+                        prune_summary["rollback_mutation_scope"] = "full_branch_restore_symmetry_verify_failed"
+                        prune_summary["optimizer_state_restored"] = bool(phase2_enabled)
             elif best_candidate_index is not None and int(best_candidate_index) < len(prune_metadata):
+                if phase2_enabled and isinstance(pre_prune_memory, dict):
+                    phase2_optimizer_memory = copy.deepcopy(pre_prune_memory)
                 cooled = dict(prune_metadata[int(best_candidate_index)].__dict__)
                 cooled["cooldown_remaining"] = int(prune_cfg.cooldown_steps)
                 prune_summary["metadata"][int(best_candidate_index)] = cooled
@@ -15479,6 +16047,11 @@ def _run_hardcoded_adapt_vqe(
                     )
                 ),
                 "score_version": str(phase2_score_cfg.score_version),
+                "phase2_raw_score_formula": phase2_raw_score_formula,
+                "phase2_novelty_mode": str(
+                    getattr(phase2_score_cfg, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
+                ),
+                "phase2_novelty_eps": float(getattr(phase2_score_cfg, "novelty_eps", 0.0)),
                 "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
                 "primary_selector_score_key": str(_phase3_selector_score_key()),
                 "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
@@ -15491,6 +16064,11 @@ def _run_hardcoded_adapt_vqe(
                 "batch_size_cap_requested": int(phase2_batch_size_cap_requested),
                 "batch_size_cap_effective": int(phase2_score_cfg.batch_size_cap),
                 "score_config": {
+                    "phase2_raw_score_formula": phase2_raw_score_formula,
+                    "phase2_novelty_mode": str(
+                        getattr(phase2_score_cfg, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
+                    ),
+                    "phase2_novelty_eps": float(getattr(phase2_score_cfg, "novelty_eps", 0.0)),
                     "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
                     "primary_selector_score_key": str(_phase3_selector_score_key()),
                     "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
@@ -15696,6 +16274,9 @@ def _run_hardcoded_adapt_vqe(
             "phase3_enable_rescue_requested": bool(phase3_enable_rescue_requested),
             "phase3_enable_rescue_effective": bool(phase3_enable_rescue_effective),
             "phase3_selector_policy": str(phase3_selector_policy_key),
+            "phase1_prune": _populate_prune_policy_fields({
+                "enabled": bool(phase1_enabled and phase1_prune_enabled),
+            }),
             "stage_controller": dict(stage_controller_payload),
             "algebraic_lane_policy": dict(algebraic_metadata_summary),
             "stage_events": [dict(row) for row in phase1_stage_events],
@@ -15780,6 +16361,11 @@ def _run_hardcoded_adapt_vqe(
                         "reuse_ref": float(phase2_score_cfg.reuse_ref),
                         "family_ref": float(phase2_score_cfg.family_ref),
                         "novelty_eps": float(phase2_score_cfg.novelty_eps),
+                        "phase2_novelty_eps": float(phase2_score_cfg.novelty_eps),
+                        "phase2_novelty_mode": str(
+                            getattr(phase2_score_cfg, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
+                        ),
+                        "phase2_raw_score_formula": phase2_raw_score_formula,
                         "cheap_score_eps": float(phase2_score_cfg.cheap_score_eps),
                         "metric_floor": float(phase2_score_cfg.metric_floor),
                         "reduced_metric_collapse_rel_tol": float(
@@ -15800,6 +16386,7 @@ def _run_hardcoded_adapt_vqe(
                         ),
                         "frontier_ratio": float(phase2_score_cfg.phase2_frontier_ratio),
                         "phase3_frontier_ratio": float(phase2_score_cfg.phase3_frontier_ratio),
+                        "batching_enabled": bool(phase2_enable_batching),
                         "batch_selection_mode": str(phase2_score_cfg.batch_selection_mode),
                         "batch_target_size": int(phase2_score_cfg.batch_target_size),
                         "batch_target_size_requested": int(phase2_batch_target_size_requested),

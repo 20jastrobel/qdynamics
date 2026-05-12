@@ -20,13 +20,23 @@ from typing import Any, Mapping, Sequence
 from pipelines.time_dynamics.benchmarks import common as rows_mod
 from pipelines.time_dynamics import realtime_from_adapt_artifact as realtime
 from pipelines.time_dynamics.dynamics_benchmark_contract import (
+    DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE,
+    DYNAMICS_SKIPPED_TUNING_SOURCE,
     DynamicsBenchmarkCase,
     DynamicsBenchmarkRow,
     DynamicsTableFields,
+    build_dynamics_tuning_provenance,
     dynamics_table_bundle_payload,
+    dynamics_tuning_class,
     json_safe,
 )
 from pipelines.time_dynamics.generic_dynamics_cases import get_generic_dynamics_case
+from pipelines.time_dynamics.table_lock_contract import (
+    build_locked_or_default_tuning_provenance,
+    controller_cli_tokens_for_case,
+    table_lock_provenance_for_case,
+    with_class_settings_lock_manifest,
+)
 from pipelines.time_dynamics.generic_dynamics_tables import (
     FULL_CONTROLLER_ABLATION_VARIANT,
     FULL_CONTROLLER_ALGORITHM_ID,
@@ -147,6 +157,18 @@ def _base_realtime_argv(
     variant: GenericControllerAblationVariant,
     raw_payload_json: Path,
 ) -> list[str]:
+    full_policy_tokens: list[str] = []
+    if bool(variant.strict_qpu_faithful):
+        # Disabled-feature variants inherit the single class-locked full policy
+        # first.  Variant-specific disabling tokens are appended after this
+        # block, so a locked policy cannot accidentally re-enable append/prune
+        # or undo a fixed-integrator ablation.
+        full_policy_tokens = controller_cli_tokens_for_case(
+            case,
+            algorithm_id=FULL_CONTROLLER_ALGORITHM_ID,
+            settings_kind="controller",
+            variant_id=FULL_CONTROLLER_ABLATION_VARIANT,
+        )
     argv = [
         "--artifact-json",
         str(case.artifact_json),
@@ -167,17 +189,17 @@ def _base_realtime_argv(
         "--t-final",
         str(float(case.t_final)),
         "--checkpoint-controller-mode",
-        str(variant.controller_mode),
+        "observable_v1",
         "--checkpoint-controller-exact-input-mode",
         "off",
         "--diagnostic-exact-reference-mode",
         "benchmark_exact",
         "--checkpoint-controller-prune-mode",
-        str(variant.prune_mode),
+        "schur_projected_shadow_v1",
         "--checkpoint-controller-integrator-policy",
-        str(variant.integrator_policy),
+        "auto_euler_rk4",
         "--checkpoint-controller-confirm-score-mode",
-        str(variant.confirm_score_mode),
+        "compressed_whitened_v1",
         "--compile-audit-mode",
         "final_scaffold",
         "--compile-audit-backend-name",
@@ -189,11 +211,38 @@ def _base_realtime_argv(
         "--compile-audit-preferred-fake-backends",
         "FakeMarrakesh",
     ]
+    argv.extend(full_policy_tokens)
+    argv.extend(["--checkpoint-controller-exact-input-mode", "off"])
+    argv.extend(["--diagnostic-exact-reference-mode", "benchmark_exact"])
+    if str(variant.controller_mode) != "observable_v1":
+        argv.extend(["--checkpoint-controller-mode", str(variant.controller_mode)])
+    if str(variant.prune_mode) == "off":
+        argv.extend(["--checkpoint-controller-prune-mode", "off"])
+    if str(variant.integrator_policy) != "auto_euler_rk4":
+        argv.extend(["--checkpoint-controller-integrator-policy", str(variant.integrator_policy)])
+    if str(variant.confirm_score_mode) != "compressed_whitened_v1":
+        argv.extend(["--checkpoint-controller-confirm-score-mode", str(variant.confirm_score_mode)])
     if bool(variant.strict_qpu_faithful):
         argv.append("--checkpoint-controller-strict-qpu-faithful")
     if not bool(variant.append_enabled):
         argv.append("--no-checkpoint-controller-append-enabled")
     return argv
+
+
+def _policy_tuning_algorithm_id(variant: GenericControllerAblationVariant) -> str:
+    return (
+        FULL_CONTROLLER_ALGORITHM_ID
+        if bool(variant.strict_qpu_faithful)
+        else str(variant.algorithm_id)
+    )
+
+
+def _policy_tuning_variant_id(variant: GenericControllerAblationVariant) -> str:
+    return (
+        FULL_CONTROLLER_ABLATION_VARIANT
+        if bool(variant.strict_qpu_faithful)
+        else str(variant.variant_id)
+    )
 
 
 def _command_for_variant(
@@ -535,6 +584,23 @@ def _augment_payload_for_ablation(
             "strict_decision_contract_violation_count": int(contract.get("violation_count", 0)),
         }
     )
+    tuning = build_locked_or_default_tuning_provenance(
+        case=case,
+        algorithm_id=_policy_tuning_algorithm_id(variant),
+        settings_kind="controller",
+        settings_payload={
+            "controller_mode": str(variant.controller_mode),
+            "strict_qpu_faithful": bool(variant.strict_qpu_faithful),
+            "append_enabled": bool(variant.append_enabled),
+            "prune_mode": str(variant.prune_mode),
+            "integrator_policy": str(variant.integrator_policy),
+            "confirm_score_mode": str(variant.confirm_score_mode),
+            "controller_exact_input_mode": "off",
+        },
+        settings_source=DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE,
+        variant_id=_policy_tuning_variant_id(variant),
+        locked=False,
+    )
     provenance = dict(_mapping(out.get("provenance", {})))
     provenance.update(
         {
@@ -546,7 +612,9 @@ def _augment_payload_for_ablation(
             "exact_reference_controller_inputs": False,
             "command": list(command),
             "ablation_parent_algorithm_id": GENERIC_CONTROLLER_ABLATION_MATRIX_ALGORITHM,
-            "ablation_group_id": f"{case.table_class}::{case.family}::{case.case_id}",
+            "ablation_base_policy_algorithm_id": _policy_tuning_algorithm_id(variant),
+            "ablation_base_policy_variant_id": _policy_tuning_variant_id(variant),
+            "ablation_group_id": f"{dynamics_tuning_class(case)}::{case.family}::{case.case_id}",
             "ablation_variant": str(variant.variant_id),
             "disabled_feature": variant.disabled_feature,
             "controller_mode_requested": str(variant.controller_mode),
@@ -557,10 +625,17 @@ def _augment_payload_for_ablation(
             "controller_exact_input_mode": summary.get("controller_exact_input_mode", "off"),
             "diagnostic_exact_reference_mode": summary.get("diagnostic_exact_reference_mode", "benchmark_exact"),
             "exact_references_reporting_only": True,
+            **table_lock_provenance_for_case(case),
             "strict_decision_contract": dict(contract),
             "strict_decision_contract_passed": bool(contract.get("passed", False)),
+            **dict(tuning),
+            "tuning_provenance": dict(tuning),
         }
     )
+    parameter_manifest = dict(_mapping(out.get("parameter_manifest", {})))
+    parameter_manifest["tuning_provenance"] = dict(tuning)
+    out["parameter_manifest"] = parameter_manifest
+    out["tuning_provenance"] = tuning
     out["metrics"] = metrics
     out["provenance"] = provenance
     out["row_contract"] = {
@@ -577,6 +652,23 @@ def _failed_ablation_row(
     variant: GenericControllerAblationVariant,
     reason: str,
 ) -> DynamicsBenchmarkRow:
+    tuning = build_locked_or_default_tuning_provenance(
+        case=case,
+        algorithm_id=_policy_tuning_algorithm_id(variant),
+        settings_kind="controller",
+        settings_payload={
+            "controller_mode": str(variant.controller_mode),
+            "strict_qpu_faithful": bool(variant.strict_qpu_faithful),
+            "append_enabled": bool(variant.append_enabled),
+            "prune_mode": str(variant.prune_mode),
+            "integrator_policy": str(variant.integrator_policy),
+            "confirm_score_mode": str(variant.confirm_score_mode),
+            "controller_exact_input_mode": "off",
+        },
+        settings_source=DYNAMICS_SKIPPED_TUNING_SOURCE,
+        variant_id=_policy_tuning_variant_id(variant),
+        locked=False,
+    )
     return DynamicsBenchmarkRow(
         family=str(case.family),
         table_class=str(case.table_class),
@@ -603,10 +695,15 @@ def _failed_ablation_row(
             "controller_decisions_modified": False,
             "exact_reference_controller_inputs": False,
             "ablation_parent_algorithm_id": GENERIC_CONTROLLER_ABLATION_MATRIX_ALGORITHM,
-            "ablation_group_id": f"{case.table_class}::{case.family}::{case.case_id}",
+            "ablation_base_policy_algorithm_id": _policy_tuning_algorithm_id(variant),
+            "ablation_base_policy_variant_id": _policy_tuning_variant_id(variant),
+            "ablation_group_id": f"{dynamics_tuning_class(case)}::{case.family}::{case.case_id}",
             "ablation_variant": str(variant.variant_id),
             "disabled_feature": variant.disabled_feature,
             "failure_reason": str(reason),
+            **table_lock_provenance_for_case(case),
+            **dict(tuning),
+            "tuning_provenance": dict(tuning),
         },
         table_fields=DynamicsTableFields(table_status_label="failed"),
     )
@@ -721,6 +818,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--family", required=True)
     parser.add_argument("--case-id", required=True)
     parser.add_argument("--case-manifest", type=Path, default=None)
+    parser.add_argument("--class-settings-manifest", type=Path, default=None)
+    parser.add_argument("--require-locked-class-settings", action="store_true")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--variant", action="append", dest="variants", default=None)
     return parser
@@ -732,6 +831,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         str(args.case_id),
         family=str(args.family),
         case_manifest=args.case_manifest,
+    )
+    case = with_class_settings_lock_manifest(
+        case,
+        manifest_path=args.class_settings_manifest,
+        require_locked=bool(args.require_locked_class_settings),
     )
     result = run_generic_controller_ablation_matrix(
         case=case,

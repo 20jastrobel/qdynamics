@@ -1859,6 +1859,62 @@ def test_strict_qpu_contract_allows_post_run_exact_observable_diagnostics() -> N
     assert report["violations"] == []
 
 
+def test_strict_qpu_contract_allows_inactive_exact_forecast_config_knobs() -> None:
+    report = strict_qpu_faithful_decision_contract(
+        summary={
+            "reference_mode": "off",
+            "reference_enabled": False,
+            "exact_decision_checkpoints": 0,
+            "oracle_decision_checkpoints": 1,
+            "uses_future_exact_forecast_for_decision": False,
+            "exact_forecast_guardrail_mode": "off",
+            "exact_forecast_veto_count": 0,
+            "exact_forecast_baseline_proposal_mode": "norm_locked_blend_v1",
+            "exact_forecast_baseline_gain_scales": [1.0],
+            "exact_forecast_tracking_horizon_steps": 1,
+            "exact_forecast_tracking_horizon_weights": [1.0],
+            "exact_forecast_primary_density_target_mode": "pair_difference",
+            "exact_forecast_tracking_primary_density_error_weight": 1.0,
+            "exact_forecast_density_slope_weight": 1.0,
+        },
+        reference={"reference_mode": "off", "reference_enabled": False, "kind": None},
+        decision_rows=[
+            {
+                "decision_backend": "oracle",
+                "decision_noise_mode": "ideal",
+                "oracle_decision_used": True,
+            }
+        ],
+    )
+
+    assert report["passed"] is True
+    assert report["violations"] == []
+
+
+def test_strict_qpu_contract_rejects_active_exact_forecast_summary_data() -> None:
+    report = strict_qpu_faithful_decision_contract(
+        summary={
+            "reference_mode": "off",
+            "reference_enabled": False,
+            "exact_decision_checkpoints": 0,
+            "oracle_decision_checkpoints": 1,
+            "uses_future_exact_forecast_for_decision": False,
+            "exact_forecast_error": 0.1,
+        },
+        reference={"reference_mode": "off", "reference_enabled": False, "kind": None},
+        decision_rows=[
+            {
+                "decision_backend": "oracle",
+                "decision_noise_mode": "ideal",
+                "oracle_decision_used": True,
+            }
+        ],
+    )
+
+    assert report["passed"] is False
+    assert "summary.exact_forecast_error=present" in report["violations"]
+
+
 def test_strict_qpu_hh_summary_contract_violation_fails_closed() -> None:
     controller = _strict_controller()
     controller._ledger = [

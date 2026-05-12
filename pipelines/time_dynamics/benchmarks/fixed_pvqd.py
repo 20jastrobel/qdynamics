@@ -11,15 +11,14 @@ import numpy as np
 
 from pipelines.time_dynamics.benchmarks import common
 from pipelines.time_dynamics.benchmarks.common import (
-    _active_hamiltonian_terms,
+    _apply_product_formula_step,
     _compile_audit_from_resources,
-    _exact_step_from_eigendecomp,
-    _exact_states_for_times,
+    _compiled_pauli_actions_by_label,
     _generic_parameter_manifest,
     _metadata_float,
     _metadata_int,
+    _native_hamiltonian_flow,
     _normalize_state,
-    _observable_context_from_runtime_input,
     _prepare_scaffold_state,
     _runtime_variational_bundle,
     _scaffold_resources_for_layouts,
@@ -29,10 +28,10 @@ from pipelines.time_dynamics.benchmarks.common import (
 from pipelines.time_dynamics.dynamics_benchmark_contract import (
     DynamicsBenchmarkCase,
     DynamicsBenchmarkRow,
+    build_dynamics_tuning_provenance,
     json_safe,
 )
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
-from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 
 def _projection_loss_for_state(psi_trial: np.ndarray, target_state: np.ndarray) -> tuple[float, float]:
@@ -143,23 +142,24 @@ def _build_fixed_pvqd_payload(
     runtime_input: Any,
     command: Sequence[str],
 ) -> dict[str, Any]:
-    terms = _active_hamiltonian_terms(runtime_input.h_poly)
-    hmat = np.asarray(hamiltonian_matrix(runtime_input.h_poly), dtype=complex)
+    flow = _native_hamiltonian_flow(case, runtime_input)
+    terms = flow.terms_for_interval(float(flow.times[0]), float(flow.times[min(1, len(flow.times) - 1)]))
+    hmat = np.asarray(flow.static_hmat, dtype=complex)
     psi_initial = _normalize_state(runtime_input.psi_initial)
     if hmat.shape[0] != psi_initial.size:
         raise ValueError(
             f"Hamiltonian dimension {hmat.shape} does not match state size {psi_initial.size}"
         )
     scaffold_terms, layout, theta, psi_ref, executor = _runtime_variational_bundle(runtime_input)
-    times = np.linspace(0.0, float(case.t_final), int(case.num_times))
+    times = flow.times
     if int(times.size) < 2:
         raise ValueError("fixed pVQD comparator requires at least two time points")
-    exact_states = _exact_states_for_times(hmat=hmat, psi_initial=psi_initial, times=times)
-    observable_context = _observable_context_from_runtime_input(runtime_input)
-    hermitian = 0.5 * (hmat + hmat.conj().T)
-    evals, evecs = np.linalg.eigh(hermitian)
+    exact_states = flow.exact_states
+    observable_context = dict(flow.observable_context or {})
     maxiter = _metadata_int(case, "pvqd_optimizer_maxiter", 24, minimum=1)
     overlap_tol = _metadata_float(case, "pvqd_overlap_tol", 1.0e-8, minimum=0.0)
+    target_order = _metadata_int(case, "pvqd_target_product_formula_order", 2, minimum=1)
+    action_by_label: dict[str, Any] = {}
 
     theta_current = np.asarray(theta, dtype=float).reshape(-1)
     current_state = _prepare_scaffold_state(executor, psi_ref, theta_current)
@@ -171,7 +171,7 @@ def _build_fixed_pvqd_payload(
             method_kind="fixed_pvqd",
             state=current_state,
             exact_state=exact_states[0],
-            hmat=hmat,
+            hmat=flow.hmat_at_time(float(times[0])),
             **observable_context,
             extra={
                 "runtime_parameter_count": int(theta_current.size),
@@ -190,11 +190,15 @@ def _build_fixed_pvqd_payload(
     pvqd_steps: list[dict[str, Any]] = []
     for interval_index, (left, right) in enumerate(zip(times[:-1], times[1:])):
         dt = float(right - left)
-        target = _exact_step_from_eigendecomp(
-            evals=evals,
-            evecs=evecs,
+        terms_step = flow.terms_for_interval(float(left), float(right))
+        for label, action in _compiled_pauli_actions_by_label(terms_step).items():
+            action_by_label.setdefault(str(label), action)
+        target = _apply_product_formula_step(
+            terms=terms_step,
+            action_by_label=action_by_label,
             psi=current_state,
-            dt=dt,
+            dt=float(dt),
+            order=int(target_order),
         )
         theta_next, fit = _fit_pvqd_projection_step(
             executor=executor,
@@ -214,6 +218,8 @@ def _build_fixed_pvqd_payload(
             "optimizer_method": "coordinate_refine",
             "optimizer_maxiter": int(maxiter),
             "overlap_tol": float(overlap_tol),
+            "target_policy": "product_formula_circuit_step",
+            "target_product_formula_order": int(target_order),
             **fit,
         }
         pvqd_steps.append(step_payload)
@@ -225,7 +231,7 @@ def _build_fixed_pvqd_payload(
                 method_kind="fixed_pvqd",
                 state=current_state,
                 exact_state=exact_states[int(interval_index) + 1],
-                hmat=hmat,
+                hmat=flow.hmat_at_time(float(right)),
                 **observable_context,
                 extra={
                     "runtime_parameter_count": int(theta_current.size),
@@ -256,29 +262,54 @@ def _build_fixed_pvqd_payload(
     )
     metrics = {
         "method_kind": "fixed_pvqd",
+        "decision_data_flow": "ideal_overlap_estimator_for_product_formula_target_circuit",
         "pvqd_step_count": int(len(pvqd_steps)),
         "pvqd_nfev_total": int(pvqd_nfev_total),
         "final_runtime_parameter_count": int(theta_current.size),
         "final_logical_block_count": int(getattr(layout, "logical_parameter_count")),
-        "pvqd_target_depends_on_exact_interval_propagation": True,
-        "exact_fields_reporting_only": False,
+        "pvqd_target_depends_on_exact_interval_propagation": False,
+        "pvqd_target_policy": "product_formula_circuit_step",
+        "pvqd_target_product_formula_order": int(target_order),
+        "uses_statevector_as_ideal_overlap_estimator": True,
+        "exact_fields_reporting_only": True,
     }
+    tuning = build_dynamics_tuning_provenance(
+        case=case,
+        algorithm_id=ALGORITHM_ID,
+        settings_kind="comparator",
+        settings_payload={
+            "optimizer_method": "coordinate_refine",
+            "optimizer_maxiter": int(maxiter),
+            "overlap_tol": float(overlap_tol),
+            "target_policy": "product_formula_circuit_step",
+            "target_product_formula_order": int(target_order),
+        },
+        settings_source=common.metadata_override_settings_source(
+            case,
+            ("pvqd_optimizer_maxiter", "pvqd_overlap_tol", "pvqd_target_product_formula_order"),
+        ),
+        locked=False,
+    )
+    parameter_manifest = _generic_parameter_manifest(
+        case=case,
+        runtime_input=runtime_input,
+        algorithm_id=ALGORITHM_ID,
+        times=times,
+        terms=terms,
+        flow=flow,
+    )
+    parameter_manifest["tuning_provenance"] = dict(tuning)
     return json_safe(
         {
             "schema_version": "generic_fixed_pvqd_benchmark_v1",
             "case": case.to_dict(),
             "row_contract": {
-                "qpu_faithful": False,
-                "exact_assisted": True,
+                "qpu_faithful": True,
+                "exact_assisted": False,
                 "diagnostic": True,
             },
-            "parameter_manifest": _generic_parameter_manifest(
-                case=case,
-                runtime_input=runtime_input,
-                algorithm_id="dyn_fixed_pvqd",
-                times=times,
-                terms=terms,
-            ),
+            "parameter_manifest": parameter_manifest,
+            "tuning_provenance": tuning,
             "command": list(command),
             "trajectory": trajectory,
             "pvqd_steps": pvqd_steps,
@@ -290,13 +321,15 @@ def _build_fixed_pvqd_payload(
                 "route_module": "pipelines.time_dynamics.benchmarks.fixed_pvqd",
                 "benchmark_only": True,
                 "runner_module": "pipelines.time_dynamics.benchmarks.fixed_pvqd",
-                "exact_data_policy": "benchmark_exact_reporting_and_offline_row_scoring_only_not_controller_input",
-                "comparator_kernel": "repo_native_fixed_pvqd_coordinate_projection",
+                "exact_data_policy": "diagnostic_exact_reference_reporting_only_not_pvqd_target",
+                "comparator_kernel": "repo_native_fixed_pvqd_product_formula_target_projection",
+                "decision_data_flow": "ideal_overlap_estimator_for_product_formula_target_circuit",
                 "controller_paths_called": False,
                 "controller_decisions_modified": False,
                 "exact_reference_controller_inputs": False,
-                "exact_interval_targets_used_by_comparator": True,
-                "exact_fields_reporting_only": False,
+                "exact_interval_targets_used_by_comparator": False,
+                "uses_statevector_as_ideal_overlap_estimator": True,
+                "exact_fields_reporting_only": True,
             },
         }
     )

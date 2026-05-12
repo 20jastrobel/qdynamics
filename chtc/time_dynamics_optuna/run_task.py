@@ -13,6 +13,11 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from pipelines.time_dynamics.dynamics_benchmark_contract import (  # noqa: E402
+    validate_dynamics_tuning_class,
+)
 DEFAULT_RECORDS = Path(__file__).resolve().parent / "input" / "records.tsv"
 _PIPELINE_MODULE = "pipelines.time_dynamics.optimization.hh_realtime_optuna"
 _EXPECTED_VALIDATION_PROFILE = {
@@ -21,11 +26,31 @@ _EXPECTED_VALIDATION_PROFILE = {
     "append_prune_recoverability_l2_v1": "generic_exact_v1",
     "append_live_guard_l2_v1": "generic_exact_v1",
     "strict_qpu_faithful_recoverability_v1": "strict_qpu_faithful",
+    "strict_qpu_faithful_append_prune_recoverability_v1": "strict_qpu_faithful",
     "strict_qpu_hh_recoverability_v1": "strict_qpu_hh",
 }
 _TRUE = {"1", "true", "yes", "on", "y"}
 _FALSE = {"0", "false", "no", "off", "n", ""}
 _DRIVE_TIME_SAMPLING = {"", "left", "midpoint", "right"}
+_STRICT_APPEND_PRUNE_PROFILE = "strict_qpu_faithful_append_prune_recoverability_v1"
+_STRICT_EXACT_ONLY_OPTION_KEYS = {
+    "invalid_max_mean_energy_mae",
+    "invalid_max_final_energy_mae",
+    "invalid_min_fidelity",
+    "invalid_max_mean_total_occupation_mae",
+    "invalid_max_primary_observable_mae_over_span",
+    "objective_weight_site_mae",
+    "objective_weight_energy_mae",
+    "objective_weight_energy_bias_abs",
+    "objective_weight_energy_max_abs",
+    "objective_weight_energy_under_response_mean",
+    "objective_weight_energy_under_response_max",
+    "objective_weight_fidelity_defect",
+    "objective_weight_pair_mae_over_span",
+    "objective_weight_epsilon_osc",
+    "objective_weight_peak_omega",
+    "objective_weight_pair_corr_defect",
+}
 _OPTION_MAP = {
     "loader_mode": "--loader-mode",
     "generator_family": "--generator-family",
@@ -47,6 +72,10 @@ _OPTION_MAP = {
     "objective_weight_pair_corr_defect": "--objective-weight-pair-corr-defect",
     "objective_weight_site_mae": "--objective-weight-site-mae",
     "objective_weight_energy_mae": "--objective-weight-energy-mae",
+    "objective_weight_energy_bias_abs": "--objective-weight-energy-bias-abs",
+    "objective_weight_energy_max_abs": "--objective-weight-energy-max-abs",
+    "objective_weight_energy_under_response_mean": "--objective-weight-energy-under-response-mean",
+    "objective_weight_energy_under_response_max": "--objective-weight-energy-under-response-max",
     "objective_weight_fidelity_defect": "--objective-weight-fidelity-defect",
     "objective_weight_runtime_count": "--objective-weight-runtime-count",
     "objective_weight_append_count": "--objective-weight-append-count",
@@ -57,6 +86,7 @@ _OPTION_MAP = {
     "invalid_min_fidelity": "--invalid-min-fidelity",
     "invalid_max_mean_total_occupation_mae": "--invalid-max-mean-total-occupation-mae",
     "invalid_max_primary_observable_mae_over_span": "--invalid-max-primary-observable-mae-over-span",
+    "class_settings_source": "--class-settings-source",
 }
 _DRIVE_OPTION_MAP = {
     "drive_A": "--drive-A",
@@ -100,6 +130,16 @@ def _safe_tag(record_id: str) -> str:
     return "chtc_td_optuna_" + re.sub(r"[^A-Za-z0-9_.-]+", "_", record_id).strip("_")
 
 
+def _nonzero_text(value: Any) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    try:
+        return float(text) != 0.0
+    except ValueError:
+        return True
+
+
 def load_records(path: str | Path = DEFAULT_RECORDS) -> list[dict[str, str]]:
     records_path = Path(path)
     with records_path.open(newline="", encoding="utf-8") as fh:
@@ -134,14 +174,27 @@ def validate_row(row: Mapping[str, str], *, record_id: str | None = None) -> Non
             f"record {rid}: validation_profile {validation_profile!r} does not match "
             f"study_profile {study_profile!r} expected {expected!r}"
         )
-    if validation_profile in {"strict_qpu_faithful", "strict_qpu_hh"} and _clean(
-        row.get("invalid_max_primary_observable_mae_over_span")
-    ):
+    is_strict_validation = validation_profile in {"strict_qpu_faithful", "strict_qpu_hh"}
+    if is_strict_validation and _clean(row.get("invalid_max_primary_observable_mae_over_span")):
         raise ValueError(
             f"record {rid}: invalid_max_primary_observable_mae_over_span is diagnostic exact-v1 only"
         )
+    if is_strict_validation:
+        for key in sorted(_STRICT_EXACT_ONLY_OPTION_KEYS):
+            if key == "invalid_max_primary_observable_mae_over_span":
+                continue
+            if _nonzero_text(row.get(key, "")):
+                raise ValueError(
+                    f"record {rid}: {key} is exact-reference objective/gate feedback; strict records must leave it blank or zero"
+                )
     if not _clean(row.get("artifact_json")):
         raise ValueError(f"record {rid}: missing artifact_json")
+    family = _clean(row.get("family"))
+    tuning_class = _clean(row.get("tuning_class"))
+    if study_profile == _STRICT_APPEND_PRUNE_PROFILE and not tuning_class:
+        raise ValueError(f"record {rid}: strict append/prune class-policy records must set tuning_class")
+    if tuning_class:
+        validate_dynamics_tuning_class(family=family, tuning_class=tuning_class)
     drive_time_sampling = _clean(row.get("drive_time_sampling"))
     if drive_time_sampling not in _DRIVE_TIME_SAMPLING:
         allowed = sorted(item for item in _DRIVE_TIME_SAMPLING if item)
@@ -180,6 +233,8 @@ def build_optuna_command(
         "--sampler-seed",
         _clean(row.get("sampler_seed") or "7"),
     ]
+    _add_option(cmd, "--tuning-class", row.get("tuning_class"))
+    _add_option(cmd, "--class-settings-output", str(run_dir / "class_settings_candidate.json"))
     for key, flag in _OPTION_MAP.items():
         _add_option(cmd, flag, row.get(key))
     if parse_bool(row.get("lock_fixed_manifold"), default=False):

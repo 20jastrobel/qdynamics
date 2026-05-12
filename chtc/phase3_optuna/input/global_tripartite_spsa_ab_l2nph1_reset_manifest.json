@@ -1,0 +1,203 @@
+{
+  "batch_id": "global_tripartite_spsa_ab_l2nph1_reset_v1",
+  "generated_by": "chtc/phase3_optuna/generate_tripartite_spsa_ab_l2nph1_reset_records.py",
+  "preserves": {
+    "record_ids": [
+      "tripartite_spsa_A_current_collective_fermionic_smallrobust_target5e5_v1",
+      "tripartite_spsa_B_pre_phase2_novelty_legacy_fermionic_smallrobust_target5e5_v1"
+    ]
+  },
+  "records": [
+    {
+      "algorithm_variant": "A_current_collective",
+      "constraints": {
+        "boson_cutoff": 1,
+        "boson_cutoffs": [],
+        "exact_reference_boson_cutoff": 0,
+        "forbidden_boson_cutoffs": [
+          2
+        ],
+        "forbidden_sizes": [
+          3
+        ],
+        "sizes": [
+          2
+        ]
+      },
+      "family": "bose_hubbard",
+      "n_trials": 36,
+      "objective_profile": "cost_at_accuracy",
+      "objective_weights": {
+        "count_2q": 2.0,
+        "depth": 1.0,
+        "energy": 8.0,
+        "parameters": 0.5,
+        "shot": 2.0,
+        "target_abs_delta_e": "5e-5"
+      },
+      "output_root_pattern": "raw_outputs/reset6305147_spsa_A_bosonic_bose_hubbard_L2_nph1_smallrobust_target5e5_v1",
+      "phase2_novelty_mode": "collective_span_v1",
+      "physics_grid_profile": "small_robust",
+      "record_id": "reset6305147_spsa_A_bosonic_bose_hubbard_L2_nph1_smallrobust_target5e5_v1",
+      "replaced_record_id": "tripartite_spsa_A_current_collective_bosonic_smallrobust_target5e5_v1",
+      "smoke_n_trials": 1,
+      "smoke_output_root_pattern": "raw_outputs/reset6305147_spsa_A_bosonic_bose_hubbard_L2_nph1_smoke_v1",
+      "smoke_physics_grid_profile": "canonical",
+      "smoke_record_id": "reset6305147_spsa_A_bosonic_bose_hubbard_L2_nph1_smoke_v1",
+      "source_table_class": "bosonic_lattice",
+      "timeouts": {
+        "compile_timeout_sec": 900,
+        "smoke_compile_timeout_sec": 300,
+        "smoke_trial_timeout_sec": 1200,
+        "trial_timeout_sec": 7200
+      },
+      "tuning_class": "bosonic"
+    },
+    {
+      "algorithm_variant": "B_pre_phase2_novelty_legacy",
+      "constraints": {
+        "boson_cutoff": 1,
+        "boson_cutoffs": [],
+        "exact_reference_boson_cutoff": 0,
+        "forbidden_boson_cutoffs": [
+          2
+        ],
+        "forbidden_sizes": [
+          3
+        ],
+        "sizes": [
+          2
+        ]
+      },
+      "family": "bose_hubbard",
+      "n_trials": 36,
+      "objective_profile": "cost_at_accuracy",
+      "objective_weights": {
+        "count_2q": 2.0,
+        "depth": 1.0,
+        "energy": 8.0,
+        "parameters": 0.5,
+        "shot": 2.0,
+        "target_abs_delta_e": "5e-5"
+      },
+      "output_root_pattern": "raw_outputs/reset6305147_spsa_B_bosonic_bose_hubbard_L2_nph1_smallrobust_target5e5_v1",
+      "phase2_novelty_mode": "legacy_pairwise_v1",
+      "physics_grid_profile": "small_robust",
+      "record_id": "reset6305147_spsa_B_bosonic_bose_hubbard_L2_nph1_smallrobust_target5e5_v1",
+      "replaced_record_id": "tripartite_spsa_B_pre_phase2_novelty_legacy_bosonic_smallrobust_target5e5_v1",
+      "smoke_n_trials": 1,
+      "smoke_output_root_pattern": "raw_outputs/reset6305147_spsa_B_bosonic_bose_hubbard_L2_nph1_smoke_v1",
+      "smoke_physics_grid_profile": "canonical",
+      "smoke_record_id": "reset6305147_spsa_B_bosonic_bose_hubbard_L2_nph1_smoke_v1",
+      "source_table_class": "bosonic_lattice",
+      "timeouts": {
+        "compile_timeout_sec": 900,
+        "smoke_compile_timeout_sec": 300,
+        "smoke_trial_timeout_sec": 1200,
+        "trial_timeout_sec": 7200
+      },
+      "tuning_class": "bosonic"
+    },
+    {
+      "algorithm_variant": "A_current_collective",
+      "constraints": {
+        "boson_cutoff": 1,
+        "boson_cutoffs": [],
+        "exact_reference_boson_cutoff": 0,
+        "forbidden_boson_cutoffs": [
+          2
+        ],
+        "forbidden_sizes": [
+          3
+        ],
+        "sizes": [
+          2
+        ]
+      },
+      "family": "hh",
+      "n_trials": 36,
+      "objective_profile": "cost_at_accuracy",
+      "objective_weights": {
+        "count_2q": 2.0,
+        "depth": 1.0,
+        "energy": 8.0,
+        "parameters": 0.5,
+        "shot": 2.0,
+        "target_abs_delta_e": "5e-5"
+      },
+      "output_root_pattern": "raw_outputs/reset6305147_spsa_A_mixed_hh_L2_nph1_smallrobust_target5e5_v1",
+      "phase2_novelty_mode": "collective_span_v1",
+      "physics_grid_profile": "small_robust",
+      "record_id": "reset6305147_spsa_A_mixed_hh_L2_nph1_smallrobust_target5e5_v1",
+      "replaced_record_id": "tripartite_spsa_A_current_collective_mixed_smallrobust_target5e5_v1",
+      "smoke_n_trials": 1,
+      "smoke_output_root_pattern": "raw_outputs/reset6305147_spsa_A_mixed_hh_L2_nph1_smoke_v1",
+      "smoke_physics_grid_profile": "canonical",
+      "smoke_record_id": "reset6305147_spsa_A_mixed_hh_L2_nph1_smoke_v1",
+      "source_table_class": "mixed_fermion_boson",
+      "timeouts": {
+        "compile_timeout_sec": 900,
+        "smoke_compile_timeout_sec": 300,
+        "smoke_trial_timeout_sec": 1200,
+        "trial_timeout_sec": 7200
+      },
+      "tuning_class": "mixed_fermion_boson"
+    },
+    {
+      "algorithm_variant": "B_pre_phase2_novelty_legacy",
+      "constraints": {
+        "boson_cutoff": 1,
+        "boson_cutoffs": [],
+        "exact_reference_boson_cutoff": 0,
+        "forbidden_boson_cutoffs": [
+          2
+        ],
+        "forbidden_sizes": [
+          3
+        ],
+        "sizes": [
+          2
+        ]
+      },
+      "family": "hh",
+      "n_trials": 36,
+      "objective_profile": "cost_at_accuracy",
+      "objective_weights": {
+        "count_2q": 2.0,
+        "depth": 1.0,
+        "energy": 8.0,
+        "parameters": 0.5,
+        "shot": 2.0,
+        "target_abs_delta_e": "5e-5"
+      },
+      "output_root_pattern": "raw_outputs/reset6305147_spsa_B_mixed_hh_L2_nph1_smallrobust_target5e5_v1",
+      "phase2_novelty_mode": "legacy_pairwise_v1",
+      "physics_grid_profile": "small_robust",
+      "record_id": "reset6305147_spsa_B_mixed_hh_L2_nph1_smallrobust_target5e5_v1",
+      "replaced_record_id": "tripartite_spsa_B_pre_phase2_novelty_legacy_mixed_smallrobust_target5e5_v1",
+      "smoke_n_trials": 1,
+      "smoke_output_root_pattern": "raw_outputs/reset6305147_spsa_B_mixed_hh_L2_nph1_smoke_v1",
+      "smoke_physics_grid_profile": "canonical",
+      "smoke_record_id": "reset6305147_spsa_B_mixed_hh_L2_nph1_smoke_v1",
+      "source_table_class": "mixed_fermion_boson",
+      "timeouts": {
+        "compile_timeout_sec": 900,
+        "smoke_compile_timeout_sec": 300,
+        "smoke_trial_timeout_sec": 1200,
+        "trial_timeout_sec": 7200
+      },
+      "tuning_class": "mixed_fermion_boson"
+    }
+  ],
+  "replaces": {
+    "cluster_id": "6305147",
+    "record_ids": [
+      "tripartite_spsa_A_current_collective_bosonic_smallrobust_target5e5_v1",
+      "tripartite_spsa_B_pre_phase2_novelty_legacy_bosonic_smallrobust_target5e5_v1",
+      "tripartite_spsa_A_current_collective_mixed_smallrobust_target5e5_v1",
+      "tripartite_spsa_B_pre_phase2_novelty_legacy_mixed_smallrobust_target5e5_v1"
+    ]
+  },
+  "schema": "phase3_tripartite_spsa_ab_l2nph1_reset_manifest_v1",
+  "source_records": "chtc/phase3_optuna/input/global_tripartite_spsa_ab_records.tsv"
+}

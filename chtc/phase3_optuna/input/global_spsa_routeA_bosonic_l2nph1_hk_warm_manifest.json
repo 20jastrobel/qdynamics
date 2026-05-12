@@ -1,0 +1,34 @@
+{
+  "families_expected": [
+    "bose_hubbard",
+    "harmonic_kerr_chain"
+  ],
+  "generated_utc": "2026-05-12T13:14:20.475389+00:00",
+  "records": [
+    {
+      "n_trials": "48",
+      "physics_grid_profile": "small_robust",
+      "record_id": "routeA_spsa_bosonic_L2_nph1_bh_hk_hkwarm_smallrobust_target5e5_v1",
+      "records_path": "chtc/phase3_optuna/input/global_spsa_routeA_bosonic_l2nph1_hk_warm_records.tsv"
+    }
+  ],
+  "route_identity": {
+    "canonical_lane": "bosonic",
+    "canonical_lane_stage": "train",
+    "fixed_inner_optimizer": "SPSA",
+    "phase2_novelty_mode": "collective_span_v1",
+    "phase3_selector_policy": "algebraic_nested_v1"
+  },
+  "schema": "phase3_routeA_bosonic_l2nph1_hk_warm_manifest_v1",
+  "smoke_records": [
+    {
+      "n_trials": "5",
+      "physics_grid_profile": "canonical",
+      "record_id": "routeA_spsa_bosonic_L2_nph1_bh_hk_hkwarm_smoke_v1",
+      "records_path": "chtc/phase3_optuna/input/global_spsa_routeA_bosonic_l2nph1_hk_warm_smoke_records.tsv"
+    }
+  ],
+  "source_hk_artifact": "artifacts/agent_runs/20260512_harmonic_kerr_L2_nph1_routeA_algebraic_expressivity_smoke_v1/json/result.json",
+  "source_hk_command": "artifacts/agent_runs/20260512_harmonic_kerr_L2_nph1_routeA_algebraic_expressivity_smoke_v1/logs/command.sh",
+  "warm_start_ledger": "chtc/phase3_optuna/input/phase3_historical_best_ledger_selected_plus_hk_routeA_20260512.json"
+}

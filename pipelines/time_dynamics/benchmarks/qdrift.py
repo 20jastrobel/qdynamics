@@ -10,15 +10,13 @@ import numpy as np
 
 from pipelines.time_dynamics.benchmarks import common
 from pipelines.time_dynamics.benchmarks.common import (
-    _active_hamiltonian_terms,
     _compile_audit_from_resources,
-    _exact_states_for_times,
     _generic_parameter_manifest,
     _max_or_none,
     _mean_or_none,
     _metadata_int,
+    _native_hamiltonian_flow,
     _normalize_state,
-    _observable_context_from_runtime_input,
     _sequence_resource_totals,
     _trajectory_from_states,
     _trajectory_summary,
@@ -27,10 +25,10 @@ from pipelines.time_dynamics.benchmarks.common import (
 from pipelines.time_dynamics.dynamics_benchmark_contract import (
     DynamicsBenchmarkCase,
     DynamicsBenchmarkRow,
+    build_dynamics_tuning_provenance,
     json_safe,
 )
 from src.quantum.pauli_actions import apply_exp_term, compile_pauli_action_exyz
-from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 DEFAULT_QDRIFT_SAMPLES_PER_INTERVAL = 16
 DEFAULT_QDRIFT_RNG_SEED = 7
@@ -38,27 +36,29 @@ DEFAULT_QDRIFT_RNG_SEED = 7
 
 def _simulate_qdrift(
     *,
-    terms: Sequence[Any],
-    action_by_label: Mapping[str, Any],
+    flow: common.NativeHamiltonianFlow,
     psi_initial: np.ndarray,
     times: np.ndarray,
-    exact_states: Sequence[np.ndarray],
-    hmat: np.ndarray,
     samples_per_interval: int,
     rng_seed: int,
-    observable_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if int(samples_per_interval) <= 0:
         raise ValueError("qDRIFT samples_per_interval must be positive")
-    labels = [str(term.pauli_exyz) for term in terms]
-    coeffs = [float(term.coeff_real) for term in terms]
     rng = np.random.default_rng(int(rng_seed))
     psi = _normalize_state(psi_initial)
     states = [np.asarray(psi, dtype=complex)]
     intervals: list[dict[str, Any]] = []
     sampled_labels_full: list[str] = []
+    action_by_label: dict[str, Any] = {}
     for interval_index, (left, right) in enumerate(zip(times[:-1], times[1:])):
         dt = float(right - left)
+        terms_step = flow.terms_for_interval(float(left), float(right))
+        labels = [str(term.pauli_exyz) for term in terms_step]
+        coeffs = [float(term.coeff_real) for term in terms_step]
+        for term in terms_step:
+            label = str(term.pauli_exyz)
+            if label not in action_by_label:
+                action_by_label[label] = compile_pauli_action_exyz(label, int(term.nq))
         lam = float(sum(abs(coeff) for coeff in coeffs))
         sampled_labels: list[str] = []
         sampled_signs: list[float] = []
@@ -100,10 +100,11 @@ def _simulate_qdrift(
     trajectory = _trajectory_from_states(
         times=times,
         states=states,
-        exact_states=exact_states,
-        hmat=hmat,
+        exact_states=flow.exact_states,
+        hmat=flow.static_hmat,
+        hmat_sequence=flow.hmat_sequence_for_times(),
         method="qdrift",
-        **dict(observable_context or {}),
+        **dict(flow.observable_context or {}),
     )
     first_interval_labels = (
         intervals[0]["sampled_labels"]
@@ -136,6 +137,7 @@ def _simulate_qdrift(
         "lambda_mean": _mean_or_none([row.get("lambda") for row in intervals]),
         "lambda_max": _max_or_none([row.get("lambda") for row in intervals]),
         "compiled_backend_name": "repo_native_statevector_proxy",
+        "drive_included": bool(flow.drive_enabled),
     }
     return {
         "method": "qdrift",
@@ -152,20 +154,15 @@ def _build_qdrift_payload(
     runtime_input: Any,
     command: Sequence[str],
 ) -> dict[str, Any]:
-    terms = _active_hamiltonian_terms(runtime_input.h_poly)
-    hmat = np.asarray(hamiltonian_matrix(runtime_input.h_poly), dtype=complex)
+    flow = _native_hamiltonian_flow(case, runtime_input)
+    terms = flow.terms_for_interval(float(flow.times[0]), float(flow.times[min(1, len(flow.times) - 1)]))
+    hmat = np.asarray(flow.static_hmat, dtype=complex)
     psi_initial = _normalize_state(runtime_input.psi_initial)
     if hmat.shape[0] != psi_initial.size:
         raise ValueError(
             f"Hamiltonian dimension {hmat.shape} does not match state size {psi_initial.size}"
         )
-    times = np.linspace(0.0, float(case.t_final), int(case.num_times))
-    exact_states = _exact_states_for_times(hmat=hmat, psi_initial=psi_initial, times=times)
-    observable_context = _observable_context_from_runtime_input(runtime_input)
-    action_by_label = {
-        str(term.pauli_exyz): compile_pauli_action_exyz(str(term.pauli_exyz), int(term.nq))
-        for term in terms
-    }
+    times = flow.times
     samples_per_interval = _metadata_int(
         case,
         "qdrift_samples_per_interval",
@@ -173,15 +170,11 @@ def _build_qdrift_payload(
     )
     rng_seed = _metadata_int(case, "qdrift_rng_seed", DEFAULT_QDRIFT_RNG_SEED, minimum=0)
     simulation = _simulate_qdrift(
-        terms=terms,
-        action_by_label=action_by_label,
+        flow=flow,
         psi_initial=psi_initial,
         times=times,
-        exact_states=exact_states,
-        hmat=hmat,
         samples_per_interval=samples_per_interval,
         rng_seed=rng_seed,
-        observable_context=observable_context,
     )
     resources = dict(simulation["resources"])
     metrics = {
@@ -194,17 +187,41 @@ def _build_qdrift_payload(
         "lambda_max": resources.get("lambda_max"),
         "exact_fields_reporting_only": True,
     }
+    tuning = build_dynamics_tuning_provenance(
+        case=case,
+        algorithm_id=ALGORITHM_ID,
+        settings_kind="comparator",
+        settings_payload={
+            "samples_per_interval": int(samples_per_interval),
+            "rng_seed": int(rng_seed),
+            "randomization_family": "qdrift",
+        },
+        settings_source=common.metadata_override_settings_source(
+            case,
+            ("qdrift_samples_per_interval", "qdrift_rng_seed"),
+        ),
+        locked=False,
+    )
+    parameter_manifest = _generic_parameter_manifest(
+        case=case,
+        runtime_input=runtime_input,
+        algorithm_id=ALGORITHM_ID,
+        times=times,
+        terms=terms,
+        flow=flow,
+    )
+    parameter_manifest["tuning_provenance"] = dict(tuning)
     return json_safe(
         {
             "schema_version": "generic_qdrift_benchmark_v1",
             "case": case.to_dict(),
-            "parameter_manifest": _generic_parameter_manifest(
-                case=case,
-                runtime_input=runtime_input,
-                algorithm_id="dyn_qdrift",
-                times=times,
-                terms=terms,
-            ),
+            "row_contract": {
+                "qpu_faithful": True,
+                "exact_assisted": False,
+                "diagnostic": True,
+            },
+            "parameter_manifest": parameter_manifest,
+            "tuning_provenance": tuning,
             "command": list(command),
             "trajectory": simulation["trajectory"],
             "summary": simulation["summary"],
@@ -216,8 +233,9 @@ def _build_qdrift_payload(
                 "route_module": "pipelines.time_dynamics.benchmarks.qdrift",
                 "benchmark_only": True,
                 "runner_module": "pipelines.time_dynamics.benchmarks.qdrift",
-                "exact_data_policy": "benchmark_exact_reporting_and_offline_row_scoring_only_not_controller_input",
+                "exact_data_policy": "diagnostic_exact_reference_reporting_only_not_benchmark_selection",
                 "comparator_kernel": "repo_native_qdrift",
+                "decision_data_flow": "ideal_randomized_product_formula_circuit_state",
                 "controller_paths_called": False,
                 "controller_decisions_modified": False,
                 "exact_reference_controller_inputs": False,

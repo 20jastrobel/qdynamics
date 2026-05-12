@@ -1,0 +1,329 @@
+\documentclass[11pt,aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{default}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta, shapes.geometric}
+
+\title[Two-Paper Program]{Geometry- and Cost-Aware ADAPT for Mixed Fermion--Boson Systems: Static and Dynamic Program}
+\author{Jake Strobel, Jacopo Simoni, Gabrille Riva, Yuan Ping}
+\institute{University of Wisconsin--Madison}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+\note{
+  Program framing: Paper I is the static scaffold-construction algorithm; Paper II is checkpointed dynamics maintenance that consumes that scaffold and controls it over time.
+}
+
+\begin{frame}{Paper I Literature Review: Static Scaffold Acquisition}
+  \begin{itemize}
+    \item Foundational model and ED context: Hubbard (1963), Holstein (1959), Wei{\ss}e \& Fehske (2008).
+    \item Classical control/comparison papers: Troyer--Wiese (2005), Schollw\"ock (2011), and related MPS/DMRG baselines.
+    \item Variational baseline literature: Peruzzo \emph{et al.} (2014), McClean \emph{et al.} (2016), Kandala \emph{et al.} (2017).
+    \item Adaptive ansatz lineage and geometry-aware variants:
+      Grimsley \emph{et al.} (2019), Tang \emph{et al.} (2021), Yordanov \emph{et al.} (2021),
+      Feniou \emph{et al.} (2023), Sohail \& Koike-Akino (2026),
+      Anastasiou \emph{et al.} (2024), Ramoa \emph{et al.} (2025).
+    \item Measurement/cost geometry context: Provost \& Vall\'ee (1980), Stokes \emph{et al.} (2020),
+      Verteletskyi--Yen--Izmaylov (2020), Yen--Verteletskyi--Izmaylov (2020).
+    \item Mixed fermion--boson relevance: Macridin \emph{et al.} (2018), Sawaya \emph{et al.} (2020),
+      Li \emph{et al.} (2023), Denner \emph{et al.} (2023).
+  \end{itemize}
+  \vfill
+  \scriptsize
+  This slide is a literature mapping only; performance claims stay on evidence slides.
+\end{frame}
+\note{
+  Paper I review maps comparators first, then evidence in later static slides.
+}
+
+\begin{frame}{Paper I: Two-Paper Split}
+  \begin{columns}
+    \column{0.48\textwidth}
+    \textbf{Paper I (Static)}
+    \begin{itemize}
+      \item Candidate--position records \((G,p)\) with geometry+cost-aware scoring.
+      \item Ground-state scaffold acquisition and pruning in the static ADAPT pass.
+      \item Evidence: Pareto tradeoffs and static ablations.
+    \end{itemize}
+
+    \column{0.48\textwidth}
+    \textbf{Paper II (Dynamics)}
+    \begin{itemize}
+      \item Checkpointed manifold maintenance: stay/append/prune/repair.
+      \item Continuity-preserving Schur-gated online edits.
+      \item Evidence: trajectory traces and dynamic resource profiles.
+    \end{itemize}
+  \end{columns}
+  \vfill
+  \textbf{Rule:} no overlap-heavy benchmark tables across papers.
+\end{frame}
+\note{
+  This is the scope partition; all static evidence goes into Paper I and all trajectory-centric evidence goes into Paper II.
+}
+
+\begin{frame}{Paper I: Core Contribution}
+  \begin{center}
+    We select candidate--position records \((G,p)\) \emph{before} committing ansatz structure, with geometry-aware trust-region gain divided by cost proxies.
+  \end{center}
+  \vspace{1ex}
+  \begin{itemize}
+    \item Record is not just a generator, but \((\text{generator},\text{insertion position})\).
+    \item Early gating is on uncertainty-aware state-space gain per candidate record.
+  \end{itemize}
+\end{frame}
+\note{
+  This replaces bare-generator ranking with admission objects and aligns with ADAPT baselines (Grimsley et al., 2019; Tang et al., 2021; Yordanov et al., 2021).
+}
+
+\begin{frame}{Paper I: What is New}
+  \begin{itemize}
+    \item Fubini--Study trust-region gain with uncertainty-aware correction.
+    \item Tangent novelty to suppress overlap with local existing span.
+    \item Reduced-window Schur reranking after local-window refit interaction.
+    \item Explicit cost coupling using two-qubit count, depth, layout, and measurement burden proxies.
+    \item Optional Paper-I-only accelerators: batching/beam continuation.
+    \item Rollback-safe static pruning for stale generators.
+  \end{itemize}
+\end{frame}
+\note{
+  None of these are first to appear alone; this is Paper I's combined controller over a candidate-position record. Geo-aware selection is compared against Geo-ADAPT and does not replace it (Sohail \& Koike-Akino, 2026).
+}
+
+\begin{frame}{Paper I: Method Flow}
+  \begin{tikzpicture}[
+    node distance=0.9cm and 1.3cm,
+    box/.style={draw, rounded corners, fill=blue!4, align=center, minimum width=3.2cm, minimum height=0.95cm},
+    opt/.style={draw, dashed, rounded corners, fill=gray!8, align=center, minimum width=2.8cm, minimum height=0.95cm},
+    arr/.style={-{Stealth[length=2.6mm,width=2.3mm]}, thick}
+  ]
+    \node[box] (pool) {Pool \& initial scaffold $U(\theta)$};
+    \node[box, below=of pool] (phase1) {Phase I score \\ $\Delta E_1/(1+K)$};
+    \node[box, below=of phase1] (phase2) {Phase II novelty \\ tangent suppression};
+    \node[box, below=of phase2] (phase3) {Phase III Schur rerank};
+    \node[box, below=of phase3, yshift=-0.3cm] (admit) {Admit / reject record $(G,p)$};
+    \node[box, below=of admit] (prune) {Checkpoint-safe prune check};
+    \node[box, below=of prune] (next) {Update scaffold};
+    \node[opt, right=2.25cm of phase2] (optional) {Batch / beam\\(optional)};
+    \node[opt, right=2.25cm of phase3] (shortlist) {Shortlist pressure control};
+
+    \draw[arr] (pool) -- (phase1);
+    \draw[arr] (phase1) -- (phase2);
+    \draw[arr] (phase2) -- (phase3);
+    \draw[arr] (phase3) -- (admit);
+    \draw[arr] (admit) -- (prune);
+    \draw[arr] (prune) -- (next);
+
+    \draw[arr] (phase2.east) -- (optional.west);
+    \draw[arr] (phase3.east) -- (shortlist.west);
+    \draw[arr] (optional.south) -- ++(0,-0.45) -| (admit.west);
+    \draw[arr] (shortlist.south) -- ++(0,-0.45) -| (admit.west);
+  \end{tikzpicture}
+\end{frame}
+\note{
+  This is the paper-I acquisition pipeline from candidate enumeration through admissible scaffold update and optional accelerators.
+}
+
+\begin{frame}{Paper I: Why Not Legacy ADAPT?}
+  \begin{table}
+    \footnotesize
+    \begin{tabular}{p{0.49\textwidth}p{0.49\textwidth}}
+      \toprule
+      Legacy ADAPT view & Paper I view \\
+      \midrule
+      Score bare generators at fixed insertion pattern & Score records \((G,p)\), including local geometry+cost before commitment \\
+      Local gradient only & Gain constrained by trust region and uncertainty tolerance \\
+      Mostly append-only growth & Candidate selection plus optional prune within the same controller logic \\
+      Minimal structure-aware cost coupling & Measurement, depth, and compile footprint are scored in-loop \\
+      Single objective phase & Multi-phase, phase-retirable pipeline for late-stage stability \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+\end{frame}
+\note{
+  This is a scope-contrast slide only; it does not assert absolute dominance.
+}
+
+\begin{frame}{Paper I: Prior-Work Map + Evidence Boundaries}
+  \begin{columns}
+    \column{0.48\textwidth}
+    \textbf{Prior-work mapping}
+    \begin{itemize}
+      \item ADAPT/TETRIS/QEB-ADAPT: established growth and compactness mechanisms (Grimsley \emph{et al.}, 2019; Tang \emph{et al.}, 2021; Yordanov \emph{et al.}, 2021; Anastasiou \emph{et al.}, 2024; Ramoa \emph{et al.}, 2025).
+      \item Geo-ADAPT: geometry-aware operator scoring baseline (Sohail \& Koike-Akino, 2026).
+      \item Paper I: adds record-level acquisition \((G,p)\), Schur reranking after local refit geometry, and explicit cost in a single decision object.
+    \end{itemize}
+    \column{0.48\textwidth}
+    \textbf{Paper I evidence claims}
+    \begin{itemize}
+      \item Safe: define acquisition object and mechanism decomposition.
+      \item Needs locked data: `all ADAPT variants` beats, percentage gains, full Pareto dominance, hardware-ready claims.
+      \item Suggested comparator targets: Grimsley \& Tang/ADAPT family (2019--2021), Geo-ADAPT (Sohail--Koike-Akino, 2026), TETRIS/FENOB variants (Anastasiou \& Ramoa, 2024--2025).
+    \end{itemize}
+  \end{columns}
+\end{frame}
+\note{
+  This slide keeps Paper I evidence tightly linked to static tables/ablations in its own section.
+}
+
+\begin{frame}{Paper II: Core Contribution}
+  \begin{center}
+    Checkpointed bidirectional dynamics controller:
+    \textbf{stay} / \textbf{append} / \textbf{prune} / \textbf{repair}
+    with McLachlan geometry.
+  \end{center}
+  \vspace{1ex}
+  \begin{itemize}
+    \item Static scaffold is the initializer; control logic is now online and checkpoint-local.
+    \item Online decisions optimize trajectory quality under resource and conditioning constraints.
+  \end{itemize}
+\end{frame}
+\note{
+  This builds on foundational McLachlan/variational simulation (McLachlan, 1964; Yuan et al., 2019) and is not itself a replacement for adaptive projection dynamics literature.
+}
+
+\begin{frame}{Paper II: What is New}
+  \begin{itemize}
+    \item Zero-init tangent blocks for append decisions to preserve continuity.
+    \item Schur-complement confirmation of candidate benefit before commit.
+    \item Verified rollback-safe pruning using projection/shadow/persistence/cooldown.
+    \item Supported solve conditioning and diagnostic checks during integration.
+    \item Optional integrator steering by residual geometry and checkpoint telemetry.
+  \end{itemize}
+\end{frame}
+\note{
+  Core novelty is bidirectional checkpoint maintenance; dynamic growth baselines are prior-art (Barison et al., 2021; Yao et al., 2021; Linteau et al., 2024; Zhang et al., 2025).
+}
+
+\begin{frame}{Paper II: Method Flow}
+  \begin{tikzpicture}[
+    node distance=0.9cm and 2.0cm,
+    box/.style={draw, rounded corners, fill=blue!4, align=center, minimum width=3.15cm, minimum height=0.88cm},
+    dec/.style={diamond, draw, fill=orange!10, text width=2.8cm, aspect=2.1, align=center},
+    arr/.style={-{Stealth[length=2.6mm,width=2.3mm]}, thick}
+  ]
+    \node[box] (cp) {Checkpoint};
+    \node[box, below=of cp] (diag) {Estimate geometry, residual, conditioning};
+    \node[dec, below=of diag, xshift=-3.8cm] (append) {Append\\guard};
+    \node[dec, below=of diag] (prune) {Prune\\guard};
+    \node[dec, below=of diag, xshift=3.8cm] (stay) {Stay\\guard};
+    \node[box, below=of prune] (repair) {Repair / safe fallback};
+    \node[box, below=of repair] (step) {Integrate McLachlan step\\(Euler or RK4)};
+    \node[box, below=of step] (next) {Next checkpoint};
+
+    \draw[arr] (cp) -- (diag);
+    \draw[arr] (diag) -- (append);
+    \draw[arr] (diag) -- (prune);
+    \draw[arr] (diag) -- (stay);
+    \draw[arr] (append) -- (repair);
+    \draw[arr] (prune) -- (repair);
+    \draw[arr] (stay) -- (repair);
+    \draw[arr] (repair) -- (step);
+    \draw[arr] (step) -- (next);
+  \end{tikzpicture}
+\end{frame}
+\note{
+  All decisions are checkpoint-local, and multiple scaffold actions are rejected by guards before edits persist.
+}
+
+\begin{frame}{Paper II: Novelty vs. Existing Dynamics}
+  \begin{itemize}
+    \item Not new: McLachlan projection; adaptive variational dynamics frameworks (pVQD/AVQDS/adaptive-pVQD/AVQDS(T)); product-formula baselines.
+    \item New: bidirectional control in time evolution, with both append and prune gated by validation in a checkpoint loop.
+    \item New: Schur-confirmed, zero-initialized append candidates and explicit rollback-safe prune verification before commit.
+    \item Not every existing adaptive dynamics method grows and contracts reliably; Paper II adds explicit guards for reversible scaffold edits under resource pressure.
+  \end{itemize}
+\note{
+  This keeps literature comparisons in a concise boundary claim aligned to `claim_boundaries.md`.
+}
+\end{frame}
+
+\begin{frame}{Paper II: Literature Anchor}
+  \begin{columns}
+    \column{0.48\textwidth}
+    \textbf{Comparators in Paper II}
+    \begin{itemize}
+      \item pVQD (Barison, Vicentini \& Carleo, 2021), adaptive pVQD (Linteau, Barison et al., 2024), AVQDS (Yao et al., 2021).
+      \item Compressed AVQDS/AVQDS(T) (Zhang, Wang \& Iadecola, 2025), Li--Benjamin (2017), Endo et al. (2020).
+      \item Product-formula baselines: Suzuki--Trotter formulas (Suzuki, 1990) and randomized-product-formula families (qDRIFT/Childs-style variants).
+    \end{itemize}
+    \column{0.48\textwidth}
+    \textbf{Paper II distinction}
+    \begin{itemize}
+      \item Existing methods mainly do forward structural growth: pVQD, AVQDS, AVQDS(T).
+      \item Paper II adds bidirectional checkpoint maintenance with rollback-safe prune/repair.
+      \item Schur confirmation and checkpoint-guarded recovery are Paper II-specific control rules.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+\note{
+  This keeps comparators scoped to dynamic baselines and avoids mixing with static claim machinery.
+}
+
+\begin{frame}{Paper II: Evidence Story}
+  \begin{itemize}
+    \item Trajectory-centric evidence: energy and observables vs time.
+    \item Resource trajectories: active parameter count, two-qubit burden, shot proxy, and depth under checkpoints.
+    \item Dynamic ablations:
+      \begin{itemize}
+        \item no append
+        \item no prune
+        \item no Schur confirmation
+        \item no repair branch
+      \end{itemize}
+    \item Additional evidence mode: fake-backend/finite-shot checks if available.
+  \end{itemize}
+\end{frame}
+\note{
+  Paper II claims are only as strong as trajectory tables and checkpoint-aware ablations.
+}
+
+\begin{frame}{Paper II: Claim Boundaries}
+  \begin{columns}
+    \column{0.5\textwidth}
+    \textbf{Safe to claim in Paper II}
+    \begin{itemize}
+      \item Bidirectional checkpoint-local controller (stay/append/prune/repair).
+      \item Schur-confirmed zero-init append and verified prune-with-rollback logic.
+      \item Separate measurement-compatible decision loop from diagnostic exact references.
+    \end{itemize}
+
+    \column{0.5\textwidth}
+    \textbf{Needs locked data}
+    \begin{itemize}
+      \item “Always better” dynamics claims.
+      \item Broad QPU-readiness or hardware deployment claims.
+      \item Full superiority claims against all time-propagation baselines.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+\note{
+  This is the hard boundary against overclaiming in talks or abstract text.
+}
+
+\begin{frame}{Paper II: Submission Readiness}
+  \begin{itemize}
+    \item Paper I: lock static Pareto and ablation tables (including recoverability and comparator settings).
+    \item Paper II: lock trajectory evidence plus stay/append/prune/repair and conditioning diagnostics.
+    \item Final split integrity check: no benchmark table appears in the wrong section.
+    \item Target venue path: Quantum / PRX Quantum / PRA / npj-Quantum Information.
+  \end{itemize}
+\end{frame}
+\note{
+  Use this as the pre-submission checklist for both papers before claim promotion.
+}
+
+\end{document}

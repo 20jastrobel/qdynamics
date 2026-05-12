@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from chtc.time_dynamics_optuna import preflight_inputs, run_task, validate_outputs
+from chtc.time_dynamics_optuna import preflight_inputs, promote_class_settings, run_task, validate_outputs
 
 
 def _base_row(tmp_path: Path, *, profile: str = "generic_l2_exact_v1", validation: str = "generic_exact_v1") -> dict[str, str]:
@@ -57,12 +57,15 @@ def _base_row(tmp_path: Path, *, profile: str = "generic_l2_exact_v1", validatio
 
 def test_build_exact_v1_command_is_sequential_without_storage(tmp_path: Path) -> None:
     row = _base_row(tmp_path)
+    row["tuning_class"] = "fermionic"
     row["objective_weight_rk4_count"] = "0.002"
     cmd, meta = run_task.build_optuna_command(row, record_id="rec_exact", run_root=tmp_path / "run")
     assert cmd[:4] == [run_task.sys.executable, "-u", "-m", "pipelines.time_dynamics.optimization.hh_realtime_optuna"]
     assert cmd[cmd.index("--study-profile") + 1] == "generic_l2_exact_v1"
     assert "--enable-drive" in cmd
     assert cmd[cmd.index("--drive-A") + 1] == "0.2"
+    assert cmd[cmd.index("--tuning-class") + 1] == "fermionic"
+    assert "--class-settings-output" in cmd
     assert cmd[cmd.index("--objective-weight-rk4-count") + 1] == "0.002"
     assert "--storage" not in cmd
     assert "--n-jobs" not in cmd
@@ -94,6 +97,14 @@ def test_build_command_forwards_optional_relative_signal_gate(tmp_path: Path) ->
     assert cmd[cmd.index("--invalid-max-primary-observable-mae-over-span") + 1] == "0.55"
 
 
+def test_preflight_rejects_mismatched_tuning_class(tmp_path: Path) -> None:
+    row = _base_row(tmp_path)
+    row["tuning_class"] = "bosonic"
+    result = preflight_inputs.validate_record_row(row, repo_root=tmp_path, stage=False)
+    assert result["ok"] is False
+    assert any("tuning_class" in error for error in result["errors"])
+
+
 def test_build_strict_command_static_profile(tmp_path: Path) -> None:
     row = _base_row(
         tmp_path,
@@ -107,6 +118,67 @@ def test_build_strict_command_static_profile(tmp_path: Path) -> None:
     assert "--disable-drive" not in cmd
     assert cmd[cmd.index("--append-pool-family") + 1] == "match_replay"
     assert "--n-jobs" not in cmd
+
+
+def test_build_strict_append_prune_class_policy_command(tmp_path: Path) -> None:
+    row = _base_row(
+        tmp_path,
+        profile="strict_qpu_faithful_append_prune_recoverability_v1",
+        validation="strict_qpu_faithful",
+    )
+    row.update(
+        {
+            "record_id": "rec_strict_append_prune",
+            "enable_drive": "false",
+            "drive_A": "0.0",
+            "append_pool_family": "match_replay",
+            "tuning_class": "fermionic",
+            "objective_weight_runtime_count": "0.004",
+            "objective_weight_append_count": "0.08",
+            "objective_weight_prune_count": "0.05",
+        }
+    )
+
+    cmd, _meta = run_task.build_optuna_command(
+        row,
+        record_id="rec_strict_append_prune",
+        run_root=tmp_path / "run",
+    )
+
+    assert cmd[cmd.index("--study-profile") + 1] == "strict_qpu_faithful_append_prune_recoverability_v1"
+    assert cmd[cmd.index("--tuning-class") + 1] == "fermionic"
+    assert preflight_inputs.validate_profile(row) is None
+
+
+def test_strict_append_prune_class_policy_requires_tuning_class(tmp_path: Path) -> None:
+    row = _base_row(
+        tmp_path,
+        profile="strict_qpu_faithful_append_prune_recoverability_v1",
+        validation="strict_qpu_faithful",
+    )
+    row.update({"record_id": "rec_strict_append_prune", "enable_drive": "false", "drive_A": "0.0"})
+
+    with pytest.raises(ValueError, match="tuning_class"):
+        run_task.build_optuna_command(row, record_id="rec_strict_append_prune", run_root=tmp_path / "run")
+    result = preflight_inputs.validate_record_row(row, repo_root=tmp_path, stage=False)
+    assert result["ok"] is False
+    assert any("tuning_class" in error for error in result["errors"])
+
+
+def test_build_strict_command_rejects_exact_objective_weights(tmp_path: Path) -> None:
+    row = _base_row(
+        tmp_path,
+        profile="strict_qpu_faithful_append_prune_recoverability_v1",
+        validation="strict_qpu_faithful",
+    )
+    row.update({"record_id": "rec_strict", "enable_drive": "false", "drive_A": "0.0", "tuning_class": "fermionic"})
+    row["objective_weight_energy_mae"] = "1.0"
+
+    with pytest.raises(ValueError, match="exact-reference objective"):
+        run_task.build_optuna_command(row, record_id="rec_strict", run_root=tmp_path / "run")
+    result = preflight_inputs.validate_record_row(row, repo_root=tmp_path, stage=False)
+    assert result["ok"] is False
+    assert any("objective_weight_energy_mae" in error for error in result["errors"])
 
 
 def test_build_strict_command_rejects_relative_signal_gate(tmp_path: Path) -> None:
@@ -361,7 +433,12 @@ def test_exact_validation_still_rejects_unmarked_short_trajectory(tmp_path: Path
     assert any("trajectory row count 2 != num_times 5" in error for error in result.errors)
 
 
-def _write_strict_summary(record_dir: Path, *, exact_feedback: bool = False) -> None:
+def _write_strict_summary(
+    record_dir: Path,
+    *,
+    exact_feedback: bool = False,
+    metrics_extra: dict[str, object] | None = None,
+) -> None:
     trial_dir = record_dir / "run" / "trials" / "trial_0001"
     output = trial_dir / "result.json"
     spectra = trial_dir / "spectra.json"
@@ -391,6 +468,7 @@ def _write_strict_summary(record_dir: Path, *, exact_feedback: bool = False) -> 
         "full_horizon_gate_passed": True,
         "final_runtime_parameter_count": 5,
     }
+    metrics.update(metrics_extra or {})
     if exact_feedback:
         metrics["mean_abs_energy_total_error"] = 0.1
     best_metrics = {"objective": 0.2}
@@ -428,6 +506,122 @@ def test_strict_summary_with_exact_feedback_metrics_fails(tmp_path: Path) -> Non
     result = validate_outputs.validate_record_dir(record_dir)
     assert not result.ok
     assert any("exact-feedback" in error for error in result.errors)
+
+
+def _mark_strict_append_prune_record(record_dir: Path, *, tuning_class: str = "fermionic") -> None:
+    record = json.loads((record_dir / "record.json").read_text(encoding="utf-8"))
+    record.update({
+        "study_profile": "strict_qpu_faithful_append_prune_recoverability_v1",
+        "tuning_class": tuning_class,
+    })
+    (record_dir / "record.json").write_text(json.dumps(record), encoding="utf-8")
+    summary = json.loads((record_dir / "summary.json").read_text(encoding="utf-8"))
+    summary["tuning_class"] = tuning_class
+    summary["class_tuning_provenance"] = {"tuning_class": tuning_class}
+    (record_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+
+def _write_class_settings_candidate(record_dir: Path, *, tuning_class: str = "fermionic") -> None:
+    (record_dir / "run").mkdir(parents=True, exist_ok=True)
+    candidate = {
+        "schema": "dynamics_class_settings_candidate_v1",
+        "tuning_class": tuning_class,
+        "algorithm_id": "dyn_controller_full",
+        "settings_kind": "controller",
+        "strict_online_feedback_exact_free": True,
+        "settings_payload": {
+            "checkpoint_controller_mode": "observable_v1",
+            "checkpoint_controller_exact_input_mode": "off",
+            "miss_threshold": 0.05,
+            "prune_mode": "schur_projected_shadow_v1",
+        },
+    }
+    (record_dir / "run" / "class_settings_candidate.json").write_text(json.dumps(candidate), encoding="utf-8")
+
+
+def test_strict_append_prune_validation_requires_candidate_and_telemetry(tmp_path: Path) -> None:
+    record_dir = tmp_path / "strict_append_prune_rec"
+    _write_common_record(record_dir, validation_profile="strict_qpu_faithful")
+    _write_strict_summary(
+        record_dir,
+        metrics_extra={
+            "append_opportunity_count": 1,
+            "proposed_append_count": 1,
+            "prune_opportunity_count": 1,
+            "prune_candidate_checkpoint_count": 1,
+            "prune_candidate_count": 2,
+        },
+    )
+    _mark_strict_append_prune_record(record_dir)
+
+    missing = validate_outputs.validate_record_dir(record_dir)
+    assert not missing.ok
+    assert any("class-policy candidate missing" in error for error in missing.errors)
+
+    _write_class_settings_candidate(record_dir)
+    result = validate_outputs.validate_record_dir(record_dir)
+    assert result.ok, result.errors
+
+
+def test_strict_append_prune_validation_rejects_exact_candidate_payload(tmp_path: Path) -> None:
+    record_dir = tmp_path / "strict_append_prune_bad_candidate"
+    _write_common_record(record_dir, validation_profile="strict_qpu_faithful")
+    _write_strict_summary(
+        record_dir,
+        metrics_extra={
+            "append_opportunity_count": 1,
+            "proposed_append_count": 1,
+            "prune_opportunity_count": 1,
+            "prune_candidate_checkpoint_count": 1,
+            "prune_candidate_count": 2,
+        },
+    )
+    _mark_strict_append_prune_record(record_dir)
+    _write_class_settings_candidate(record_dir)
+    candidate_path = record_dir / "run" / "class_settings_candidate.json"
+    candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+    candidate["settings_payload"]["checkpoint_controller_mode"] = "exact_v1"
+    candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+
+    result = validate_outputs.validate_record_dir(record_dir)
+    assert not result.ok
+    assert any("exact-assisted value" in error for error in result.errors)
+
+
+def test_promote_class_settings_requires_exact_three_strict_candidates(tmp_path: Path) -> None:
+    paths = []
+    for tuning_class in ("fermionic", "bosonic", "mixed_fermion_boson"):
+        path = tmp_path / f"{tuning_class}.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "schema": "dynamics_class_settings_candidate_v1",
+                    "family": tuning_class,
+                    "tuning_class": tuning_class,
+                    "algorithm_id": "dyn_controller_full",
+                    "settings_kind": "controller",
+                    "settings_source": "unit_optuna",
+                    "settings_payload": {
+                        "checkpoint_controller_mode": "observable_v1",
+                        "checkpoint_controller_exact_input_mode": "off",
+                        "miss_threshold": 0.05,
+                    },
+                    "selected_trial_number": 1,
+                    "strict_online_feedback_exact_free": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        paths.append(path)
+    output = tmp_path / "locked.json"
+
+    manifest = promote_class_settings.promote(paths, output=output, note="unit")
+
+    assert output.exists()
+    assert len(manifest["settings"]) == 3
+    assert manifest["require_canonical_controller_classes"] is True
+    with pytest.raises(ValueError, match="exactly one locked"):
+        promote_class_settings.promote(paths[:2], output=tmp_path / "missing.json")
 
 
 def test_validate_outputs_requires_expected_records(tmp_path: Path) -> None:

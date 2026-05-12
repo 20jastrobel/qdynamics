@@ -93,15 +93,44 @@ def test_policy_cli_args_normalize_pool_key_for_plain_hubbard() -> None:
     assert "--phase-live-hysteresis-enabled" in args
     assert "--phase1-prune-policy" in args
     assert args[args.index("--phase1-prune-policy") + 1] == "recoverability_ladder_v1"
+    assert args[args.index("--phase1-prune-mode") + 1] == "both"
+    assert args[args.index("--algebraic-phase2-lane-rel-threshold") + 1] == "0.1"
+    assert args[args.index("--algebraic-phase1-lane-quota-pressure") + 1] == "0.7"
+    assert args[args.index("--algebraic-phase2-lane-quota-pressure") + 1] == "0.7"
+    assert args[args.index("--phase1-prune-min-candidates") + 1] == "1"
+    assert args[args.index("--phase1-prune-max-candidates") + 1] == "6"
+    assert args[args.index("--phase1-prune-local-window-size") + 1] == "4"
+    assert args[args.index("--phase1-prune-checkpoint-period") + 1] == "3"
+    assert args[args.index("--phase1-prune-maturity-threshold") + 1] == "0.5"
+    assert args[args.index("--phase1-prune-snr-threshold") + 1] == "1.0"
+    assert args[args.index("--phase1-prune-tolerance-mode") + 1] == "auto"
+    assert float(args[args.index("--phase1-prune-tolerance-screen-coeff") + 1]) == pytest.approx(0.01)
     assert "--phase1-prune-amplitude-witness-required" in args
     assert "--phase1-prune-collapse-ratio" in args
     assert args[args.index("--adapt-insertion-mode") + 1] == "adaptive"
     assert args[args.index("--adapt-rollback-mode") + 1] == "structural"
     assert "--phase2-leakage-cap" in args
+    assert args[args.index("--phase2-novelty-mode") + 1] == "collective_span_v1"
     assert "--phase1-compile-cx-proxy-weight" in args
     assert "--phase1-measure-shots-weight" in args
     assert int(args[args.index("--phase1-probe-max-positions") + 1]) < 100000
     assert float(args[args.index("--phase2-shortlist-fraction") + 1]) < 1.0
+
+
+def test_policy_cli_args_clamp_prune_candidate_bounds() -> None:
+    spec = _spec("hubbard")
+    policy = replace(
+        AlgorithmPolicy.default(),
+        static=replace(
+            AlgorithmPolicy.default().static,
+            phase1_prune_min_candidates=4,
+            phase1_prune_max_candidates=2,
+        ),
+    )
+    args = policy_to_cli_args(policy, spec)
+
+    assert args[args.index("--phase1-prune-min-candidates") + 1] == "2"
+    assert args[args.index("--phase1-prune-max-candidates") + 1] == "2"
 
 
 def test_historical_selected_policy_forces_full_meta_before_family_filter(tmp_path: Path) -> None:
@@ -669,10 +698,19 @@ def test_default_trial_params_warm_start_surface_is_complete() -> None:
         "adapt_rollback_mode",
         "phase1_probe_max_positions",
         "phase2_shortlist_fraction",
+        "phase2_novelty_mode",
+        "algebraic_phase2_lane_rel_threshold",
+        "algebraic_phase1_lane_quota_pressure",
+        "algebraic_phase2_lane_quota_pressure",
         "phase2_leakage_cap",
         "phase2_batch_target_size",
         "phase1_prune_mode",
         "phase1_prune_policy",
+        "phase1_prune_tolerance_mode",
+        "phase1_prune_tolerance_shot_coeff",
+        "phase1_prune_tolerance_screen_coeff",
+        "phase1_prune_tolerance_chem",
+        "phase1_prune_tolerance_rel_coeff",
         "phase3_selector_policy",
         "phase1_prune_amplitude_witness_required",
         "phase1_prune_collapse_ratio",
@@ -694,8 +732,17 @@ def test_default_trial_params_warm_start_surface_is_complete() -> None:
         assert key in params
     assert params["inner_optimizer"] == "SPSA"
     assert params["phase1_prune_policy"] == "recoverability_ladder_v1"
+    assert params["phase1_prune_tolerance_mode"] == "auto"
+    assert params["phase1_prune_tolerance_screen_coeff"] == pytest.approx(0.01)
     assert params["phase3_selector_policy"] == "algebraic_nested_v1"
+    assert params["phase2_novelty_mode"] == "collective_span_v1"
     assert params["phase2_enable_batching"] is False
+    assert params["phase1_prune_enabled"] is True
+    assert params["phase1_prune_mode"] == "both"
+    assert params["phase1_prune_amplitude_witness_required"] is True
+    assert params["algebraic_phase2_lane_rel_threshold"] == pytest.approx(0.10)
+    assert params["algebraic_phase1_lane_quota_pressure"] == pytest.approx(0.70)
+    assert params["algebraic_phase2_lane_quota_pressure"] == pytest.approx(0.70)
     assert "rescue_expand_factor" not in params
 
 
@@ -728,11 +775,35 @@ def test_fresh_sampled_policy_does_not_sample_optimizer_and_emits_spsa(tmp_path:
     policy = sample_policy_from_trial(trial)
 
     assert "inner_optimizer" not in trial.categorical_names
-    assert "phase1_prune_policy" in trial.categorical_names
+    assert "phase2_enable_batching" not in trial.categorical_names
+    assert "phase1_prune_enabled" not in trial.categorical_names
+    assert "phase1_prune_policy" not in trial.categorical_names
+    assert "phase1_prune_mode" not in trial.categorical_names
+    assert "phase1_prune_amplitude_witness_required" not in trial.categorical_names
+    assert "phase1_prune_tolerance_mode" in trial.categorical_names
+    for name in (
+        "algebraic_phase2_lane_rel_threshold",
+        "algebraic_phase1_lane_quota_pressure",
+        "algebraic_phase2_lane_quota_pressure",
+        "phase1_prune_tolerance_shot_coeff",
+        "phase1_prune_tolerance_screen_coeff",
+        "phase1_prune_tolerance_chem",
+        "phase1_prune_tolerance_rel_coeff",
+    ):
+        assert name in trial.float_names
     assert "rescue_expand_factor" not in trial.float_names
     for name in ("spsa_a", "spsa_c", "spsa_A", "spsa_alpha", "spsa_gamma"):
         assert name in trial.float_names
+    assert policy.static.phase1_prune_enabled is True
     assert policy.static.phase1_prune_policy == "recoverability_ladder_v1"
+    assert policy.static.phase1_prune_mode == "both"
+    assert policy.static.phase1_prune_amplitude_witness_required is True
+    assert policy.static.phase2_novelty_mode == "collective_span_v1"
+    assert policy.static.phase2_enable_batching is False
+    assert 0.0 <= policy.static.algebraic_phase2_lane_rel_threshold <= 0.35
+    assert 0.25 <= policy.static.algebraic_phase1_lane_quota_pressure <= 1.0
+    assert 0.25 <= policy.static.algebraic_phase2_lane_quota_pressure <= 1.0
+    assert "phase2_novelty_mode" not in trial.categorical_names
     assert policy.inner_optimizer.inner_optimizer == "SPSA"
     assert policy.inner_optimizer.final_optimizer_type == "SPSA"
     command = build_static_command(
@@ -742,6 +813,18 @@ def test_fresh_sampled_policy_does_not_sample_optimizer_and_emits_spsa(tmp_path:
         output_json=tmp_path / "result.json",
     )
     _assert_spsa_only_command(command)
+
+
+def test_policy_search_profiles_preserve_forced_algebraic_route() -> None:
+    for profile in ("bosonic_fullmeta_compact", "fermionic_protected_correlation"):
+        policy = sample_policy_from_trial(_FakeTrial(), policy_search_profile=profile)
+        assert policy.static.phase3_selector_policy == "algebraic_nested_v1"
+        assert policy.static.phase2_novelty_mode == "collective_span_v1"
+        assert policy.static.phase2_enable_batching is False
+        assert policy.static.phase1_prune_enabled is True
+        assert policy.static.phase1_prune_policy == "recoverability_ladder_v1"
+        assert policy.static.phase1_prune_mode == "both"
+        assert policy.static.phase1_prune_amplitude_witness_required is True
 
 
 def test_sample_and_sanitize_clamp_phase2_batch_target_to_cap() -> None:
@@ -757,9 +840,12 @@ def test_sample_and_sanitize_clamp_phase2_batch_target_to_cap() -> None:
     assert policy.static.phase2_batch_size_cap == 4
     assert policy.static.phase2_batch_target_size == 4
 
-    sanitized = p3opt._sanitize_trial_params({"phase2_batch_target_size": 16, "phase2_batch_size_cap": 4})
+    sanitized = p3opt._sanitize_trial_params(
+        {"phase2_batch_target_size": 16, "phase2_batch_size_cap": 4, "phase2_novelty_mode": "bad_mode"}
+    )
     assert sanitized["phase2_batch_size_cap"] == 4
     assert sanitized["phase2_batch_target_size"] == 4
+    assert sanitized["phase2_novelty_mode"] == "collective_span_v1"
 
     manual_policy = replace(
         AlgorithmPolicy.default(),
@@ -768,6 +854,64 @@ def test_sample_and_sanitize_clamp_phase2_batch_target_to_cap() -> None:
     command = policy_to_cli_args(manual_policy, _spec("hubbard"))
     assert _arg_value(tuple(command), "--phase2-batch-size-cap") == "4"
     assert _arg_value(tuple(command), "--phase2-batch-target-size") == "4"
+
+
+def test_sanitize_clamps_prune_tolerance_fields() -> None:
+    sanitized = p3opt._sanitize_trial_params(
+        {
+            "phase3_selector_policy": "legacy_phase3_v1",
+            "phase2_novelty_mode": "legacy_pairwise_v1",
+            "phase2_enable_batching": True,
+            "phase1_prune_enabled": False,
+            "phase1_prune_policy": "legacy_small_angle_v1",
+            "phase1_prune_mode": "final",
+            "phase1_prune_amplitude_witness_required": False,
+            "algebraic_phase2_lane_rel_threshold": 9.0,
+            "algebraic_phase1_lane_quota_pressure": 0.01,
+            "algebraic_phase2_lane_quota_pressure": 9.0,
+            "phase1_prune_fraction": 0.0,
+            "phase1_prune_min_candidates": 9,
+            "phase1_prune_max_candidates": 99,
+            "phase1_prune_max_regression": 1e-2,
+            "phase1_prune_retained_gain_ratio": 0.0,
+            "phase1_prune_protect_steps": 0,
+            "phase1_prune_stale_age": 0,
+            "phase1_prune_checkpoint_period": 1,
+            "phase1_prune_maturity_threshold": 0.0,
+            "phase1_prune_snr_threshold": 9.0,
+            "phase1_prune_tolerance_mode": "not_a_mode",
+            "phase1_prune_tolerance_shot_coeff": 9.0,
+            "phase1_prune_tolerance_screen_coeff": 9.0,
+            "phase1_prune_tolerance_chem": 1.0,
+            "phase1_prune_tolerance_rel_coeff": 1.0,
+        }
+    )
+    assert sanitized["phase3_selector_policy"] == "algebraic_nested_v1"
+    assert sanitized["phase2_novelty_mode"] == "collective_span_v1"
+    assert sanitized["phase2_enable_batching"] is False
+    assert sanitized["phase1_prune_enabled"] is True
+    assert sanitized["phase1_prune_policy"] == "recoverability_ladder_v1"
+    assert sanitized["phase1_prune_mode"] == "both"
+    assert sanitized["phase1_prune_amplitude_witness_required"] is True
+    assert sanitized["algebraic_phase2_lane_rel_threshold"] == pytest.approx(0.35)
+    assert sanitized["algebraic_phase1_lane_quota_pressure"] == pytest.approx(0.25)
+    assert sanitized["algebraic_phase2_lane_quota_pressure"] == pytest.approx(1.0)
+    assert sanitized["phase1_prune_fraction"] == pytest.approx(0.05)
+    assert sanitized["phase1_prune_min_candidates"] == 3
+    assert sanitized["phase1_prune_max_candidates"] == 10
+    assert sanitized["phase1_prune_max_regression"] == pytest.approx(1e-6)
+    assert sanitized["phase1_prune_retained_gain_ratio"] == pytest.approx(0.10)
+    assert sanitized["phase1_prune_protect_steps"] == 1
+    assert sanitized["phase1_prune_stale_age"] == 1
+    assert sanitized["phase1_prune_checkpoint_period"] == 2
+    assert sanitized["phase1_prune_maturity_threshold"] == pytest.approx(0.35)
+    assert sanitized["phase1_prune_snr_threshold"] == pytest.approx(3.0)
+    assert sanitized["phase1_prune_tolerance_mode"] == "auto"
+    assert sanitized["phase1_prune_tolerance_shot_coeff"] == pytest.approx(5.0)
+    assert sanitized["phase1_prune_tolerance_screen_coeff"] == pytest.approx(0.1)
+    assert sanitized["phase1_prune_tolerance_chem"] == pytest.approx(1e-4)
+    assert sanitized["phase1_prune_tolerance_rel_coeff"] == pytest.approx(0.25)
+
 
 
 def test_non_spsa_lane_does_not_sample_or_emit_spsa(
@@ -909,7 +1053,14 @@ def test_historical_cli_command_maps_to_trial_params() -> None:
         "--phase1-compile-cx-proxy-weight 2.0 --phase1-compile-sq-proxy-weight 1.0 "
         "--phase1-measure-groups-weight 3.0 --phase1-measure-shots-weight 4.0 --phase1-measure-reuse-weight 1.0 "
         "--phase2-leakage-cap 0.125 --phase2-batch-target-size 6 "
+        "--algebraic-phase2-lane-rel-threshold 0.22 "
+        "--algebraic-phase1-lane-quota-pressure 0.55 "
+        "--algebraic-phase2-lane-quota-pressure 0.65 "
+        "--phase2-novelty-mode legacy_pairwise_v1 "
         "--phase1-prune-policy recoverability_ladder_v1 --phase1-prune-mode live "
+        "--phase1-prune-tolerance-mode adaptive_v1 --phase1-prune-tolerance-shot-coeff 0.2 "
+        "--phase1-prune-tolerance-screen-coeff 0.03 --phase1-prune-tolerance-chem 1e-7 "
+        "--phase1-prune-tolerance-rel-coeff 0.05 "
         "--phase1-maturity-cap-min 12 --phase1-maturity-cap-max 48 "
         "--phase2-maturity-cap-min 8 --phase2-maturity-cap-max 24 "
         "--phase3-maturity-cap-min 4 --phase3-maturity-cap-max 12 "
@@ -932,10 +1083,19 @@ def test_historical_cli_command_maps_to_trial_params() -> None:
     assert params["phase3_selector_policy"] == "algebraic_nested_v1"
     assert params["phase2_enable_batching"] is False
     assert params["phase1_prune_enabled"] is True
-    assert params["phase1_prune_mode"] == "live"
+    assert params["phase1_prune_mode"] == "both"
     assert params["phase1_prune_policy"] == "recoverability_ladder_v1"
+    assert params["phase1_prune_tolerance_mode"] == "adaptive_v1"
+    assert params["phase1_prune_tolerance_shot_coeff"] == pytest.approx(0.2)
+    assert params["phase1_prune_tolerance_screen_coeff"] == pytest.approx(0.03)
+    assert params["phase1_prune_tolerance_chem"] == pytest.approx(1e-7)
+    assert params["phase1_prune_tolerance_rel_coeff"] == pytest.approx(0.05)
     assert params["phase2_batch_target_size"] == 6
     assert params["phase2_leakage_cap"] == pytest.approx(0.125)
+    assert params["algebraic_phase2_lane_rel_threshold"] == pytest.approx(0.22)
+    assert params["algebraic_phase1_lane_quota_pressure"] == pytest.approx(0.55)
+    assert params["algebraic_phase2_lane_quota_pressure"] == pytest.approx(0.65)
+    assert params["phase2_novelty_mode"] == "collective_span_v1"
     assert params["phase1_maturity_cap_min_fraction"] == pytest.approx(12 / 48)
     assert params["phase3_maturity_cap_max_fraction"] == pytest.approx(12 / 24)
     assert params["phase_maturity_shot_max"] == 4
@@ -961,7 +1121,15 @@ def test_policy_roundtrip_audit_covers_spsa_clamp_shot_and_slice1_fields(tmp_pat
     spec = _spec("hubbard")
     policy = replace(
         AlgorithmPolicy.default(),
-        static=replace(AlgorithmPolicy.default().static, phase2_batch_target_size=4, phase2_batch_size_cap=4),
+        static=replace(
+            AlgorithmPolicy.default().static,
+            phase2_batch_target_size=4,
+            phase2_batch_size_cap=4,
+            phase1_prune_tolerance_rel_coeff=0.05,
+            algebraic_phase2_lane_rel_threshold=0.22,
+            algebraic_phase1_lane_quota_pressure=0.55,
+            algebraic_phase2_lane_quota_pressure=0.65,
+        ),
         inner_optimizer=replace(
             AlgorithmPolicy.default().inner_optimizer,
             spsa_a=0.25,
@@ -995,14 +1163,32 @@ def test_policy_roundtrip_audit_covers_spsa_clamp_shot_and_slice1_fields(tmp_pat
                 "total_shots_new": 50.0,
             },
             "continuation": {
+                "phase3_selector_policy": "algebraic_nested_v1",
+                "phase1_prune": {
+                    "enabled": True,
+                    "prune_policy": "recoverability_ladder_v1",
+                    "prune_mode": "both",
+                    "amplitude_witness_required": True,
+                },
+                "algebraic_lane_policy": {
+                    "shortlist_controls": {
+                        "schema": "algebraic_shortlist_controls_v1",
+                        "phase2_lane_rel_threshold": 0.22,
+                        "phase1_lane_quota_pressure": 0.55,
+                        "phase2_lane_quota_pressure": 0.65,
+                    }
+                },
                 "phase2": {
                     "canonical_score_formula": formula,
+                    "phase2_raw_score_formula": "DeltaE_TR_raw * N2 / (1 + K2)",
+                    "phase2_novelty_mode": "collective_span_v1",
                     "primary_selector_score_key": "full_v2_score",
                     "selector_tie_break_score_key": "phase3_tie_break_score",
                     "secondary_geometry_score_key": "phase2_raw_score",
                     "auxiliary_terms_primary_mode": "tie_break_only",
                     "batch_target_size_effective": 4,
                     "batch_size_cap_effective": 4,
+                    "batching_enabled": False,
                 },
                 "active_phase3_surface_summary": {
                     "score_config": {
@@ -1037,6 +1223,12 @@ def test_policy_roundtrip_audit_covers_spsa_clamp_shot_and_slice1_fields(tmp_pat
             "spsa_A": 20.0,
             "spsa_alpha": 0.7,
             "spsa_gamma": 0.15,
+            "phase1_prune_tolerance_mode": "auto",
+            "phase1_prune_tolerance_screen_coeff": 0.01,
+            "phase1_prune_tolerance_rel_coeff": 0.05,
+            "algebraic_phase2_lane_rel_threshold": 0.22,
+            "algebraic_phase1_lane_quota_pressure": 0.55,
+            "algebraic_phase2_lane_quota_pressure": 0.65,
         },
         policy=policy,
         spec=spec,
@@ -1068,7 +1260,19 @@ def test_policy_roundtrip_audit_covers_spsa_clamp_shot_and_slice1_fields(tmp_pat
     ).issubset(audit)
     rows = {row["knob"]: row for row in audit["rows"]}
     assert rows["spsa_a"]["status"] == "ok"
+    assert rows["phase1_prune_tolerance_mode"]["status"] == "ok"
+    assert rows["phase1_prune_tolerance_screen_coeff"]["status"] == "ok"
+    assert rows["phase1_prune_tolerance_rel_coeff"]["status"] == "ok"
+    assert rows["phase1_prune_enabled"]["status"] == "ok"
+    assert rows["phase1_prune_policy"]["status"] == "ok"
+    assert rows["phase1_prune_mode"]["status"] == "ok"
+    assert rows["phase1_prune_amplitude_witness_required"]["status"] == "ok"
+    assert rows["algebraic_phase2_lane_rel_threshold"]["status"] == "ok"
+    assert rows["algebraic_phase1_lane_quota_pressure"]["status"] == "ok"
+    assert rows["algebraic_phase2_lane_quota_pressure"]["status"] == "ok"
+    assert rows["phase2_enable_batching"]["status"] == "forced"
     assert rows["phase2_batch_target_size"]["status"] == "clamped"
+    assert rows["phase2_novelty_mode"]["status"] == "ok"
     assert rows["rescue_expand_factor"]["status"] == "not_forwarded"
     assert rows["objective_shot_weight"]["status"] == "ok"
     assert rows["canonical_score_formula"]["status"] == "ok"
@@ -1364,6 +1568,20 @@ def test_run_optuna_study_with_fake_runner_writes_summary(tmp_path: Path) -> Non
     assert summary["mode"] == "global"
     assert summary["fixed_inner_optimizer"] == "SPSA"
     assert summary["enqueued_trial_params"][0]["inner_optimizer"] == "SPSA"
+    assert summary["enqueued_trial_params"][0]["phase3_selector_policy"] == "algebraic_nested_v1"
+    assert summary["enqueued_trial_params"][0]["phase2_novelty_mode"] == "collective_span_v1"
+    assert summary["enqueued_trial_params"][0]["phase2_enable_batching"] is False
+    assert summary["enqueued_trial_params"][0]["phase1_prune_enabled"] is True
+    assert summary["enqueued_trial_params"][0]["phase1_prune_policy"] == "recoverability_ladder_v1"
+    assert summary["enqueued_trial_params"][0]["phase1_prune_mode"] == "both"
+    assert summary["enqueued_trial_params"][0]["phase1_prune_amplitude_witness_required"] is True
+    assert summary["enqueued_trial_params"][0]["phase1_prune_checkpoint_period"] == default_trial_params()[
+        "phase1_prune_checkpoint_period"
+    ]
+    assert summary["enqueued_trial_params"][0]["phase1_prune_local_window_size"] == default_trial_params()[
+        "phase1_prune_local_window_size"
+    ]
+    assert summary["enqueued_trial_params"][0]["phase2_novelty_mode"] == default_trial_params()["phase2_novelty_mode"]
     assert summary["best_trial_number"] == 0
     assert policies and all(policy.inner_optimizer.inner_optimizer == "SPSA" for policy in policies)
     assert all(policy.inner_optimizer.final_optimizer_type == "SPSA" for policy in policies)
@@ -1382,6 +1600,66 @@ def test_run_optuna_study_with_fake_runner_writes_summary(tmp_path: Path) -> Non
     assert first_audit["schema"] == "phase3_policy_roundtrip_audit_v1"
     assert first_audit["rows"]
     assert len(written["benchmarks"]) == 2
+
+
+def test_run_optuna_study_writes_progress_dir_events(tmp_path: Path) -> None:
+    specs = (_spec("hubbard"),)
+    progress_dir = tmp_path / "progress"
+
+    def _runner(spec, policy, *, output_dir):
+        return BenchmarkResult(
+            benchmark_id=spec.benchmark_id,
+            family=spec.family,
+            success=True,
+            abs_delta_e=5e-4,
+            count_2q=120,
+            circuit_depth=330,
+            parameter_count=24,
+        )
+
+    summary = run_optuna_study(
+        mode="global",
+        specs=specs,
+        output_dir=tmp_path / "run",
+        progress_dir=progress_dir,
+        n_trials=1,
+        seed=12,
+        enqueue_default=False,
+        runner=_runner,
+    )
+
+    assert summary["progress_reporter"]["enabled"] is True
+    events = [json.loads(line) for line in (progress_dir / "trial_events.jsonl").read_text(encoding="utf-8").splitlines()]
+    event_names = [event["event"] for event in events]
+    assert "study_started" in event_names
+    assert "trial_started" in event_names
+    assert "benchmark_started" in event_names
+    assert "benchmark_completed" in event_names
+    assert "trial_completed" in event_names
+    assert "study_summary_written" in event_names
+    current = json.loads((progress_dir / "current.json").read_text(encoding="utf-8"))
+    assert current["state"] == "trial_completed"
+    assert current["trial_number"] == 0
+    status = json.loads((progress_dir / "status_snapshot.json").read_text(encoding="utf-8"))
+    assert status["state"] == "study_summary_written"
+
+
+def test_reset_suite_filters_are_l2_nph1_without_high_reference() -> None:
+    for families in (("bose_hubbard",), ("hh",)):
+        specs = filter_static_benchmark_suite(
+            families=families,
+            sizes=(2,),
+            boson_cutoff=1,
+            boson_cutoffs=None,
+            exact_reference_boson_cutoff=None,
+            physics_grid_profile="small_robust",
+        )
+        assert specs
+        for spec in specs:
+            assert spec.features.L == 2
+            assert spec.exact_reference_n_ph_max is None
+            assert "--n-ph-max" in spec.base_pipeline_args
+            assert spec.base_pipeline_args[spec.base_pipeline_args.index("--n-ph-max") + 1] == "1"
 
 
 def test_managed_optuna_study_with_storage_leaves_no_running_trials(tmp_path: Path) -> None:
@@ -1539,9 +1817,12 @@ def test_parser_exposes_static_robustness_gate_flags(tmp_path: Path) -> None:
             "POWELL",
             "--robustness-gate-target-abs-delta-e",
             "2e-5",
+            "--progress-dir",
+            str(tmp_path / "progress"),
         ]
     )
 
+    assert args.progress_dir == tmp_path / "progress"
     assert args.robustness_gate == "require"
     assert args.robustness_gate_lanes == ["SPSA", "POWELL"]
     assert args.robustness_gate_target_abs_delta_e == pytest.approx(2e-5)

@@ -1216,6 +1216,21 @@ class TestAdaptResolvedProblemContext:
 class TestAdaptCLIParsing:
     """CLI parsing includes newly supported ADAPT pool options."""
 
+    def test_parse_accepts_phase2_collective_span_novelty_default_and_legacy_opt_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
+        args_default = _adapt_mod.parse_args()
+        assert str(args_default.phase2_novelty_mode) == "collective_span_v1"
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["adapt_pipeline.py", "--phase2-novelty-mode", "legacy_pairwise_v1"],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.phase2_novelty_mode) == "legacy_pairwise_v1"
+
     def test_parse_accepts_qnspsa_opt_in_and_default_stays_spsa(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
         args_default = _adapt_mod.parse_args()
@@ -1406,6 +1421,25 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert str(args.phase3_selector_policy) == "algebraic_nested_v1"
 
+    def test_parse_accepts_algebraic_lane_shortlist_controls(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--algebraic-phase2-lane-rel-threshold",
+                "0.22",
+                "--algebraic-phase1-lane-quota-pressure",
+                "0.55",
+                "--algebraic-phase2-lane-quota-pressure",
+                "0.65",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert float(args.algebraic_phase2_lane_rel_threshold) == pytest.approx(0.22)
+        assert float(args.algebraic_phase1_lane_quota_pressure) == pytest.approx(0.55)
+        assert float(args.algebraic_phase2_lane_quota_pressure) == pytest.approx(0.65)
+
     def test_parse_accepts_tetris_disjoint_benchmark_batch_selection_mode(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
             sys,
@@ -1452,6 +1486,12 @@ class TestAdaptCLIParsing:
         assert str(args.phase1_prune_mode) == "live"
         assert int(args.phase1_prune_min_candidates) == 1
         assert float(args.phase1_prune_retained_gain_ratio) == pytest.approx(0.5)
+        assert str(args.phase1_prune_tolerance_mode) == "auto"
+        assert float(args.phase1_prune_tolerance_shot_coeff) == pytest.approx(0.0)
+        assert float(args.phase1_prune_tolerance_screen_coeff) == pytest.approx(0.01)
+        assert float(args.phase1_prune_tolerance_chem) == pytest.approx(0.0)
+        assert float(args.phase1_prune_tolerance_rel_coeff) == pytest.approx(0.0)
+        assert args.phase1_prune_tolerance_target_energy is None
         assert int(args.phase1_prune_protect_steps) == 2
         assert int(args.phase1_prune_stale_age) == 2
         assert float(args.phase1_prune_stagnation_threshold) == pytest.approx(0.0)
@@ -1487,6 +1527,9 @@ class TestAdaptCLIParsing:
         assert float(args.phase3_live_nrem_low_threshold) == pytest.approx(1.0)
         assert int(args.phase2_hysteresis_steps) == 2
         assert int(args.phase3_hysteresis_steps) == 2
+        assert float(args.algebraic_phase2_lane_rel_threshold) == pytest.approx(0.10)
+        assert float(args.algebraic_phase1_lane_quota_pressure) == pytest.approx(0.70)
+        assert float(args.algebraic_phase2_lane_quota_pressure) == pytest.approx(0.70)
 
     def test_parse_accepts_custom_phase1_prune_surface(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -1502,6 +1545,18 @@ class TestAdaptCLIParsing:
                 "3",
                 "--phase1-prune-retained-gain-ratio",
                 "0.2",
+                "--phase1-prune-tolerance-mode",
+                "adaptive_v1",
+                "--phase1-prune-tolerance-shot-coeff",
+                "0.3",
+                "--phase1-prune-tolerance-screen-coeff",
+                "0.02",
+                "--phase1-prune-tolerance-chem",
+                "1e-7",
+                "--phase1-prune-tolerance-rel-coeff",
+                "0.04",
+                "--phase1-prune-tolerance-target-energy",
+                "-1.23",
                 "--phase1-prune-protect-steps",
                 "4",
                 "--phase1-prune-stale-age",
@@ -1577,6 +1632,12 @@ class TestAdaptCLIParsing:
         assert str(args.phase1_prune_mode) == "both"
         assert int(args.phase1_prune_min_candidates) == 3
         assert float(args.phase1_prune_retained_gain_ratio) == pytest.approx(0.2)
+        assert str(args.phase1_prune_tolerance_mode) == "adaptive_v1"
+        assert float(args.phase1_prune_tolerance_shot_coeff) == pytest.approx(0.3)
+        assert float(args.phase1_prune_tolerance_screen_coeff) == pytest.approx(0.02)
+        assert float(args.phase1_prune_tolerance_chem) == pytest.approx(1e-7)
+        assert float(args.phase1_prune_tolerance_rel_coeff) == pytest.approx(0.04)
+        assert float(args.phase1_prune_tolerance_target_energy) == pytest.approx(-1.23)
         assert int(args.phase1_prune_protect_steps) == 4
         assert int(args.phase1_prune_stale_age) == 5
         assert float(args.phase1_prune_stagnation_threshold) == pytest.approx(0.15)
@@ -4524,6 +4585,9 @@ class TestHHPhase3Continuation:
             adapt_continuation_mode="phase3_v1",
             phase3_selector_policy="algebraic_nested_v1",
             phase2_enable_batching=False,
+            algebraic_phase2_lane_rel_threshold=0.22,
+            algebraic_phase1_lane_quota_pressure=0.55,
+            algebraic_phase2_lane_quota_pressure=0.65,
             phase3_enable_rescue=False,
             phase3_lifetime_cost_mode="phase3_v1",
         )
@@ -4533,6 +4597,16 @@ class TestHHPhase3Continuation:
         assert payload["continuation"]["algebraic_lane_policy"]["selector_policy"] == "algebraic_nested_v1"
         assert payload["continuation"]["algebraic_lane_policy"]["status"] == "ready"
         assert payload["continuation"]["algebraic_lane_policy"]["strict_exact"] is True
+        controls = payload["continuation"]["algebraic_lane_policy"]["shortlist_controls"]
+        assert controls["schema"] == "algebraic_shortlist_controls_v1"
+        assert controls["phase2_lane_rel_threshold"] == pytest.approx(0.22)
+        assert controls["phase1_lane_quota_pressure"] == pytest.approx(0.55)
+        assert controls["phase2_lane_quota_pressure"] == pytest.approx(0.65)
+        runtime = payload["continuation"]["algebraic_lane_policy"]["shortlist_runtime"]
+        assert set(runtime["phase1_last_lane_budgets"]) == {"flat", "curv", "disj", "mix"}
+        assert runtime["phase1_last_budget_target"] >= runtime["phase1_last_shortlist_size"]
+        assert payload["continuation"]["phase2"]["batching_enabled"] is False
+        assert payload["continuation"]["phase1_prune"]["enabled"] is True
         row = payload["history"][0]
         assert row["algebraic_lane"] in {"flat", "curv", "disj", "mix"}
         assert row["algebraic_quality"] == "exact"
@@ -4625,7 +4699,7 @@ class TestHHPhase3Continuation:
             phase1_prune_stagnation_threshold=0.0,
             phase1_prune_small_theta_abs=0.0,
             phase1_prune_small_theta_relative=0.0,
-            phase1_prune_amplitude_witness_required=False,
+            phase1_prune_amplitude_witness_required=True,
         )
 
         typed_prunes = [
@@ -4644,9 +4718,18 @@ class TestHHPhase3Continuation:
         assert prune["typed_prune_ladder_gate"]["phase1_prune_policy"] == "recoverability_ladder_v1"
         assert prune["recoverability_ladder_active"] is True
         assert prune["recoverability_rung_policy"] == "typed_algebraic_nested_live_v1"
+        assert prune["amplitude_witness_config_required"] is True
+        assert prune["amplitude_witness_effective_required"] is True
+        assert prune["amplitude_witness_authority"] == "recoverability_ladder_acceptance_gate"
         assert set(prune["probe_indices"]).issubset(set(prune["recoverability_eligible_indices"]))
         plans = prune["typed_prune_ladder_plans"]
         assert plans
+        assert "typed_compensator_window" not in prune["nomination_lanes"]
+        assert prune["compensator_window_authority"]["typed_compensator_window"]["active"] is True
+        assert all(
+            "typed_compensator_window" not in source.get("lanes", [])
+            for source in prune.get("candidate_nomination_sources", [])
+        )
         assert [rung["rung_kind"] for rung in plans[0]["rungs"]] == [
             "frozen_delete",
             "comm_refit",
@@ -4655,6 +4738,7 @@ class TestHHPhase3Continuation:
             "terminal_refit",
         ]
         assert prune["recoverability_ladder_rows"]
+        assert all(row["amplitude_witness_required"] is True for row in prune["recoverability_ladder_rows"])
         assert all(
             row["acceptance_source"] == "remove_refit_energy_safety"
             and row["surrogate_used_for_acceptance"] is False

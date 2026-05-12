@@ -6,7 +6,14 @@ import pytest
 import numpy as np
 
 from pipelines.hardcoded.hh_continuation_pruning import (
+    PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1,
     PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+    PRUNE_TOLERANCE_ADAPTIVE_V1,
+    PRUNE_TOLERANCE_AUTO,
+    PRUNE_TOLERANCE_FIXED,
+    compute_prune_regression_tolerance,
+    evaluate_prune_permission,
+    evaluate_recoverability_curvature_guard,
     amplitude_collapse_witness,
     apply_pruning,
     build_static_prune_surrogate_scores,
@@ -15,9 +22,325 @@ from pipelines.hardcoded.hh_continuation_pruning import (
     post_prune_refit,
     rank_prune_candidates,
     recoverability_prune_ladder,
+    resolve_prune_tolerance_mode,
     static_prune_schur_surrogate_ladder,
     update_static_prune_curvature_cache,
 )
+
+
+def test_recoverability_prune_permission_opens_after_accepted_admission_not_low_snr() -> None:
+    telemetry = evaluate_prune_permission(
+        policy=PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+        mode_enabled=True,
+        has_min_scaffold=True,
+        stable_refit=True,
+        mature_open=True,
+        accepted_admission=True,
+        snr_low_enough=False,
+        snr_adm=10.0,
+    )
+    assert telemetry["permission_open"] is True
+    assert telemetry["permission_reason"] == "accepted_admission"
+    assert telemetry["permission_triggers"]["accepted_admission"] is True
+
+    low_snr_only = evaluate_prune_permission(
+        policy=PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+        mode_enabled=True,
+        has_min_scaffold=True,
+        stable_refit=True,
+        mature_open=True,
+        accepted_admission=False,
+        snr_low_enough=True,
+        snr_adm=0.1,
+    )
+    assert low_snr_only["permission_open"] is False
+    assert low_snr_only["permission_reason"] == "awaiting_recoverability_cadence"
+    assert low_snr_only["pressure_signals"]["snr_low_enough"] is True
+
+
+def test_legacy_prune_permission_preserves_low_snr_or_checkpoint_cadence() -> None:
+    low_snr = evaluate_prune_permission(
+        policy=PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1,
+        mode_enabled=True,
+        has_min_scaffold=True,
+        stable_refit=True,
+        mature_open=True,
+        snr_low_enough=True,
+    )
+    assert low_snr["permission_open"] is True
+    assert low_snr["permission_reason"] == "legacy_low_snr"
+
+    checkpoint = evaluate_prune_permission(
+        policy=PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1,
+        mode_enabled=True,
+        has_min_scaffold=True,
+        stable_refit=True,
+        mature_open=True,
+        checkpoint_due=True,
+        snr_low_enough=False,
+    )
+    assert checkpoint["permission_open"] is True
+    assert checkpoint["permission_reason"] == "checkpoint_due"
+
+
+def test_recoverability_curvature_guard_is_inactive_for_flat_rungs() -> None:
+    guard = evaluate_recoverability_curvature_guard(
+        rung_index=1,
+        rung_kind="comm_refit",
+        confidence_upper_regression=9e-7,
+        regression_threshold=1e-6,
+        mode="conservative_v1",
+    )
+    assert guard["curvature_guard_active"] is False
+    assert guard["curvature_guard_ok"] is True
+
+
+def test_recoverability_curvature_guard_rejects_loose_noncommuting_acceptance() -> None:
+    guard = evaluate_recoverability_curvature_guard(
+        rung_index=3,
+        rung_kind="comm_corr_nc_refit",
+        confidence_upper_regression=9e-7,
+        regression_threshold=1e-6,
+        mode="conservative_v1",
+        context={"gamma_curv": 0.25, "terminal_full": False, "compression_mode": False},
+        admitted_gain=0.0,
+        retained_gain=1.0,
+        retained_gain_ratio=0.5,
+    )
+    assert guard["curvature_guard_active"] is True
+    assert guard["curvature_guard_ok"] is False
+    assert guard["strong_retained_gain_ok"] is False
+
+
+def test_recoverability_curvature_guard_accepts_strict_noncommuting_regression() -> None:
+    guard = evaluate_recoverability_curvature_guard(
+        rung_index=3,
+        rung_kind="comm_corr_nc_refit",
+        confidence_upper_regression=2e-7,
+        regression_threshold=1e-6,
+        mode="conservative_v1",
+        context={"gamma_curv": 0.25},
+    )
+    assert guard["curvature_guard_active"] is True
+    assert guard["curvature_guard_ok"] is True
+    assert guard["curvature_guard_reason"] == "strict_regression"
+
+
+def test_recoverability_curvature_guard_accepts_compression_mode() -> None:
+    guard = evaluate_recoverability_curvature_guard(
+        rung_index=3,
+        rung_kind="comm_corr_nc_refit",
+        confidence_upper_regression=9e-7,
+        regression_threshold=1e-6,
+        mode="conservative_v1",
+        context={
+            "gamma_curv": 0.25,
+            "compression_mode": True,
+            "active_window_fraction": 0.0,
+        },
+        admitted_gain=0.0,
+        retained_gain=1.0,
+        retained_gain_ratio=0.5,
+    )
+    assert guard["curvature_guard_active"] is True
+    assert guard["curvature_guard_ok"] is True
+    assert guard["curvature_guard_reason"] == "compression_mode"
+
+
+def test_recoverability_curvature_guard_accepts_terminal_rung_s4() -> None:
+    guard = evaluate_recoverability_curvature_guard(
+        rung_index=4,
+        rung_kind="terminal_refit",
+        confidence_upper_regression=9e-7,
+        regression_threshold=1e-6,
+        mode="conservative_v1",
+        context={
+            "gamma_curv": 0.25,
+            "compression_mode": False,
+            "active_window_fraction": 0.0,
+        },
+    )
+    assert guard["curvature_guard_active"] is True
+    assert guard["curvature_guard_ok"] is True
+    assert guard["curvature_guard_reason"] == "terminal_rung_s4"
+    assert guard["terminal_rung_s4"] is True
+
+
+def test_prune_tolerance_auto_resolves_by_policy() -> None:
+    assert (
+        resolve_prune_tolerance_mode(
+            mode=PRUNE_TOLERANCE_AUTO,
+            prune_policy=PRUNE_POLICY_LEGACY_SMALL_ANGLE_V1,
+        )
+        == PRUNE_TOLERANCE_FIXED
+    )
+    assert (
+        resolve_prune_tolerance_mode(
+            mode=PRUNE_TOLERANCE_AUTO,
+            prune_policy=PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+        )
+        == PRUNE_TOLERANCE_ADAPTIVE_V1
+    )
+    assert (
+        resolve_prune_tolerance_mode(
+            mode=PRUNE_TOLERANCE_FIXED,
+            prune_policy=PRUNE_POLICY_RECOVERABILITY_LADDER_V1,
+        )
+        == PRUNE_TOLERANCE_FIXED
+    )
+
+
+def test_prune_tolerance_fixed_ignores_adaptive_terms() -> None:
+    telemetry = compute_prune_regression_tolerance(
+        delta_num=1e-10,
+        mode=PRUNE_TOLERANCE_FIXED,
+        sigma_e=1.0,
+        delta_scr=1.0,
+        delta_chem=1e-3,
+        current_energy=-1.0,
+        target_energy=-2.0,
+        c_shot=1.0,
+        c_scr=1.0,
+        c_rel=1.0,
+    )
+    assert telemetry["effective_tolerance"] == pytest.approx(1e-10)
+    assert telemetry["used_component"] == "delta_num"
+    assert telemetry["dropped_components"]["screen"] == "fixed_mode"
+
+
+def test_prune_tolerance_adaptive_uses_largest_available_component() -> None:
+    telemetry = compute_prune_regression_tolerance(
+        delta_num=1e-10,
+        mode=PRUNE_TOLERANCE_ADAPTIVE_V1,
+        sigma_e=2e-4,
+        delta_scr=2e-2,
+        delta_chem=7e-7,
+        current_energy=-1.1,
+        target_energy=-1.0,
+        c_shot=0.1,
+        c_scr=0.01,
+        c_rel=1e-3,
+    )
+    assert telemetry["effective_tolerance"] == pytest.approx(2e-4)
+    assert telemetry["used_component"] == "screen"
+    assert telemetry["components"]["shot"]["value"] == pytest.approx(2e-5)
+    assert telemetry["components"]["relative_target"]["value"] == pytest.approx(1e-4)
+
+
+def test_prune_tolerance_adaptive_drops_unavailable_terms() -> None:
+    telemetry = compute_prune_regression_tolerance(
+        delta_num=3e-8,
+        mode=PRUNE_TOLERANCE_ADAPTIVE_V1,
+        sigma_e=float("nan"),
+        delta_scr=-1.0,
+        delta_chem=0.0,
+        current_energy=-1.0,
+        target_energy=None,
+        c_shot=1.0,
+        c_scr=1.0,
+        c_rel=1.0,
+    )
+    assert telemetry["effective_tolerance"] == pytest.approx(3e-8)
+    assert telemetry["used_component"] == "delta_num"
+    assert telemetry["dropped_components"]["shot"] == "raw_value_unavailable"
+    assert telemetry["dropped_components"]["screen"] == "raw_value_unavailable"
+    assert telemetry["dropped_components"]["relative_target"] == "target_energy_unavailable"
+
+
+def test_recoverability_prune_ladder_uses_effective_regression_threshold() -> None:
+    def _eval(idx_remove: int, theta_cur: np.ndarray, labels_cur: list[str], *_args: object) -> tuple[float, np.ndarray]:
+        return -0.99995, np.delete(np.asarray(theta_cur, dtype=float), [idx_remove])
+
+    theta_out, labels_out, decisions, energy_out, ladder_rows = recoverability_prune_ladder(
+        theta=np.array([0.1, 0.2], dtype=float),
+        labels=["keep", "remove"],
+        candidate_indices=[1],
+        rung_windows_by_index={1: [("local_refit", [0])]},
+        eval_with_removal_window=_eval,
+        energy_before=-1.0,
+        max_regression=1e-4,
+    )
+    assert labels_out == ["keep"]
+    assert theta_out.tolist() == pytest.approx([0.1])
+    assert energy_out == pytest.approx(-0.99995)
+    assert decisions[0].accepted is True
+    assert decisions[0].regression_threshold == pytest.approx(1e-4)
+    assert ladder_rows[0]["regression_threshold"] == pytest.approx(1e-4)
+    assert ladder_rows[0]["acceptance_source"] == "remove_refit_energy_safety"
+    assert ladder_rows[0]["surrogate_used_for_acceptance"] is False
+
+
+def test_recoverability_prune_ladder_rejects_above_effective_threshold() -> None:
+    def _eval(idx_remove: int, theta_cur: np.ndarray, labels_cur: list[str], *_args: object) -> tuple[float, np.ndarray]:
+        return -0.99995, np.delete(np.asarray(theta_cur, dtype=float), [idx_remove])
+
+    theta_out, labels_out, decisions, energy_out, ladder_rows = recoverability_prune_ladder(
+        theta=np.array([0.1, 0.2], dtype=float),
+        labels=["keep", "remove"],
+        candidate_indices=[1],
+        rung_windows_by_index={1: [("local_refit", [0])]},
+        eval_with_removal_window=_eval,
+        energy_before=-1.0,
+        max_regression=1e-6,
+    )
+    assert labels_out == ["keep", "remove"]
+    assert theta_out.tolist() == pytest.approx([0.1, 0.2])
+    assert energy_out == pytest.approx(-1.0)
+    assert decisions[0].accepted is False
+    assert decisions[0].reason == "safe_regression_exceeded"
+    assert ladder_rows[0]["safe_regression_ok"] is False
+
+
+def test_recoverability_prune_ladder_curvature_guard_can_reject_high_rung() -> None:
+    def _eval(idx_remove: int, theta_cur: np.ndarray, labels_cur: list[str], *_args: object) -> tuple[float, np.ndarray]:
+        return -0.9999991, np.delete(np.asarray(theta_cur, dtype=float), [idx_remove])
+
+    theta_out, labels_out, decisions, energy_out, ladder_rows = recoverability_prune_ladder(
+        theta=np.array([0.1, 0.2], dtype=float),
+        labels=["keep", "remove"],
+        candidate_indices=[1],
+        rung_windows_by_index={1: [("comm_corr_nc_refit", [0])]},
+        eval_with_removal_window=_eval,
+        energy_before=-1.0,
+        max_regression=1e-6,
+        curvature_guard_mode="conservative_v1",
+        curvature_guard_context={
+            "gamma_curv": 0.25,
+            "terminal_full": False,
+            "active_window_fraction": 0.0,
+        },
+    )
+    assert labels_out == ["keep", "remove"]
+    assert theta_out.tolist() == pytest.approx([0.1, 0.2])
+    assert energy_out == pytest.approx(-1.0)
+    assert decisions[0].accepted is False
+    assert decisions[0].curvature_guard_active is True
+    assert decisions[0].curvature_guard_ok is False
+    assert "curvature_compensated_guard_failed" in decisions[0].reason
+    assert ladder_rows[0]["confidence_upper_regression"] == pytest.approx(9e-7)
+
+
+def test_recoverability_prune_ladder_retained_gain_guard_still_rejects() -> None:
+    def _eval(idx_remove: int, theta_cur: np.ndarray, labels_cur: list[str], *_args: object) -> tuple[float, np.ndarray]:
+        return 0.9, np.delete(np.asarray(theta_cur, dtype=float), [idx_remove])
+
+    _theta_out, labels_out, decisions, _energy_out, ladder_rows = recoverability_prune_ladder(
+        theta=np.array([0.1, 0.2], dtype=float),
+        labels=["keep", "remove"],
+        candidate_indices=[1],
+        rung_windows_by_index={1: [("local_refit", [0])]},
+        eval_with_removal_window=_eval,
+        energy_before=0.0,
+        max_regression=1.0,
+        retained_reference_energy=1.0,
+        admitted_gain=1.0,
+        retained_gain_ratio=0.5,
+        retained_gain_activation=1e-12,
+    )
+    assert labels_out == ["keep", "remove"]
+    assert decisions[0].safe_regression_ok is True
+    assert decisions[0].retained_gain_ok is False
+    assert ladder_rows[0]["retained_guard_active"] is True
 
 
 def test_rank_prune_candidates_prefers_small_theta_without_metadata() -> None:

@@ -180,6 +180,13 @@ def test_dynamics_manifest_promotes_generic_comparators_for_non_hh(tmp_path: Pat
     assert hubbard["dyn_avqds_t"].metadata["dispatch"] == "generic_repo_native_comparator"
     assert hubbard["dyn_controller_ablation_matrix"].metadata["dispatch"] == "generic_controller_ablation_matrix"
     assert hubbard["dyn_exact_reference"].metadata["table_class"] == "fermionic_lattice"
+    assert hubbard["dyn_fixed_mclachlan"].metadata["source_table_class"] == "fermionic_lattice"
+    assert hubbard["dyn_fixed_mclachlan"].metadata["tuning_granularity"] == "coarse_hamiltonian_class"
+    assert hubbard["dyn_fixed_mclachlan"].metadata["tuning_class"] == "fermionic"
+    assert hubbard["dyn_fixed_mclachlan"].metadata["static_scaffold_scope"] == "benchmark_point"
+    assert hubbard["dyn_fixed_mclachlan"].metadata["class_tuned_result_locked"] is False
+    assert "hubbard_dynamics_default" not in hubbard["dyn_fixed_mclachlan"].metadata["settings_id"]
+    assert hh["dyn_exact_reference"].metadata["settings_source"] == "hh_legacy_not_class_locked"
 
     assert hubbard["dyn_vff_like"].status == "skipped_unsupported"
     assert not hubbard["dyn_vff_like"].command
@@ -189,7 +196,7 @@ def test_dynamics_manifest_promotes_generic_comparators_for_non_hh(tmp_path: Pat
     ("algorithm_id", "expected_mean_error", "expected_label"),
     [
         ("dyn_exact_reference", 0.0, "diagnostic exact reference"),
-        ("dyn_fixed_mclachlan", (9.0 + 0.4) / 2.0, "exact-assisted diagnostic"),
+        ("dyn_fixed_mclachlan", (9.0 + 0.4) / 2.0, "fixed-scaffold McLachlan"),
     ],
 )
 def test_generic_row_dispatch_reuses_neutral_realtime_route(
@@ -215,15 +222,21 @@ def test_generic_row_dispatch_reuses_neutral_realtime_route(
     ).to_dict()
 
     args = captured["args"]
-    assert args.checkpoint_controller_mode == "off"
-    assert args.checkpoint_controller_reference_mode == "benchmark_exact"
-    assert args.diagnostic_exact_reference_mode == "off"
+    if algorithm_id == "dyn_fixed_mclachlan":
+        assert args.checkpoint_controller_mode == "observable_v1"
+        assert args.checkpoint_controller_reference_mode == "off"
+        assert args.diagnostic_exact_reference_mode == "benchmark_exact"
+        assert args.checkpoint_controller_noise_mode == "ideal"
+    else:
+        assert args.checkpoint_controller_mode == "exact_v1"
+        assert args.checkpoint_controller_reference_mode == "benchmark_exact"
+        assert args.diagnostic_exact_reference_mode == "benchmark_exact"
     assert args.artifact_json == case.artifact_json
     assert bool(args.lock_fixed_manifold) is (algorithm_id == "dyn_fixed_mclachlan")
 
     assert row["status"] == "completed"
-    assert row["qpu_faithful"] is False
-    assert row["exact_assisted"] is True
+    assert row["qpu_faithful"] is (algorithm_id == "dyn_fixed_mclachlan")
+    assert row["exact_assisted"] is (algorithm_id == "dyn_exact_reference")
     assert row["diagnostic"] is True
     assert row["metrics"]["mean_abs_energy_total_error"] == pytest.approx(expected_mean_error)
     assert row["table_fields"]["mean_abs_energy_total_error"] == pytest.approx(expected_mean_error)
@@ -231,6 +244,13 @@ def test_generic_row_dispatch_reuses_neutral_realtime_route(
     assert row["table_fields"]["compiled_count_2q_total"] == 10
     assert row["table_fields"]["compiled_depth_total"] == 21
     assert row["table_fields"]["table_status_label"] == expected_label
+    assert row["provenance"]["tuning_granularity"] == "coarse_hamiltonian_class"
+    assert row["provenance"]["source_table_class"] == case.table_class
+    assert row["provenance"]["tuning_class"] == "fermionic"
+    assert row["provenance"]["static_scaffold_scope"] == "benchmark_point"
+    assert row["provenance"]["static_scaffold_source"] == case.artifact_json
+    assert row["provenance"]["class_tuned_result_locked"] is False
+    assert row["provenance"]["tuning_provenance"]["settings_id"] == row["provenance"]["settings_id"]
     assert (tmp_path / "command.json").exists()
     assert (tmp_path / "raw_payload.json").exists()
     assert (tmp_path / "rows.json").exists()
@@ -515,13 +535,13 @@ def test_generic_product_formula_dispatch_emits_stable_schema_and_resources(
     assert row["schema"] == "dynamics_benchmark_row_v1"
     assert row["status"] == "completed"
     assert row["algorithm_id"] == "dyn_product_formula_envelope"
-    assert row["qpu_faithful"] is False
-    assert row["exact_assisted"] is True
+    assert row["qpu_faithful"] is True
+    assert row["exact_assisted"] is False
     assert row["diagnostic"] is True
     assert row["metrics"]["method_kind"] == "product_formula_envelope"
     assert row["metrics"]["candidate_orders"] == [1, 2]
-    assert row["metrics"]["selected_order"] == 1
-    assert row["metrics"]["selection_uses_exact_reference"] is True
+    assert row["metrics"]["selected_order"] == 2
+    assert row["metrics"]["selection_uses_exact_reference"] is False
     assert row["table_fields"]["table_status_label"] == "product-formula/Suzuki envelope"
     assert row["table_fields"]["mean_abs_energy_total_error"] == pytest.approx(0.0, abs=1e-12)
     assert row["table_fields"]["compiled_count_2q_total"] == 0
@@ -562,8 +582,8 @@ def test_generic_qdrift_dispatch_emits_stable_schema_status_and_resource_fields(
     assert row["schema"] == "dynamics_benchmark_row_v1"
     assert row["status"] == "completed"
     assert row["algorithm_id"] == "dyn_qdrift"
-    assert row["qpu_faithful"] is False
-    assert row["exact_assisted"] is True
+    assert row["qpu_faithful"] is True
+    assert row["exact_assisted"] is False
     assert row["diagnostic"] is True
     assert row["metrics"]["method_kind"] == "randomized_product_formula"
     assert row["metrics"]["randomization_family"] == "qdrift"
@@ -584,7 +604,7 @@ def test_generic_qdrift_dispatch_emits_stable_schema_status_and_resource_fields(
     assert raw["provenance"]["qdrift_sampling_depends_on_exact_fields"] is False
 
 
-def test_generic_fixed_pvqd_dispatch_emits_exact_assisted_diagnostic_row(
+def test_generic_fixed_pvqd_dispatch_emits_qpu_faithful_product_formula_target_row(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -603,27 +623,28 @@ def test_generic_fixed_pvqd_dispatch_emits_exact_assisted_diagnostic_row(
     assert row["schema"] == "dynamics_benchmark_row_v1"
     assert row["status"] == "completed"
     assert row["algorithm_id"] == "dyn_fixed_pvqd"
-    assert row["qpu_faithful"] is False
-    assert row["exact_assisted"] is True
+    assert row["qpu_faithful"] is True
+    assert row["exact_assisted"] is False
     assert row["diagnostic"] is True
     assert row["metrics"]["method_kind"] == "fixed_pvqd"
     assert row["metrics"]["pvqd_step_count"] == 2
     assert row["metrics"]["pvqd_nfev_total"] > 0
-    assert row["metrics"]["pvqd_target_depends_on_exact_interval_propagation"] is True
-    assert row["metrics"]["exact_fields_reporting_only"] is False
-    assert row["table_fields"]["table_status_label"] == "fixed pVQD exact-assisted diagnostic"
+    assert row["metrics"]["pvqd_target_depends_on_exact_interval_propagation"] is False
+    assert row["metrics"]["pvqd_target_policy"] == "product_formula_circuit_step"
+    assert row["metrics"]["exact_fields_reporting_only"] is True
+    assert row["table_fields"]["table_status_label"] == "fixed pVQD product-formula target"
     assert row["table_fields"]["mean_abs_energy_total_error"] is not None
     assert row["resources"]["resource_policy"] == "repo_native_pauli_rotation_proxy_no_qiskit"
     assert row["resources"]["state_at_time_scope"] == "generic_fixed_pvqd_state_scaffold"
     raw = json.loads((tmp_path / "pvqd" / "raw_payload.json").read_text(encoding="utf-8"))
     assert raw["schema_version"] == "generic_fixed_pvqd_benchmark_v1"
-    assert raw["row_contract"]["exact_assisted"] is True
+    assert raw["row_contract"] == {"qpu_faithful": True, "exact_assisted": False, "diagnostic": True}
     assert raw["provenance"]["runner_module"] == "pipelines.time_dynamics.benchmarks.fixed_pvqd"
     assert raw["provenance"]["controller_decisions_modified"] is False
-    assert raw["provenance"]["exact_interval_targets_used_by_comparator"] is True
+    assert raw["provenance"]["exact_interval_targets_used_by_comparator"] is False
 
 
-def test_generic_adaptive_pvqd_dispatch_emits_exact_assisted_diagnostic_row(
+def test_generic_adaptive_pvqd_dispatch_emits_qpu_faithful_product_formula_target_row(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -652,29 +673,29 @@ def test_generic_adaptive_pvqd_dispatch_emits_exact_assisted_diagnostic_row(
     assert row["schema"] == "dynamics_benchmark_row_v1"
     assert row["status"] == "completed"
     assert row["algorithm_id"] == "dyn_adaptive_pvqd"
-    assert row["qpu_faithful"] is False
-    assert row["exact_assisted"] is True
+    assert row["qpu_faithful"] is True
+    assert row["exact_assisted"] is False
     assert row["diagnostic"] is True
     assert row["metrics"]["method_kind"] == "adaptive_pvqd"
     assert row["metrics"]["candidate_pool_complete"] is True
     assert row["metrics"]["candidate_pool_size"] == 2
     assert row["metrics"]["adaptive_pvqd_step_count"] == 2
     assert row["metrics"]["append_candidate_evaluations_total"] >= 1
-    assert row["metrics"]["pvqd_target_depends_on_exact_interval_propagation"] is True
-    assert row["metrics"]["append_scoring_uses_exact_reference"] is True
-    assert row["table_fields"]["table_status_label"] == "adaptive pVQD exact-assisted diagnostic"
+    assert row["metrics"]["pvqd_target_depends_on_exact_interval_propagation"] is False
+    assert row["metrics"]["append_scoring_uses_exact_reference"] is False
+    assert row["table_fields"]["table_status_label"] == "adaptive pVQD product-formula target"
     assert row["resources"]["resource_policy"] == "repo_native_pauli_rotation_proxy_no_qiskit"
     assert row["resources"]["state_at_time_scope"] == "generic_adaptive_pvqd_state_scaffold"
     assert row["provenance"]["runner_module"] == "pipelines.time_dynamics.benchmarks.adaptive_pvqd"
-    assert row["provenance"]["exact_data_policy"] == "exact_step_target_for_comparator"
+    assert row["provenance"]["exact_data_policy"] == "diagnostic_exact_reference_reporting_only_not_pvqd_target"
     assert row["provenance"]["controller_decisions_modified"] is False
     assert row["provenance"]["exact_reference_controller_inputs"] is False
     raw = json.loads((tmp_path / "adaptive_pvqd" / "raw_payload.json").read_text(encoding="utf-8"))
     assert raw["schema_version"] == "generic_adaptive_pvqd_benchmark_v1"
-    assert raw["row_contract"] == {"qpu_faithful": False, "exact_assisted": True, "diagnostic": True}
+    assert raw["row_contract"] == {"qpu_faithful": True, "exact_assisted": False, "diagnostic": True}
     assert raw["pvqd_steps"][0]["append_candidate_evaluations"] <= 1
-    assert raw["provenance"]["exact_data_policy"] == "exact_step_target_for_comparator"
-    assert raw["provenance"]["append_scoring_uses_exact_reference"] is True
+    assert raw["provenance"]["exact_data_policy"] == "diagnostic_exact_reference_reporting_only_not_pvqd_target"
+    assert raw["provenance"]["append_scoring_uses_exact_reference"] is False
 
 
 def test_generic_adaptive_pvqd_incomplete_candidate_pool_writes_structured_skip(
@@ -704,7 +725,7 @@ def test_generic_adaptive_pvqd_incomplete_candidate_pool_writes_structured_skip(
     assert skip["status"] == "skipped_unsupported"
 
 
-def test_generic_avqds_t_dispatch_emits_exact_assisted_target_tangent_row(
+def test_generic_avqds_t_dispatch_emits_qpu_faithful_target_tangent_row(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -731,30 +752,30 @@ def test_generic_avqds_t_dispatch_emits_exact_assisted_target_tangent_row(
     assert row["schema"] == "dynamics_benchmark_row_v1"
     assert row["status"] == "completed"
     assert row["algorithm_id"] == "dyn_avqds_t"
-    assert row["qpu_faithful"] is False
-    assert row["exact_assisted"] is True
+    assert row["qpu_faithful"] is True
+    assert row["exact_assisted"] is False
     assert row["diagnostic"] is True
     assert row["metrics"]["method_kind"] == "avqds_t"
     assert row["metrics"]["candidate_pool_complete"] is True
     assert row["metrics"]["candidate_pool_size"] == 2
     assert row["metrics"]["avqds_t_linear_solve_total"] == 2
     assert row["metrics"]["append_candidate_evaluations_total"] >= 1
-    assert row["metrics"]["exact_tangent_target_depends_on_exact_interval_propagation"] is True
-    assert row["metrics"]["append_scoring_uses_exact_reference"] is True
-    assert row["table_fields"]["table_status_label"] == "AVQDS(T) exact-assisted target-tangent diagnostic"
+    assert row["metrics"]["exact_tangent_target_depends_on_exact_interval_propagation"] is False
+    assert row["metrics"]["append_scoring_uses_exact_reference"] is False
+    assert row["table_fields"]["table_status_label"] == "AVQDS(T) product-formula target tangent"
     assert row["resources"]["resource_policy"] == "repo_native_pauli_rotation_proxy_no_qiskit"
     assert row["resources"]["state_at_time_scope"] == "generic_avqds_t_state_scaffold"
     assert row["provenance"]["runner_module"] == "pipelines.time_dynamics.benchmarks.avqds_t"
-    assert row["provenance"]["exact_data_policy"] == "exact_tangent_target_for_comparator"
+    assert row["provenance"]["exact_data_policy"] == "diagnostic_exact_reference_reporting_only_not_target_tangent"
     assert row["provenance"]["controller_decisions_modified"] is False
     assert row["provenance"]["exact_reference_controller_inputs"] is False
     raw = json.loads((tmp_path / "avqds_t" / "raw_payload.json").read_text(encoding="utf-8"))
     assert raw["schema_version"] == "generic_avqds_t_benchmark_v1"
-    assert raw["row_contract"] == {"qpu_faithful": False, "exact_assisted": True, "diagnostic": True}
+    assert raw["row_contract"] == {"qpu_faithful": True, "exact_assisted": False, "diagnostic": True}
     assert raw["avqds_t_steps"][0]["append_candidate_evaluations"] <= 1
-    assert raw["provenance"]["exact_data_policy"] == "exact_tangent_target_for_comparator"
-    assert raw["provenance"]["exact_tangent_targets_used_by_comparator"] is True
-    assert raw["provenance"]["append_scoring_uses_exact_reference"] is True
+    assert raw["provenance"]["exact_data_policy"] == "diagnostic_exact_reference_reporting_only_not_target_tangent"
+    assert raw["provenance"]["exact_tangent_targets_used_by_comparator"] is False
+    assert raw["provenance"]["append_scoring_uses_exact_reference"] is False
 
 
 def test_generic_avqds_t_incomplete_candidate_pool_writes_structured_skip(
@@ -806,7 +827,7 @@ def test_generic_avqds_dispatch_emits_tangent_metadata_without_exact_assisted_cl
     assert row["schema"] == "dynamics_benchmark_row_v1"
     assert row["status"] == "completed"
     assert row["algorithm_id"] == "dyn_avqds"
-    assert row["qpu_faithful"] is False
+    assert row["qpu_faithful"] is True
     assert row["exact_assisted"] is False
     assert row["diagnostic"] is True
     assert row["metrics"]["method_kind"] == "avqds"
@@ -866,12 +887,37 @@ def test_run_single_missing_non_hh_case_writes_structured_skip(tmp_path: Path) -
     assert (tmp_path / "missing" / "rows.json").exists()
 
 
-def test_native_comparator_rejects_declared_driven_case(
+def test_native_comparator_honors_declared_driven_case(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(rows_mod, "load_scaffold_runtime_input", lambda *args, **kwargs: _single_qubit_runtime_input())
-    case = _native_comparator_case(tmp_path, metadata={"drive_enabled": True})
+    runtime = _single_qubit_runtime_input()
+    h_poly = PauliPolynomial("JW")
+    h_poly.add_term(PauliTerm(2, ps="ze", pc=0.7))
+    h_poly._reduce()
+    runtime.h_poly = h_poly
+    runtime.psi_ref = np.asarray([1.0, 0.0, 0.0, 0.0], dtype=complex)
+    runtime.psi_initial = runtime.psi_ref.copy()
+    runtime.resolved_problem = SimpleNamespace(
+        family_key="hubbard",
+        request=SimpleNamespace(num_sites=1, ordering="blocked"),
+    )
+    monkeypatch.setattr(rows_mod, "load_scaffold_runtime_input", lambda *args, **kwargs: runtime)
+    case = _native_comparator_case(
+        tmp_path,
+        metadata={
+            "enable_drive": True,
+            "drive": {
+                "enable_drive": True,
+                "A": 0.1,
+                "omega": 1.0,
+                "tbar": 0.5,
+                "phi": 0.0,
+                "pattern": "staggered",
+                "time_sampling": "midpoint",
+            },
+        },
+    )
 
     row = rows_mod.run_generic_dynamics_row(
         case=case,
@@ -879,10 +925,13 @@ def test_native_comparator_rejects_declared_driven_case(
         output_dir=tmp_path / "driven",
     ).to_dict()
 
-    assert row["status"] == "skipped_unsupported"
-    assert "static fixture Hamiltonians only" in row["reason"]
-    assert (tmp_path / "driven" / "skip.json").exists()
+    assert row["status"] == "completed"
+    assert row["qpu_faithful"] is True
     assert (tmp_path / "driven" / "rows.json").exists()
+    raw = json.loads((tmp_path / "driven" / "raw_payload.json").read_text(encoding="utf-8"))
+    assert raw["parameter_manifest"]["time_dependence"] == "driven_hamiltonian"
+    assert raw["parameter_manifest"]["drive_included"] is True
+    assert raw["parameter_manifest"]["drive_profile"]["A"] == pytest.approx(0.1)
 
 
 def test_run_single_hh_legacy_wrapper_command_still_dispatches_hh_module(
@@ -909,3 +958,66 @@ def test_run_single_hh_legacy_wrapper_command_still_dispatches_hh_module(
     assert captured["cmd"][:3] == [sys.executable, "-m", "pipelines.time_dynamics.hh_exact_reference_benchmark"]
     assert captured["cmd"][captured["cmd"].index("--case-id") + 1] == "hh_l2_t8_anchor_v1"
     assert (tmp_path / "command.json").exists()
+
+
+def test_manifest_build_forwards_class_settings_and_seed_lock_metadata(tmp_path: Path) -> None:
+    artifact = tmp_path / "seed.json"
+    artifact.write_text('{"settings": {"problem": "hubbard"}}\n', encoding="utf-8")
+    case_manifest = tmp_path / "cases.json"
+    case_manifest.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "case_id": "hubbard_locked_seed",
+                        "family": "hubbard",
+                        "table_class": "fermionic_lattice",
+                        "artifact_json": str(artifact),
+                        "metadata": {
+                            "seed_lock": {
+                                "same_seed_comparator_group_id": "hubbard_A0p2_same_seed"
+                            }
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings_manifest = tmp_path / "class_settings.json"
+    settings_manifest.write_text(
+        json.dumps(
+            {
+                "schema": "dynamics_class_settings_lock_manifest_v1",
+                "lock_status": "locked",
+                "settings": [
+                    {
+                        "tuning_class": "fermionic",
+                        "algorithm_id": "dyn_controller_full",
+                        "settings_kind": "controller",
+                        "class_tuned_result_locked": True,
+                        "settings_payload": {"miss_threshold": 0.3},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    jobs = bench.build_dynamics_jobs(
+        output_root=tmp_path / "out",
+        families=("hubbard",),
+        algorithm_ids=("dyn_fixed_mclachlan",),
+        include_skipped=True,
+        case_manifest=case_manifest,
+        class_settings_manifest=settings_manifest,
+        require_locked_class_settings=True,
+    )
+
+    assert len(jobs) == 1
+    command = list(jobs[0].command)
+    assert "--class-settings-manifest" in command
+    assert str(settings_manifest) in command
+    assert "--require-locked-class-settings" in command
+    assert jobs[0].metadata["same_seed_comparator_group_id"] == "hubbard_A0p2_same_seed"
+    assert jobs[0].metadata["static_seed_artifact_sha256"]

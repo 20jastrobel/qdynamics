@@ -9,6 +9,11 @@ from pathlib import Path
 import pytest
 
 from pipelines.exact_bench.generic_static_benchmark import build_static_jobs, run_single
+from pipelines.exact_bench.table_i_static_benchmark import (
+    TABLE_I_STATIC_ALGORITHM_IDS,
+    build_table_i_static_jobs,
+    summarize_table_i_jobs,
+)
 from pipelines.reporting.benchmark_manifest import write_manifest_bundle
 from pipelines.time_dynamics.generic_dynamics_benchmark import build_dynamics_jobs
 
@@ -24,16 +29,18 @@ _NON_HH_STATIC_ED_REFERENCE_FAMILIES = (
     "harmonic_kerr_chain",
     "molecular_restricted_closed_shell",
 )
-_STATIC_HEA_QISKIT_PROMOTED_CASES = {
-    "hubbard": "hubbard_L2",
-    "ionic_hubbard": "ionic_hubbard_L2",
-    "extended_hubbard": "extended_hubbard_L2",
-    "ttprime_hubbard": "ttprime_hubbard_L2",
-    "spinless_tv": "spinless_tv_L2",
-    "spin_boson": "spin_boson_L1",
-    "bose_hubbard": "bose_hubbard_L2",
-    "harmonic_kerr_chain": "harmonic_kerr_chain_L2",
-    "molecular_restricted_closed_shell": "molecular_restricted_closed_shell_L2",
+_GENERIC_STATIC_FIRST_SLICE_FAMILIES = ("hh",) + _NON_HH_STATIC_ED_REFERENCE_FAMILIES
+
+_STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS = {
+    "hubbard": 2,
+    "ionic_hubbard": 2,
+    "extended_hubbard": 2,
+    "ttprime_hubbard": 2,
+    "spinless_tv": 2,
+    "spin_boson": 1,
+    "bose_hubbard": 2,
+    "harmonic_kerr_chain": 2,
+    "molecular_restricted_closed_shell": 3,
 }
 
 
@@ -45,9 +52,9 @@ def test_static_manifest_emits_runnable_hh_and_skipped_non_hh(tmp_path: Path) ->
         include_skipped=True,
     )
 
-    # HH has four canonical static cases; Hubbard now has one genuine generic
-    # Qiskit HEA first-slice case.
-    assert len(jobs) == 4 * 2 + 1 * 2
+    # HH has four canonical static cases; Hubbard now has two generic Qiskit
+    # HEA train-suite cases plus one explicit Lang-Firsov skip row.
+    assert len(jobs) == 4 * 2 + 2 + 1
     hh_hea = [job for job in jobs if job.family == "hh" and job.algorithm_id == "static_hea_qiskit_vqe"]
     assert len(hh_hea) == 4
     assert all(job.status == "runnable" for job in hh_hea)
@@ -56,12 +63,12 @@ def test_static_manifest_emits_runnable_hh_and_skipped_non_hh(tmp_path: Path) ->
     hubbard_hea = [
         job for job in jobs if job.family == "hubbard" and job.algorithm_id == "static_hea_qiskit_vqe"
     ]
-    assert len(hubbard_hea) == 1
-    assert hubbard_hea[0].case_id == "hubbard_L2"
-    assert hubbard_hea[0].status == "runnable"
-    assert hubbard_hea[0].metadata.get("dispatch") == "generic_static_hea_qiskit_vqe"
-    assert hubbard_hea[0].metadata.get("external_algorithm") is True
-    assert hubbard_hea[0].metadata.get("phase3_controller_called") is False
+    assert len(hubbard_hea) == 2
+    assert {job.case_id for job in hubbard_hea} == {"hubbard_L2", "hubbard_L3"}
+    assert all(job.status == "runnable" for job in hubbard_hea)
+    assert all(job.metadata.get("dispatch") == "generic_static_hea_qiskit_vqe" for job in hubbard_hea)
+    assert all(job.metadata.get("external_algorithm") is True for job in hubbard_hea)
+    assert all(job.metadata.get("phase3_controller_called") is False for job in hubbard_hea)
 
     hubbard_lang = [
         job for job in jobs if job.family == "hubbard" and job.algorithm_id == "static_lang_firsov_vqe"
@@ -71,7 +78,7 @@ def test_static_manifest_emits_runnable_hh_and_skipped_non_hh(tmp_path: Path) ->
     assert not hubbard_lang[0].command
 
 
-def test_static_hea_qiskit_manifest_promotes_all_feasible_first_slices(tmp_path: Path) -> None:
+def test_static_hea_qiskit_manifest_promotes_all_feasible_train_cases(tmp_path: Path) -> None:
     jobs = build_static_jobs(
         output_root=tmp_path,
         families=_NON_HH_STATIC_ED_REFERENCE_FAMILIES,
@@ -79,20 +86,98 @@ def test_static_hea_qiskit_manifest_promotes_all_feasible_first_slices(tmp_path:
         include_skipped=True,
     )
 
-    assert len(jobs) == 9
-    promoted = [job for job in jobs if job.family in _STATIC_HEA_QISKIT_PROMOTED_CASES]
-    assert len(promoted) == 9
+    assert len(jobs) == 18
+    promoted = [job for job in jobs if job.family in _STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS]
+    assert len(promoted) == 18
     assert {job.family for job in jobs} == set(_NON_HH_STATIC_ED_REFERENCE_FAMILIES)
+    counts = {family: 0 for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES}
 
     for job in promoted:
+        counts[job.family] += 1
         assert job.status == "runnable", job.family
-        assert job.case_id == _STATIC_HEA_QISKIT_PROMOTED_CASES[job.family]
         assert job.command
         assert job.metadata.get("dispatch") == "generic_static_hea_qiskit_vqe"
         assert job.metadata.get("external_algorithm") is True
         assert job.metadata.get("optional_dependencies") == ["qiskit"]
         assert job.metadata.get("phase3_controller_called") is False
         assert job.resources == {"request_cpus": 1, "request_memory": "8GB", "request_disk": "8GB"}
+    assert counts == _STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS
+
+
+def test_static_qiskit_adapt_vqe_manifest_emits_first_slices_only(tmp_path: Path) -> None:
+    jobs = build_static_jobs(
+        output_root=tmp_path,
+        families=_GENERIC_STATIC_FIRST_SLICE_FAMILIES,
+        algorithm_ids=("static_qiskit_adapt_vqe",),
+        include_skipped=True,
+    )
+
+    assert len(jobs) == 10
+    assert {job.status for job in jobs} == {"runnable"}
+    assert {job.family for job in jobs} == set(_GENERIC_STATIC_FIRST_SLICE_FAMILIES)
+    expected_cases = {
+        "hh": "hh_L2",
+        "hubbard": "hubbard_L2",
+        "ionic_hubbard": "ionic_hubbard_L2",
+        "extended_hubbard": "extended_hubbard_L2",
+        "ttprime_hubbard": "ttprime_hubbard_L2",
+        "spinless_tv": "spinless_tv_L2",
+        "spin_boson": "spin_boson_L1",
+        "bose_hubbard": "bose_hubbard_L2",
+        "harmonic_kerr_chain": "harmonic_kerr_chain_L2",
+        "molecular_restricted_closed_shell": "molecular_restricted_closed_shell_L2",
+    }
+    for job in jobs:
+        assert job.case_id == expected_cases[job.family]
+        assert job.command
+        assert job.metadata.get("dispatch") == "generic_static_qiskit_adapt_vqe"
+        assert job.metadata.get("external_algorithm") is True
+        assert job.metadata.get("optional_dependencies") == ["qiskit", "qiskit_algorithms"]
+        assert job.metadata.get("phase3_controller_called") is False
+        assert job.metadata.get("resource_guarded_execution") is True
+        assert job.resources == {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
+
+
+def test_generic_static_adapt_variant_manifest_emits_first_slices_only(tmp_path: Path) -> None:
+    expected_cases = {
+        "hh": "hh_L2",
+        "hubbard": "hubbard_L2",
+        "ionic_hubbard": "ionic_hubbard_L2",
+        "extended_hubbard": "extended_hubbard_L2",
+        "ttprime_hubbard": "ttprime_hubbard_L2",
+        "spinless_tv": "spinless_tv_L2",
+        "spin_boson": "spin_boson_L1",
+        "bose_hubbard": "bose_hubbard_L2",
+        "harmonic_kerr_chain": "harmonic_kerr_chain_L2",
+        "molecular_restricted_closed_shell": "molecular_restricted_closed_shell_L2",
+    }
+    for algorithm_id in (
+        "static_qubit_qeb_adapt_vqe",
+        "static_tetris_qubit_adapt_vqe",
+        "static_geo_qubit_adapt_vqe",
+        "static_pos_geo_adapt_vqe",
+    ):
+        jobs = build_static_jobs(
+            output_root=tmp_path,
+            families=_GENERIC_STATIC_FIRST_SLICE_FAMILIES,
+            algorithm_ids=(algorithm_id,),
+            include_skipped=True,
+        )
+
+        assert len(jobs) == 10
+        assert {job.status for job in jobs} == {"runnable"}
+        assert {job.family for job in jobs} == set(_GENERIC_STATIC_FIRST_SLICE_FAMILIES)
+        for job in jobs:
+            assert job.case_id == expected_cases[job.family]
+            assert job.command
+            assert job.metadata.get("dispatch") == "generic_static_adapt_variants"
+            assert job.metadata.get("external_algorithm") is False
+            assert job.metadata.get("benchmark_local_competitor") is True
+            expected_optional_dependencies = [] if algorithm_id == "static_geo_qeb_adapt_vqe" else ["scipy"]
+            assert job.metadata.get("optional_dependencies") == expected_optional_dependencies
+            assert job.metadata.get("phase3_controller_called") is False
+            assert job.metadata.get("resource_guarded_execution") is True
+            assert job.resources == {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
 
 
 def test_static_ed_reference_manifest_emits_all_non_hh_train_cases(tmp_path: Path) -> None:
@@ -228,6 +313,55 @@ def test_run_single_non_hh_append_only_uses_append_only_policy(monkeypatch, tmp_
     assert policy.static.phase1_prune_enabled is False
 
 
+def test_invalid_phase3_emulated_competitor_ids_fail_closed(tmp_path: Path) -> None:
+    for algorithm_id in (
+        "static_qubit_qeb_adapt_phase3",
+        "static_tetris_ceo_style_adapt_phase3",
+    ):
+        with pytest.raises(ValueError, match="Unknown benchmark algorithm"):
+            run_single(
+                family="hubbard",
+                case_id="hubbard_L2",
+                algorithm_id=algorithm_id,
+                output_dir=tmp_path / algorithm_id,
+            )
+        with pytest.raises(ValueError, match="Unknown static benchmark algorithm"):
+            build_static_jobs(
+                output_root=tmp_path,
+                families=("hubbard",),
+                algorithm_ids=(algorithm_id,),
+                include_skipped=True,
+            )
+
+
+def test_table_i_static_manifest_promotes_all_current_manuscript_methods(tmp_path: Path) -> None:
+    jobs = build_table_i_static_jobs(output_root=tmp_path, include_skipped=True)
+
+    assert jobs
+    assert {job.algorithm_id for job in jobs} == set(TABLE_I_STATIC_ALGORITHM_IDS)
+    assert "static_qubit_qeb_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_tetris_qubit_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_geo_qubit_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_pos_geo_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_family_informed_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_qubit_qeb_adapt_phase3" not in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_tetris_ceo_style_adapt_phase3" not in TABLE_I_STATIC_ALGORITHM_IDS
+    assert {job.status for job in jobs} == {"runnable"}
+    assert all(job.command for job in jobs if job.status == "runnable")
+
+    summary = summarize_table_i_jobs(jobs)
+    assert summary["table_label"] == "main_condensed Table I / tab:static_claims"
+    assert summary["status_by_method"]["SNAKE"] == {"runnable": 20}
+    assert summary["status_by_method"]["append-only ADAPT"] == {"runnable": 10}
+    assert summary["status_by_method"]["HEA VQE"] == {"runnable": 22}
+    assert summary["status_by_method"]["family-informed VQE"] == {"runnable": 10}
+    assert summary["status_by_method"]["Qubit/QEB-ADAPT-VQE"] == {"runnable": 10}
+    assert summary["status_by_method"]["TETRIS-ADAPT-VQE"] == {"runnable": 10}
+    assert summary["status_by_method"]["full-meta metric ADAPT (Geo-style)"] == {"runnable": 10}
+    assert summary["status_by_method"]["Pos-Geo-ADAPT-VQE"] == {"runnable": 10}
+    assert "TETRIS/CEO-style ADAPT" not in summary["status_by_method"]
+
+
 def test_hh_tetris_manifest_is_explicit_skip_not_phase3_emulation(tmp_path: Path) -> None:
     jobs = build_static_jobs(
         output_root=tmp_path,
@@ -252,6 +386,143 @@ def test_static_manifest_can_filter_to_runnable_only(tmp_path: Path) -> None:
     assert {job.status for job in jobs} == {"runnable"}
     assert {job.family for job in jobs} == {"hh", "hubbard"}
     assert any(job.family == "hubbard" and job.case_id == "hubbard_L2" for job in jobs)
+
+
+def test_run_single_qiskit_adapt_vqe_uses_generic_qiskit_runner_not_phase3(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import pipelines.exact_bench.generic_static_qiskit_adapt_vqe as qadapt
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    def _forbidden_phase3(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("Qiskit AdaptVQE benchmark must not call Phase3 static ADAPT")
+
+    captured = {}
+
+    def _fake_runner(*, family: str, case_id: str, output_dir: Path, **kwargs):  # noqa: ANN003
+        captured["family"] = family
+        captured["case_id"] = case_id
+        captured["output_dir"] = output_dir
+        return {
+            "schema": "generic_static_qiskit_adapt_vqe_v2",
+            "family": family,
+            "case_id": case_id,
+            "algorithm_id": "static_qiskit_adapt_vqe",
+            "status": "completed",
+            "guardrails": {"phase3_controller_called": False},
+        }
+
+    monkeypatch.setattr(p3opt, "run_static_benchmark", _forbidden_phase3)
+    monkeypatch.setattr(qadapt, "run_static_qiskit_adapt_vqe_single", _fake_runner)
+
+    payload = run_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_qiskit_adapt_vqe",
+        output_dir=tmp_path / "qadapt",
+    )
+
+    assert payload["schema"] == "generic_static_qiskit_adapt_vqe_v2"
+    assert payload["status"] == "completed"
+    assert captured == {
+        "family": "hubbard",
+        "case_id": "hubbard_L2",
+        "output_dir": tmp_path / "qadapt",
+    }
+
+
+def test_run_single_family_informed_vqe_uses_benchmark_local_runner_not_phase3(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import pipelines.exact_bench.generic_static_family_informed_vqe as family_vqe
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    def _forbidden_phase3(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("family-informed VQE benchmark must not call Phase3 static ADAPT")
+
+    captured = {}
+
+    def _fake_runner(*, family: str, case_id: str, output_dir: Path, **kwargs):  # noqa: ANN003
+        captured["family"] = family
+        captured["case_id"] = case_id
+        captured["output_dir"] = output_dir
+        return {
+            "schema": "generic_static_family_informed_vqe_v1",
+            "family": family,
+            "case_id": case_id,
+            "algorithm_id": "static_family_informed_vqe",
+            "status": "completed",
+            "guardrails": {"phase3_controller_called": False, "phase3_emulation": False},
+        }
+
+    monkeypatch.setattr(p3opt, "run_static_benchmark", _forbidden_phase3)
+    monkeypatch.setattr(family_vqe, "run_static_family_informed_vqe_single", _fake_runner)
+
+    payload = run_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_family_informed_vqe",
+        output_dir=tmp_path / "family_vqe",
+    )
+
+    assert payload["schema"] == "generic_static_family_informed_vqe_v1"
+    assert payload["status"] == "completed"
+    assert captured == {
+        "family": "hubbard",
+        "case_id": "hubbard_L2",
+        "output_dir": tmp_path / "family_vqe",
+    }
+
+
+def test_run_single_generic_static_adapt_variants_use_benchmark_local_runner_not_phase3(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import pipelines.exact_bench.generic_static_adapt_variants as variants
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    def _forbidden_phase3(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("generic static ADAPT competitors must not call Phase3 static ADAPT")
+
+    captured = {}
+
+    def _fake_runner(*, family: str, case_id: str, algorithm_id: str, output_dir: Path, **kwargs):  # noqa: ANN003
+        captured[algorithm_id] = {
+            "family": family,
+            "case_id": case_id,
+            "output_dir": output_dir,
+        }
+        return {
+            "schema": "generic_static_adapt_variants_v3",
+            "family": family,
+            "case_id": case_id,
+            "algorithm_id": algorithm_id,
+            "status": "completed",
+            "guardrails": {"phase3_controller_called": False, "phase3_emulation": False},
+        }
+
+    monkeypatch.setattr(p3opt, "run_static_benchmark", _forbidden_phase3)
+    monkeypatch.setattr(variants, "run_generic_static_adapt_variant_single", _fake_runner)
+
+    for algorithm_id in (
+        "static_qubit_qeb_adapt_vqe",
+        "static_tetris_qubit_adapt_vqe",
+        "static_geo_qubit_adapt_vqe",
+        "static_pos_geo_adapt_vqe",
+    ):
+        output_dir = tmp_path / algorithm_id
+        payload = run_single(
+            family="hubbard",
+            case_id="hubbard_L2",
+            algorithm_id=algorithm_id,
+            output_dir=output_dir,
+        )
+        assert payload["schema"] == "generic_static_adapt_variants_v3"
+        assert payload["status"] == "completed"
+        assert captured[algorithm_id] == {
+            "family": "hubbard",
+            "case_id": "hubbard_L2",
+            "output_dir": output_dir,
+        }
 
 
 def test_run_single_static_ed_reference_uses_generic_exact_target_runner_not_phase3(
@@ -395,6 +666,42 @@ def test_dynamics_manifest_promotes_generic_comparator_slice_but_keeps_other_non
     assert hubbard_jobs["dyn_avqds_t"].command
     assert hubbard_jobs["dyn_vff_like"].status == "skipped_unsupported"
     assert not hubbard_jobs["dyn_vff_like"].command
+
+
+def test_generic_static_table_record_generator_includes_new_benchmark_rows_without_snake(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(output_dir=tmp_path / "input", queue_output_root=tmp_path / "queue")
+
+    assert summary["include_snake"] is False
+    assert "static_family_native_adapt_phase3" not in summary["algorithm_ids"]
+    assert "static_family_native_adapt_phase3" not in summary["table_i"]["algorithm_ids"]
+    assert "static_family_native_adapt_phase3" in summary["table_i"]["catalog_algorithm_ids"]
+    assert "static_family_informed_vqe" in summary["algorithm_ids"]
+    assert "static_qubit_qeb_adapt_vqe" in summary["algorithm_ids"]
+    assert "static_tetris_qubit_adapt_vqe" in summary["algorithm_ids"]
+    assert "static_geo_qubit_adapt_vqe" in summary["algorithm_ids"]
+    assert "static_pos_geo_adapt_vqe" in summary["algorithm_ids"]
+    assert summary["status_by_algorithm"]["static_qubit_qeb_adapt_vqe"] == {"runnable": 10}
+    assert summary["status_by_algorithm"]["static_tetris_qubit_adapt_vqe"] == {"runnable": 10}
+    assert summary["status_by_algorithm"]["static_geo_qubit_adapt_vqe"] == {"runnable": 10}
+    assert summary["status_by_algorithm"]["static_pos_geo_adapt_vqe"] == {"runnable": 10}
+    assert summary["status_by_algorithm"]["static_family_informed_vqe"] == {"runnable": 10}
+    assert summary["runnable_record_count"] == 82
+    assert summary["smoke_record_count"] == 16
+
+    records_path = Path(summary["paths"]["records_tsv"])
+    records_text = records_path.read_text(encoding="utf-8")
+    smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    assert "static_table__hubbard__hubbard_L2__static_family_informed_vqe" in smoke_text
+    assert "static_table__bose_hubbard__bose_hubbard_L2__static_family_informed_vqe" in smoke_text
+    assert "static_table__hh__hh_L2__static_qubit_qeb_adapt_vqe" in records_text
+    assert "static_table__spinless_tv__spinless_tv_L2__static_qubit_qeb_adapt_vqe" in records_text
+    assert "static_table__spin_boson__spin_boson_L1__static_tetris_qubit_adapt_vqe" in records_text
+    assert "static_table__hubbard__hubbard_L2__static_geo_qubit_adapt_vqe" in records_text
+    assert "static_table__hubbard__hubbard_L2__static_pos_geo_adapt_vqe" in records_text
+    assert "static_table__bose_hubbard__bose_hubbard_L2__static_pos_geo_adapt_vqe" in smoke_text
+    assert "static_family_native_adapt_phase3" not in records_text
 
 
 def test_manifest_bundle_writes_jsonl_csv_and_summary(tmp_path: Path) -> None:

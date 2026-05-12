@@ -119,8 +119,13 @@ class FullScoreConfig:
     auxiliary_score_mode: str = "tie_break_only"
     burden_floor: float = 0.25
     score_version: str = "full_v2"
+    phase2_novelty_mode: str = "collective_span_v1"
 
 
+PHASE2_NOVELTY_COLLECTIVE_SPAN_V1 = "collective_span_v1"
+PHASE2_NOVELTY_LEGACY_PAIRWISE_V1 = "legacy_pairwise_v1"
+PHASE2_CANONICAL_RAW_SCORE_FORMULA = "DeltaE_TR_raw * N2 / (1 + K2)"
+PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA = "DeltaE_TR_raw * confidence_factor * N2_pairwise / (1 + K2)"
 PHASE3_CANONICAL_SCORE_FORMULA = "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
 PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY = "tie_break_only"
 PHASE3_AUXILIARY_SCORE_ABLATION_ADDITIVE = "ablation_additive"
@@ -136,6 +141,33 @@ _VALID_PHASE2_BATCH_SELECTION_MODES = frozenset(
         "ceo_commuting_benchmark",
     }
 )
+
+
+def normalize_phase2_novelty_mode(raw_mode: Any) -> str:
+    """Normalize the Phase-II raw novelty mode."""
+    mode = (
+        PHASE2_NOVELTY_COLLECTIVE_SPAN_V1
+        if raw_mode is None
+        else str(raw_mode).strip().lower()
+    )
+    aliases = {
+        "": PHASE2_NOVELTY_COLLECTIVE_SPAN_V1,
+        "canonical": PHASE2_NOVELTY_COLLECTIVE_SPAN_V1,
+        "collective": PHASE2_NOVELTY_COLLECTIVE_SPAN_V1,
+        "span": PHASE2_NOVELTY_COLLECTIVE_SPAN_V1,
+        "collective_span": PHASE2_NOVELTY_COLLECTIVE_SPAN_V1,
+        "legacy": PHASE2_NOVELTY_LEGACY_PAIRWISE_V1,
+        "pairwise": PHASE2_NOVELTY_LEGACY_PAIRWISE_V1,
+        "archaic": PHASE2_NOVELTY_LEGACY_PAIRWISE_V1,
+        "legacy_pairwise": PHASE2_NOVELTY_LEGACY_PAIRWISE_V1,
+    }
+    mode = aliases.get(mode, mode)
+    if mode not in {PHASE2_NOVELTY_COLLECTIVE_SPAN_V1, PHASE2_NOVELTY_LEGACY_PAIRWISE_V1}:
+        raise ValueError(
+            "phase2_novelty_mode must be one of "
+            f"{{{PHASE2_NOVELTY_COLLECTIVE_SPAN_V1}, {PHASE2_NOVELTY_LEGACY_PAIRWISE_V1}}}."
+        )
+    return str(mode)
 
 
 def normalize_phase2_batch_selection_mode(raw_mode: Any) -> str:
@@ -743,33 +775,121 @@ def phase2_raw_geometry_score(
     q_window: Sequence[float],
     Q_window: np.ndarray,
     cfg: FullScoreConfig,
-) -> dict[str, float]:
-    F_safe = float(max(float(F_raw), float(cfg.metric_floor)))
-    q_vec = np.asarray(q_window, dtype=float).reshape(-1)
-    Q_mat = np.asarray(Q_window, dtype=float)
-    overlap_max = 0.0
-    if q_vec.size > 0 and Q_mat.size > 0:
-        diag = np.diag(Q_mat)
-        denom_base = math.sqrt(F_safe)
-        for idx, q_val in enumerate(q_vec.tolist()):
-            diag_val = float(diag[idx]) if idx < int(diag.size) else 0.0
-            denom = denom_base * math.sqrt(max(float(diag_val), float(cfg.metric_floor)))
-            if denom <= 0.0:
-                continue
-            overlap_max = max(overlap_max, abs(float(q_val)) / denom)
-    raw_novelty = 1.0 if _novelty_disabled(cfg, "phase2") else _clip01(1.0 - overlap_max)
+) -> dict[str, Any]:
+    mode = normalize_phase2_novelty_mode(getattr(cfg, "phase2_novelty_mode", None))
+    metric_floor = float(max(float(cfg.metric_floor), 0.0))
+    novelty_eps = float(max(float(getattr(cfg, "novelty_eps", 0.0)), 0.0))
+    F_raw_nonnegative = float(max(0.0, float(F_raw)))
+    F_safe_legacy = float(max(F_raw_nonnegative, metric_floor))
+    F_eff = float(max(F_raw_nonnegative + novelty_eps, metric_floor))
+    ridge_base = float(max(novelty_eps, metric_floor))
+    malformed_input_reason: str | None = None
+    try:
+        q_vec = np.asarray(q_window, dtype=float).reshape(-1)
+    except Exception:
+        q_vec = np.zeros(0, dtype=float)
+        malformed_input_reason = "malformed_q_window"
+    try:
+        Q_mat = np.asarray(Q_window, dtype=float)
+    except Exception:
+        Q_mat = np.zeros((0, 0), dtype=float)
+        malformed_input_reason = malformed_input_reason or "malformed_Q_window"
+
+    def _pairwise_overlap_and_novelty(*, F_for_norm: float) -> tuple[float, float]:
+        overlap = 0.0
+        if q_vec.size > 0 and Q_mat.size > 0 and Q_mat.ndim == 2:
+            diag = np.diag(Q_mat)
+            denom_base = math.sqrt(max(float(F_for_norm), metric_floor))
+            for idx, q_val in enumerate(q_vec.tolist()):
+                diag_val = float(diag[idx]) if idx < int(diag.size) else 0.0
+                denom = denom_base * math.sqrt(max(float(diag_val), metric_floor))
+                if denom <= 0.0:
+                    continue
+                overlap = max(overlap, abs(float(q_val)) / denom)
+        return float(overlap), float(_clip01(1.0 - overlap))
+
+    pairwise_overlap, pairwise_novelty = _pairwise_overlap_and_novelty(F_for_norm=F_safe_legacy)
     confidence = _phase_confidence_factor(
         float(feat.g_abs),
         float(feat.sigma_hat),
         z_alpha=float(cfg.z_alpha),
     )
     burden_total = float(_cheap_burden_total(feat, cfg))
-    trust_gain = float(trust_region_drop(float(feat.g_lcb), float(max(0.0, h_raw)), F_safe, float(cfg.rho)))
-    score = float(trust_gain * confidence * raw_novelty / max(burden_total, float(cfg.cheap_score_eps)))
+    projection_z: float | None = None
+    ridge_used: float | None = None
+    fallback_reason: str | None = None
+    confidence_applied = False
+    formula = PHASE2_CANONICAL_RAW_SCORE_FORMULA
+    novelty_source = PHASE2_NOVELTY_COLLECTIVE_SPAN_V1
+
+    if mode == PHASE2_NOVELTY_LEGACY_PAIRWISE_V1:
+        raw_novelty = pairwise_novelty
+        trust_gain = float(trust_region_drop(float(feat.g_lcb), float(max(0.0, h_raw)), F_safe_legacy, float(cfg.rho)))
+        confidence_applied = True
+        formula = PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA
+        novelty_source = PHASE2_NOVELTY_LEGACY_PAIRWISE_V1
+    else:
+        trust_gain = float(trust_region_drop(float(feat.g_lcb), float(max(0.0, h_raw)), F_eff, float(cfg.rho)))
+        raw_novelty = 1.0
+        if malformed_input_reason is not None:
+            fallback_reason = str(malformed_input_reason)
+        elif q_vec.size == 0:
+            if Q_mat.ndim == 2 and Q_mat.shape == (0, 0) and np.all(np.isfinite(Q_mat)):
+                projection_z = 0.0
+                novelty_source = "collective_span_empty_window_v1"
+            else:
+                fallback_reason = "q_window_Q_window_shape_mismatch"
+        elif Q_mat.ndim != 2 or Q_mat.shape != (int(q_vec.size), int(q_vec.size)):
+            fallback_reason = "q_window_Q_window_shape_mismatch"
+        elif not np.all(np.isfinite(q_vec)) or not np.all(np.isfinite(Q_mat)):
+            fallback_reason = "nonfinite_q_or_Q"
+        else:
+            try:
+                q_sol, ridge_used_f, _Q_reg = _regularized_solve(
+                    Q_mat,
+                    q_vec,
+                    base_ridge=float(ridge_base),
+                    growth_factor=float(max(cfg.ridge_growth_factor, 2.0)),
+                    max_steps=int(max(1, cfg.ridge_max_steps)),
+                    require_pd=True,
+                )
+                projection_z = float(q_vec.T @ q_sol) / float(max(F_eff, metric_floor))
+                if not math.isfinite(float(projection_z)):
+                    fallback_reason = "nonfinite_collective_projection"
+                    projection_z = None
+                    ridge_used = None
+                else:
+                    ridge_used = float(ridge_used_f)
+                    raw_novelty = float(_clip01(1.0 - float(projection_z)))
+                    novelty_source = PHASE2_NOVELTY_COLLECTIVE_SPAN_V1
+            except Exception:
+                fallback_reason = "collective_span_solve_failed"
+        if fallback_reason is not None:
+            raw_novelty = pairwise_novelty
+            novelty_source = "legacy_pairwise_fallback_v1"
+
+    if _novelty_disabled(cfg, "phase2"):
+        raw_novelty = 1.0
+    score_multiplier = float(confidence) if bool(confidence_applied) else 1.0
+    score = float(
+        trust_gain
+        * score_multiplier
+        * float(raw_novelty)
+        / max(burden_total, float(cfg.cheap_score_eps))
+    )
     return {
         "confidence_factor": float(confidence),
-        "phase2_raw_overlap_max": float(overlap_max),
+        "phase2_raw_overlap_max": float(pairwise_overlap),
         "phase2_raw_novelty": float(raw_novelty),
+        "phase2_novelty_mode": str(mode),
+        "phase2_novelty_source": str(novelty_source),
+        "phase2_novelty_fallback_reason": fallback_reason,
+        "phase2_span_projection_z": (None if projection_z is None else float(projection_z)),
+        "phase2_novelty_ridge_used": (None if ridge_used is None else float(ridge_used)),
+        "phase2_raw_F_effective": float(F_eff if mode != PHASE2_NOVELTY_LEGACY_PAIRWISE_V1 else F_safe_legacy),
+        "phase2_legacy_pairwise_novelty": float(pairwise_novelty),
+        "phase2_confidence_applied": bool(confidence_applied),
+        "phase2_raw_score_formula": str(formula),
         "phase2_raw_trust_gain": float(trust_gain),
         "phase2_burden_total": float(burden_total),
         "phase2_raw_score": float(score),
@@ -1126,7 +1246,11 @@ def rescore_candidate_feature(
             z_alpha=float(cfg.z_alpha),
         )
     )
-    raw_burden_total = float(_cheap_burden_total(feat, cfg))
+    raw_burden_total = (
+        float(feat.phase2_burden_total)
+        if feat.phase2_burden_total is not None
+        else float(_cheap_burden_total(feat, cfg))
+    )
     raw_score_available = bool(feat.phase2_raw_score is not None)
     raw_score_recomputed = False
     raw_score_value = (
@@ -1134,17 +1258,23 @@ def rescore_candidate_feature(
         if feat.phase2_raw_score is not None
         else None
     )
-    if feat.phase2_raw_trust_gain is not None and feat.phase2_raw_novelty is not None:
+    if raw_score_value is None and feat.phase2_raw_trust_gain is not None and feat.phase2_raw_novelty is not None:
+        phase2_formula = str(
+            getattr(feat, "phase2_raw_score_formula", PHASE2_CANONICAL_RAW_SCORE_FORMULA)
+        )
+        phase2_mode = str(getattr(feat, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1))
+        apply_phase2_confidence = bool(getattr(feat, "phase2_confidence_applied", False)) or (
+            phase2_mode == PHASE2_NOVELTY_LEGACY_PAIRWISE_V1
+            or phase2_formula == PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA
+        )
         raw_score_value = float(
             float(feat.phase2_raw_trust_gain)
-            * float(confidence)
+            * (float(confidence) if bool(apply_phase2_confidence) else 1.0)
             * float(max(0.0, feat.phase2_raw_novelty))
             / max(raw_burden_total, float(cfg.cheap_score_eps))
         )
         raw_score_available = True
         raw_score_recomputed = True
-    elif feat.phase2_burden_total is not None:
-        raw_burden_total = float(feat.phase2_burden_total)
 
     selector_score = float(full_score)
     selector_burden = float(phase3_burden_total)
@@ -1821,8 +1951,8 @@ def build_full_candidate_features(
         base_feature,
         F_raw=float(max(0.0, novelty_info.get("F_raw", base_feature.F_metric))),
         h_raw=float(curvature_info.get("h_raw", 0.0)),
-        q_window=list(novelty_info.get("q_window", [])),
-        Q_window=np.asarray(novelty_info.get("Q_window", scaffold_context.Q_window), dtype=float),
+        q_window=novelty_info.get("q_window", []),
+        Q_window=novelty_info.get("Q_window", scaffold_context.Q_window),
         cfg=cfg,
     )
     feat = _replace_feature(
@@ -1843,6 +1973,35 @@ def build_full_candidate_features(
         confidence_factor=float(raw_geometry.get("confidence_factor", 1.0)),
         phase2_raw_overlap_max=float(raw_geometry.get("phase2_raw_overlap_max", 0.0)),
         phase2_raw_novelty=float(raw_geometry.get("phase2_raw_novelty", 1.0)),
+        phase2_novelty_mode=str(raw_geometry.get("phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)),
+        phase2_novelty_source=str(raw_geometry.get("phase2_novelty_source", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)),
+        phase2_novelty_fallback_reason=(
+            None
+            if raw_geometry.get("phase2_novelty_fallback_reason") is None
+            else str(raw_geometry.get("phase2_novelty_fallback_reason"))
+        ),
+        phase2_span_projection_z=(
+            None
+            if raw_geometry.get("phase2_span_projection_z") is None
+            else float(raw_geometry.get("phase2_span_projection_z"))
+        ),
+        phase2_novelty_ridge_used=(
+            None
+            if raw_geometry.get("phase2_novelty_ridge_used") is None
+            else float(raw_geometry.get("phase2_novelty_ridge_used"))
+        ),
+        phase2_raw_F_effective=(
+            None
+            if raw_geometry.get("phase2_raw_F_effective") is None
+            else float(raw_geometry.get("phase2_raw_F_effective"))
+        ),
+        phase2_legacy_pairwise_novelty=(
+            None
+            if raw_geometry.get("phase2_legacy_pairwise_novelty") is None
+            else float(raw_geometry.get("phase2_legacy_pairwise_novelty"))
+        ),
+        phase2_confidence_applied=bool(raw_geometry.get("phase2_confidence_applied", False)),
+        phase2_raw_score_formula=str(raw_geometry.get("phase2_raw_score_formula", PHASE2_CANONICAL_RAW_SCORE_FORMULA)),
         phase2_raw_trust_gain=float(raw_geometry.get("phase2_raw_trust_gain", 0.0)),
         phase2_raw_score=float(raw_geometry.get("phase2_raw_score", 0.0)),
         phase2_burden_total=float(raw_geometry.get("phase2_burden_total", 1.0)),
@@ -1896,6 +2055,10 @@ def build_full_candidate_features(
         "phase2_raw_score": float(feat.phase2_raw_score or 0.0),
         "phase2_raw_trust_gain": float(feat.phase2_raw_trust_gain or 0.0),
         "phase2_raw_novelty": float(feat.phase2_raw_novelty or 0.0),
+        "phase2_span_projection_z": float(feat.phase2_span_projection_z or 0.0),
+        "phase2_raw_F_effective": float(feat.phase2_raw_F_effective or 0.0),
+        "phase2_legacy_pairwise_novelty": float(feat.phase2_legacy_pairwise_novelty or 0.0),
+        "phase2_confidence_applied": float(1.0 if bool(feat.phase2_confidence_applied) else 0.0),
         "phase3_reduced_score": float(score),
         "phase3_reduced_novelty": float(feat.novelty if feat.novelty is not None else 1.0),
         "phase3_delta_e_tr": float(canonical_components.get("delta_e_tr", 0.0)),

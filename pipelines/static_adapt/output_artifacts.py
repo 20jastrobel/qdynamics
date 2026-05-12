@@ -523,6 +523,16 @@ def build_output_payload(
             "phase1_prune_min_candidates": int(args.phase1_prune_min_candidates),
             "phase1_prune_max_candidates": int(args.phase1_prune_max_candidates),
             "phase1_prune_max_regression": float(args.phase1_prune_max_regression),
+            "phase1_prune_tolerance_mode": str(getattr(args, "phase1_prune_tolerance_mode", "auto")),
+            "phase1_prune_tolerance_shot_coeff": float(getattr(args, "phase1_prune_tolerance_shot_coeff", 0.0)),
+            "phase1_prune_tolerance_screen_coeff": float(getattr(args, "phase1_prune_tolerance_screen_coeff", 0.01)),
+            "phase1_prune_tolerance_chem": float(getattr(args, "phase1_prune_tolerance_chem", 0.0)),
+            "phase1_prune_tolerance_rel_coeff": float(getattr(args, "phase1_prune_tolerance_rel_coeff", 0.0)),
+            "phase1_prune_tolerance_target_energy": (
+                None
+                if getattr(args, "phase1_prune_tolerance_target_energy", None) is None
+                else float(getattr(args, "phase1_prune_tolerance_target_energy"))
+            ),
             "phase1_prune_retained_gain_ratio": float(args.phase1_prune_retained_gain_ratio),
             "phase1_prune_protect_steps": int(args.phase1_prune_protect_steps),
             "phase1_prune_stale_age": int(args.phase1_prune_stale_age),
@@ -557,6 +567,7 @@ def build_output_payload(
             "phase2_reuse_ref": float(args.phase2_reuse_ref),
             "phase2_family_ref": float(args.phase2_family_ref),
             "phase2_novelty_eps": float(args.phase2_novelty_eps),
+            "phase2_novelty_mode": str(getattr(args, "phase2_novelty_mode", "collective_span_v1")),
             "phase2_cheap_score_eps": float(args.phase2_cheap_score_eps),
             "phase2_metric_floor": float(args.phase2_metric_floor),
             "phase2_reduced_metric_collapse_rel_tol": float(

@@ -23,7 +23,7 @@ from pipelines.time_dynamics.benchmarks.common import (
     DYNAMICS_TABLE_BUNDLE_SCHEMA,
     NATIVE_RESOURCE_POLICY,
     _active_hamiltonian_terms,
-    _assert_native_static_case,
+    _assert_native_case_supported,
     _build_layout_for_terms,
     _candidate_pool_completeness,
     _candidate_pool_is_complete,

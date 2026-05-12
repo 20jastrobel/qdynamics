@@ -27,6 +27,8 @@ PROBLEM_REGISTRY = REPO_ROOT / "pipelines" / "static_adapt" / "builders" / "prob
 CORE_VQE = REPO_ROOT / "src" / "quantum" / "vqe_latex_python_pairs.py"
 CORE_COMPILED_POLY = REPO_ROOT / "src" / "quantum" / "compiled_polynomial.py"
 CORE_QNSPSA = REPO_ROOT / "src" / "quantum" / "qnspsa_optimizer.py"
+QISKIT_ADAPTVQE_ADAPTER = REPO_ROOT / "pipelines" / "exact_bench" / "qiskit_adaptvqe_adapter.py"
+GENERIC_STATIC_QISKIT_ADAPTVQE = REPO_ROOT / "pipelines" / "exact_bench" / "generic_static_qiskit_adapt_vqe.py"
 
 
 def _import_targets(path: Path) -> list[str]:
@@ -66,6 +68,22 @@ def _relative_import_offenders(path: Path) -> list[int]:
             if isinstance(node, ast.ImportFrom) and int(node.level) > 0
         }
     )
+
+
+def _top_level_import_targets(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    targets: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                targets.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            targets.add(node.module)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                targets.add(f"{node.module}.{alias.name}")
+    return sorted(targets)
 
 
 def test_guarded_pipeline_files_use_absolute_imports_only() -> None:
@@ -175,6 +193,17 @@ def test_static_adapt_optuna_harness_avoids_hardcoded_facade_imports() -> None:
     assert offenders == [], (
         f"{rel_path} must not import hardcoded ADAPT facade modules; found {offenders!r}"
     )
+
+
+def test_qiskit_adaptvqe_exact_bench_files_import_qiskit_lazily() -> None:
+    for path in (QISKIT_ADAPTVQE_ADAPTER, GENERIC_STATIC_QISKIT_ADAPTVQE):
+        rel_path = path.relative_to(REPO_ROOT)
+        targets = _top_level_import_targets(path)
+        for forbidden_root in ("qiskit", "qiskit_algorithms"):
+            offenders = [
+                target for target in targets if target == forbidden_root or target.startswith(forbidden_root + ".")
+            ]
+            assert offenders == [], f"{rel_path} must import {forbidden_root} lazily; found {offenders!r}"
 
 
 def test_qiskit_is_isolated_to_exact_bench_not_core_static_adapt() -> None:

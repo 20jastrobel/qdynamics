@@ -100,7 +100,7 @@ _REFERENCE_CATALOG: tuple[ExternalReferenceSpec, ...] = (
     ),
     ExternalReferenceSpec(
         reference_id="jordanovsj_vqe",
-        display_name="Qubit-excitation / QEB-ADAPT reference code surface",
+        display_name="Qubit-excitation ADAPT reference code surface",
         availability="public_git",
         reference_tier="author_code",
         url="https://github.com/JordanovSJ/VQE",
@@ -116,7 +116,7 @@ _REFERENCE_CATALOG: tuple[ExternalReferenceSpec, ...] = (
     ),
     ExternalReferenceSpec(
         reference_id="openvqe",
-        display_name="OpenVQE ADAPT/Qubit-ADAPT library reference",
+        display_name="OpenVQE ADAPT and Qubit-ADAPT library reference",
         availability="public_git",
         reference_tier="third_party_reference",
         url="https://github.com/OpenVQE/OpenVQE",
@@ -124,7 +124,7 @@ _REFERENCE_CATALOG: tuple[ExternalReferenceSpec, ...] = (
         default_ref="master",
         intended_algorithm_ids=(),
         adapter_status="cataloged_no_adapter",
-        notes="Useful independent implementation surface for ADAPT/Qubit-ADAPT cross-checks.",
+        notes="Useful independent implementation surface for ADAPT and Qubit-ADAPT cross-checks.",
     ),
     ExternalReferenceSpec(
         reference_id="qiskit_adapt_vqe",

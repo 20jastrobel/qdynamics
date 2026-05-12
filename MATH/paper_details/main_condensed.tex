@@ -1,0 +1,1268 @@
+\documentclass[
+  reprint,
+  amsmath,
+  amssymb,
+  aps,
+  pra,
+  nofootinbib,
+  superscriptaddress,
+  floatfix
+]{revtex4-2}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\graphicspath{{../../}{}}
+\usepackage{booktabs}
+\usepackage{bm}
+\usepackage{mathtools}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\newcommand{\placeholder}[1]{\textcolor{red!70!black}{\ifmmode\left[#1\right]\else\textsf{[#1]}\fi}}
+\newcommand{\tentative}[1]{\textcolor{red!70!black}{#1}}
+\newcommand{\structlabel}[1]{\noindent\mbox{\tentative{#1.}}~}
+\newcommand{\Oset}{\mathcal{O}}
+\newcommand{\Gset}{\mathcal{G}}
+\newcommand{\Rset}{\mathcal{R}}
+\newcommand{\Sset}{\mathcal{S}}
+\newcommand{\Hcal}{\mathcal{H}}
+\newcommand{\Bcal}{\mathcal{B}}
+\newcommand{\Ocal}{\mathcal{O}}
+\newcommand{\Ucal}{\mathcal{U}}
+\newcommand{\Jcal}{\mathcal{J}}
+\newcommand{\Pcal}{\mathcal{P}}
+\newcommand{\Dcal}{\mathcal{D}}
+\newcommand{\Mcal}{\mathcal{M}}
+\newcommand{\Wcal}{\mathcal{W}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\ee}{\mathrm{e}}
+\newcommand{\TR}{\mathrm{TR}}
+\newcommand{\ex}{\mathrm{ex}}
+\newcommand{\ctrl}{\mathrm{ctrl}}
+\newcommand{\stat}{\mathrm{stat}}
+\newcommand{\dyn}{\mathrm{dyn}}
+\newcommand{\drv}{\mathrm{drv}}
+\newcommand{\obs}{\mathrm{obs}}
+\newcommand{\stay}{\mathrm{stay}}
+\newcommand{\app}{\mathrm{append}}
+\newcommand{\prune}{\mathrm{prune}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\Tr}{\operatorname{Tr}}
+\newcommand{\Top}{\operatorname{Top}}
+\newcommand{\argminp}{\mathop{\mathrm{arg\,min}}}
+\newcommand{\argmaxp}{\mathop{\mathrm{arg\,max}}}
+\newcommand{\proj}{\mathrm{proj}}
+\newcommand{\diag}{\mathrm{diag}}
+\newcommand{\CVaR}{\operatorname{CVaR}}
+\newcommand{\softmax}{\operatorname{softmax}}
+\newcommand{\hh}{\mathrm{HH}}
+\newcommand{\phmax}{n_{\mathrm{ph,max}}}
+\newcommand{\twq}{\mathrm{2Q}}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\ket}[1]{|#1\rangle}
+\newcommand{\bra}[1]{\langle #1|}
+\newcommand{\braket}[2]{\langle #1|#2\rangle}
+\newcommand{\expval}[1]{\langle #1\rangle}
+\newcommand{\inlinetablecaption}[2]{%
+  \refstepcounter{table}\label{#1}%
+  \noindent\textsc{Table~\thetable.} #2\par\vspace{0.6ex}%
+}
+
+\begin{document}
+
+\title{Geometry- and Cost-Aware ADAPT and McLachlan Dynamics for Mixed Fermion--Boson Hamiltonians}
+
+\author{Jake Strobel}
+\author{Jacopo Simoni}
+\author{Gabrille Riva}
+\author{Yuan Ping}
+\affiliation{University of Wisconsin--Madison}
+
+\date{\today}
+
+\begin{abstract}
+Strong electron--phonon coupling combines electronic correlation with truncated bosonic lattice motion, producing mixed fermion--boson Hilbert spaces whose informative dynamics can appear on few-site instances while compiled two-qubit depth, Pauli measurement burden, and variational refit cost remain severe. A geometry- and cost-aware ADAPT controller is developed for ground-state anzats construction, together with a checkpoint-adaptive McLachlan propagation rule for driven real-time simulation. The static stage ranks candidate-position-generator pairs by Fubini--Study trust-region gain, tangent-space novelty, Schur-complemented reduced-window reranking, and compiled-circuit depths, while batching compatible -- and ablating archaic -- generators, and employing parallel circuit-branching during early stage, degenerate scoring. The resultant pareto-optimal anzats is then treated as a McLachlan tangent manifold, whose coordinates are propagated via regularized projective solve, and checkpoint-local optional generator append or ablation events are determined by residual miss, Schur-complement tangent gain, and deletion tests. We treat generalized electron--phonon, bosonic, and molecular/vibronic instances, including Hubbard--Holstein, and benchmark energy and site-occupation observables against fixed-ansatz VQE, ADAPT variants, fixed-scaffold McLachlan dynamics, projected variational quantum dynamics, adaptive variational dynamics, Suzuki trotter, and randomized product-formula baselines. At matched \placeholder{ideally shots [very tough]; first do match circuit depth}, the static route reduces circuit depth by \placeholder{$D$}, two-qubit depth by \placeholder{$L$}, and two-qubit count by \placeholder{$C$}, whilst improving static energy accuracy by \placeholder{$X$}, time-averaged energy and site-occupation errors are improved by \placeholder{$E$} and \placeholder{$O$} respectively, and spectral-peak error by \placeholder{$Z$}. As such, useful quantum-processor simulation of electron--phonon systens is brought closer to realization.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+
+\structlabel{Problem ,Hamiltonian, importance of solving it}
+Hamiltonians consisting of a fermionic, bosonic, and fermion-boson-correlation sector are used to model materials. Often material scientists are interested in \placeholder{XXX-observable quantities that our are final plots, such as}, and site occupation
+These \placeholder{XXX} are classically computationally expensive, with methods like Exact diagonalization, Quantum Monte Carlo, and Tensor Netowkrs scaling respectively as $\mathcal O(4^N d^n N)$\cite{Weisse2008}, $\mathcal{O}(e^{\beta N})$\cite{Troyer2005},and $\mathcal{O}(Nm^3d)$\cite{Schollwock2011}. Here $N$ denotes lattice sites or fermionic spatial orbitals, $d$ the truncated local boson dimension, $n$ the number of truncated bosonic modes, $\beta$ inverse temperature or imaginary-time length, and $m$ tensor-network bond dimension. Consequently, significant efforts have investigated quantum computational simulation algorithms, such as ADAPT-VQE for ground state $\mathcal{O}(N_{\text{params}} \cdot |\mathcal{G}|)$ measurements per step (where $|\mathcal{G}|$ is pool size) \cite{Grimsley2019, Tang2021, Yordanov2021}, and Suzuki Trotter for time dynamics $\mathcal{O}(\text{poly}(N, t))$ \cite{Macridin2018, Sawaya2020, Li2023}, or $\mathcal{O}(N_{\text{params}}^2)$ quantum measurements and $\mathcal{O}(N_{\text{params}}^3)$ classical updates per time step \cite{Barison2021, Yao2021, Linteau2024} for McLachlan propagation, and for Quantum Subspace Expansion (QSE): polynomial $\mathcal{O}(N_{\text{exc}}^2 \cdot |\mathcal{H}|)$ quantum measurements, followed by an $\mathcal{O}(N_{\text{exc}}^3)$ classical generalized eigenvalue solve. Here $t$ denotes physical real-time duration, $N_{\text{params}}$ active variational-coordinate count, $N_{\text{exc}}$ QSE excitation count, and $|\mathcal{H}|$ Pauli-term or measurement-group count.
+Despite complexityadvantage, quantum algorithms are currently hindered by NISQ compatibilty constraints -- That is, the fermi-boson strong correlation engenders 2-qubit entanglers, which produce orders-of-magnitude-more error than single qubit gates. Because each gate propagates compounding errors and qubits have limited coherence lifetimes, circuit depth can likewise bottleneck accuracy. Lastly, shot count introduces measurement-noise and runtime. That these algorithms are approximations helps define a pareto-front-surface; Namely the intersection of the two curves: One is algorithm approximation error as anti-proportional to circuit depth, and the other being hardware error correlated with depth.
+
+In this the many-body Hamiltonians considered admit the general form,
+\begin{align}
+H_f&=\sum_{pq}h_{pq}c_p^\dagger c_q
++\frac12\sum_{pqrs}V_{pqrs}c_p^\dagger c_q^\dagger c_s c_r,
+\nonumber\\
+H_b&=\sum_{\mu}\omega_\mu b_\mu^\dagger b_\mu+H_b^{\rm nl},
+\nonumber\\
+H_{fb}&=\sum_{\mu}X_\mu F_\mu[c^\dagger,c]
++\sum_{\mu}P_\mu G_\mu[c^\dagger,c],
+\label{eq:general_fb_terms}
+\end{align}
+where $c_p^\dagger,c_p$ and $b_\mu^\dagger,b_\mu$ are respectively fermionic and truncated bosonic operators. Here $n_p=c_p^\dagger c_p$, $X_\mu=b_\mu^\dagger+b_\mu$, and $P_\mu=\ii(b_\mu^\dagger-b_\mu)$. The fermionic operators $F_\mu$ and $G_\mu$ may be local densities, bond operators, molecular vibronic couplings, or longer-range electron--phonon terms; $H_b^{\rm nl}$ covers anharmonic or boson--boson interactions when present. Driven results then apply a Gaussian-envelope sinusoidal onsite-density pump, with waveform and site profile specified in the Appendix~\ref{app:hamiltonian_families}. \ref{eq:general_fb_terms} admits considered limiting cases such as, Hubbard, Hubbard--Holstein, spinless, bosonic, spin-boson/Rabi, molecular electronic, and vibronic benchmark Hamiltonians, found in same appendix. Lattice/orbital sites are mapped to qubits, and operators are mapped to pauli strings, with the specific encodings found in Appendix~\ref{app:encodings}. The resultant Pauli-basis Hamiltonian can be expressed in the form $H=\sum_q hP_q$, where $P_q$ represent the mapped operators and $q$ the acted-upon qubit
+
+\structlabel{Current solution strategies}
+The current class of algorithms NISQ-compatible revolve around the Rayleigh--Ritz objective, $E(\theta)=\min_\theta\bra{\psi_{ref} \Pi e^{i\theta P}}H_{\stat} \Pi e^{-i\theta P} \ket{\psi)_{ref}}\ge E_{\ex}$, where $|\psi_ref \rangle$ is tpyically a Hartree-Fock-Phonon-Vaccum state $|0101...\rangle_F \otimes |0...0\rangle_B$, and $P$ is a pauli-polynomial selected from a fixed operator list $\mathcal A$. The anzats gate sequence can be either fixed in advance (VQE), or iteratively grown via objective $\argmaxp_{A\in \mathcal A}| \bra \psi [A,H]\ket \psi|$ \placeholder{operator-selection from a fixed set governed by energy-gradient maximization}. \cite{Grimsley2019,Tang2021,Yordanov2021,Feniou2023,Anastasiou2024,Ramoa2025}.
+
+The real time dynamics route likewise admits circuitized manifolds with variational parameters in both fixed (p-VQD), and non-fixed (AVQDS, Adaptive p-VQD, Compressed adaptive variational dynamics.)); These algorithms have at the expense of efficient compilation cost, the issue that the manifold may not sufficiently express the desired state.  \cite{Barison2021,Yao2021,Linteau2024,Zhang2025}. By contrast, product-formula algorithms such as Suzuki-Trotter and qDRIFT are guarenteed sufficiently accurate but yield large non-NISQQ-compatible circuits.
+
+McLachlan time-dynamics complements VQE-anzats in that... \placeholder{conntect this to how algorithm works}... which computes the states paramter-varied resultant tangent direction projected onto the states orthogonal subspace, and least-squares minimizes this residual with respect to the instanteous schroedinger drift. The solution admits and ODE-IVP, $\dot \theta = G^T f$, where $G$ is the tangent-space Gram matrix, $f$ is the schoredinger force, and $\theta$ is the same anzats parameterization from the ADAPT algorithm; $G$ and $f$ result from QPU measurements, and $\dot \theta$ is updated conventionally via Range Kutta or Euler.
+
+\structlabel{Problem with current solutions}
+Standard greedy adapt selection frequently plateaus into local minima that are globlly poor; Second order adapt gradients are improvements though are still subject to this defect. Furthermore, a generator appendage might result in a direction already expressible by refitting the anzats, thereby contributing to hardware-caused error without benefit. That two nearly equal-gradient generators that differ largely in induced-circuit-depth and measurement-overhead are on equal footing is a selection mistake -- Furthermore, the shot-variance among generators indicates variable confidence of gradients -- Selection should reflect this. Lastly, that selected anzats generators can become structurally unecessary, introduces waste. Furthermore, generator-scoring is based on gradients per unit paramter, which can mislead given the gradient is desired to represent state-space displacement. Finally, the general non-commutativity of selected operators indicates there is extra expression to be found in inserting generators with the anzats gate sequence, contrary to append only.
+
+That these circuits are innefficient carries over into McLachlan time dynamics, where accuracy largely continges upon gate count and type, and noisy results can ill-condition the gram matrix; Furthermore, the lack of geometrical awareness invites a higher probability of the machlachlan tangent plane being incapable of successful representation of schroedinger drift.
+
+\structlabel{Solution strategy}
+As such, we advance the ADAPT-algorithm, by ammending the objective from simple energy gradient to a mixed score down-biasing high-percentile 2q-gate, circuit-depth, and shot-proxy generators, whilst promoting those that introduce linear-independent state-space directions. We extend the energy gradient to account for confidence intervals due to generator-shot-variance, and use the Fibini metric to rule out misleading biases based off parameter(rate?) as opposed to state-space displacement (lower-confidence trust-region). Furthermore, we enable a parameter-refit window of already appended generators, along with Schur-complement reranking, Also prune, also batch/tetris and also beam, also insertion.
+
+We then send this pareto-optimal anzats into a noise-regularized McLachlan real-time dynamics algorithm, which uses local time-checkpoints to append generators under the condition the residual miss is large and normalized Schur tangent gain is large, employs ablation under calm regimes (qualify this) such as small realized numerical residuals, as well as euler ode-propagation, and saves rk4 for tumultuous regions (qualify this) and early-time such that propagated ODE approximation errors are minimized whilst respecting shot-cost tradeoffs.
+
+\section{Part I: Static ADAPT controller}
+\label{sec:static_method}
+
+\subsection{Three-phase generator-position ranking}
+
+Contrary to traditional ADAPT which appends a generator $A$ at the tail of the gate-sequence anzats, SNAKE considers a window (how is window defined and t-dependent?) of available-insertion points within the existing gate sequence, $U(\theta)$. The effect of inserting generator $A$ at position $p$ is equivalent to conjugation of $A$ by the anzats subsequent gates, which is equal to the partial derivative with respect to the parameter $\alpha$ of $A$. That is, $[U(\theta)]_r^+|\psi \rangle=U(\theta)\oplus_p A_m |\psi \rangle= U_{>p}A_mU_{>p}^{\dagger}|\psi \rangle=\partial_\alpha |\psi_r(\theta \oplus \alpha)\rangle$. We denote these candidate--position record pairs as $r=(m,p)$, with admitted $m =A_m$. In the limit of $p=|U(\theta)|+1$, we recover traditonal adapt.
+
+Because subsequent candidate scoring mechanisms can be expensive, we introduce a tripartite scoring mechanism incrementally reducing the candidate set whilst increasing the shot burden. Briefly, Phase 1 scores the broad candidate--position surface with cheap uncertainty, hardware proxies, and a Fubini-trust region, whereas Phase 2 reranks the retained high-scoring record set using tangent novelty and curvature information to further down-size the candidate set, and Phase 3 then applies the local reduced-window relaxation geometry used for final admission, batching, and beam continuation. Because shot count increaes monotonically with gate-depth, we make shortlisting pressure time-dependent, and eventual retirement of phases starting with 3, followed by 2, and evental algorithm termination as triggered by energy-plateau or circuit-budget constraints.
+
+\subsubsection{Phase I}
+Phase 1 scoring takes the form of
+\begin{equation}
+S_1(r;t)=\frac{\Delta E_{1}(r)}{1+K(r;t)}.
+\label{eq:phase1_score}
+\end{equation}
+where $K(r;t)$ denotes the hardware cost of candidate $r$, and $\Delta E_{1}(r)$ represents an shot-noise uncertainty-aware energy gradient within a Fubinni-metric trust-region. Explicitly,
+\begin{equation}
+\begin{split}
+\Delta E_{1}(r)={}&\max_{|\alpha|\le \frac{\rho}{\sqrt{F(r)}}} \left[g(r)|\alpha|-\frac{\lambda_FF_{\rm raw}(r)\alpha^2}{2}\right].
+\end{split}
+\label{eq:phase1_gain}
+\end{equation}
+Where the energy gradient estimate,
+\begin{equation}
+g(r)=\left|2\Re\langle\psi|H|U_{>p}A_mU_{>p}^{\dagger}\ket{\psi}\rangle\right|-z_{\alpha}\sigma_r \geq0,
+\label{eq:lcb_gradient}
+\end{equation}
+is computed within a confidence interval of standard error $\sigma_r$ and $z_{\alpha}$ is the one-sided normal quantile fixing the lower-confidence level. The regularized raw tangent scale $F(r)=\langle\bar\tau_r,\bar\tau_r\rangle+\eps_F$ defines a single-coordinate trust-region proxy. Here $\bar \tau = Q_\psi\tau= Q_\psi\partial_\theta |\psi\rangle=(I-|\psi\rangle \langle \psi |) \partial_\theta |\psi \rangle$ is the tangent direction induced from $r$'s parameter $\theta$, projected onto the states horizontal subspace. Here the Fubini metric regularizes generator comparsion based off state-discplacement, whereas traditional ADAPT scores based off unit parameter discplacement which can bias local state-space speed as opposed to displacement.
+
+The hardware-cost penalty $K(r;t)$, results from proxy rules and inexpensive pool metadata. It sums estimated two-qubit count, layout-sensitive two-qubit depth, new parameter cost, measurement-group or shot cost, and remaining-budget pressure; Here each cost-component is centered and scaled over the live record family before weighting such that candidate cost competition is closed.
+
+Consider the compiled generator, $A_m=\sum_{\ell}a_{m\ell}P_{m\ell}$ where $P$ is a tensor-product of Pauli-matricies tensor-plus identitity, $\sigma \in \{I,X,Y,Z\}$. Define the Pauli-support, $S:=\operatorname{supp}(P)=\{q:P_q\ne I\}$. Then, for a Pauli exponential compiled by a CNOT ladder, the total 2q gate count is given by,
+\begin{equation}
+\widehat C_{\twq}(r)=\sum_{\ell}2\,[|S_{m\ell}|-1]_+,
+\label{eq:pauli_2count_proxy}
+\end{equation}
+whereas the layout-aware two-qubit depth is given by,
+\begin{equation}
+\widehat D_{\twq}(r)=\sum_{\ell}2\,\operatorname{span}_{\mathcal L}
+\bigl(S\bigr),
+\label{eq:pauli_2depth_proxy}
+\end{equation}
+where $\operatorname{span}_{\mathcal L}(S)$ is the number of edges in the shortest connected subgraph of the qubit-hardware QPU graph, $\mathcal L = (V,E)$ containing $S$, and is zero for $|S|\le1$. The parameter proxy is the precomputed number of new free amplitudes for a given generator. For measurement burden, the gradient observable $O_r=i[H,\widetilde A_r]$ is partitioned into qubit-wise commuting groups $O_{r,b}=\sum_{\ell\in B_{r,b}}c_{r,b\ell}P_{r,b\ell}$. If $\mathcal B_r^{\rm new}$ denotes groups not already covered by measurement reuse, the shot proxy scales as,
+\begin{equation}
+\widehat C_{\rm shot}(r)\propto
+\frac{1}{\sigma_\star^2}
+\left(
+\sum_{b\in\mathcal B_r^{\rm new}}
+\sqrt{\sum_{\ell\in B_{r,b}}|c_{r,b\ell}|^2}
+\right)^2,
+\label{eq:shot_cost_proxy}
+\end{equation}
+with $\sigma_\star$ the target standard error for the candidate-gradient estimate. Final reported resources are always obtained from the frozen compiler and measurement allocator; these proxies only rank live candidates. Candidates of a sufficinetly high score are then shortlisted to and scored using Phase II.
+
+\subsubsection{Phase II}
+Typical adapt's ignorance of anzats space expressibility can cause added operators that induce state-shifts already expressible by simple coordinate refit. As such, introducing a reward for geometrically novel state-space directions improves convergence to global energy-minima -- We denote the $[0,1]$-ranged geometrical novelty reward as $\mathcal N(r;t)$.
+
+The phase II score then becomes,
+\begin{equation}
+S_2(r;t)=\frac{\Delta E_{2}(r)\,\mathcal N_2(r;t)}{1+K_2(r;t)}.
+\label{eq:phase2_score}
+\end{equation}
+where
+\begin{equation*}
+\mathcal N_2(r;t)=1-\max_{j\in W_r}
+\frac{\left| \partial_{\alpha} \langle\psi_r|Q_\psi|\partial_{\theta_j}\psi\rangle\right|}
+{\sqrt{F(r)}
+\sqrt{\langle\partial_{\theta_j}\psi|Q_\psi|\partial_{\theta_j}\psi\rangle}+\epsilon_F} .
+\end{equation*}
+Where $W_r$ is an inherited overlap window.
+
+We then use second order energy estimation
+\begin{equation*}
+\Delta E_{2}(r)
+=\max_{|\alpha|\le \frac{ \rho}{\sqrt{F(r)}}}
+\Bigl[g(r)|\alpha| -\frac{h_r\alpha^2}{2}\Bigr],
+\end{equation*}
+where the non-negative $h_r=2\Re\!\left( ( \partial_{\alpha}\langle \psi|)H|\partial_{\alpha}\psi\rangle+\langle\psi|H|\partial^2_{\alpha}\psi\rangle\right)$, and $g(r)$ is the cashed gradient information from phase I. Here the second derivative of the current state is found from $\partial^2_{\alpha}|\psi \rangle=-(U_{>p}A_mU_{>p}^{\dagger})^2|\psi\rangle$.
+
+\subsubsection{Phase III}
+Phase 3 performs reduced-window reranking. The candidate is inserted locally, a reduced refit window $W_r$ is opened, and the local quadratic model
+\begin{equation}
+\begin{split}
+E(\alpha,\delta\theta_{W_r};r)\approx{}&E_0+g_r\alpha+\frac12h_r\alpha^2 \\
+&+\alpha b_r^{\top}\delta\theta_{W_r} +\frac12\delta\theta_{W_r}^{\top}H_{W_r}\delta\theta_{W_r}
+\end{split}
+\label{eq:local_quadratic}
+\end{equation}
+is used, where we eliminate window variables $\delta \theta_W$ to produce a Schur-complement 1-D model based on candidate parameter $\alpha$.
+The treatment is as follows:
+Let $b_r$ and $H_{W_r}$ be the mixed vector and window Hessian block respectively of the local model, defined by $b_j:=
+\left.
+\frac{\partial^2 E(\alpha,\delta\theta_W)}
+{\partial\alpha\,\partial(\delta\theta_j)}
+\right|_{\alpha=0,\delta\theta_W=0}$, and $(H_W)_{jk}:=
+\left.
+\frac{\partial^2 E(\alpha,\delta\theta_W)}
+{\partial(\delta\theta_j)\,\partial(\delta\theta_k)}
+\right|_{\alpha=0,\delta\theta_W=0},$ for $j,k\in W_r.$
+Suppose we care about the expected energy benefit post-window refit. We then must predict the refit response post generator insertion. The method follows: measure the Schur-complemented relaxed curvature of candidate $r$, $(Q_r)_{jk}=\Re\langle\bar\tau_j,\bar\tau_k\rangle,$ the window-tangent Gram matrix $(q_r)_j=\Re\langle\bar\tau_j,\bar\tau_r\rangle$, and, in order to account for noise, regularize the window Hessian $\mathbf R_r=\frac12(H_{W_r}+H_{W_r}^{\top})+\lambda_H I$ to ensure symmetry and positive definiteness.
+
+Thus the regularized Schur complement relaxed curvature becomes, $\widetilde h_r=h_r-b_r^{\top}\mathbf R_r^{-1}b_r,$ the Fubini-Study norm of the candidate after subtracting state-space displacement due to window relaxation becomes $F_{\rm red}=F(r)-2q_r^{\top}\mathbf R_r^{-1}b_r+b_r^{\top}\mathbf R_r^{-1}Q_r\mathbf R_r^{-1}b_r,$ the relaxed overlap after refit becomes $q_r^{\rm red}=q_r-Q_r\mathbf R_r^{-1}b_r$, which motivates the geometrical novelty factor post-window refit:
+\begin{equation}
+\mathcal N_3(r;t)=1-\frac{(q_r^{\rm red})^{\top}(Q_r+\eps_{\rm nov}I)^{-1}q_r^{\rm red}}
+{F_{\rm red}}
+\qquad \in [0,1] .
+\end{equation}
+Then,
+\begin{equation}
+\Delta E_{\TR}(r)=
+\max_{|\alpha|\le \frac{\rho}{\sqrt{F_{\rm red}(r)}}}
+\left[g(r)|\alpha|-\frac{\widetilde h_r \alpha^2}{2}\right].
+\label{eq:phase3_gain}
+\end{equation}
+And consequently the authoritative single-record score is
+\begin{equation}
+\begin{split}
+S_3(r;t)=\frac{\Delta E_{3}(r)\,\mathcal N_3(r;t)}{K_3(r;t)}
+\end{split}
+\label{eq:phase3_score}
+\end{equation}
+
+\subsubsection{Batching and Beaming}
+The phase III results produces a ranked scoring set, $\mathcal R_3=\{(r,p) \mid r \in \mathcal A, p\in W, S_3(r,p) \geq \tau\}$. We employ an augmented TETRIS Adapt treatment; Standard TETRIS Adapt appends operators in batching under the condition of mutual-commutation, action of disjoint qubits, and gradient-threshold satisfaction \placeholder{cite} \placeholder{What about conditions: joint insertability, support overlap, commutation, layout scheduling, and measurement reuse,? we use all of these for our first proxy}. We employ these conditions as a shortlisting mechanism to then apply a more shot-intensive geometrical distinguishment test which ensures reduced tangent independence/additivity of batched candidates.
+
+Consider further degenerately scored admission batched-candidates; A beam treatment splits into $k$ parallel ADAPT quantum circuits and can each be ran for $i$ iterations until a winning circuit is discernible, after which the loser is terminated.\placeholder{cite} Our algorithm employs this same treatment although with the the 3-phase selection mechanism and a specific iteration-index dependency described in the nest section. \placeholder{wherre to put that the candidate record are deduplicated by anzats identity and rounded amplitudes?}
+
+\subsection{Iteration-Dependent Gate-Selection \& Other Features}
+Although the tripartite scoring sequence evaluation occurs at a fixed iteration indicie, the weightings of its features, such as novelty reward, energy drop, and cost have monotonic time-dependency. Their weighted behavior is determined by a useful-runway forecast estimator which determines how many profitable insertions remain under the live depth and shot budgets, with further possible bounds being the signal to noise-ratio and energy-plateau behavior.
+
+Specifically, novelty and cost are respectively rewarded and penalized more early, whereas energy drop is rewarded more later. Furthermore, insertion position candidates, refit windows, and short-listing sizes are down-sized with iterations in order to combat the increasing shot cost from an expanded circuit, and to counter-balance a mechanism which increases the shot-count of candidates in late iteration-horizon scoring such that the typically decreasing signal-to-noise ratio behavior is nullified. Such shot-count is further combatted by phase retirement -- namely, the scoring pipeline retires expensive phases in the order Phase 3 then Phase 2, with eventual algorithm termination according to either circuit-budget saturation, or vanishing projected gradients/plateaus of energy drops satisfying a patience interval.
+
+Inreased shortlist pressure indirectly affects Batching, whereas beam is directly biased early due to cheaper circuit splitting and higher importance on ensuring early operator structure.
+
+Although the emphasis on geometrical utility increases probability of prospective generator utility late-stage, certain generators can become structurally redundant (through refit windows of it and other appended generators?); As such, a tracking mechanism of an operators proxied utility is employed, and we bias candidates that, after satisfying an admission-recency cool-down, exhibit historic large-amplitude initialization followed by collapse to a stably small-amplitude due to window refit, of which a local quadratic Taylor model using cached information approximates post-ablation expected refit-window compensation via Schur complement.
+
+See appendix~\ref{app:static_controller_details} for explicit telemetry, SNR-floor, shortlist, and remaining useful runway formulas.
+
+\section{Part II: McLachlan dynamics}
+\label{sec:dynamics_method}
+
+The resultant ground state anzats can be immediately reused to simulate quench-driven real-time dynamics. McLachlan dynamics is a NISQ compatible algorithm under the constraint that the original anzats circuit is NISQ compatible. As such, the preperation of the initialized state is crucial; That our modified ADAPT algorithm accomplishes provides a pareto-optimal circuit is important.
+
+\subsection{Implemented McLachlan propagation}
+Let checkpoint times be $0=\tau_0<\cdots<\tau_T=T$, with physical time $t_k=t_0+\tau_k$ and step $\Delta\tau_k=\tau_{k+1}-\tau_k$. During propagation the Pauli labels are fixed and only the driven coefficients change:
+\begin{equation}
+H(t)=\sum_{\alpha\in\mathcal I_{\stat}}h_\alpha P_\alpha
++\sum_{\beta\in\mathcal I_{\drv}}c_\beta(t)P_\beta .
+\label{eq:dynamics_sampling}
+\end{equation}
+We write $H(t_k)$ for the Hamiltonian evaluated at the checkpoint sample time.
+For a resultant ADAPT anzats, $\ket{\psi_k}=U(\theta)\ket{\psi_{\text{ref}}}$ , it's parameterization $\theta$ supplies the flattened coordinates as $\theta_k\in\mathbb R^{N_k}$.  The algorithm relies on quantum measurements establishing the gram matrix $G$ for the states horizontally-projected tangent subspace $\bar T_k=Q_{\psi_k}T_k=Q_{\psi_k}\left[\partial_{\theta_{k,1}}\ket{\psi_k},\ldots,\partial_{\theta_{k,N_k}}\ket{\psi_k}\right]$
+, and the instantaneous projected Schrodinger drift $\overline{b}_k=-\ii\left(H(t_k)-\expval{H(t_k)}_{\psi_k}\right)\ket{\psi_k}$.
+
+The regularized least squares residual of the projected tangent subspace and the schroedinger drift for candidate velocity $v$ is then solved which admits the solution of a Schoredinger force vector $f_k$ scaled by a the spectrally truncated and damped Moore--Penrose pseudo-inversed gram matrix $K_{k,\tau,\eps}^{\oplus}$. Explicitly,
+
+\begin{equation}
+\begin{aligned}
+\dot\theta_k
+&=
+\operatorname{argmin}_{v\in\mathbb R^{N_k}}
+\left\{
+\|\bar T_kv-\bar b_k\|_2^2
++v^\top\Lambda_kv
+\right\} \\
+&\implies \dot \theta_k =
+K_{k,\tau,\eps}^{\oplus}f_k .
+\end{aligned}
+\label{eq:mclachlan_velocity}
+\end{equation}
+whose classically-integretable solution provides the parameter-update rule per time-point $k$ which evolves $\ket{\psi(t)}$ \placeholder{subscripts on psi?}. Here $K_k=G_k+\Lambda_k =\Re(\bar T_k^\dagger\bar T_k)+\Lambda$ and $f_k=\Re(\bar T_k^\dagger\bar b_k)$.
+
+Here naive Gram matrix invertibility can produce ill-conditiong due to shot-noise. As such, our McLachlan solve uses finite-shot stabilization: a regularized Gram matrix together with a spectrally supported damped pseudoinverse. Near-null tangent modes below the retained-support threshold are not inverted, and retained modes are damped to avoid amplifying finite-shot fluctuations into large artificial parameter velocities. See appendix~\ref{app:dynamic_controller_details}  for a detailed treatment.
+
+\subsection{Conditional Euler vs Range Kutta Integration}
+
+The IVP in Eq.~(\ref{eq:dynamics_ivp}) is integrated by a checkpoint-local Euler/Range-Kutta-4 (RK4) policy. We bias RK4 integration  during early stage time and during state-turbulent intervals, whereas Euler is biased late-stage and used in calm, well-conditioned, low-curvature intervals.
+
+Turbulence is detected by local indicators such as split-step Euler disagreement, curvature, conditioning, expressivity miss, and rapid drive-coefficient variation.  The explicit policy gates are collected in Appendix~\ref{app:dynamic_controller_details}.
+
+\subsection{Append condition}
+The least-squares residual difference quantifies current projected-tangent spaces ability to express shcoredinger drift and ultimately the anzats ability to represent the states velocity. Under conditions of large residual, an append-gate can insert a zero-initialized amplitude generator within the anzats.
+
+The decisive factor to append a candidate $r$ is satisfaction of a threshold score. Specifically:
+
+\begin{equation}
+    \rho_k(r)=\frac{\Delta_{r,k}^{\rm Schur}}{\operatorname{Var}_{\psi_k}\left(H(t_k)\right)}=\frac{w_{r,k}^\top (S_{r,k})_{\tau}^{\dagger}w_{r,k}}{\|b_k\|^2}
+\end{equation}
+, where the numerator is the local Schur gain further defined by, $S_{r,k}=C_{r,k}+\Lambda_r-B_{r,k}^\top K_{k,\tau,\eps}^{\oplus}B_{r,k}.$,  and $w_{r,k}=q_{r,k}-B_{r,k}^\top K_{k,\tau,\eps}^{\oplus}f_k$. Here, for a candidate append block $A_{r}$,  and old-anzats suffix, $U_{k,>p}^{+}$ after the insertion point,  let $\widetilde A_{r,a}^{(p)}=U_{k,>p}^{+}A_{r,a}(U_{k,>p}^{+})^\dagger$ so that $\bar U_{r,k}
+=-i\bigl[
+ Q_{\psi_k}\widetilde A_{r,1}^{(p)}\ket{\psi_k}\ ~...~
+ Q_{\psi_k}\widetilde A_{r,m_r}^{(p)}\ket{\psi_k}
+\bigr]$ represents the new generators tangent block. Then, the novel direction can be discerned from the overlap of the new block with the old-anzats, $\Re(\bar T_k^\dagger\bar U_{r,k})=B_{r,k}$, whose internal size/condition is given by its gram matrix $\Re(\bar U_{r,k}^\dagger\bar U_{r,k})=C_{r,k}$, and introduces new candidate force $\Re(\bar U_{r,k}^\dagger\bar b_k)=q_{r,k}$.
+
+Append candiacy considered occurs when the normalized expressivity residual, namely the variance-normalized component of the instantaneous Schrödinger drift outside the current McLachlan tangent span, exceeds a checkpoint numerical threshold. Then, candidate scoring uses a retained-support whitening to evaluate a nested monotone lower-bound ladder for normalized Schur tangent gain; the first supra-threshold bound certifies admission, while rejection occurs only if the full regularized Schur score remains sub-threshold. Admission also requires the confidence guard to clear, and the augmented tangent-plane residual may be recomputed before committing the structural edit. See. Appendix~\ref{app:shcur gain}.
+
+Appendix~\ref{app:dynamic_controller_details}.
+
+\subsection{Prune and stay condition}
+
+Despite attempts at compact circuits, an anzats may contain redundant generators. In such a case, generator ablation is allowed in calm, low-miss regimes. Candidate blocks are protected by recent admission cooldown, and active motion, and a deletion is accepted after recomputing the reduced anzats and verifying small cached loss, small Rayleigh regression, small residual increase, and bounded segment objective drift. Rejected ablation trials roll back exactly and put the tested block on cooldown. The explicit guards are given in Appendix~\ref{app:dynamic_controller_details}.
+
+At each checkpoint the controller chooses one lane: append for a confirmed high-miss candidate, prune for a calm scaffold with an accepted deletion trial, and stay for the default propagation branch. Append enters with zero amplitude and therefore preserves state continuity; prune is accepted after verification. The accepted variational path supplies the reported observables $O_{\rm alg}(t_j)=\bra{\psi(\theta(t_j);\Oset(t_j))}O\ket{\psi(\theta(t_j);\Oset(t_j))}$, which are the inputs to the time-domain and spectral errors in Sec.~\ref{sec:benchmarks}. The piecewise structural update is listed in Appendix~\ref{app:dynamic_controller_details}.
+
+\section{Results}
+\label{sec:results}
+\label{sec:benchmarks}
+
+Our results section is structured as follows: 1) Compare our ADAPT energy accuracy, fidelity, and hardware-cost (2-q count, 2-q depth, circuit depth, shot cost proxy) to existing algorithms for given parameterized Hamiltonians, 2) Isolate the pareto-effect of each term within our algorithms tripartite scoring via disabling it and comparing the difference of the same metrics mentioned in 1). We then follow this structure for the time-dynamics route. We find on average for Fermionic systems, our algorithm finds energy at an accuracy percentage \placeholder{XXX} higher than the best available competitor, fidelity \placeholder{YY} higher, while reducing 2-q count, 2-q depth, circuit, and shot cost by \placeholder{XX YYY ZZZ WWW} respectively. For bosonic systems, we find average energy error improvement by \placeholder{ZZZ}, fidelity increased by \placeholder{YY}, and hardware 2-q count, 2-q depth, circuit, and shot cost reduced respectively by \placeholder{XX YYY ZZZ WWW}. The highest improvement is for mixed fermion-boson systems, where we find average energy error improvement by \placeholder{ZZZ}, fidlity increased by \placeholder{YY}, and hardware 2-q count, 2-q depth, circuit, and shot cost reduced respectively by \placeholder{XX YYY ZZZ WWW}.
+
+All reported metrics use a fermion Jordan--Wigner and binary-bosonic mapping, with interleaved fermion-ordering and block-bosonic register layout $[\mathrm{Fermions}\mid\mathrm{Bosons}]$.  All circuits-transpilations use a 156-qubit, heavy-hex QPU backend, Heron r2, IBM Marrakesh. Alternative operator and qubit mappings introduce variance among qubit count and 2-qubit gate. We summarize different encodings in Appendix~\ref{app:evaluation_details}.
+
+Reported metrics are $|\Delta E|=|E_{\rm ADAPT}-E_{\ex}|$, where $E_\ex$ is an exact-diagonalization (ED) benchmark computed at same-ADAPT phonon cutoff ($n_{\mathrm{ph}}\in\{1,2\}$) and a higher-cutoff ($n_{\mathrm{ph}}=4$) to discern truncaiton expressibility effects. Fidelity is computed by $1-|\braket{\psi_{\rm ADAPT}}{\psi_{\ex}}|$ for equal phonon truncation, and for comparing against ED $n_{\mathrm{ph}}=4$, we use $F_{4}=|\langle\psi_{\ex}^{(n_{\rm ph}=4)}|\iota_{n_{\rm ph}\to 4}\psi_{\rm alg}^{(n_{\rm ph})}\rangle|^2$, where $\iota_{n_{\rm ph}\to 4}$ which embeds the lower-cutoff state into the higher ED Hilbert space by zero-padding amplitudes outside its working cutoff. We additionally report final two-qubit count, two-qubit depth, circuit depth, and total shot cost-proxy. For the dynamics case, we report the max and mean errors, and the final hardware transpiled costs. All time-dynamics methods-comparisons use the same initial anzats, and same time-dependent Hamiltonian.
+
+\subsection{Static results}
+
+\structlabel{Static results}Table~\ref{tab:static_claims} gives the ground-state comparison by Hamiltonian class averages. The same-cutoff columns test whether the variational scaffold can reproduce the ED target in the working Hilbert space; the $n_{\rm ph}=4$ columns test the residual cutoff error for phonon-bearing systems after embedding the lower-cutoff variational state. The fixed VQE scaffold is class matched: UCCSD for fermions; displacement, squeezing/quadrature, hopping, and number/Kerr blocks for bosons; and lifted UCCSD plus Lang--Firsov, displacement/quadrature, and electron--phonon dressing blocks for mixed systems. ADAPT, TETRIS/CEO, and SNAKE use the corresponding class-matched pools. Resource columns report final compiled two-qubit count, two-qubit depth, total circuit depth, and total shot-cost proxy.
+
+\begin{widetext}
+\inlinetablecaption{tab:static_claims}{Ground-state Pareto benchmark by Hamiltonian class and method.}
+\begin{center}
+\scriptsize
+\begin{ruledtabular}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.105\textwidth}p{0.195\textwidth}cccccccc@{}}
+Class & Method & $|\Delta E|_{\rm same}$ & $|\Delta E|_{4}$ & $1-F_{\rm same}$ & $1-F_{4}$ & $N_{\twq}$ & $D_{\twq}$ & $D_{\rm circ}$ & $S_{\rm shot}$ \\
+\colrule
+fermionic & fixed ansatz VQE & \placeholder{...} & -- & \placeholder{...} & -- & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermionic & append-only ADAPT limit & \placeholder{...} & -- & \placeholder{...} & -- & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermionic & qubit/QEB-ADAPT & \placeholder{...} & -- & \placeholder{...} & -- & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermionic & TETRIS/CEO-style ADAPT & \placeholder{...} & -- & \placeholder{...} & -- & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermionic & SNAKE & \placeholder{...} & -- & \placeholder{...} & -- & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+\colrule
+bosonic & fixed ansatz VQE & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+bosonic & append-only ADAPT limit & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+bosonic & qubit/QEB-ADAPT & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+bosonic & TETRIS/CEO-style ADAPT & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+bosonic & SNAKE & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+\colrule
+fermion--boson & fixed ansatz VQE & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermion--boson & append-only ADAPT limit & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermion--boson & qubit/QEB-ADAPT & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermion--boson & TETRIS/CEO-style ADAPT & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+fermion--boson & SNAKE & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} & \placeholder{...} \\
+\colrule
+all averaged & fixed ansatz VQE & \tentative{$3.10\!\times\!10^{-3}$} & \placeholder{...} & \tentative{n/a} & \placeholder{...} & \tentative{$50$} & \tentative{$100$} & \placeholder{...} & \tentative{$3.6\!\times\!10^{4}$} \\
+all averaged & append-only ADAPT limit & \tentative{$4.90\!\times\!10^{-1}$} & \placeholder{...} & \tentative{$5.19\!\times\!10^{-1}$} & \placeholder{...} & \tentative{$118$} & \tentative{$431$} & \placeholder{...} & \tentative{$2.0\!\times\!10^{3}$} \\
+all averaged & qubit/QEB-ADAPT & \tentative{$4.43$} & \placeholder{...} & \tentative{n/a} & \placeholder{...} & \tentative{$8$} & \tentative{$14$} & \placeholder{...} & \tentative{$4.0\!\times\!10^{3}$} \\
+all averaged & TETRIS/CEO-style ADAPT & \tentative{$3.28\!\times\!10^{-1}$} & \placeholder{...} & \tentative{n/a} & \placeholder{...} & \tentative{$122$} & \tentative{$298$} & \placeholder{...} & \tentative{$2.6\!\times\!10^{4}$} \\
+all averaged & SNAKE & \tentative{$7.01\!\times\!10^{-5}$} & \placeholder{...} & \tentative{$2.98\!\times\!10^{-5}$} & \placeholder{...} & \tentative{$78$} & \tentative{$243$} & \placeholder{...} & \tentative{$4.0\!\times\!10^{3}$} \\
+\end{tabular*}
+\end{ruledtabular}
+\end{center}
+\end{widetext}
+
+\begingroup\color{red}
+
+Table~\ref{tab:ablation_matrix} isolates static-SNAKE mechanism efficacy by disabled-minus-full comparison. Hamiltonian, seed, cutoff, encoding, backend, and optimizer settings as usual are fixed. Positive $\delta|\Delta E|$ means worse final energy accuracy; positive resource deltas mean heavier compilation/overhead cost. The shot column is the live controller selector proxy: nominal cache-miss or cache-topup shots spent by shortlist, rerank, beam, batch, prune, and rollback decisions. It excludes final Hamiltonian readout shots and calibrated hardware-shot accounting. Daggered rows are targeted stress pilots rather than full-matrix ablations.
+
+\begin{widetext}
+\inlinetablecaption{tab:ablation_matrix}{Static-SNAKE ablations. Entries are mean paired changes from local static pilots. $\delta|\Delta E|$ measures the change in energy-error from introducing the ablation, and $N_{\twq}$ is  compiled two-qubit gate count, $D_{\twq}$ is compiled two-qubit depth, $D_{\rm circ}$ is compiled circuit depth, and $S_{\rm ctrl}^{\rm proxy}$ is live-controller nominal selector-shot work proxy. Positive results indicate worse accuracy or added overhead.}
+\begin{center}
+\begin{ruledtabular}
+\begin{tabular}{p{0.33\textwidth}ccccc}
+Variant & mean $\delta|\Delta E|$& mean $\Delta N_{\twq}$ & mean $\Delta D_{\twq}$ & mean $\Delta D_{\rm circ}$ & mean $\Delta S_{\rm ctrl}^{\rm proxy}$ \\
+\colrule
+no hardware cost $K$ & $-4.92\!\times\!10^{-8}$ & $+30.3$ & \placeholder{...} & $+122.3$ & $0$ \\
+no tangent novelty factors $(\mathcal N_2,\mathcal N_3)$ & $+2.64\!\times\!10^{-4}$ & $+21.3$ & \placeholder{...} & $+97.7$ & $0$ \\
+no Phase-2 tangent novelty $\mathcal N_2$ & $-4.92\!\times\!10^{-8}$ & $+30.3$ & \placeholder{...} & $+122.3$ & $0$ \\
+no Phase-3 reduced-window geometry factor $\mathcal N_3/\Delta^{\rm red}$ & $+2.64\!\times\!10^{-4}$ & $-9.3$ & \placeholder{...} & $-26.0$ & $0$ \\
+Phase-1+2-only route; no Phase 3 & $+9.43\!\times\!10^{-6}$ & $-27.7$ & \placeholder{...} & $-117.0$ & $0$ \\
+Phase-1-only route; no Phase 2/3 & $+9.61\!\times\!10^{-5}$ & $-52.7$ & \placeholder{...} & $-139.3$ & $0$ \\
+append-only refit; no active local window& $+6.33\!\times\!10^{-2}$ & $-37.0$ & \placeholder{...} & $-142.0$ & $0$ \\
+no static pruning& $+2.39\!\times\!10^{-5}$ & $+60.7$ & \placeholder{...} & $+220.3$ & $+770.0$ \\
+no batching & $+1.65\!\times\!10^{-4}$ & $+2.0$ & \placeholder{...} & $+30.0$ & $0$ \\
+no beam continuation & $+9.43\!\times\!10^{-5}$ & $-65.7$ & \placeholder{...} & $-216.0$ & $0$ \\
+append-only ADAPT limit & $+2.35\!\times\!10^{-2}$ & $-48.3$ & \placeholder{...} & $-148.7$ & $0$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{center}
+\end{widetext}
+
+The pilot rows separate three effects. Cost and novelty terms mostly change which scaffold is purchased for a fixed selector schedule. Local-window refit is accuracy-positive in the stressed HH and extended-Hubbard points, while pruning trades an explicit recoverability test for lower stale-depth burden. The route controls show the intended hierarchy: retiring Phase 3, and then Phase 2, reduces immediate cost but also removes the geometry tests that protect late-stage admissions. The locked sweep should replace these magnitudes while keeping the paired disabled-minus-full convention fixed.
+
+\endgroup
+
+\subsection{Dynamics results}
+
+\structlabel{Dynamics results}Table~\ref{tab:dyn_claims} compares checkpoint McLachlan propagation against fixed-scaffold McLachlan/TDVP, product formulas, pVQD, adaptive pVQD, and AVQDS-style tangent baselines. Within each benchmark point all methods start from the same prepared static scaffold, use the same drive, and are evaluated on the same time grid. The prepared scaffold is benchmark-point specific and shared by all methods, while McLachlan/controller settings are intended to be tuned only at Hamiltonian-class granularity rather than per Hamiltonian instance. The error columns separate energy, selected observables, and spectral response; the resource columns accumulate compiled and measurement work over the trajectory. The numerical entries are provisional benchmark-fixture fills from the completed CHTC matrix; the final locked class-tuned sweep will replace these values.
+
+% TABLE 1 / tab:dyn_claims PROVENANCE NOTE FOR REPO AGENTS:
+% Before updating this table, read:
+% MATH/paper_facing/paper_II_dynamics/tentative_table_artifact_appendix.md
+% Current constraints:
+% - Do not include harmonic/Kerr in Paper II aggregates or paper-facing table cells.
+% - The current mixed checkpoint value near 0.0221 traces to spin_boson_dynamics_default only;
+%   it is not a locked mixed fermion--boson aggregate and does not include Hubbard--Holstein.
+% - Do not update table cells without recording record IDs, selected trial numbers,
+%   aggregation rule, metric keys, and raw summary.json paths in the appendix or aggregation JSON.
+% - Exact ED/reference data is valid for diagnostics/error columns, not controller-decision inputs.
+\begin{widetext}
+\inlinetablecaption{tab:dyn_claims}{Driven-dynamics Pareto benchmark by Hamiltonian class and method. Entries are weighted means across completed benchmark fixture points after excluding killed or nonconvergent fixtures. All rows use the same initial-state protocol, time grid, observable set, mapping/layout, and phonon cutoff within each benchmark point; McLachlan/controller settings are tracked as class-tuned provenance and current fixture fills remain unlocked until the relocked sweep replaces them. The final block averages over all reported classes.}
+\begin{center}
+\scriptsize
+\begin{ruledtabular}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.09\textwidth}p{0.18\textwidth}ccccccccc@{}}
+Class & Method & $\overline{|\Delta E|}$ & $\epsilon_{\obs}^{(2)}$ & $1-F_{\min}$ & $\epsilon_{\rm spec}$ & $N_{\twq}^{\rm tot}$ & $D_{\twq}^{\rm tot}$ & $D_{\rm circ}^{\rm tot}$ & $N_{\rm shots}$ & status \\
+\colrule
+fermionic & SNAKE & $0.00847$ & $0.0645$ & -- & -- & $5.4$ & $3.8$ & $17$ & -- & ours / fixture fill \\
+fermionic & fixed-scaffold McLachlan/TDVP & $0.00847$ & $0.0645$ & $0.0802$ & -- & $5.4$ & $3.8$ & $17$ & -- & baseline fixture \\
+fermionic & optimized Suzuki/product-formula envelope & $1.05\!\times\!10^{-4}$ & $1.26\!\times\!10^{-4}$ & $3.69\!\times\!10^{-7}$ & -- & $160$ & $160$ & $268.8$ & -- & benchmark-only \\
+fermionic & qDRIFT / randomized product formulas & $0.0238$ & $0.0186$ & $0.00879$ & -- & $72.8$ & $72.8$ & $136.8$ & -- & benchmark-only \\
+fermionic & fixed pVQD & $0.0373$ & $0.0663$ & $0.077$ & -- & $38.4$ & $38.4$ & $56$ & -- & ideal-overlap benchmark \\
+fermionic & adaptive pVQD & $0.0373$ & $0.0663$ & $0.077$ & -- & $38.4$ & $38.4$ & $56$ & -- & ideal-overlap benchmark \\
+fermionic & AVQDS-style tangent benchmark & $6.51\!\times\!10^{-4}$ & $0.0644$ & $0.0797$ & -- & $43.2$ & $43.2$ & $66.4$ & -- & benchmark-only \\
+\colrule
+bosonic & SNAKE & $8.89\!\times\!10^{-8}$ & $6.66\!\times\!10^{-8}$ & -- & -- & $601$ & $594$ & $2029$ & -- & ours / fixture fill \\
+bosonic & fixed-scaffold McLachlan/TDVP & $8.89\!\times\!10^{-8}$ & $6.66\!\times\!10^{-8}$ & $4.16\!\times\!10^{-13}$ & -- & $601$ & $594$ & $2029$ & -- & baseline fixture \\
+bosonic & optimized Suzuki/product-formula envelope & $8.39\!\times\!10^{-7}$ & $9.16\!\times\!10^{-6}$ & $4.11\!\times\!10^{-9}$ & -- & $1312$ & $1312$ & $1616$ & -- & benchmark-only \\
+bosonic & qDRIFT / randomized product formulas & $0.0123$ & $0.0269$ & $0.00811$ & -- & $296$ & $296$ & $360$ & -- & benchmark-only \\
+bosonic & fixed pVQD & $1.11\!\times\!10^{-4}$ & $8.05\!\times\!10^{-4}$ & $3.69\!\times\!10^{-6}$ & -- & $2376$ & $2376$ & $2948$ & -- & ideal-overlap benchmark \\
+bosonic & adaptive pVQD & $1.11\!\times\!10^{-4}$ & $8.05\!\times\!10^{-4}$ & $3.69\!\times\!10^{-6}$ & -- & $2376$ & $2376$ & $2948$ & -- & ideal-overlap benchmark \\
+bosonic & AVQDS-style tangent benchmark & $0.00305$ & $0.00334$ & $1.2\!\times\!10^{-4}$ & -- & $2376$ & $2376$ & $2948$ & -- & benchmark-only \\
+\colrule
+mixed fermion--boson & SNAKE & $0.0221$ & $0.026$ & -- & -- & $13$ & $13$ & $54$ & -- & ours / fixture fill \\
+mixed fermion--boson & fixed-scaffold McLachlan/TDVP & $0.0221$ & $0.026$ & $0.00254$ & -- & $13$ & $13$ & $54$ & -- & baseline fixture \\
+mixed fermion--boson & optimized Suzuki/product-formula envelope & $3.31\!\times\!10^{-6}$ & $2.77\!\times\!10^{-5}$ & $8.67\!\times\!10^{-9}$ & -- & $128$ & $128$ & $200$ & -- & benchmark-only \\
+mixed fermion--boson & qDRIFT / randomized product formulas & $0.00387$ & $0.00928$ & $0.00247$ & -- & $128$ & $128$ & $192$ & -- & benchmark-only \\
+mixed fermion--boson & fixed pVQD & $0.0182$ & $0.00848$ & $0.00277$ & -- & $32$ & $32$ & $44$ & -- & ideal-overlap benchmark \\
+mixed fermion--boson & adaptive pVQD & $0.0182$ & $0.00848$ & $0.00277$ & -- & $32$ & $32$ & $44$ & -- & ideal-overlap benchmark \\
+mixed fermion--boson & AVQDS-style tangent benchmark & $0.0579$ & $0.141$ & $0.0541$ & -- & $96$ & $96$ & $146$ & -- & benchmark-only \\
+\colrule
+all classes & SNAKE & $0.0092$ & $0.0498$ & -- & -- & $91.6$ & $89.4$ & $309.7$ & -- & ours / fixture fill \\
+all classes & fixed-scaffold McLachlan/TDVP & $0.0092$ & $0.0498$ & $0.0576$ & -- & $91.6$ & $89.4$ & $309.7$ & -- & baseline fixture \\
+all classes & optimized Suzuki/product-formula envelope & $7.57\!\times\!10^{-5}$ & $9.54\!\times\!10^{-5}$ & $2.65\!\times\!10^{-7}$ & -- & $320$ & $320$ & $451.4$ & -- & benchmark-only \\
+all classes & qDRIFT / randomized product formulas & $0.0193$ & $0.0185$ & $0.00779$ & -- & $112.6$ & $112.6$ & $176.6$ & -- & benchmark-only \\
+all classes & fixed pVQD & $0.0292$ & $0.0487$ & $0.0554$ & -- & $371.4$ & $371.4$ & $467.4$ & -- & ideal-overlap benchmark \\
+all classes & adaptive pVQD & $0.0292$ & $0.0487$ & $0.0554$ & -- & $371.4$ & $371.4$ & $467.4$ & -- & ideal-overlap benchmark \\
+all classes & AVQDS-style tangent benchmark & $0.00917$ & $0.0666$ & $0.0647$ & -- & $384$ & $384$ & $489.4$ & -- & benchmark-only \\
+\end{tabular*}
+\end{ruledtabular}
+\end{center}
+\end{widetext}
+
+Table~\ref{tab:dyn_ablation_matrix} holds the static scaffold fixed and disables only checkpoint-time controls. These rows therefore measure propagation decisions rather than static scaffold construction. As above, entries are paired disabled-minus-full deltas; positive observable or spectral deltas indicate degradation.
+
+% TABLE 2 / tab:dyn_ablation_matrix PROVENANCE NOTE FOR REPO AGENTS:
+% Before updating this table, read:
+% MATH/paper_facing/paper_II_dynamics/tentative_table_artifact_appendix.md
+% Current constraints:
+% - Use paired full-vs-ablated records; deltas are ablated minus full.
+% - Do not claim useful append/prune unless selected validated records show nonzero events
+%   and pass the no-harm/recoverability checks.
+% - Record full/ablated record IDs, pairing key, selected trial numbers, event counts,
+%   compiled-cost fields, and raw summary.json paths before editing visible cells.
+% - Current generic fixture surface mostly did not stress append/prune; prefer validated
+%   prune-recoverability/good-seed rows for pruning claims.
+\begin{widetext}
+\inlinetablecaption{tab:dyn_ablation_matrix}{Dynamics-controller ablations. Entries are mean paired changes across completed benchmark fixture points unless a row explicitly names a paired pilot; positive entries indicate degradation relative to the full checkpoint controller. Here $\bar\epsilon_E=\overline{|E_{\rm alg}-E_{\ex}|}$.}
+\begin{center}
+\scriptsize
+\begin{ruledtabular}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.20\textwidth}cccccccp{0.18\textwidth}@{}}
+Variant & $\Delta\bar\epsilon_E$ & $\Delta\epsilon_{\obs}^{(2)}$ & $\Delta\epsilon_{\rm spec}$ & $\Delta N_{\twq}^{\rm tot}$ & $\Delta D_{\twq}^{\rm tot}$ & $\Delta D_{\rm circ}^{\rm tot}$ & $\Delta N_{\rm shots}$ & interpretation \\
+\colrule
+fixed scaffold & $8.45\!\times\!10^{-4}$ & $6.25\!\times\!10^{-4}$ & -- & $0$ & $0$ & $-0.6$ & -- & tests adaptive controller against fixed scaffold \\
+no checkpoint append & $0$ & $0$ & -- & $0$ & $0$ & $0$ & -- & tests tangent expansion \\
+no checkpoint pruning & $0$ & $0$ & -- & $0$ & $0$ & $0$ & -- & fixture-neutral; prune pilot below \\
+fixed ODE/integrator policy & $8.45\!\times\!10^{-4}$ & $6.25\!\times\!10^{-4}$ & -- & $0$ & $0$ & $-0.6$ & -- & tests Euler/RK4 controller \\
+no residual split & $0$ & $0$ & -- & $0$ & $0$ & $0$ & -- & tests residual confirmation \\
+\end{tabular*}
+\end{ruledtabular}
+\end{center}
+\end{widetext}
+
+In this benchmark-fixture surface, fixed-scaffold and fixed-integrator ablations are most visibly worse in the bosonic and spin-boson rows, while most small fermionic fixtures are too calm to stress append, pruning, or residual-split decisions. The separate Hubbard $A=0.2$ paired pilot remains the clean pruning evidence in a calm regime, with nine accepted deletions and final parameter count $32$ rather than $56$ at essentially unchanged errors. These values are therefore table-filling benchmark evidence, not final canonical Optuna settings.
+
+\begin{center}
+\centering
+\includegraphics[width=0.97\columnwidth]{plots/main_condensed_tentative_20260502/hh_dynamic_energy_tentative.png}
+\end{center}
+\noindent\emph{Driven-energy figure.} The trace shows the driven Hubbard--Holstein diagnostic trajectory used for the table fills; the quantitative comparison is the time-averaged error and resource accounting in Table~\ref{tab:dyn_claims}.
+
+\begin{center}
+\centering
+\includegraphics[width=0.97\columnwidth]{plots/main_condensed_tentative_20260502/hh_site_occupation_tentative.png}
+\end{center}
+\noindent\emph{Site-occupation figure.} The plotted site occupation uses the same driven Hubbard--Holstein trajectory and records whether the energy improvement also tracks the measured density response.
+
+The spectral diagnostic Fourier-transforms the accepted site-occupation trajectories. For site occupation,
+\begin{equation}
+A_{n_i}(\omega;g)=
+\left|\sum_j w_j\left(\langle n_i(t_j;g)\rangle-\bar n_i(g)\right)
+\ee^{\ii\omega t_j}\right|^2 ,
+\label{eq:site_occupation_spectrum}
+\end{equation}
+where $w_j$ is the analysis window. The spectrum figure shows $A_{n_i}(\omega;g)$ across the coupling sweep, with peak positions and amplitudes compared to the $\phmax^{\rm ref}=4$ reference. The same sweep gives cutoff-stress errors $\tentative{2.16\!\times\!10^{-15}}$, $\tentative{8.18\!\times\!10^{-6}}$, $\tentative{5.33\!\times\!10^{-5}}$, $\tentative{1.07\!\times\!10^{-4}}$, and $\tentative{2.29\!\times\!10^{-4}}$ at $\lambda=0.0,0.2,0.5,0.7,1.0$, respectively.
+
+\begin{center}
+\centering
+\includegraphics[width=0.97\columnwidth]{plots/main_condensed_tentative_20260502/hh_site_spectrum_tentative.png}
+\end{center}
+\noindent\emph{Spectrum figure.} The spectra use the same driven site occupation as above; the inset records the $\lambda$-sweep cutoff-stress errors used for the sweep panel.
+
+\section{Discussion and conclusion}
+\label{sec:discussion}
+\label{sec:conclusion}
+
+\structlabel{Mechanistic interpretation}The controller's mechanism is selective acquisition of useful tangent directions under finite circuit and measurement budgets. Candidate--position records expose insertion order, Fubini--Study scaling compares state displacement rather than raw parameter displacement, and Schur-complement reranking asks whether a candidate remains useful after nearby coordinates refit. Cost penalties and pruning then keep this geometry from becoming a depth-only construction. In dynamics, the same scaffold is treated as a tangent manifold: residual miss detects when the driven velocity has left the current span, while Schur gain decides whether a zero-amplitude append is worth the added circuit burden.
+
+\structlabel{Scope, limitations, and future work}The present evidence is a compiled, finite-shot-accounted small-system study with ED used as a diagnostic reference. The controller decisions are meant to be based on measurement-compatible quantities of the prepared circuit state; exact reference trajectories enter only as benchmarks for the reported errors. The main unresolved numerical issue is sweep scale: class-wise held-out Hamiltonians, calibrated noise, mitigation, and hardware validation must replace the local pilot values. Cutoff stress also remains intrinsic to the Hubbard--Holstein tests, because increasing $\phmax$ improves physical representability while enlarging the bosonic sector the selector must search.
+
+\structlabel{Summary}We presented a geometry- and cost-aware ADAPT controller for mixed fermion--boson Hamiltonians and reused its selected scaffold for regularized McLachlan dynamics. The static stage ranks insertion candidates by trust-region gain, tangent novelty, reduced-window Schur geometry, and compiled/measurement cost. The dynamic stage keeps the scaffold live through checkpoint-local stay, append, and prune decisions. The completed sweep will give a single accuracy--resource comparison across static energy, state fidelity, driven observables, spectra, circuit depth, two-qubit cost, and shot burden.
+
+\begin{acknowledgments}
+\placeholder{Add funding, compute resources, discussions, and advisor acknowledgments.}
+\end{acknowledgments}
+
+\clearpage
+\appendix
+
+\section{Benchmark Hamiltonian families}
+\label{app:hamiltonian_families}
+
+The implementation registry contains spinful Hubbard variants, Hubbard--Holstein instances, spinless $t$--$V$ chains, boson-only chains, spin-boson/generalized-Rabi controls, and restricted closed-shell molecular pilots. Onsite coefficients below absorb the sign convention used by a particular run manifest; the operator content is the invariant part of the family definition.
+
+The spinful lattice base is
+\begin{align}
+H_{\rm Hub}[\epsilon]={}&
+-t\sum_{\langle i,j\rangle,\sigma}
+\left(c_{i\sigma}^{\dagger}c_{j\sigma}
++c_{j\sigma}^{\dagger}c_{i\sigma}\right)
+\nonumber\\
+&
++U\sum_i n_{i\uparrow}n_{i\downarrow}
++\sum_{i,\sigma}\epsilon_i n_{i\sigma}.
+\label{eq:app_hubbard}
+\end{align}
+The registered ionic, extended, and next-nearest-neighbor variants are
+\begin{align}
+H_{\rm ion}&=H_{\rm Hub}[\epsilon_i=(-1)^i\Delta],
+\nonumber\\
+H_{\rm ext}&=H_{\rm Hub}[\epsilon]+V\sum_{\langle i,j\rangle} n_i n_j,
+\nonumber\\
+H_{t,t',U}&=H_{\rm Hub}[\epsilon]
+\nonumber\\
+&\quad
+-t'\sum_{\langle\!\langle i,j\rangle\!\rangle,\sigma}
+\left(c_{i\sigma}^{\dagger}c_{j\sigma}
++c_{j\sigma}^{\dagger}c_{i\sigma}\right),
+\label{eq:app_hubbard_variants}
+\end{align}
+with $n_i=n_{i\uparrow}+n_{i\downarrow}$. The spinless fermion control family is
+\begin{equation}
+H_{tV}=
+-t\sum_{\langle i,j\rangle}
+\left(c_i^\dagger c_j+c_j^\dagger c_i\right)
++V\sum_{\langle i,j\rangle}n_i n_j
++\sum_i\epsilon_i n_i .
+\label{eq:app_spinless_tv}
+\end{equation}
+
+The Hubbard--Holstein benchmark augments Eq.~(\ref{eq:app_hubbard}) with truncated phonons and a density drive,
+\begin{align}
+H_{\hh}(t)=&H_{\rm Hub}[\epsilon^{(0)}]
++\omega_0\sum_i b_i^{\dagger}b_i
++g\sum_i X_i(n_i-\bar n)
+\nonumber\\
+&+\sum_{i,\sigma}v_i(t)n_{i\sigma},
+\qquad
+X_i=b_i^\dagger+b_i .
+\label{eq:app_hh}
+\end{align}
+For the half-filled lattice cases $\bar n=1$. The driven trajectories use
+\begin{equation}
+v_i(t)=s_i A\sin(\omega t+\phi)
+\exp\left[-\frac{(t-t_0)^2}{2\bar t^{\,2}}\right],
+\label{eq:app_drive_waveform}
+\end{equation}
+where the site profile $s_i$ selects the density mode to be excited.
+
+The boson-only benchmark family uses the same truncated local Fock operators. The number-conserving Bose--Hubbard chain is
+\begin{align}
+H_{\rm BH}={}&
+-t\sum_{\langle i,j\rangle}
+\left(b_i^\dagger b_j+b_j^\dagger b_i\right)
++\omega_0\sum_i n_i
+\nonumber\\
+&
++\frac{U_b}{2}\sum_i n_i(n_i-I)
++\sum_i\epsilon_i n_i .
+\label{eq:app_bose_hubbard}
+\end{align}
+The optional zero-point identity contribution is tracked in the run manifest and shifts only scalar energy offsets.
+
+The spin-boson/generalized-Rabi control family is represented by a single two-level emitter coupled to one truncated boson mode,
+\begin{align}
+H_{\rm SB}={}&
+-t_s\sigma_x+\Delta\sigma_z
++\omega_0 b^\dagger b
+\nonumber\\
+&
++u_xX_b\sigma_x
++g_zX_b\sigma_z,
+\qquad X_b=b^\dagger+b .
+\label{eq:app_spin_boson}
+\end{align}
+The restricted closed-shell molecular electronic pilots use
+\begin{equation}
+H_{\rm mol}=E_{\rm nuc}I
++\sum_{pq}h_{pq}a_p^\dagger a_q
++\frac12\sum_{pqrs}(pr|qs)
+a_p^\dagger a_q^\dagger a_s a_r .
+\label{eq:app_molecular}
+\end{equation}
+Molecular vibronic and generalized electron--phonon instances add truncated modes to Eq.~(\ref{eq:app_molecular}) through
+\begin{align}
+H_{\rm vib}={}&H_{\rm mol}
++\sum_\mu\omega_\mu b_\mu^\dagger b_\mu
+\nonumber\\
+&
++\sum_{\mu,pq}
+\left(\kappa^X_{\mu pq}X_\mu+\kappa^P_{\mu pq}P_\mu\right)
+a_p^\dagger a_q
++H_b^{\rm nl}.
+\label{eq:app_vibronic}
+\end{align}
+
+\section{Static-controller feature details}
+\label{app:static_controller_details}
+
+The controller-time variable $t$ denotes selector time, distinct from physical evolution time. Let $D_{\rm left}(t)$ be the remaining admission budget after depth, parameter, and stopping caps. With look-ahead index $q$,
+\begin{equation}
+\widehat N_{\rm rem}(t)=
+\sum_{q=1}^{D_{\rm left}(t)}
+S_t(q)Q_t(q).
+\label{eq:expected_utility_left}
+\end{equation}
+Here $S_t(q)$ is the survival factor for a viable, budget-compatible admission opportunity $q$ selector steps ahead, and $Q_t(q)$ is the conditional usefulness factor for that opportunity. The normalized runway coordinate is
+\begin{equation}
+\begin{aligned}
+R_t&=\frac{\widehat N_{\rm rem}(t)}{D_{\rm left}(t)+\eps}\in[0,1],\\
+e_t&=R_t^a,\qquad
+g_t=(1-R_t)^b,
+\end{aligned}
+\label{eq:runway_coordinate}
+\end{equation}
+with $a,b>0$. Thus $e_t$ weights early exploration and $g_t$ weights late insertion pressure.
+
+For batch admission, let $\Gamma_{\rm batch}^{\rm proxy}(B;t)\in\{0,1\}$ denote the cheap proxy gate for joint insertability, support overlap, commutation, layout scheduling, and measurement reuse. After Phase 3 has produced $\Sset_3(t)$,
+\begin{equation}
+\mathfrak B_{\rm proxy}(t)=
+\{B\subseteq\Sset_3(t):\Gamma_{\rm batch}^{\rm proxy}(B;t)=1\}.
+\label{eq:batch_proxy_screen}
+\end{equation}
+Let $s_t(r)=S_3(r;t)$ and $r_{\max}\in\argmaxp_{r\in\Sset_3(t)}s_t(r)$. The near-degenerate shell and proxy-feasible batch family are
+\begin{equation}
+\begin{aligned}
+\mathcal C_{\rm nd}(t)
+&=\{r\in\Sset_3(t):s_t(r)\ge \eta_{\rm nd}s_t(r_{\max})\},\\
+\mathfrak B_{\rm nd}(t)
+&=\{B\subseteq\mathcal C_{\rm nd}(t):r_{\max}\in B,\ |B|\le B_{\max}(t)\},\\
+\mathfrak B_{\rm geom}(t)
+&=\mathfrak B_{\rm nd}(t)\cap\mathfrak B_{\rm proxy}(t).
+\end{aligned}
+\label{eq:near_degenerate_shell}
+\end{equation}
+For $B\in\mathfrak B_{\rm geom}(t)$, with proposed amplitudes $\alpha=(\alpha_r)_{r\in B}$, reduced Gram matrix $G_B$, reduced curvature $\widetilde H_B$, gain vector $g_{B,\rm lcb}$, and batch trust radius $\rho_B(t)$,
+\begin{equation}
+\begin{aligned}
+\mathcal T_B(t)&=\{\alpha:\alpha^{\top}G_B(t)\alpha\le \rho_B(t)^2\},\\
+\Delta E_B^{\TR}(t)={}&\max_{\alpha\in\mathcal T_B(t)}
+\Bigl[g_{B,\rm lcb}^{\top}\alpha
+-\frac12\alpha^{\top}(\widetilde H_B)^{(+)}\alpha\Bigr],\\
+B_t^{\star}&\in\argmaxp_{B\in\mathfrak B_{\rm geom}(t)}\Delta E_B^{\TR}(t).
+\end{aligned}
+\label{eq:batch_gain}
+\end{equation}
+
+The static prune guards include an amplitude-collapse witness. With $a_j(q)$ the stored normalized amplitude history and $a_{j,\rm early}^{\max}$, $a_{j,\rm late}^{\max}$ the maxima over the early and late windows,
+\begin{equation}
+\begin{aligned}
+\Gamma_j^{\rm amp\downarrow}(t)=1
+\iff{}&
+a_{j,\rm early}^{\max}\ge a_{\rm hi},\\
+&a_{j,\rm late}^{\max}\le a_{\rm lo},\\
+&{\rm MAD}_{W_j^{\rm late}}(a_j)\le \sigma_{\rm lo}.
+\end{aligned}
+\label{eq:amp_collapse_witness}
+\end{equation}
+The cheap prune nomination set is
+\begin{equation}
+\begin{aligned}
+\Dcal_{\rm prune}=\bigl\{j:\ &t-\iota_j\ge A_{\rm mat},\ c_j^{\rm cool}=0,\\
+&|\theta_j|\le \theta_{\rm stale}\ \vee\ \Gamma_j^{\rm amp\downarrow}(t)=1,\\
+&\Delta E_{\rm ablate}(j)\le \tau_E^{\rm abl},\ K_j^{\rm saved}\ge \tau_K\bigr\}.
+\end{aligned}
+\label{eq:static_prune_candidates}
+\end{equation}
+Here $\iota_j$ is the admission step of coordinate $j$. A final prune trial accepts deletion only after a local refit verifies small regression. The plateau stopping guard uses
+\begin{equation}
+\begin{aligned}
+{\rm drop}(d)&=\Delta E_{\rm abs}(d-1)-\Delta E_{\rm abs}(d),\\
+{\rm stop}\iff{}&d\ge d_{\min}\ \wedge\ {\rm drop}(d')<\tau_{\rm drop}\\
+&\text{for } P\ \text{recent depths}.
+\end{aligned}
+\label{eq:plateau_stop}
+\end{equation}
+
+\section{Dynamic-controller feature details}
+\label{app:dynamic_controller_details}
+
+The supported inverse used in the McLachlan solve is spectral. For a measured real symmetric matrix $A=V\operatorname{diag}(s_i)V^\top$,
+\begin{equation}
+A_{\tau,\eps}^{\oplus}
+=V\operatorname{diag}\!\left(
+\frac{\mathbf 1[s_i\ge\tau_{\rm pinv}s_1]}{s_i+\eps_{\rm solve}}
+\right)V^\top .
+\label{eq:supported_inverse}
+\end{equation}
+Thus the implementation inverts retained tangent modes while damping unresolved coordinate directions.
+
+The residual split used by the checkpoint controller is
+\begin{equation}
+\begin{aligned}
+\epsilon_{\rm expr,k}^2
+&=\min_v\|\bar T_kv-\bar b_k\|_2^2\\
+&=\Var_{\psi_k}(H_k^\sharp)-f_k^\top G_{k,\tau}^\dagger f_k,\\
+\rho_{\rm expr,k}
+&=\frac{\epsilon_{\rm expr,k}^2}{\Var_{\psi_k}(H_k^\sharp)+\eps},
+\end{aligned}
+\label{eq:expr_miss}
+\end{equation}
+and the realized regularized residual is
+\begin{equation}
+\begin{aligned}
+\bar r_{\rm real,k}&=\bar T_kK_{k,\tau,\eps}^{\oplus}f_k-\bar b_k,\\
+\rho_{\rm real,k}&=\frac{\|\bar r_{\rm real,k}\|_2^2}{\Var_{\psi_k}(H_k^\sharp)+\eps},\\
+\rho_{\rm num,k}&=[\rho_{\rm real,k}-\rho_{\rm expr,k}]_+ .
+\end{aligned}
+\label{eq:num_miss}
+\end{equation}
+
+The one-step maps are
+\begin{equation}
+\begin{aligned}
+\operatorname{Step}_{\rm E}(\theta,t,\Delta\tau,\sigma;\Oset)
+&=\theta+\Delta\tau F_{\Oset}(\theta,t+\sigma\Delta\tau),\\
+\operatorname{Step}_{\rm RK4}(\theta,t,\Delta\tau,\sigma;\Oset)
+&=\theta+\Delta\tau\sum_{i=1}^4 b_i v_i ,
+\end{aligned}
+\label{eq:step_maps}
+\end{equation}
+with the usual RK4 tableau and stage velocities. A checkpoint is called turbulent when same-scaffold Euler propagation is locally unreliable:
+\begin{equation}
+\begin{aligned}
+\operatorname{Turb}_k&=\mathbf 1[\mathcal T_k],\\
+\mathcal T_k&=
+(\pi_k^{\rm col}<p_{\rm col})
+\vee(\chi_k^{\rm curv}>\tau_{\rm curv})\\
+&\quad\vee(e_k^{\rm Eul}>\tau_{\rm Eul})
+\vee(\rho_{\rm expr,k}>\tau_{\rm miss}^{\rm col})\\
+&\quad\vee(\kappa_{\rm eff,k}>\kappa_{\rm col})
+\vee(\upsilon_{\drv,k}>\tau_{\drv}) .
+\end{aligned}
+\label{eq:turbulent_period}
+\end{equation}
+The drive-variation indicator is
+\begin{equation}
+\upsilon_{\drv,k}=\Delta\tau_k
+\max_{\beta\in\mathcal I_{\drv}}
+\frac{|\dot c_\beta(t_k^\sharp)|}{|c_\beta(t_k^\sharp)|+c_{\rm floor}},
+\label{eq:drive_variation}
+\end{equation}
+and the integrator policy is
+\begin{equation}
+\iota_k^{\rm pol}=
+\begin{cases}
+{\rm RK4},& k<k_{\rm warm}\ \text{or}\ \operatorname{Turb}_k=1,\\
+{\rm Euler},&\text{otherwise.}
+\end{cases}
+\label{eq:integrator_policy}
+\end{equation}
+
+The append gate is
+\begin{equation}
+\begin{aligned}
+\operatorname{HighMiss}_k=1
+&\iff \epsilon_{\rm expr,k}^2\ge\tau_{\rm miss}^{\rm abs}\\
+&\quad\vee\ \rho_{\rm expr,\ell}\ge\tau_{\rm miss}
+\ \text{for recent } \ell,\\
+\operatorname{Admit}_k^{\app}(r)=1
+&\iff \operatorname{HighMiss}_k=1\\
+&\quad\wedge\ \rho_{r,k}^{\rm gain}\ge\tau_{\rm gain}
+\wedge S_{r,k}^{\rm conf}\ge\tau_{\rm conf},
+\end{aligned}
+\label{eq:append_admit}
+\end{equation}
+where $\rho_{r,k}^{\rm gain}=\Delta_{r,k}^{\rm Schur}/(\Var_{\psi_k}(H_k^\sharp)+\eps)$.
+
+For dynamic pruning,
+\begin{equation}
+\begin{aligned}
+\Gamma_k^{\prune,\rm perm}
+&=\mathbf 1[\rho_{\rm expr,k}\le\tau_{\prune}^{\rm miss}]
+\mathbf 1[c_k^{\rm dir}\ge\tau_{\rm calm}^{\cos}]\\
+&\quad\times
+\mathbf 1[\eta_k^{\rm rate}\le\tau_{\rm calm}^{\rm rate}]
+\mathbf 1[B_k\ge2],
+\end{aligned}
+\label{eq:prune_perm}
+\end{equation}
+\begin{equation}
+\begin{aligned}
+\Dcal_k^{\prune}
+&=\{b:\ b\notin\Pcal_{\rm protect}(k),\ c_{b,k}^{\rm cool}=0,\\
+&\qquad
+\sigma_{b,k}^{\rm stag}\ge\tau_{\rm stale},\
+\Gamma_k^{\prune,\rm perm}=1\},
+\end{aligned}
+\label{eq:dyn_prune_candidates}
+\end{equation}
+and the rollback-safe acceptance check is
+\begin{equation}
+\begin{aligned}
+\operatorname{accept}_{\prune}(b)\iff{}&
+L_{b,k}^{\rm cache}\le\tau_{\rm loss}^{\prune}\\
+&\wedge\Delta_{\rm ray,b,k}^{\prune}\le\tau_{\rm ray}^{\prune}\\
+&\wedge\Delta\rho_{b,k}^{\prune}\le\tau_{\rho}^{\prune}\\
+&\wedge\Delta J_{b,k}^{\prune}\le\Delta_{\rm safe}^{\rm seg}.
+\end{aligned}
+\label{eq:dyn_prune_accept}
+\end{equation}
+
+The piecewise structural law is
+\begin{equation}
+\nu_k^\star=
+\begin{cases}
+\app(r_k^\star),&\exists r:\operatorname{Admit}_k^{\app}(r)=1,\\
+\prune(b_k^\star),&\Dcal_k^{\prune}\neq\varnothing\
+\text{and}\ \operatorname{accept}_{\prune}(b_k^\star),\\
+\stay,&\text{otherwise,}
+\end{cases}
+\label{eq:hybrid_lane}
+\end{equation}
+followed by
+\begin{equation}
+\begin{aligned}
+(\Oset_k^\nu,\theta_k^{\nu,+})&=\mathsf S_{\nu_k^\star}(\Oset_k,\theta_k),\\
+\theta_{k+1}
+&=\operatorname{Step}_{\iota_k^{\rm pol}}
+(\theta_k^{\nu,+},t_k,\Delta\tau_k,\sigma_k;\Oset_k^\nu),\\
+\Oset_{k+1}&=\Oset_k^\nu .
+\end{aligned}
+\label{eq:piecewise_smooth_law}
+\end{equation}
+
+\section{Controller telemetry}
+\label{app:controller_telemetry}
+
+The useful-runway forecast in Eq.~(\ref{eq:expected_utility_left}) is computed from recent validated admission gains and current frontier flatness. For a valid past admission step $s$, define
+\begin{equation}
+\begin{aligned}
+\Delta_{\rm adm}(s)
+&=E(\theta^{(s-1)})-E(\theta^{(s)}),\\
+\Delta_{\rm adm}^{+}(s)
+&=\operatorname{asinh}\!\left(\frac{\Delta_{\rm adm}(s)}{\tau_\Delta}\right),
+\end{aligned}
+\label{eq:appendix_admission_gain}
+\end{equation}
+and let $\mathcal I_t^+$ be the recent index set used for EWMA/MAD statistics. The gain, decay, and scale summaries are
+\begin{equation}
+\begin{aligned}
+m_t&=\operatorname{EWMA}_{s\in\mathcal I_t^+}(\Delta_{\rm adm}^{+}(s)),\\
+\rho_t&=\operatorname{clip}\!\left(
+\frac{\operatorname{EWMA}_{\rm recent}(\Delta_{\rm adm})}
+{\operatorname{EWMA}_{\rm older}(\Delta_{\rm adm})+\eps},
+\rho_{\min},1\right),\\
+\gamma_t&=[-\log\rho_t]_+,\\
+s_t&=\max\!\left\{s_{\min},
+\operatorname{MAD}_{s\in\mathcal I_t^+}(\Delta_{\rm adm}^{+}(s))\right\}.
+\end{aligned}
+\label{eq:appendix_runway_stats}
+\end{equation}
+If $s_{{\rm raw},1}^{(1)}(t)\ge s_{{\rm raw},2}^{(1)}(t)$ are the two leading raw Phase-1 scores, the frontier-flatness statistic is
+\begin{equation}
+u_{\rm front}(t)=
+\frac{s_{{\rm raw},2}^{(1)}(t)+\eps}
+{s_{{\rm raw},1}^{(1)}(t)+\eps}.
+\label{eq:appendix_frontier_flatness}
+\end{equation}
+Together with a stagnation statistic $u_{\rm stag}(t)$, this gives the survival hazard
+\begin{equation}
+\begin{split}
+h_t(j)=\operatorname{sigm}\!\bigl(&
+\beta_0+\beta_{\rm stag}u_{\rm stag}(t)\\
+&+\beta_{\rm front}u_{\rm front}(t)+\eta_h(j-1)
+\bigr),
+\end{split}
+\label{eq:appendix_survival_hazard}
+\end{equation}
+where $\operatorname{sigm}$ is the logistic sigmoid. The survival factor in Eq.~(\ref{eq:expected_utility_left}) is
+\begin{equation}
+S_t(k)=\prod_{j=1}^{k-1}\bigl(1-h_t(j)\bigr).
+\label{eq:appendix_survival_usefulness}
+\end{equation}
+The usefulness probability is $Q_t(k)=\Phi(z_t(k))$, with
+$z_t(k)=[m_t-\gamma_t(k-1)-u_t]/s_t$,
+$u_t=\operatorname{asinh}(\tau_{{\rm use},t}/\tau_\Delta)$, and
+$\Phi$ the standard normal cumulative distribution function.
+
+The explicit shot schedule used behind the main-text prose is
+\begin{equation}
+\begin{aligned}
+\Phi_k(t)&=g_t+(1-g_t)h_k(t),\qquad 0\le h_k(t)\le1,\\
+N_{{\rm shot},k}^{\rm eff}(t)
+&=\Gamma_k^{\rm live}(t)
+\min\{N_{{\rm shot},k}^{\rm cap},N_{{\rm shot},k}^{\rm dec}\},\\
+N_{{\rm shot},k}^{\rm dec}
+&=\max\{N_{{\rm shot},k}^{\rm sched},N_{{\rm shot},k}^{\rm snr}\},\\
+N_{{\rm shot},k}^{\rm sched}
+&=\left\lceil N_{{\rm shot},k}^{\min}
++(N_{{\rm shot},k}^{\max}-N_{{\rm shot},k}^{\min})\Phi_k(t)\right\rceil,\\
+N_{{\rm shot},k}^{\rm snr}
+&=\left\lceil
+\frac{\kappa_k^2\widehat\sigma_{t,k}^{\,2}}
+{\max\{\widehat\delta_{t,k}^{\,2},\delta_{{\rm floor},k}^{\,2}\}}
+\right\rceil .
+\end{aligned}
+\label{eq:appendix_shot_schedule}
+\end{equation}
+Here $h_k(t)$ is the phase-local uncertainty uplift, $\Gamma_k^{\rm live}$ is the live-stage mask, $\widehat\delta_{t,k}$ is the decision-scale signal, and $\widehat\sigma_{t,k}$ is its estimator spread. The matching shortlist and live-stage rules are
+\begin{equation}
+\begin{aligned}
+\tau_k^{\rm short}(t)&=\tau_k^{\min}+(\tau_k^{\max}-\tau_k^{\min})g_t,\\
+B_k^{\rm short}(t)&=
+\left\lceil B_k^{\min}
++(B_k^{\max}-B_k^{\min})e_t\right\rceil,\\
+\nu_{{\rm front},q}^{(\ell)}(t)
+&=\frac{s_{q+1}^{(\ell)}(t)+\eps}{s_q^{(\ell)}(t)+\eps},\\
+k_{\star}(t)&=1+\Gamma_2^{\rm live}(t)
++\Gamma_2^{\rm live}(t)\Gamma_3^{\rm live}(t).
+\end{aligned}
+\label{eq:appendix_shortlist_live_stage}
+\end{equation}
+Thus $R_t\downarrow$ increases insertion pressure, contracts the shortlist, and retires the expensive phases in the order Phase 3 then Phase 2.
+
+\section{Evaluation details}
+\label{app:evaluation_details}
+
+The benchmark suite is stratified by Hamiltonian family, size, coupling, phonon cutoff, drive amplitude, and random seed, as summarized in Table~\ref{tab:benchmark_suite}. The same fixed controller parameters $\phi_{\rm gen}^{\star}$ are used for the held-out rows.
+
+\subsection{Static descent diagnostic}
+
+The Hubbard--Holstein static descent trace is retained as an appendix diagnostic. Several competitors are nearly flat over the admitted-generator axis, so the main resource claim is read from the Pareto tables rather than this convergence visual.
+
+\begin{center}
+\centering
+\includegraphics[width=0.97\columnwidth]{plots/main_condensed_tentative_20260502/hh_static_descent_tentative.png}
+\end{center}
+\noindent\emph{Static descent figure.} The horizontal axis is controller iteration or admitted-generator index, the vertical axis is ground-state energy error, and the overlays use the same Hubbard--Holstein point, cutoff, encoding, backend target, and seed.
+
+\begin{table*}[t]
+\small
+\setlength{\tabcolsep}{4pt}
+\caption{Benchmark suite. Values in red are numerical placeholders for the locked repository sweep.}
+\label{tab:benchmark_suite}
+\begin{ruledtabular}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.17\textwidth}p{0.33\textwidth}ccp{0.23\textwidth}@{}}
+Family & Representative parameters & Static & Dynamic & Held-out stress tests \\
+\colrule
+Hubbard / extended Hubbard & $L=\placeholder{2--6}$, $U/t=\placeholder{0,2,4,8}$, $V/t=\placeholder{0--2}$ & \placeholder{$N_1$} & \placeholder{$N_2$} & strong $U/t$, boundary changes \\
+Hubbard--Holstein & $L=\placeholder{2--4}$, $g/t=\placeholder{0--1.5}$, $\omega_0/t=\placeholder{0.5--2}$, $\phmax=\placeholder{1--3}$ & \placeholder{$N_3$} & \placeholder{$N_4$} & larger cutoff and off-resonant drive \\
+Generalized electron--phonon & finite-range or bond-phonon coupling & \placeholder{$N_5$} & \placeholder{$N_6$} & SSH/Peierls-like coupling \\
+Boson-only controls & Bose--Hubbard & \placeholder{$N_7$} & \placeholder{$N_8$} & high occupation cutoff \\
+Molecular electronic & restricted closed-shell active spaces & \placeholder{$N_9$} & -- & stretched bonds / strong correlation \\
+Molecular vibronic & H$_2$-like vibronic prototype, Anderson--Holstein analogue & \placeholder{$N_{10}$} & \placeholder{$N_{11}$} & displaced surfaces / multiple modes \\
+\end{tabular*}
+\end{ruledtabular}
+\end{table*}
+
+The reduced encoding panel varies the fermion map over JW, parity, and BK; the register layout over spin-blocked, site-interleaved fermions, and site-local fermion--boson blocks; and the boson encoding over binary, Gray, and unary registers. The size/cutoff pairs are $(L,\phmax)\in\{(2,1),(2,2),(2,3),(3,1),(3,2)\}$, with $U/t\in\{0,4,8\}$ and $g/t\in\{0.25,0.5,1.0\}$. Backend checks compare the canonical IBM Marrakesh/FakeMarrakesh heavy-hex target with simpler line, square, and all-to-all coupling proxies; the main tables use Marrakesh because the small-system ordering is unchanged within \placeholder{locked backend variation}.
+
+Static accuracy is
+\begin{equation}
+\begin{aligned}
+|\Delta E|&=|E_{\rm alg}-E_{\ex}|,\\
+1-F&=1-|\braket{\psi_{\rm alg}}{\psi_{\ex}}|^2,\\
+\Delta_O&=\expval{O}_{\rm alg}-\expval{O}_{\ex}.
+\end{aligned}
+\label{eq:appendix_static_metrics}
+\end{equation}
+Dynamical observable errors are reported either as an RMS time-domain error,
+\begin{equation}
+\epsilon_{O}^{(2)}=
+\Biggl(\Delta t\sum_{j}\sum_{O\in\Ocal_{\obs}}w_O
+\left|\expval{O}_{\rm alg}(t_j)-\expval{O}_{\ex}(t_j)\right|^2\Biggr)^{1/2},
+\label{eq:appendix_obs_l2}
+\end{equation}
+or as a maximum error over the same sampled trajectory. Spectral errors use
+\begin{equation}
+\epsilon_{\rm spec}=\sum_{\omega_{\ell}\in\Omega_{\rm peaks}}
+\Bigl(|A_{\rm alg}(\omega_{\ell})-A_{\ex}(\omega_{\ell})|
++\lambda_{\omega}|\omega_{\ell,\rm alg}-\omega_{\ell,\ex}|\Bigr).
+\label{eq:appendix_spectral_error}
+\end{equation}
+Shot estimates use grouped Pauli measurement variances,
+\begin{equation}
+\Var(\widehat E)=\sum_{\alpha}\frac{h_{\alpha}^2\Var(P_{\alpha})}{N_{\alpha}},
+\qquad
+N_{\rm total}\propto |\Delta E|^{-2},
+\label{eq:appendix_shot_estimate}
+\end{equation}
+or the grouped analogue used by the measurement allocator.
+
+Noise robustness uses two lightweight checks. The controller supports analytic iid-Gaussian perturbations of measured energies, gradients, metrics, and forces, with variance scaled by nominal shots and optional two-qubit-depth and measurement-group factors. The hardware-validation path also supports local fake-backend scheduled noise, readout mitigation, Pauli twirling, dynamical decoupling, and zero-noise extrapolation; those workflows are treated as validation artifacts outside the main results.
+
+\section{Qubit encodings and register layout}
+\label{app:encodings}
+
+For the canonical Hubbard--Holstein implementation, fermions are mapped by the Jordan--Wigner transformation. With blocked spin ordering $p(i,\uparrow)=i$ and $p(i,\downarrow)=L+i$,
+\begin{equation}
+\begin{aligned}
+c_p^{\dagger}&=\frac12(X_p-\ii Y_p)\prod_{r=0}^{p-1}Z_r,\\
+c_p&=\frac12(X_p+\ii Y_p)\prod_{r=0}^{p-1}Z_r,\\
+n_p&=\frac{I-Z_p}{2} .
+\end{aligned}
+\label{eq:jw_map}
+\end{equation}
+Each local phonon mode is truncated to dimension $d=\phmax+1$ with occupation basis $\{\ket{n}_i\}_{n=0}^{d-1}$. In binary encoding,
+\begin{equation}
+\begin{aligned}
+\ket{n}_i&\mapsto \ket{\operatorname{bin}(n)}_i,\\
+b_i^{\dagger}&=\sum_{n=0}^{d-2}\sqrt{n+1}\,\ket{\operatorname{bin}(n+1)}_i\bra{\operatorname{bin}(n)}_i,\\
+b_i&=\sum_{n=1}^{d-1}\sqrt{n}\,\ket{\operatorname{bin}(n-1)}_i\bra{\operatorname{bin}(n)}_i,\\
+n_{b,i}&=\sum_{n=0}^{d-1}n\,\ket{\operatorname{bin}(n)}_i\bra{\operatorname{bin}(n)}_i,\\
+x_i&=\sum_{n=0}^{d-2}\sqrt{n+1}\Bigl(\ket{\operatorname{bin}(n+1)}_i\bra{\operatorname{bin}(n)}_i\\
+&\qquad\qquad\qquad\qquad+\ket{\operatorname{bin}(n)}_i\bra{\operatorname{bin}(n+1)}_i\Bigr),\\
+P_i&=\ii\sum_{n=0}^{d-2}\sqrt{n+1}\Bigl(\ket{\operatorname{bin}(n+1)}_i\bra{\operatorname{bin}(n)}_i\\
+&\qquad\qquad\qquad\qquad-\ket{\operatorname{bin}(n)}_i\bra{\operatorname{bin}(n+1)}_i\Bigr),
+\end{aligned}
+\label{eq:boson_binary_encoding}
+\end{equation}
+with the operator understood on the truncated binary code subspace. In unary encoding,
+\begin{equation}
+\begin{aligned}
+\ket{n}_i&\mapsto \ket{e_n}_i\equiv\ket{0\cdots 010\cdots 0}_i,\\
+b_i^{\dagger}&=\sum_{n=0}^{d-2}\sqrt{n+1}\,\ket{e_{n+1}}_i\bra{e_n}_i,\\
+b_i&=\sum_{n=1}^{d-1}\sqrt{n}\,\ket{e_{n-1}}_i\bra{e_n}_i,\\
+n_{b,i}&=\sum_{n=0}^{d-1}n\,\ket{e_n}_i\bra{e_n}_i,\\
+x_i&=\sum_{n=0}^{d-2}\sqrt{n+1}\Bigl(\ket{e_{n+1}}_i\bra{e_n}_i\\
+&\qquad\qquad\qquad\qquad+\ket{e_n}_i\bra{e_{n+1}}_i\Bigr),\\
+P_i&=\ii\sum_{n=0}^{d-2}\sqrt{n+1}\Bigl(\ket{e_{n+1}}_i\bra{e_n}_i\\
+&\qquad\qquad\qquad\qquad-\ket{e_n}_i\bra{e_{n+1}}_i\Bigr),
+\end{aligned}
+\label{eq:boson_unary_encoding}
+\end{equation}
+on the one-hot code subspace. The number of phonon qubits per site is
+\begin{equation}
+q_{\rm pb}=\begin{cases}
+\max\{1,\lceil\log_2 d\rceil\}, & \text{binary},\\
+d, & \text{unary},
+\end{cases}
+\label{eq:qpb}
+\end{equation}
+and the full Hubbard--Holstein register contains
+\begin{equation}
+N_q=2L+Lq_{\rm pb}.
+\label{eq:nqubits}
+\end{equation}
+Gray-code and variational basis-state encodings are used only in the encoding/resource robustness panel.
+
+\section{Operator pools}
+\label{app:pools}
+
+The full repository pool is a deduplicated union
+\begin{equation}
+\Gset_{\rm full}=\Gset_{\rm UCCSD}\cup\Gset_{\rm HVA}\cup\Gset_{\rm term}^{\rm aug}\cup\Gset_{\rm PAOP}^{\rm full}\cup\Gset_{\rm PAOP,LF}^{\rm full}.
+\label{eq:full_meta_pool}
+\end{equation}
+For the reduced Hubbard--Holstein tests, the lean family is
+\begin{equation}
+\Gset_{\rm lean}=\Gset_{\rm UCCSD}^{\rm lift}\cup\Gset_{\rm term}^{\rm quad}\cup\Gset_{\rm cloud,p}\cup\Gset_{\rm disp}\cup\Gset_{\rm hopdrag}\cup\Gset_{\rm dbl,p},
+\label{eq:lean_pool}
+\end{equation}
+with a narrower $L=2$, $\phmax=1$ family
+\begin{equation}
+\begin{aligned}
+\Gset_{{\rm lean},L=2}={}&\Gset_{\rm UCCSD,sing}^{\rm lift}\cup\Gset_{\rm term}^{\rm quad}\\
+&\cup\Gset_{\rm cloud,p}\cup\Gset_{\rm hopdrag}\cup\Gset_{\rm dbl,p}^{\rm cross-site}.
+\end{aligned}
+\label{eq:l2_lean_pool}
+\end{equation}
+Representative symbolic generators are
+\begin{align}
+A_{ia,\sigma}^{\rm sing}&=\ii\left(c_{a\sigma}^{\dagger}c_{i\sigma}-c_{i\sigma}^{\dagger}c_{a\sigma}\right),
+\nonumber\\
+A_{ijab}^{\rm dbl}&=\ii\left(c_a^{\dagger}c_b^{\dagger}c_jc_i-\mathrm{h.c.}\right),
+\nonumber\\
+G_i^{({\rm cloud},p)}&=\tilde n_i\sum_{r\in\mathcal N(i)}\alpha_{ir}P_r,
+\nonumber\\
+G_{ij}^{({\rm hd})}&=T_{ij}^{(+)}(P_i-P_j),
+\nonumber\\
+G_i^{({\rm disp})}&\sim \tilde n_ix_i,
+\nonumber\\
+G_i^{({\rm dd},p)}&\sim D_iP_i,
+\label{eq:pool_family_symbols}
+\end{align}
+where $x_i=b_i+b_i^{\dagger}$ and $P_i=\ii(b_i^{\dagger}-b_i)$.
+
+\section{Suzuki and randomized product-formula baselines}
+\label{app:product_formula}
+
+For a Pauli or grouped-term decomposition $H(t)=\sum_{\alpha=1}^{M}H_{\alpha}(t)$, the second-order symmetric Suzuki step is
+\begin{equation}
+\begin{split}
+U_{{\rm Suz},2}(t_k,\Delta t)={}&\prod_{\alpha=1}^{M}\exp\left[-\frac{\ii\Delta t}{2}H_{\alpha}(t_k)\right]\\
+&\prod_{\alpha=M}^{1}\exp\left[-\frac{\ii\Delta t}{2}H_{\alpha}(t_k)\right].
+\end{split}
+\label{eq:suzuki2_generic}
+\end{equation}
+The baseline suite also includes first-order Trotter, fourth-order Suzuki when feasible, and qDRIFT/randomized product formulas with matched time-step, seed, and compiled-resource accounting.
+
+\section{Schur gain ladder}
+\label{app:shcur gain}
+\placeholder{Schur appendix}
+The whitened coordinates enter only as a compressed confirmation of this same Schur geometry. If $K_k=V_k\Sigma_k^2V_k^\top$ on retained support,
+\begin{equation}
+\begin{aligned}
+z_k&=\Sigma_k^{-1}V_k^\top f_k,\\
+\Gamma_{r,k}&=\Sigma_k^{-1}V_k^\top B_{r,k},\\
+\zeta_{r,k}&=q_{r,k}-\Gamma_{r,k}^{\top}z_k,\\
+\widetilde S_{r,k}(J)&=C_{r,k}+\Lambda_r-\Gamma_{r,k;J}^{\top}\Gamma_{r,k;J},\\
+\widetilde\Delta_{r,k}^{(\lambda_S)}(J)
+&=\zeta_{r,k}^{\top}(\widetilde S_{r,k}(J)+\lambda_SI)^{-1}\zeta_{r,k}.
+\end{aligned}
+\label{eq:whitened_append}
+\end{equation}
+For nested retained mode sets $J_r^{(0)}\subseteq\cdots\subseteq J_r^{(m_{\max})}$ with a common ridge $\lambda_S>0$,
+\begin{equation}
+\widetilde\Delta_{r,k}^{(\lambda_S)}(J_r^{(0)})
+\le\cdots\le
+\widetilde\Delta_{r,k}^{(\lambda_S)}(J_r^{(m_{\max})})
+\le
+\Delta_{r,k}^{\rm Schur,(\lambda_S)} .
+\label{eq:compressed_schur_chain}
+\end{equation}
+This monotone chain motivates retaining spectral support: it gives a cheaper scout/confirm ladder while preserving the commit-grade local geometry.
+\placeholder{schur appendix}
+
+\begin{thebibliography}{99}
+
+\bibitem{Weisse2008}
+A. Wei{\ss}e and H. Fehske,
+``Exact diagonalization techniques,''
+in \emph{Computational Many-Particle Physics},
+edited by H. Fehske, R. Schneider, and A. Wei{\ss}e,
+Lecture Notes in Physics Vol. 739 (Springer, Berlin, Heidelberg, 2008), pp. 529--544.
+
+\bibitem{Troyer2005}
+M. Troyer and U.-J. Wiese,
+``Computational complexity and fundamental limitations to fermionic quantum Monte Carlo simulations,''
+\emph{Physical Review Letters} \textbf{94}, 170201 (2005).
+
+\bibitem{Schollwock2011}
+U. Schollw\"ock,
+``The density-matrix renormalization group in the age of matrix product states,''
+\emph{Annals of Physics} \textbf{326}, 96 (2011).
+
+\bibitem{Grimsley2019}
+H.~R. Grimsley, S.~E. Economou, E. Barnes, and N.~J. Mayhall,
+``An adaptive variational algorithm for exact molecular simulations on a quantum computer,''
+\emph{Nature Communications} \textbf{10}, 3007 (2019).
+
+\bibitem{Tang2021}
+H.~L. Tang, V.~O. Shkolnikov, G.~S. Barron, H.~R. Grimsley, N.~J. Mayhall, E. Barnes, and S.~E. Economou,
+``Qubit-ADAPT-VQE: An adaptive algorithm for constructing hardware-efficient ans\"atze on a quantum processor,''
+\emph{PRX Quantum} \textbf{2}, 020310 (2021).
+
+\bibitem{Yordanov2021}
+Y.~S. Yordanov, V. Armaos, C.~H.~W. Barnes, and D.~R.~M. Arvidsson-Shukur,
+``Qubit-excitation-based adaptive variational quantum eigensolver,''
+\emph{Communications Physics} \textbf{4}, 228 (2021).
+
+\bibitem{Feniou2023}
+C. Feniou, M. Hassan, D. Traor\'e, E. Giner, Y. Maday, and J.-P. Piquemal,
+``Overlap-ADAPT-VQE: Practical quantum chemistry on quantum computers via overlap-guided compact ans\"atze,''
+\emph{Communications Physics} \textbf{6}, 192 (2023).
+
+\bibitem{Anastasiou2024}
+P.~G. Anastasiou, Y. Chen, N.~J. Mayhall, E. Barnes, and S.~E. Economou,
+``TETRIS-ADAPT-VQE: An adaptive algorithm that yields shallower, denser circuit ans\"atze,''
+\emph{Physical Review Research} \textbf{6}, 013254 (2024).
+
+\bibitem{Ramoa2025}
+M. Ram\^oa, P.~G. Anastasiou, L.~P. Santos, N.~J. Mayhall, E. Barnes, and S.~E. Economou,
+``Reducing the resources required by ADAPT-VQE using coupled exchange operators and improved subroutines,''
+\emph{npj Quantum Information} \textbf{11}, 86 (2025).
+
+\bibitem{Barison2021}
+S. Barison, F. Vicentini, and G. Carleo,
+``An efficient quantum algorithm for the time evolution of parameterized circuits,''
+\emph{Quantum} \textbf{5}, 512 (2021).
+
+\bibitem{Yao2021}
+Y.-X. Yao, N. Gomes, F. Zhang, C.-Z. Wang, K.-M. Ho, T. Iadecola, and P. P. Orth,
+``Adaptive variational quantum dynamics simulations,''
+\emph{PRX Quantum} \textbf{2}, 030307 (2021).
+
+\bibitem{Linteau2024}
+D. Linteau, S. Barison, N.~H. Lindner, and G. Carleo,
+``Adaptive projected variational quantum dynamics,''
+\emph{Physical Review Research} \textbf{6}, 023130 (2024).
+
+\bibitem{Zhang2025}
+F. Zhang, N. Gomes, Y.-X. Yao, P. P. Orth, C.-Z. Wang, K.-M. Ho, and T. Iadecola,
+``Adaptive variational quantum dynamics simulations with compressed circuits,''
+\emph{Physical Review B} \textbf{111}, 094310 (2025).
+
+\bibitem{Macridin2018}
+A. Macridin, P. Spentzouris, J. Amundson, and R. Harnik,
+``Electron-phonon systems on a universal quantum computer,''
+\emph{Physical Review Letters} \textbf{121}, 110504 (2018).
+
+\bibitem{Sawaya2020}
+N.~P.~D. Sawaya, T. Menke, T.~H. Kyaw, S. Johri, A. Aspuru-Guzik, and G.~G. Guerreschi,
+``Resource-efficient digital quantum simulation of $d$-level systems for photonic, vibrational, and spin-$s$ Hamiltonians,''
+\emph{npj Quantum Information} \textbf{6}, 49 (2020).
+
+\bibitem{Li2023}
+W. Li, J. Ren, S. Huai, T. Cai, Z. Shuai, and S. Zhang,
+``Efficient quantum simulation of electron-phonon systems by variational basis state encoder,''
+\emph{Physical Review Research} \textbf{5}, 023046 (2023).
+
+\bibitem{Denner2023}
+M.~M. Denner, H. Yan, N. A. Sinitsyn, and others,
+``A hybrid quantum-classical method for electron-phonon systems,''
+\emph{Communications Physics} \textbf{6}, 317 (2023).
+
+\end{thebibliography}
+
+\end{document}

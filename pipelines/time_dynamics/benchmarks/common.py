@@ -9,6 +9,7 @@ It must not import compatibility shims or HH legacy wrappers.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import inspect
 import json
 import math
@@ -22,18 +23,38 @@ from pipelines.scaffold.runtime_loader import load_scaffold_runtime_input
 from pipelines.time_dynamics import realtime_from_adapt_artifact as realtime
 from pipelines.time_dynamics.dynamics_benchmark_contract import (
     DYNAMICS_TABLE_BUNDLE_SCHEMA,
+    DYNAMICS_CASE_METADATA_OVERRIDE_SOURCE,
+    DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE,
+    DYNAMICS_LEGACY_MISSING_TUNING_SOURCE,
+    DYNAMICS_SKIPPED_TUNING_SOURCE,
+    DYNAMICS_TUNING_CLASS_SOURCE,
     DynamicsBenchmarkCase,
     DynamicsBenchmarkRow,
     DynamicsTableFields,
+    build_dynamics_tuning_provenance,
+    dynamics_tuning_class,
     dynamics_table_bundle_payload,
     json_safe,
+)
+from pipelines.time_dynamics.table_lock_contract import (
+    build_locked_or_default_tuning_provenance,
+    class_settings_manifest_path,
+    table_lock_provenance_for_case,
 )
 from pipelines.time_dynamics.realtime_observables import (
     observable_snapshot_for_state,
     primary_density_value_from_snapshot,
 )
+from pipelines.time_dynamics.realtime_drive_terms import (
+    count_nonidentity_pauli_terms,
+    resolve_realtime_drive_model,
+)
+from src.quantum.drives_time_potential import default_spatial_weights, gaussian_sinusoid_waveform
+from src.quantum.hubbard_latex_python_pairs import build_hubbard_holstein_drive
 from src.quantum.ansatz_parameterization import build_parameter_layout, iter_runtime_rotation_terms
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
+from src.quantum.pauli_actions import apply_exp_term, compile_pauli_action_exyz
+from src.quantum.vqe_latex_python_pairs import hamiltonian_matrix
 
 REALTIME_GENERIC_DYNAMICS_ALGORITHMS: tuple[str, ...] = (
     "dyn_exact_reference",
@@ -96,6 +117,63 @@ _BENCHMARK_RUNNER_MODULE_BY_ALGORITHM = {
 NATIVE_RESOURCE_POLICY = "repo_native_pauli_rotation_proxy_no_qiskit"
 
 
+def metadata_override_settings_source(case: DynamicsBenchmarkCase, keys: Sequence[str]) -> str:
+    metadata = case.metadata if isinstance(case.metadata, Mapping) else {}
+    if any(str(key) in metadata for key in keys):
+        return DYNAMICS_CASE_METADATA_OVERRIDE_SOURCE
+    return DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE
+
+
+def _product_formula_sequence(terms: Sequence[Any], *, order: int) -> tuple[tuple[Any, float], ...]:
+    """Return a QPU-preparable first/second-order product-formula sequence.
+
+    This helper is intentionally exact-reference-free.  It describes the
+    circuit target used by product-formula and measurement-compatible pVQD /
+    target-tangent benchmarks.  Exact ED trajectories may still be computed by
+    callers, but only for diagnostic output.
+    """
+
+    if int(order) == 1:
+        return tuple((term, 1.0) for term in terms)
+    if int(order) == 2:
+        return tuple((term, 0.5) for term in terms) + tuple((term, 0.5) for term in reversed(tuple(terms)))
+    raise ValueError(f"unsupported Suzuki/product-formula order {order!r}; expected 1 or 2")
+
+
+def _compiled_pauli_actions_by_label(terms: Sequence[Any]) -> dict[str, Any]:
+    return {
+        str(term.pauli_exyz): compile_pauli_action_exyz(str(term.pauli_exyz), int(term.nq))
+        for term in terms
+    }
+
+
+def _apply_product_formula_step(
+    *,
+    terms: Sequence[Any],
+    action_by_label: Mapping[str, Any],
+    psi: np.ndarray,
+    dt: float,
+    order: int,
+) -> np.ndarray:
+    """Apply a product-formula circuit step to the prepared state.
+
+    The resulting target state is QPU-faithful in the repo sense: it is the
+    ideal/infinite-shot simulation of a state that a circuit could prepare, not
+    an ED evolved target trajectory.
+    """
+
+    state = _normalize_state(psi)
+    for term, factor in _product_formula_sequence(terms, order=int(order)):
+        label = str(term.pauli_exyz)
+        state = apply_exp_term(
+            state,
+            action_by_label[label],
+            complex(float(term.coeff_real)),
+            float(dt) * float(factor),
+        )
+    return _normalize_state(state)
+
+
 
 
 def _runner_module_for_algorithm(algorithm_id: str) -> str | None:
@@ -114,8 +192,9 @@ def run_native_generic_comparator_row(
     raw_payload_json = root / "raw_payload.json"
     command = _native_comparator_command(case=case, algorithm_id=algorithm_id, output_dir=root)
     _write_json(root / "command.json", command)
+    runtime_input = _load_runtime_input_for_case(case)
     try:
-        _assert_native_static_case(case)
+        _assert_native_case_supported(case, runtime_input)
     except ValueError as exc:
         return write_skipped_generic_dynamics_row(
             case=case,
@@ -124,7 +203,6 @@ def run_native_generic_comparator_row(
             status="skipped_unsupported",
             reason=str(exc),
         )
-    runtime_input = _load_runtime_input_for_case(case)
     if (
         algorithm_id in CANDIDATE_POOL_REQUIRED_GENERIC_ALGORITHMS
         and not _candidate_pool_is_complete(runtime_input)
@@ -174,19 +252,75 @@ def run_realtime_generic_dynamics_row(
     if not isinstance(payload, Mapping):
         raise ValueError("generic realtime route returned a non-mapping payload")
     payload = dict(payload)
+    if str(algorithm_id) == "dyn_fixed_mclachlan":
+        tuning = build_locked_or_default_tuning_provenance(
+            case=case,
+            algorithm_id=algorithm_id,
+            settings_kind="mclachlan",
+            settings_payload={
+                "checkpoint_controller_mode": "observable_v1",
+                "checkpoint_controller_exact_input_mode": "off",
+                "lock_fixed_manifold": True,
+                "noise_mode": "ideal",
+            },
+            settings_source=DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE,
+            locked=False,
+        )
+    elif str(algorithm_id) == "dyn_exact_reference":
+        tuning = build_locked_or_default_tuning_provenance(
+            case=case,
+            algorithm_id=algorithm_id,
+            settings_kind="reference",
+            settings_payload={"reference_mode": "benchmark_exact"},
+            settings_source=DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE,
+            locked=False,
+        )
+    else:
+        tuning = build_locked_or_default_tuning_provenance(
+            case=case,
+            algorithm_id=algorithm_id,
+            settings_kind="benchmark",
+            settings_source=DYNAMICS_LEGACY_MISSING_TUNING_SOURCE,
+            locked=False,
+        )
+    payload["tuning_provenance"] = tuning
+    parameter_manifest = (
+        dict(payload.get("parameter_manifest", {}))
+        if isinstance(payload.get("parameter_manifest"), Mapping)
+        else {}
+    )
+    parameter_manifest["tuning_provenance"] = dict(tuning)
+    payload["parameter_manifest"] = parameter_manifest
     provenance = dict(payload.get("provenance", {})) if isinstance(payload.get("provenance"), Mapping) else {}
+    exact_data_policy = (
+        "diagnostic_exact_reference_reporting_only_not_controller_input"
+        if str(algorithm_id) == "dyn_fixed_mclachlan"
+        else "exact_reference_trajectory_diagnostic_algorithm"
+    )
     provenance.update(
         {
             "route_module": _runner_module_for_algorithm(algorithm_id),
             "benchmark_only": True,
             "runner_module": _runner_module_for_algorithm(algorithm_id),
-            "exact_data_policy": "benchmark_exact_reporting_and_diagnostics_only_not_controller_input",
+            "exact_data_policy": exact_data_policy,
             "controller_paths_called": False,
             "controller_decisions_modified": False,
             "exact_reference_controller_inputs": False,
         }
     )
     payload["provenance"] = provenance
+    if str(algorithm_id) == "dyn_fixed_mclachlan":
+        payload["row_contract"] = {
+            "qpu_faithful": True,
+            "exact_assisted": False,
+            "diagnostic": True,
+        }
+    elif str(algorithm_id) == "dyn_exact_reference":
+        payload["row_contract"] = {
+            "qpu_faithful": False,
+            "exact_assisted": True,
+            "diagnostic": True,
+        }
     _write_json(raw_payload_json, payload)
     row = _row_from_payload(
         case=case,
@@ -380,19 +514,19 @@ def _method_table_label(algorithm_id: str) -> str:
     if algorithm_id == "dyn_exact_reference":
         return "diagnostic exact reference"
     if algorithm_id == "dyn_fixed_mclachlan":
-        return "exact-assisted diagnostic"
+        return "fixed-scaffold McLachlan"
     if algorithm_id == "dyn_product_formula_envelope":
         return "product-formula/Suzuki envelope"
     if algorithm_id == "dyn_qdrift":
         return "qDRIFT randomized product formula"
     if algorithm_id == "dyn_fixed_pvqd":
-        return "fixed pVQD exact-assisted diagnostic"
+        return "fixed pVQD product-formula target"
     if algorithm_id == "dyn_adaptive_pvqd":
-        return "adaptive pVQD exact-assisted diagnostic"
+        return "adaptive pVQD product-formula target"
     if algorithm_id == "dyn_avqds":
         return "AVQDS tangent diagnostic"
     if algorithm_id == "dyn_avqds_t":
-        return "AVQDS(T) exact-assisted target-tangent diagnostic"
+        return "AVQDS(T) product-formula target tangent"
     if algorithm_id == "dyn_controller_full":
         return "full strict controller"
     if algorithm_id == "dyn_controller_fixed_scaffold":
@@ -426,6 +560,18 @@ def _table_fields(*, algorithm_id: str, metrics: Mapping[str, Any], resources: M
 
 
 def _realtime_argv(*, case: DynamicsBenchmarkCase, algorithm_id: str, raw_payload_json: Path) -> list[str]:
+    if str(algorithm_id) == "dyn_fixed_mclachlan":
+        controller_mode = "observable_v1"
+        controller_exact_input_mode = "off"
+        diagnostic_exact_reference_mode = "benchmark_exact"
+    elif str(algorithm_id) == "dyn_exact_reference":
+        controller_mode = "exact_v1"
+        controller_exact_input_mode = "benchmark_exact"
+        diagnostic_exact_reference_mode = "benchmark_exact"
+    else:
+        controller_mode = "off"
+        controller_exact_input_mode = "benchmark_exact"
+        diagnostic_exact_reference_mode = "off"
     argv = [
         "--artifact-json",
         str(case.artifact_json),
@@ -442,11 +588,13 @@ def _realtime_argv(*, case: DynamicsBenchmarkCase, algorithm_id: str, raw_payloa
         "--append-pool-family",
         str(case.append_pool_family),
         "--checkpoint-controller-mode",
-        "off",
-        "--checkpoint-controller-reference-mode",
-        "benchmark_exact",
+        str(controller_mode),
+        "--checkpoint-controller-exact-input-mode",
+        str(controller_exact_input_mode),
         "--diagnostic-exact-reference-mode",
-        "off",
+        str(diagnostic_exact_reference_mode),
+        "--checkpoint-controller-noise-mode",
+        "ideal",
         "--num-times",
         str(int(case.num_times)),
         "--t-final",
@@ -463,7 +611,41 @@ def _realtime_argv(*, case: DynamicsBenchmarkCase, algorithm_id: str, raw_payloa
         "FakeMarrakesh",
     ]
     if algorithm_id == "dyn_fixed_mclachlan":
-        argv.append("--lock-fixed-manifold")
+        argv.append("--checkpoint-controller-strict-qpu-faithful")
+    metadata = case.metadata if isinstance(case.metadata, Mapping) else {}
+    drive = metadata.get("drive", {}) if isinstance(metadata.get("drive", {}), Mapping) else {}
+    enable_drive = bool(drive.get("enable_drive", metadata.get("enable_drive", False)))
+    disable_drive = bool(drive.get("disable_drive", metadata.get("disable_drive", False)))
+    if enable_drive and disable_drive:
+        raise ValueError(f"case {case.case_id}: enable_drive and disable_drive cannot both be true")
+    if disable_drive:
+        argv.append("--disable-drive")
+    elif enable_drive:
+        argv.extend(
+            [
+                "--enable-drive",
+                "--drive-A",
+                str(float(drive.get("A", drive.get("drive_A", metadata.get("drive_A", 0.0))))),
+                "--drive-omega",
+                str(float(drive.get("omega", drive.get("drive_omega", metadata.get("drive_omega", 1.0))))),
+                "--drive-tbar",
+                str(float(drive.get("tbar", drive.get("drive_tbar", metadata.get("drive_tbar", 1.0))))),
+                "--drive-phi",
+                str(float(drive.get("phi", drive.get("drive_phi", metadata.get("drive_phi", 0.0))))),
+                "--drive-pattern",
+                str(drive.get("pattern", drive.get("drive_pattern", metadata.get("drive_pattern", "staggered")))),
+                "--drive-custom-weights",
+                str(drive.get("custom_weights", drive.get("drive_custom_weights", metadata.get("drive_custom_weights", "")))),
+                "--drive-time-sampling",
+                str(drive.get("time_sampling", drive.get("drive_time_sampling", metadata.get("drive_time_sampling", "midpoint")))),
+                "--drive-t0",
+                str(float(drive.get("t0", drive.get("drive_t0", metadata.get("drive_t0", 0.0))))),
+            ]
+        )
+        if bool(drive.get("include_identity", metadata.get("drive_include_identity", False))):
+            argv.append("--drive-include-identity")
+    if algorithm_id == "dyn_fixed_mclachlan":
+        argv.extend(["--lock-fixed-manifold", "--no-checkpoint-controller-append-enabled"])
     return argv
 
 
@@ -532,13 +714,349 @@ def _boolish(value: Any) -> bool:
     return bool(value)
 
 
-def _assert_native_static_case(case: DynamicsBenchmarkCase) -> None:
-    """Fail closed if a native comparator case declares drive/time dependence.
+@dataclass(frozen=True)
+class _NativeDriveConfig:
+    enabled: bool
+    n_sites: int
+    ordering: str
+    drive_A: float
+    drive_omega: float
+    drive_tbar: float
+    drive_phi: float
+    drive_pattern: str
+    drive_custom_weights: tuple[float, ...] | None = None
+    drive_include_identity: bool = False
+    drive_time_sampling: str = "midpoint"
+    drive_t0: float = 0.0
+    exact_steps_multiplier: int = 1
 
-    The slice-2 repo-native comparators implement time-independent Pauli
-    Hamiltonian evolution over the fixture ``h_poly`` only.  They must not
-    silently claim a driven/time-dependent benchmark.
+
+@dataclass(frozen=True)
+class _HHDensityDriveModel:
+    """HH legacy density-drive seam for repo-native comparator rows."""
+
+    family_key: str
+    operator_label: str
+    drive_poly: Any
+    spatial_weights: tuple[float, ...]
+    profile_payload: dict[str, Any]
+    drive_term_count: int
+    drive_A: float
+    drive_omega: float
+    drive_tbar: float
+    drive_phi: float
+
+    def coefficient_at(self, physical_time: float) -> float:
+        return gaussian_sinusoid_waveform(
+            float(physical_time),
+            A=float(self.drive_A),
+            omega=float(self.drive_omega),
+            tbar=float(self.drive_tbar),
+            phi=float(self.drive_phi),
+        )
+
+
+@dataclass(frozen=True)
+class NativeHamiltonianFlow:
+    """Static or driven Hamiltonian context shared by repo-native comparators.
+
+    The exact/reference trajectory is diagnostic-only.  Comparator propagation
+    uses ``terms_for_interval`` / ``hmat_for_interval`` sampled from the same
+    drive metadata as the checkpoint-controller case.
     """
+
+    case: DynamicsBenchmarkCase
+    runtime_input: Any
+    static_h_poly: Any
+    static_hmat: np.ndarray
+    drive_model: Any | None
+    drive_time_sampling: str
+    drive_t0: float
+    exact_steps_multiplier: int
+    times: np.ndarray
+    exact_states: tuple[np.ndarray, ...]
+    observable_context: Mapping[str, Any]
+
+    @property
+    def drive_enabled(self) -> bool:
+        return self.drive_model is not None
+
+    def physical_time(self, time_value: float) -> float:
+        return float(time_value) + float(self.drive_t0)
+
+    def interval_sample_time(self, left: float, right: float) -> float:
+        sampling = str(self.drive_time_sampling).strip().lower()
+        if sampling == "midpoint":
+            base = 0.5 * (float(left) + float(right))
+        elif sampling == "left":
+            base = float(left)
+        elif sampling == "right":
+            base = float(right)
+        else:
+            raise ValueError(f"unsupported drive_time_sampling={self.drive_time_sampling!r}")
+        return self.physical_time(base)
+
+    def h_poly_at_physical_time(self, physical_time: float) -> Any:
+        if self.drive_model is None:
+            return self.static_h_poly
+        coeff = float(self.drive_model.coefficient_at(float(physical_time)))
+        if abs(coeff) <= 1.0e-15:
+            return self.static_h_poly
+        h_poly = self.static_h_poly + (float(coeff) * self.drive_model.drive_poly)
+        try:
+            h_poly._reduce()
+        except Exception:
+            pass
+        return h_poly
+
+    def hmat_at_time(self, time_value: float) -> np.ndarray:
+        if self.drive_model is None:
+            return np.asarray(self.static_hmat, dtype=complex)
+        return np.asarray(
+            hamiltonian_matrix(self.h_poly_at_physical_time(self.physical_time(float(time_value)))),
+            dtype=complex,
+        )
+
+    def hmat_for_interval(self, left: float, right: float) -> np.ndarray:
+        if self.drive_model is None:
+            return np.asarray(self.static_hmat, dtype=complex)
+        return np.asarray(
+            hamiltonian_matrix(self.h_poly_at_physical_time(self.interval_sample_time(left, right))),
+            dtype=complex,
+        )
+
+    def terms_for_interval(self, left: float, right: float) -> tuple[Any, ...]:
+        if self.drive_model is None:
+            return _active_hamiltonian_terms(self.static_h_poly)
+        return _active_hamiltonian_terms(self.h_poly_at_physical_time(self.interval_sample_time(left, right)))
+
+    def hmat_sequence_for_times(self) -> tuple[np.ndarray, ...]:
+        return tuple(self.hmat_at_time(float(t)) for t in self.times)
+
+
+def _drive_metadata(case: DynamicsBenchmarkCase) -> Mapping[str, Any]:
+    metadata = case.metadata if isinstance(case.metadata, Mapping) else {}
+    drive = metadata.get("drive", {}) if isinstance(metadata.get("drive", {}), Mapping) else {}
+    return drive
+
+
+def _drive_is_enabled(case: DynamicsBenchmarkCase) -> bool:
+    metadata = case.metadata if isinstance(case.metadata, Mapping) else {}
+    drive = _drive_metadata(case)
+    if _boolish(drive.get("disable_drive", metadata.get("disable_drive", False))):
+        return False
+    return _boolish(drive.get("enable_drive", metadata.get("enable_drive", metadata.get("drive_enabled", False))))
+
+
+def _custom_weights_tuple(raw: Any) -> tuple[float, ...] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = [item.strip() for item in raw.split(",") if item.strip()]
+        return tuple(float(item) for item in parts) if parts else None
+    if isinstance(raw, Sequence):
+        return tuple(float(item) for item in raw)
+    return None
+
+
+def _native_drive_config_for_case(case: DynamicsBenchmarkCase, runtime_input: Any) -> _NativeDriveConfig | None:
+    if not _drive_is_enabled(case):
+        return None
+    metadata = case.metadata if isinstance(case.metadata, Mapping) else {}
+    drive = _drive_metadata(case)
+    resolved = getattr(runtime_input, "resolved_problem", None)
+    request = getattr(resolved, "request", None)
+    n_sites = int(
+        drive.get(
+            "n_sites",
+            metadata.get(
+                "n_sites",
+                getattr(request, "num_sites", getattr(runtime_input, "num_sites", 1)),
+            ),
+        )
+    )
+    ordering = str(
+        drive.get(
+            "ordering",
+            metadata.get(
+                "ordering",
+                getattr(request, "ordering", getattr(runtime_input, "ordering", "blocked")),
+            ),
+        )
+    )
+    return _NativeDriveConfig(
+        enabled=True,
+        n_sites=int(n_sites),
+        ordering=str(ordering),
+        drive_A=float(drive.get("A", drive.get("drive_A", metadata.get("drive_A", 0.0)))),
+        drive_omega=float(drive.get("omega", drive.get("drive_omega", metadata.get("drive_omega", 1.0)))),
+        drive_tbar=float(drive.get("tbar", drive.get("drive_tbar", metadata.get("drive_tbar", 1.0)))),
+        drive_phi=float(drive.get("phi", drive.get("drive_phi", metadata.get("drive_phi", 0.0)))),
+        drive_pattern=str(drive.get("pattern", drive.get("drive_pattern", metadata.get("drive_pattern", "staggered")))),
+        drive_custom_weights=_custom_weights_tuple(
+            drive.get("custom_weights", drive.get("drive_custom_weights", metadata.get("drive_custom_weights", "")))
+        ),
+        drive_include_identity=_boolish(
+            drive.get("include_identity", metadata.get("drive_include_identity", False))
+        ),
+        drive_time_sampling=str(
+            drive.get("time_sampling", drive.get("drive_time_sampling", metadata.get("drive_time_sampling", "midpoint")))
+        ),
+        drive_t0=float(drive.get("t0", drive.get("drive_t0", metadata.get("drive_t0", 0.0)))),
+        exact_steps_multiplier=int(
+            drive.get("exact_steps_multiplier", metadata.get("exact_steps_multiplier", 1))
+        ),
+    )
+
+
+def _num_qubits_from_poly(poly: Any) -> int:
+    labels = [str(term.pw2strng()) for term in tuple(poly.return_polynomial())]
+    if not labels:
+        raise ValueError("cannot infer qubit count from empty Hamiltonian polynomial")
+    lengths = {len(label) for label in labels}
+    if len(lengths) != 1:
+        raise ValueError(f"Hamiltonian polynomial has mixed Pauli label lengths: {sorted(lengths)}")
+    return int(next(iter(lengths)))
+
+
+def _hh_density_drive_model(
+    *,
+    runtime_input: Any,
+    drive_config: _NativeDriveConfig,
+) -> _HHDensityDriveModel:
+    custom = None if drive_config.drive_custom_weights is None else list(drive_config.drive_custom_weights)
+    weights = default_spatial_weights(
+        int(drive_config.n_sites),
+        mode=str(drive_config.drive_pattern),
+        custom=custom,
+    )
+    spatial_weights = tuple(float(x) for x in weights.tolist())
+    drive_poly = build_hubbard_holstein_drive(
+        dims=int(drive_config.n_sites),
+        v_t=spatial_weights,
+        v0=[0.0] * int(drive_config.n_sites),
+        indexing=str(drive_config.ordering),
+        nq_override=_num_qubits_from_poly(runtime_input.h_poly),
+    )
+    try:
+        drive_poly._reduce()
+    except Exception:
+        pass
+    return _HHDensityDriveModel(
+        family_key="hh",
+        operator_label="hh_spin_density",
+        drive_poly=drive_poly,
+        spatial_weights=spatial_weights,
+        profile_payload={
+            "A": float(drive_config.drive_A),
+            "omega": float(drive_config.drive_omega),
+            "tbar": float(drive_config.drive_tbar),
+            "phi": float(drive_config.drive_phi),
+            "pattern": str(drive_config.drive_pattern),
+            "custom_weights": custom,
+            "include_identity": bool(drive_config.drive_include_identity),
+            "time_sampling": str(drive_config.drive_time_sampling),
+            "t0": float(drive_config.drive_t0),
+            "family_key": "hh",
+            "operator_label": "hh_spin_density",
+            "spatial_weights": [float(x) for x in spatial_weights],
+        },
+        drive_term_count=count_nonidentity_pauli_terms(drive_poly),
+        drive_A=float(drive_config.drive_A),
+        drive_omega=float(drive_config.drive_omega),
+        drive_tbar=float(drive_config.drive_tbar),
+        drive_phi=float(drive_config.drive_phi),
+    )
+
+
+def _resolve_native_drive_model(case: DynamicsBenchmarkCase, runtime_input: Any) -> tuple[Any | None, _NativeDriveConfig | None]:
+    drive_config = _native_drive_config_for_case(case, runtime_input)
+    if drive_config is None:
+        return None, None
+    resolved = getattr(runtime_input, "resolved_problem", None)
+    family_key = str(getattr(resolved, "family_key", case.family))
+    if family_key == "hh":
+        return _hh_density_drive_model(runtime_input=runtime_input, drive_config=drive_config), drive_config
+    return resolve_realtime_drive_model(
+        resolved_problem=resolved,
+        drive_config=drive_config,
+    ), drive_config
+
+
+def _driven_exact_states_for_times(
+    *,
+    flow: NativeHamiltonianFlow,
+    psi_initial: np.ndarray,
+) -> tuple[np.ndarray, ...]:
+    times = np.asarray(flow.times, dtype=float).reshape(-1)
+    states: list[np.ndarray] = [_normalize_state(psi_initial)]
+    psi = _normalize_state(psi_initial)
+    multiplier = max(1, int(flow.exact_steps_multiplier))
+    for left, right in zip(times[:-1], times[1:]):
+        left_f = float(left)
+        right_f = float(right)
+        dt_total = float(right_f - left_f)
+        if dt_total <= 0.0:
+            states.append(np.asarray(psi, dtype=complex))
+            continue
+        dt_micro = dt_total / float(multiplier)
+        for micro in range(multiplier):
+            micro_left = left_f + float(micro) * dt_micro
+            micro_right = micro_left + dt_micro
+            hmat_step = flow.hmat_for_interval(micro_left, micro_right)
+            hermitian = 0.5 * (np.asarray(hmat_step, dtype=complex) + np.asarray(hmat_step, dtype=complex).conj().T)
+            evals, evecs = np.linalg.eigh(hermitian)
+            psi = _exact_step_from_eigendecomp(
+                evals=np.asarray(evals, dtype=float),
+                evecs=np.asarray(evecs, dtype=complex),
+                psi=psi,
+                dt=float(dt_micro),
+            )
+        states.append(np.asarray(psi, dtype=complex))
+    return tuple(states)
+
+
+def _native_hamiltonian_flow(case: DynamicsBenchmarkCase, runtime_input: Any) -> NativeHamiltonianFlow:
+    h_poly_static = runtime_input.h_poly
+    hmat_static = np.asarray(hamiltonian_matrix(h_poly_static), dtype=complex)
+    times = np.linspace(0.0, float(case.t_final), int(case.num_times))
+    drive_model, drive_config = _resolve_native_drive_model(case, runtime_input)
+    observable_context = _observable_context_from_runtime_input(runtime_input)
+    placeholder = NativeHamiltonianFlow(
+        case=case,
+        runtime_input=runtime_input,
+        static_h_poly=h_poly_static,
+        static_hmat=hmat_static,
+        drive_model=drive_model,
+        drive_time_sampling="left" if drive_config is None else str(drive_config.drive_time_sampling),
+        drive_t0=0.0 if drive_config is None else float(drive_config.drive_t0),
+        exact_steps_multiplier=1 if drive_config is None else int(drive_config.exact_steps_multiplier),
+        times=np.asarray(times, dtype=float),
+        exact_states=(),
+        observable_context=observable_context,
+    )
+    psi_initial = _normalize_state(runtime_input.psi_initial)
+    if drive_model is None:
+        exact_states = tuple(_exact_states_for_times(hmat=hmat_static, psi_initial=psi_initial, times=times))
+    else:
+        exact_states = _driven_exact_states_for_times(flow=placeholder, psi_initial=psi_initial)
+    return NativeHamiltonianFlow(
+        case=case,
+        runtime_input=runtime_input,
+        static_h_poly=h_poly_static,
+        static_hmat=hmat_static,
+        drive_model=drive_model,
+        drive_time_sampling="left" if drive_config is None else str(drive_config.drive_time_sampling),
+        drive_t0=0.0 if drive_config is None else float(drive_config.drive_t0),
+        exact_steps_multiplier=1 if drive_config is None else int(drive_config.exact_steps_multiplier),
+        times=np.asarray(times, dtype=float),
+        exact_states=tuple(exact_states),
+        observable_context=observable_context,
+    )
+
+
+def _assert_native_case_supported(case: DynamicsBenchmarkCase, runtime_input: Any) -> None:
+    """Validate that the repo-native comparator can honor the case time dependence."""
 
     payload = _read_case_artifact_payload(case)
     settings = payload.get("settings", {}) if isinstance(payload.get("settings"), Mapping) else {}
@@ -546,7 +1064,7 @@ def _assert_native_static_case(case: DynamicsBenchmarkCase) -> None:
         payload.get("drive_config", {}) if isinstance(payload.get("drive_config"), Mapping) else {}
     )
     metadata = case.metadata if isinstance(case.metadata, Mapping) else {}
-    drive_enabled = any(
+    drive_enabled = _drive_is_enabled(case) or any(
         _boolish(value)
         for value in (
             drive_config.get("enabled"),
@@ -558,10 +1076,13 @@ def _assert_native_static_case(case: DynamicsBenchmarkCase) -> None:
         if value is not None
     )
     time_dependence = str(metadata.get("time_dependence", settings.get("time_dependence", "static"))).lower()
-    if drive_enabled or time_dependence not in {"", "none", "static", "static_only", "time_independent"}:
+    if drive_enabled:
+        _resolve_native_drive_model(case, runtime_input)
+        return
+    if time_dependence not in {"", "none", "static", "static_only", "time_independent"}:
         raise ValueError(
-            "repo-native generic dynamics comparators currently support static "
-            "fixture Hamiltonians only; use the realtime route for driven cases"
+            "repo-native generic dynamics comparator requires either static "
+            "time dependence or a supported drive metadata block"
         )
 
 
@@ -912,6 +1433,7 @@ def _trajectory_from_states(
     states: Sequence[np.ndarray],
     exact_states: Sequence[np.ndarray],
     hmat: np.ndarray,
+    hmat_sequence: Sequence[np.ndarray] | None = None,
     method: str,
     resolved_problem: Any | None = None,
     num_sites: int | None = None,
@@ -921,8 +1443,13 @@ def _trajectory_from_states(
     compiled_poly_cache: dict[str, Any] = {}
     pauli_action_cache: dict[str, Any] = {}
     for idx, (time_value, state, exact_state) in enumerate(zip(times, states, exact_states)):
-        energy = _energy_from_matrix(state, hmat)
-        exact_energy = _energy_from_matrix(exact_state, hmat)
+        hmat_i = (
+            np.asarray(hmat_sequence[int(idx)], dtype=complex)
+            if hmat_sequence is not None and int(idx) < len(hmat_sequence)
+            else np.asarray(hmat, dtype=complex)
+        )
+        energy = _energy_from_matrix(state, hmat_i)
+        exact_energy = _energy_from_matrix(exact_state, hmat_i)
         fidelity = float(abs(np.vdot(np.asarray(exact_state, dtype=complex), np.asarray(state, dtype=complex))) ** 2)
         row = {
             "checkpoint_index": int(idx),
@@ -1097,12 +1624,16 @@ def _generic_parameter_manifest(
     algorithm_id: str,
     times: np.ndarray,
     terms: Sequence[Any],
+    flow: NativeHamiltonianFlow | None = None,
 ) -> dict[str, Any]:
     resolved = getattr(runtime_input, "resolved_problem", None)
     request = getattr(resolved, "request", None)
-    return {
+    manifest = {
         "family": str(case.family),
         "table_class": str(case.table_class),
+        "source_table_class": str(case.table_class),
+        "tuning_class": dynamics_tuning_class(case),
+        "tuning_class_source": DYNAMICS_TUNING_CLASS_SOURCE,
         "case_id": str(case.case_id),
         "algorithm_id": str(algorithm_id),
         "artifact_json": str(case.artifact_json),
@@ -1112,11 +1643,20 @@ def _generic_parameter_manifest(
         "t_final": float(times[-1]) if len(times) else None,
         "num_times": int(len(times)),
         "active_pauli_terms": int(len(terms)),
-        "time_dependence": "static_hamiltonian_only",
-        "drive_included": False,
+        "time_dependence": "driven_hamiltonian" if flow is not None and flow.drive_enabled else "static_hamiltonian_only",
+        "drive_included": bool(flow is not None and flow.drive_enabled),
         "exact_reference_policy": "benchmark_exact_reporting_and_offline_row_scoring_only",
         "controller_decisions_modified": False,
+        "static_scaffold_scope": "benchmark_point",
+        "static_scaffold_source": str(case.artifact_json),
     }
+    if flow is not None and flow.drive_enabled:
+        drive_model = getattr(flow, "drive_model", None)
+        manifest["drive_profile"] = dict(getattr(drive_model, "profile_payload", {}) or {})
+        manifest["drive_term_count"] = _int_or_none(getattr(drive_model, "drive_term_count", None))
+        manifest["drive_time_sampling"] = str(flow.drive_time_sampling)
+        manifest["drive_t0"] = float(flow.drive_t0)
+    return manifest
 
 
 def _native_comparator_command(
@@ -1186,6 +1726,7 @@ def _row_from_payload(
             runtime_contract.get("uses_future_exact_forecast_for_decision"),
         ),
         "case_metadata": dict(case.metadata) if isinstance(case.metadata, Mapping) else {},
+        **table_lock_provenance_for_case(case),
     }
     provenance.update(
         {
@@ -1200,6 +1741,34 @@ def _row_from_payload(
         payload.get("provenance", {}) if isinstance(payload.get("provenance"), Mapping) else {}
     )
     provenance.update(dict(extra_provenance))
+    tuning_provenance = (
+        payload.get("tuning_provenance", {})
+        if isinstance(payload.get("tuning_provenance"), Mapping)
+        else {}
+    )
+    variant_id = provenance.get("ablation_variant") if isinstance(provenance, Mapping) else None
+    if tuning_provenance and class_settings_manifest_path(case) is not None:
+        tuning_algorithm_id = str(tuning_provenance.get("algorithm_id", algorithm_id))
+        tuning_variant_id = tuning_provenance.get("variant_id", variant_id)
+        tuning_provenance = build_locked_or_default_tuning_provenance(
+            case=case,
+            algorithm_id=tuning_algorithm_id,
+            settings_kind=str(tuning_provenance.get("settings_kind", "benchmark")),
+            settings_payload={},
+            settings_source=str(tuning_provenance.get("settings_source", DYNAMICS_LEGACY_MISSING_TUNING_SOURCE)),
+            variant_id=None if tuning_variant_id in {None, ""} else str(tuning_variant_id),
+            locked=bool(tuning_provenance.get("class_tuned_result_locked", False)),
+        )
+    elif not tuning_provenance:
+        tuning_provenance = build_locked_or_default_tuning_provenance(
+            case=case,
+            algorithm_id=algorithm_id,
+            settings_kind="benchmark",
+            settings_source=DYNAMICS_LEGACY_MISSING_TUNING_SOURCE,
+            locked=False,
+        )
+    provenance.update(dict(tuning_provenance))
+    provenance["tuning_provenance"] = dict(tuning_provenance)
     row_contract = payload.get("row_contract", {}) if isinstance(payload.get("row_contract"), Mapping) else {}
     return DynamicsBenchmarkRow(
         family=str(case.family),
@@ -1214,7 +1783,7 @@ def _row_from_payload(
             else "generic neutral realtime route completed"
         ),
         qpu_faithful=bool(row_contract.get("qpu_faithful", False)),
-        exact_assisted=bool(row_contract.get("exact_assisted", str(algorithm_id) != "dyn_avqds")),
+        exact_assisted=bool(row_contract.get("exact_assisted", str(algorithm_id) == "dyn_exact_reference")),
         diagnostic=bool(row_contract.get("diagnostic", True)),
         artifact_json=str(artifact_json),
         metrics=metrics,
@@ -1257,6 +1826,13 @@ def skipped_generic_dynamics_row(
     status: str,
     reason: str,
 ) -> DynamicsBenchmarkRow:
+    tuning = build_dynamics_tuning_provenance(
+        case=case,
+        algorithm_id=algorithm_id,
+        settings_kind="skip",
+        settings_source=DYNAMICS_SKIPPED_TUNING_SOURCE,
+        locked=False,
+    )
     return DynamicsBenchmarkRow(
         family=str(case.family),
         table_class=str(case.table_class),
@@ -1278,6 +1854,8 @@ def skipped_generic_dynamics_row(
             "controller_decisions_modified": False,
             "exact_reference_controller_inputs": False,
             "case_metadata": dict(case.metadata) if isinstance(case.metadata, Mapping) else {},
+            **dict(tuning),
+            "tuning_provenance": dict(tuning),
         },
         table_fields=DynamicsTableFields(table_status_label=str(status)),
     )

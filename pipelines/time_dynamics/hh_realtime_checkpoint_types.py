@@ -1148,6 +1148,45 @@ def strict_qpu_faithful_decision_contract(
         if reason not in violations:
             violations.append(str(reason))
 
+    inert_summary_exact_forecast_config_keys = {
+        "exact_forecast_baseline_blend_weights",
+        "exact_forecast_baseline_gain_scales",
+        "exact_forecast_baseline_proposal_mode",
+        "exact_forecast_baseline_step_refine_rounds",
+        "exact_forecast_density_curvature_weight",
+        "exact_forecast_density_excursion_over_weight",
+        "exact_forecast_density_excursion_under_weight",
+        "exact_forecast_density_sign_lag_weight",
+        "exact_forecast_density_slope_weight",
+        "exact_forecast_doublon_scale_floor",
+        "exact_forecast_drive_harmonic_weight",
+        "exact_forecast_energy_curvature_weight",
+        "exact_forecast_energy_excursion_over_weight",
+        "exact_forecast_energy_excursion_rel_tolerance",
+        "exact_forecast_energy_excursion_under_weight",
+        "exact_forecast_energy_slope_weight",
+        "exact_forecast_energy_total_scale_floor",
+        "exact_forecast_fidelity_loss_tol",
+        "exact_forecast_guardrail_mode",
+        "exact_forecast_include_tangent_secant_proposal",
+        "exact_forecast_primary_density_scale_floor",
+        "exact_forecast_primary_density_target_mode",
+        "exact_forecast_site_occupations_scale_floor",
+        "exact_forecast_staggered_scale_floor",
+        "exact_forecast_tangent_secant_signed_energy_lead_limit",
+        "exact_forecast_tangent_secant_trust_radius",
+        "exact_forecast_total_occupation_error_increase_tol",
+        "exact_forecast_tracking_doublon_error_weight",
+        "exact_forecast_tracking_energy_total_error_weight",
+        "exact_forecast_tracking_fidelity_defect_weight",
+        "exact_forecast_tracking_horizon_steps",
+        "exact_forecast_tracking_horizon_weights",
+        "exact_forecast_tracking_primary_density_error_weight",
+        "exact_forecast_tracking_site_occupations_error_weight",
+        "exact_forecast_tracking_staggered_error_weight",
+        "exact_forecast_veto_count",
+    }
+
     summary_reference_mode = _strict_contract_string(summary_map.get("reference_mode", "off")).lower()
     reference_reference_mode = _strict_contract_string(reference_map.get("reference_mode", "off")).lower()
     summary_controller_exact_input_mode = _strict_contract_string(
@@ -1198,6 +1237,19 @@ def strict_qpu_faithful_decision_contract(
         _violate("summary.uses_future_exact_forecast_for_decision=true")
     if reference_uses_future_forecast:
         _violate("reference.uses_future_exact_forecast_for_decision=true")
+    summary_forecast_guardrail_mode = _strict_contract_string(
+        summary_map.get("exact_forecast_guardrail_mode", "off")
+    ).lower()
+    try:
+        summary_forecast_veto_count = int(summary_map.get("exact_forecast_veto_count", 0) or 0)
+    except Exception:
+        summary_forecast_veto_count = 0
+        _violate("summary.exact_forecast_veto_count=non_integer")
+    summary_exact_forecast_decision_active = bool(
+        summary_uses_future_forecast
+        or summary_forecast_guardrail_mode not in {"", "off", "none", "null", "false"}
+        or summary_forecast_veto_count > 0
+    )
 
     try:
         summary_exact_decisions = int(summary_map.get("exact_decision_checkpoints", 0) or 0)
@@ -1218,6 +1270,11 @@ def strict_qpu_faithful_decision_contract(
         } and _strict_contract_meaningful(value):
             _violate(f"summary.{key_text}=active")
         if key_text.startswith("exact_forecast_") and _strict_contract_meaningful(value):
+            if (
+                key_text in inert_summary_exact_forecast_config_keys
+                and not summary_exact_forecast_decision_active
+            ):
+                continue
             _violate(f"summary.{key_text}=present")
 
     row_backends: list[str] = []

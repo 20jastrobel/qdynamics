@@ -20,6 +20,7 @@ from pipelines.static_adapt.algebraic_metadata import (
     AlgebraicMetadataError,
     GeneratorAlgebraicExpansion,
     SerializedPauliExpansionTerm,
+    algebraic_lane_quota_pressure_budgets,
     assign_lane,
     build_exact_expansion_index,
     build_pair_metadata,
@@ -178,6 +179,82 @@ def test_lane_assignment_allows_disjoint_coexistence_and_approx_forces_mix() -> 
     assert assign_lane(n_disj=2, n_flat=0, n_curv=0, n_approx=0) == LANE_DISJ
     assert assign_lane(n_flat=1, n_curv=1, n_disj=0, n_approx=0) == LANE_MIX
     assert assign_lane(n_flat=1, n_curv=0, n_disj=0, n_approx=1) == LANE_MIX
+
+
+def test_algebraic_lane_quota_pressure_budgets_preserve_or_relax_lane_coverage() -> None:
+    records = [
+        {"candidate_pool_index": 0, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 10.0},
+        {"candidate_pool_index": 1, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 9.0},
+        {"candidate_pool_index": 2, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 8.0},
+        {"candidate_pool_index": 3, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 7.0},
+        {"candidate_pool_index": 4, "position_id": 0, "algebraic_lane": LANE_CURV, "simple_score": 6.0},
+        {"candidate_pool_index": 5, "position_id": 0, "algebraic_lane": LANE_DISJ, "simple_score": 5.0},
+        {"candidate_pool_index": 6, "position_id": 0, "algebraic_lane": LANE_MIX, "simple_score": 4.0},
+    ]
+
+    coverage = algebraic_lane_quota_pressure_budgets(
+        records,
+        cap=4,
+        score_key="simple_score",
+        threshold=0.0,
+        pressure=1.0,
+    )
+    assert sum(coverage.values()) == 4
+    assert all(coverage[lane] == 1 for lane in (LANE_FLAT, LANE_CURV, LANE_DISJ, LANE_MIX))
+
+    relaxed = algebraic_lane_quota_pressure_budgets(
+        records,
+        cap=4,
+        score_key="simple_score",
+        threshold=0.0,
+        pressure=0.25,
+    )
+    assert sum(relaxed.values()) == 4
+    assert relaxed[LANE_FLAT] == 4
+    assert all(relaxed[lane] == 0 for lane in (LANE_CURV, LANE_DISJ, LANE_MIX))
+    for lane in (LANE_FLAT, LANE_CURV, LANE_DISJ, LANE_MIX):
+        available = sum(1 for row in records if row["algebraic_lane"] == lane)
+        assert relaxed[lane] <= available
+
+    tail_ranked = algebraic_lane_quota_pressure_budgets(
+        [
+            {"candidate_pool_index": 10, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 10.0},
+            {"candidate_pool_index": 11, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 1.0},
+            {"candidate_pool_index": 12, "position_id": 0, "algebraic_lane": LANE_CURV, "simple_score": 9.0},
+            {"candidate_pool_index": 13, "position_id": 0, "algebraic_lane": LANE_DISJ, "simple_score": 8.0},
+        ],
+        cap=3,
+        score_key="simple_score",
+        threshold=0.0,
+        pressure=0.25,
+    )
+    assert tail_ranked[LANE_FLAT] == 1
+    assert tail_ranked[LANE_CURV] == 1
+    assert tail_ranked[LANE_DISJ] == 1
+    assert tail_ranked[LANE_MIX] == 0
+
+
+def test_phase1_lane_shortlist_records_refills_after_frontier_underfill() -> None:
+    records = [
+        {"candidate_pool_index": 0, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 10.0},
+        {"candidate_pool_index": 1, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 9.0},
+        {"candidate_pool_index": 2, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 8.0},
+        {"candidate_pool_index": 3, "position_id": 0, "algebraic_lane": LANE_FLAT, "simple_score": 7.0},
+        {"candidate_pool_index": 4, "position_id": 0, "algebraic_lane": LANE_CURV, "simple_score": 6.0},
+    ]
+
+    selected = phase1_lane_shortlist_records(
+        records,
+        score_key="simple_score",
+        threshold=0.0,
+        cap=4,
+        frontier_ratio=0.95,
+        lane_budgets={LANE_FLAT: 4, LANE_CURV: 0, LANE_DISJ: 0, LANE_MIX: 0},
+        tie_break_score_key="simple_score",
+    )
+
+    assert len(selected) == 4
+    assert [row["candidate_pool_index"] for row in selected] == [0, 1, 2, 3]
 
 
 def test_phase1_lane_shortlist_records_preserves_lane_frontier_geometry_order() -> None:

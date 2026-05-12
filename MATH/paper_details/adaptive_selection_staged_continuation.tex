@@ -686,82 +686,10 @@ n_{\mathrm{approx}}(r;t)=0,
 \] Thus commutation determines a categorical lane; it does not multiply
 the Phase-1 score.
 
-The following continuous commutation summaries are retained only as
-telemetry, lane-budget descriptors, appendix ablations, or deterministic
-tie metadata. Let \(\varepsilon_{\mathrm{alg}}>0\) be the small
-denominator stabilizer used in algebraic ratios. For a
-candidate-position record \(r=(m,p)\), define \[
-\begin{aligned}
-\operatorname{local\_comm\_degree}(r)
-&:=
-\frac{
-\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
-\Omega_{mn}\mathsf C_{mn}
-}{
-\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
-\Omega_{mn}+\varepsilon_{\mathrm{alg}}
-},\\[1mm]
-\operatorname{local\_noncomm\_degree}(r)
-&:=
-\frac{
-\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
-\Omega_{mn}(1-\mathsf C_{mn})
-}{
-\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
-\Omega_{mn}+\varepsilon_{\mathrm{alg}}
-},\\[1mm]
-\operatorname{noncomm\_bridge\_score}(r)
-&:=
-\operatorname{clip}_{[0,1]}\!\left(
-\frac{
-\#\{(a,b):a\neq b,\ a,b\in\mathcal N_{\mathrm{loc}}(m),\
-\mathsf C_{ab}=1,\ \mathsf C_{ma}=0,\ \mathsf C_{mb}=0\}
-}{
-\#\{(a,b):a\neq b,\ a,b\in\mathcal N_{\mathrm{loc}}(m),\ \mathsf C_{ab}=1\}
-+\varepsilon_{\mathrm{alg}}
-}
-\right),\\[1mm]
-\operatorname{flat\_cluster\_saturation}(r;t)
-&:=
-\sum_{j\in\mathcal O_t}
-\mathbf 1[c(m_j)=c(m)]\,\mathbf 1[\Omega_{m_jm}=1].
-\end{aligned}
-\] The corresponding implementation-independent record fields are
-\(\operatorname{comm\_cluster\_id}\),
-\(\operatorname{local\_comm\_degree}\),
-\(\operatorname{local\_noncomm\_degree}\),
-\(\operatorname{noncomm\_bridge\_score}\), and
-\(\operatorname{flat\_cluster\_saturation}\). These fields do not define
-the canonical Phase-1, Phase-2, or Phase-3 score multipliers.
-
-For continuity with the retired continuous-prior route, let
-\(\mathcal J_{\mathrm{rec}}(t)\) be the newest protected or active
-scaffold coordinates considered by the selector, with recency weights
-\(\omega_{j,t}\ge0\), and let
-\(q_{0.9}^{\mathrm{cluster}}(t):=\operatorname{Quantile}_{0.9}\bigl(\{\operatorname{flat\_cluster\_saturation}(u;t):u\in\mathcal R_k(t)\}\bigr)\)
-on the current phase-input record family. The retired telemetry
-quantities are \[
-\begin{aligned}
-\rho_{\mathrm{nc}}^{\mathrm{rec}}(r;t)
-&:=
-\frac{
-\sum_{j\in\mathcal J_{\mathrm{rec}}(t)}
-\omega_{j,t}\,\Omega_{m_jm}\,(1-\mathsf C_{m_jm})
-}{
-\sum_{j\in\mathcal J_{\mathrm{rec}}(t)}
-\omega_{j,t}\,\Omega_{m_jm}+\varepsilon_{\mathrm{alg}}
-},\\[1mm]
-\pi_{\mathrm{flat}}(r;t)
-&:=
-\operatorname{clip}_{[0,1]}\!\left(
-\frac{\operatorname{flat\_cluster\_saturation}(r;t)}{
-q_{0.9}^{\mathrm{cluster}}(t)+\varepsilon_{\mathrm{alg}}}
-\right).
-\end{aligned}
-\] These quantities may describe lane budgets or support supplemental
-diagnostics, but they do not multiply \(S_{1,\mathrm{rank}}\),
-\(S_{2,\mathrm{geom}}\), or \(S_{3,\mathrm{geom}}\) in the canonical
-selector.
+Continuous commutation averages and bridge summaries are not part of the
+canonical selector. They are defined only in Appendix 11-S for
+telemetry, lane-budget diagnostics, prune-risk bookkeeping, and ablation
+studies.
 
 The selection doctrine is local: do not reward noncommutation globally.
 Do not penalize consecutive commuting generators merely because they
@@ -858,8 +786,54 @@ define \[
 \qquad
 \mathcal A_{1,\ell}(t):=\{r\in\mathcal R_{1,\ell}(t):S_{1,\mathrm{rank}}(r;t)\ge \tau_1(t)\}.
 \] Let \(B_{1,\ell}(t)\in\mathbb N\) be the Phase-1 shortlist budget
-assigned to lane \(\ell\). Order the records in
-\(\mathcal A_{1,\ell}(t)\) as \[
+assigned to lane \(\ell\). The default lane-budget doctrine is
+asymmetric. The mixed lane receives protected exposure because mixed can
+mean unresolved or approximate algebraic evidence rather than weak
+evidence. For \(\mathcal R_{1,\mathrm{mix}}(t)\neq\varnothing\), define
+\[
+\bar f_{\mathrm{approx}}^{\mathrm{mix}}(t)
+:=
+\frac{
+\sum_{r\in\mathcal R_{1,\mathrm{mix}}(t)} n_{\mathrm{approx}}(r;t)
+}{
+\sum_{r\in\mathcal R_{1,\mathrm{mix}}(t)}
+\left[n_{\mathrm{flat}}(r;t)+n_{\mathrm{curv}}(r;t)+n_{\mathrm{disj}}(r;t)+n_{\mathrm{approx}}(r;t)\right]
+\varepsilon
+}.
+\] A canonical protected mixed budget is \[
+B_{1,\mathrm{mix}}(t)
+:=
+\min\!\left\{
+B_{1,\mathrm{mix}}^{\max},
+B_{1,\mathrm{mix}}^{\min}
++
+\left\lceil
+\kappa_{\mathrm{mix}}\,
+\bar f_{\mathrm{approx}}^{\mathrm{mix}}(t)\,
+B_1^{\mathrm{short}}(t)
+\right\rceil
+\right\},
+\qquad
+B_{1,\mathrm{mix}}^{\min}\ge 1.
+\] Thus approximate metadata can increase mixed-lane exposure, but it
+does not increase any record's score. The disjoint lane has the
+complementary default: it receives modest Phase-1 exposure because
+support-disjoint commutation is not redundancy evidence, but it is often
+less locally corrective than overlapping flat or curvature evidence. A
+typical default satisfies \[
+B_{1,\mathrm{disj}}^{\min}
+\le
+B_{1,\mathrm{flat}}^{\min},
+\qquad
+B_{1,\mathrm{disj}}^{\min}
+\le
+B_{1,\mathrm{curv}}^{\min},
+\] while still keeping \(B_{1,\mathrm{disj}}^{\min}>0\) whenever
+disjoint exploration is enabled. These lane budgets control exposure
+only; records inside every lane are still ordered by
+\(S_{1,\mathrm{rank}}\).
+
+Order the records in \(\mathcal A_{1,\ell}(t)\) as \[
 r_{\ell,(1)}^{(1)},\dots,r_{\ell,(M_\ell)}^{(1)},
 \qquad
 s_{\ell,j}^{(1)}(t):=S_{1,\mathrm{rank}}\!\left(r_{\ell,(j)}^{(1)};t\right),
@@ -917,15 +891,20 @@ inherited record carries its Phase-1 lane label \[
 \ell\in\mathfrak L.
 \] For \(r=(m,p)\), let \(W(r;t)\subseteq\{1,\dots,n+1\}\) denote the
 inherited overlap window attached to \(r\). In the present three-phase
-architecture this window enters the Phase-2 selector authoritatively
-only through overlap against the current horizontal tangent family; the
-same inherited window is then carried forward to Phase 3, where
+architecture this window enters the Phase-2 selector through the Fubini
+tangent span of the current horizontal tangent family; the same
+inherited window is then carried forward to Phase 3, where
 reduced-window elimination and final reranking are
 performed.\footnote{Here $p$ indexes the cut after $U_p$. Thus $U_{>p}:=U_K\cdots U_{p+1}$ and $U_{\le p}:=U_p\cdots U_1$, and insertion at cut $p$ means $ |\psi_r(\alpha)\rangle = U_{>p}e^{-i\alpha A_m}U_{\le p}|\psi_0\rangle = U_K\cdots U_{p+1}\,e^{-i\alpha A_m}\,U_p\cdots U_1|\psi_0\rangle $. So the new generator is inserted between $U_p$ and $U_{p+1}$.}
 
 Reusing the record-local insertion objects already introduced in Phase
-1, let \(|d_r^{(2)}\rangle:=-\widetilde A_r^2|\psi\rangle\) and
-\(\chi_r:=\operatorname{clip}\!\left(1-\frac{z_\alpha\,\sigma_r}{|g_r|+\varepsilon_g},0,1\right)\).\footnote{Let $\widehat g(r)$ denote the empirical gradient estimator for record $r=(m,p)$ obtained from $N_r$ independent shot-level repetitions. If $X^{(r)}_1,\dots,X^{(r)}_{N_r}$ are the repetition-level gradient samples, then $\widehat g(r):=\frac{1}{N_r}\sum_{i=1}^{N_r} X^{(r)}_i$ and $\sigma_r:=\operatorname{SE}\!\big[\widehat g(r)\big]=\sqrt{\operatorname{Var}\!\big(\widehat g(r)\big)}$. Under independent repetitions, $\operatorname{Var}\!\big(\widehat g(r)\big)=\frac{\operatorname{Var}\!\big(X^{(r)}_1\big)}{N_r}$, so in practice one estimates $\sigma_r\approx \frac{s_r}{\sqrt{N_r}}$, where $s_r$ is the sample standard deviation of the repetition-level gradients. Thus $\sigma_r$ is the standard error of the mean gradient estimate, not the sample standard deviation itself.}
+1, let \(|d_r^{(2)}\rangle:=-\widetilde A_r^2|\psi\rangle\). The
+gradient estimator uncertainty is already accounted for through the
+lower-confidence gradient
+\(g_{\mathrm{lcb}}(r)=\max\{|g_r|-z_\alpha\sigma_r,0\}\), so the live
+Phase-2 and Phase-3 scores do not include an additional multiplicative
+confidence
+factor.\footnote{Let $\widehat g(r)$ denote the empirical gradient estimator for record $r=(m,p)$ obtained from $N_r$ independent shot-level repetitions. If $X^{(r)}_1,\dots,X^{(r)}_{N_r}$ are the repetition-level gradient samples, then $\widehat g(r):=\frac{1}{N_r}\sum_{i=1}^{N_r} X^{(r)}_i$ and $\sigma_r:=\operatorname{SE}\!\big[\widehat g(r)\big]=\sqrt{\operatorname{Var}\!\big(\widehat g(r)\big)}$. Under independent repetitions, $\operatorname{Var}\!\big(\widehat g(r)\big)=\frac{\operatorname{Var}\!\big(X^{(r)}_1\big)}{N_r}$, so in practice one estimates $\sigma_r\approx \frac{s_r}{\sqrt{N_r}}$, where $s_r$ is the sample standard deviation of the repetition-level gradients. Thus $\sigma_r$ is the standard error of the mean gradient estimate, not the sample standard deviation itself.}
 For phase-dependent shot allocation in later phases, define \[
 u_{\sigma,k}(t):=
 \operatorname{clip}\!\left(
@@ -940,50 +919,54 @@ are evaluated using \(N_{\mathrm{shot},2}(t)\), and in Phase 3 the pair
 \((g_r,\sigma_r)\) is inherited from the Phase-II raw geometry carried
 by the surviving records.
 
-The raw geometric quantities are \[
+The raw Phase-2 tangent-span quantities are \[
 \begin{aligned}
 F_{\mathrm{raw}}(r)&:=\langle \tau_r,\tau_r\rangle+\varepsilon_F,
 \qquad \varepsilon_F>0,\\
+(Q_r^{(2)})_{ij}
+&:=
+\Re\langle \tau_i,\tau_j\rangle,
+\qquad i,j\in W(r;t),\\
+(q_r^{(2)})_i
+&:=
+\Re\langle \tau_i,\tau_r\rangle,
+\qquad i\in W(r;t),\\
+z_r^{(2)}
+&:=
+\frac{(q_r^{(2)})^\top
+\bigl(Q_r^{(2)}+\lambda_{2,\mathrm{nov}}I\bigr)^{-1}
+q_r^{(2)}}
+{F_{\mathrm{raw}}(r)},
+\qquad \lambda_{2,\mathrm{nov}}>0,\\
 \mathcal N_2(r;t)
-&:=1-\max_{j\in W(r;t)}
-\frac{\left|\langle d_r|Q_\psi|\partial_{\theta_j}\psi\rangle\right|}
-{\sqrt{F_{\mathrm{raw}}(r)}}
-\frac{1}{\sqrt{\langle \partial_{\theta_j}\psi|Q_\psi|\partial_{\theta_j}\psi\rangle+\varepsilon_F}},\\
+&:=\operatorname{clip}_{[0,1]}\!\left(1-z_r^{(2)}\right),\\
 h_r&:=2\Re\!\left(\langle d_r|H|d_r\rangle+\langle \psi|H|d_r^{(2)}\rangle\right),\\
 \Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)
 &:=\max_{|\alpha|\le \rho/\sqrt{F_{\mathrm{raw}}(r)}}
 \left[g_{\mathrm{lcb}}(r)|\alpha|-\frac12\max\bigl(h_r,0\bigr)\alpha^2\right].
 \end{aligned}
-\] Here \(F_{\mathrm{raw}}(r)\) is the raw tangent norm,
-\(\mathcal N_2(r;t)\) is the restored Phase-2 novelty score, \(h_r\) is
+\] Here \(F_{\mathrm{raw}}(r)\) is the raw candidate tangent norm,
+\(Q_r^{(2)}\) is the inherited-window Fubini Gram matrix, \(q_r^{(2)}\)
+is the candidate-to-window tangent covariance vector,
+\(\mathcal N_2(r;t)\) is the raw Phase-2 span-novelty score, \(h_r\) is
 the raw local curvature, and
 \(\Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)\) is the raw trust-region
 gain before reduced-window
-elimination.\footnote{Phase-II novelty is intentionally a cheap pairwise screen against individual inherited tangents. It can miss span-level redundancy, because a candidate may have small overlap with each single tangent while still lying substantially in their joint span. The reduced-window Phase-III geometry is therefore the authoritative span-aware novelty check.}
+elimination.\footnote{The archaic Phase-II root used the pairwise proxy $1-\max_{j\in W(r;t)}|\langle\tau_j,\tau_r\rangle|/(\|\tau_j\|\,\|\tau_r\|)$. That proxy is retained only as a cheap diagnostic or fallback in implementations that do not materialize $Q_r^{(2)}$. It is not the canonical manuscript novelty factor, because pairwise low overlap can miss collective span redundancy.}
 
 The authoritative Phase-II score is \[
-\begin{aligned}
-S_{2,\mathrm{geom}}(r;t)
-&:=
-\frac{\Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)\,\chi_r\,\mathcal N_2(r;t)}{1+K_2(r;t)},\\[1mm]
-\Gamma_{2,\mathrm{geom}}(r;t)
-&:=
-\mathbf 1\!\left[
-\Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)\,\chi_r\,\mathcal N_2(r;t)
-\ge \tau_{2,\mathrm{geom}}(t)
-\right],\\[1mm]
 S_2(r;t)
-&:=
-S_{2,\mathrm{geom}}(r;t),
+:=
+\frac{\Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)\,\mathcal N_2(r;t)}{1+K_2(r;t)},
 \qquad r\in\mathcal R_2.
-\end{aligned}
 \] Thus Phase II remains the raw geometric selector stage: it restores
-directional discrimination beyond insertion-drop alone, damps that
-geometry when the candidate direction is poorly resolved against its own
-gradient noise, and filters the Phase-1 survivors before any
-reduced-window refit quantity is made authoritative. Commutation no
-longer modifies the Phase-2 score; it only supplies the inherited lane
-label whose current usefulness is tested by Phase-2 geometry.
+directional discrimination beyond insertion-drop alone, uses the
+lower-confidence trust-region gain to handle gradient noise, tests
+candidate independence against the inherited tangent span, and filters
+the Phase-1 survivors before any reduced-window refit quantity is made
+authoritative. Commutation no longer modifies the Phase-2 score; it only
+supplies the inherited lane label whose current usefulness is tested by
+Phase-2 geometry.
 
 For continuity with the older local-refit notation, retain the auxiliary
 windowed drop \[
@@ -1009,7 +992,7 @@ M_{2,\ell}(t):=|\mathcal R_{2,\ell}(t)|.
 \] If \(M_{2,\ell}(t)>0\), order \(\mathcal R_{2,\ell}(t)\) as \[
 r_{\ell,(1)}^{(2)},\dots,r_{\ell,(M_{2,\ell})}^{(2)},
 \qquad
-s_{\ell,j}^{(2)}(t):=S_{2,\mathrm{geom}}\!\left(r_{\ell,(j)}^{(2)};t\right),
+s_{\ell,j}^{(2)}(t):=S_2\!\left(r_{\ell,(j)}^{(2)};t\right),
 \] with
 \(s_{\ell,1}^{(2)}(t)\ge s_{\ell,2}^{(2)}(t)\ge\cdots\ge s_{\ell,M_{2,\ell}}^{(2)}(t)\),
 ties resolved by \(\prec\). The default lane-health statistic is the
@@ -1061,8 +1044,8 @@ floor and an intra-lane closeness rule, \[
 :=
 \left\{
 r\in\mathcal R_{2,\ell}(t):
-S_{2,\mathrm{geom}}(r;t)\ge\tau_2(t),\
-S_{2,\mathrm{geom}}(r;t)\ge \eta_{2,\ell}^{\mathrm{in}}(t)s_{\ell,1}^{(2)}(t)
+S_2(r;t)\ge\tau_2(t),\
+S_2(r;t)\ge \eta_{2,\ell}^{\mathrm{in}}(t)s_{\ell,1}^{(2)}(t)
 \right\},
 \] where \(0\le\eta_{2,\ell}^{\mathrm{in}}(t)\le1\). Let
 \(B_{2,\ell}(t)\in\mathbb N\) be the Phase-2 budget assigned to lane
@@ -1070,7 +1053,7 @@ S_{2,\mathrm{geom}}(r;t)\ge \eta_{2,\ell}^{\mathrm{in}}(t)s_{\ell,1}^{(2)}(t)
 \mathcal S_{2,\ell}(t)
 :=
 \begin{cases}
-\operatorname{Top}_{B_{2,\ell}(t)}\!\left(S_{2,\mathrm{geom}};\mathcal A_{2,\ell}(t)\right),
+\operatorname{Top}_{B_{2,\ell}(t)}\!\left(S_2;\mathcal A_{2,\ell}(t)\right),
 &
 \Gamma_{2,\ell}^{\mathrm{live}}(t)=1,\\[1mm]
 \varnothing,
@@ -1100,9 +1083,9 @@ gain}\label{reduced-window-geometry-curvature-and-trust-region-gain}}
 Phase 3 starts from the Phase-II raw quantities \(\tau_r\), \(g_r\),
 \(h_r\), \(g_{\mathrm{lcb}}(r)\), \(F_{\mathrm{raw}}(r)\), and
 \(\mathcal N_2(r;t)\), then refines them using the inherited refit
-window. The coarse novelty score \(\mathcal N_2(r;t)\) is not recomputed
-here; instead the candidate direction is reduced against the inherited
-window before the expensive rerank surface is formed.
+window. The raw span-novelty score \(\mathcal N_2(r;t)\) is not
+recomputed here; instead the candidate direction is reduced against the
+inherited window before the expensive rerank surface is formed.
 
 \hypertarget{refit-window-reduced-geometry-and-phase-3-record-family}{%
 \subsubsection{11.4.2 Refit window, reduced geometry, and Phase-3 record
@@ -1158,23 +1141,12 @@ adjust.\footnote{Equivalently, the reduction mixes tangent-space geometry with t
 
 The authoritative Phase-3 rerank score is the reduced-window geometric
 score alone: \[
-\begin{aligned}
-S_{3,\mathrm{geom}}(r;t)
-&:=
-\frac{\Delta E_{\mathrm{TR}}(r)\,\chi_r\,\mathcal N_3(r;t)}{1+K_3(r;t)},\\[1mm]
-\Gamma_{3,\mathrm{geom}}(r;t)
-&:=
-\mathbf 1\!\left[
-\Delta E_{\mathrm{TR}}(r)\,\chi_r\,\mathcal N_3(r;t)
-\ge \tau_{3,\mathrm{geom}}(t)
-\right],\\[1mm]
 S_3(r;t)
-&:=
-S_{3,\mathrm{geom}}(r;t),
+:=
+\frac{\Delta E_{\mathrm{TR}}(r)\,\mathcal N_3(r;t)}{1+K_3(r;t)},
 \qquad r\in\mathcal R_3(t).
-\end{aligned}
 \] Thus Phase 3 is geometry-authoritative: the reduced-window
-trust-region gain, gradient confidence, reduced novelty, and phase-local
+lower-confidence trust-region gain, reduced novelty, and phase-local
 burden determine the final rank. The inherited lane label
 \(\ell_3(r;t):=\ell_2(r;t)\), commutation telemetry, operator-family
 labels, and motif descriptors may be logged, may inform future
@@ -1216,6 +1188,17 @@ commutation, and related proxy features may still be used as optional
 prescreens, but they are not part of the principled batching law below.
 Assume throughout that \(\mathcal S_3(t)\neq\varnothing\); otherwise no
 Phase-3 batch is formed.
+
+Disjoint support plays a different role in batching than it plays in
+Phase 1. The relation \(\Omega_{mn}=0\) is not a Phase-1 redundancy
+signal and does not by itself justify a large exploratory shortlist
+budget. However, after two records have survived Phase 2 and Phase 3
+geometry, support-disjoint structure is favorable batching evidence: it
+suggests lower structural conflict, weaker direct measurement overlap,
+and a better chance that the two reduced directions can be co-admitted
+without destructive local interference. Thus disjoint records receive
+modest protected exposure before geometry, but may become preferred
+low-conflict batch partners after geometry has validated them.
 
 Near-degenerate shell and structural feasibility: let
 \(s_t(r):=S_3(r;t)\) and
@@ -1598,42 +1581,43 @@ branch we suppress the branch label. Let
 immediately before the accepted Phase-3 payload \(\mathcal A_t^\star\)
 is applied, and let \((\mathcal O_t^+,\theta_t^+,E_t^+)\) be the
 committed post-admission state after the ordinary local refit on that
-same branch has completed. The admitted-step gain is
-\(\Delta_{\mathrm{adm}}(t):=E_t^- - E_t^+\).
-
-Each committed coordinate of \(\mathcal O_t^+\) carries the metadata \[
-(m_j,\iota_j,r_j,\mathfrak c_j,\kappa_j,c_j,a_j^{\mathrm{launch}},\{a_j(q)\}_{q\le t},
-\operatorname{comm\_cluster\_id}_j,
-\operatorname{local\_comm\_degree}_j,
-\operatorname{local\_noncomm\_degree}_j,
+same branch has completed. The admitted-step gain is \[
+\Delta_{\mathrm{adm}}(t):=E_t^- - E_t^+,
+\qquad
+\mathcal J_t:=\{1,\dots,n_t^+\}.
+\] Each committed coordinate \(j\in\mathcal J_t\) carries the
+operational metadata \[
+(m_j,\iota_j,r_j,\mathfrak c_j,\kappa_j,c_j(t),\{a_j(q)\}_{q\le t},
 \operatorname{noncomm\_bridge\_score}_j,
-\operatorname{flat\_cluster\_saturation\_at\_admission}_j,
-\operatorname{recovery\_class}_j).
-\] These fields are, respectively, the generator label \(m_j\),
-branch-local admission step \(\iota_j\), admission record \(r_j\),
-generator-family or motif class \(\mathfrak c_j:=\mathfrak c(G_j)\),
-stored selector burden \(\kappa_j:=K_3(r_j;\iota_j)\), prune-cooldown
-counter \(c_j(t)\in\{0,1,\dots,c_{\mathrm{cool}}\}\), optional launch
-amplitude \(a_j^{\mathrm{launch}}\), transported normalized amplitude
-history, the static commutation-cluster label, local commuting and
-noncommuting degrees, noncommuting-bridge score, flat-cluster saturation
-at admission, and the prune-test recovery class. The recovery class is
+\operatorname{recovery\_class}_j),
+\] where \(m_j\) is the generator label, \(\iota_j\) is the branch-local
+admission step, \(r_j\) is the admission record, \(\mathfrak c_j\) is
+the generator-family or motif class, \(\kappa_j:=K_3(r_j;\iota_j)\) is
+the stored selector burden, \(c_j(t)\) is the prune-cooldown counter,
+\(a_j(q)\) is the transported normalized amplitude history,
+\(\operatorname{noncomm\_bridge\_score}_j\) is the static bridge-risk
+telemetry, and \(\operatorname{recovery\_class}_j\) is the auditable
+prune outcome. Optional algebraic telemetry such as commuting-cluster
+labels, local commutation degrees, and flat-cluster saturation may be
+stored with the coordinate, but it is not part of the main deletion
+authority below.
+
+The normalized amplitude history is \[
+a_j(q):=
+\frac{\left|\operatorname{wrap}_{\mathfrak c_j}\theta_j(q)\right|}
+{s_{\mathfrak c_j}+\varepsilon_s},
+\] using the principal-angle wrap for periodic rotation coordinates and
+the identity for nonperiodic coordinates. The recovery class is
 initially unset, \[
 \operatorname{recovery\_class}_j\in
 \{\varnothing,\mathrm{flat\_redundant},\mathrm{curvature\_compensated},\mathrm{failed}\},
-\] and is set only after a prune trial so that each pruning decision is
-auditable after the run. Here \(t_{\mathrm{first}}(m_j)\) denotes the
-first time the generator \(m_j\) was ever seen in the run, and \[
-a_j(q):=
-\frac{\left|\operatorname{wrap}_{\mathfrak c_j}\theta_j(q)\right|}
-{s_{\mathfrak c_j}+\varepsilon_s}
-\] uses the principal-angle wrap for periodic rotation coordinates and
-the identity for nonperiodic coordinates.
+\] and is set only after a prune trial.
 
-The corrected static-ADAPT prune doctrine is a prune-recoverability
-ladder. The target object is not whether coordinate \(j\) is small; it
-is whether the scaffold with \(j\) deleted can recover the same
-variational energy after the surviving coordinates compensate: \[
+The target object is not whether coordinate \(j\) is small; it is
+whether the scaffold with \(j\) deleted can recover the same variational
+energy after the surviving coordinates compensate. With
+\(\mathcal O_{t,-j}^+\) denoting the scaffold obtained by deleting
+\(j\), define \[
 \boxed{
 \delta E_j^\star(t)
 :=
@@ -1642,59 +1626,58 @@ E(\mathcal O_{t,-j}^+,\xi)
 -
 E(\mathcal O_t^+,\theta_t^+).
 }
-\] The old inactive-coordinate implication is only one sufficient case,
-\[
-|\theta_j|\approx0
+\] Small amplitude is only one sufficient-looking nomination signal, \[
+|\theta_{t,j}|\approx0
 \Longrightarrow
 \delta E_j^\star(t)\approx0,
-\] but the empirically important class is broader: \[
+\qquad
 \delta E_j^\star(t)\approx0
 \not\Longrightarrow
-|\theta_j|\approx0.
-\] Thus ADAPT prune pressure must increase opportunity, candidate
-breadth, and remove-refit breadth; it must not weaken final safety. The
-ladder is asymmetric with the time-dynamics law: \[
-\begin{aligned}
-\text{time dynamics:}\qquad
-&\text{Schur is a live cached McLachlan geometric object},\\
-\text{static ADAPT:}\qquad
-&\text{Schur is a local quadratic idealization of recoverability}.
-\end{aligned}
-\] Use the maturity-increasing pressure law \[
-\lambda_{\mathrm{prune}}(t)
-:=
-\lambda_{\mathrm{prune}}^{\min}
-+(\lambda_{\mathrm{prune}}^{\max}-\lambda_{\mathrm{prune}}^{\min})g_t,
-\qquad
-0\le \lambda_{\mathrm{prune}}^{\min}\le \lambda_{\mathrm{prune}}^{\max}.
-\] Let \[
-\Delta_{\mathrm{scr}}(t)
-:=
-\max\!\bigl(
-\tau_{\mathrm{use},t},
-\operatorname{EWMA}_{\mathrm{recent}}(\Delta_{\mathrm{adm}}),
-\Delta_{\mathrm{num}}
-\bigr),
-\qquad
-\Delta_{\mathrm{scr}}^{\mathrm{noise}}(t)
-:=
-\bigl(1+u_{\sigma,3}(t)\bigr)\Delta_{\mathrm{scr}}(t),
-\] and \[
-\mathrm{SNR}_{\mathrm{adm}}(t)
-:=
-\frac{\Delta_{\mathrm{adm}}(t)}
-{\Delta_{\mathrm{scr}}^{\mathrm{noise}}(t)+\varepsilon}.
-\] Prune may open after an accepted admission, but that is no longer the
-only admissible cadence. It is also natural after a no-admit plateau, at
-scheduled compression checkpoints, and at the terminal scaffold. Let
+|\theta_{t,j}|\approx0.
+\] Thus prune pressure may increase opportunity, candidate breadth, and
+remove-refit breadth, but it must not weaken final safety. The
+branch-local prune chain is \[
+\boxed{
+\mathcal J_t
+\to
+\mathcal M_t
+\to
+\mathcal N_1(t)
+\to
+\{W_j^{[s]}(t)\}_{s=0}^{4}
+\to
+\Gamma_j^{\mathrm{proj},[s]}(t)
+\to
+\mathcal C_{\mathrm{trial}}(t)
+\to
+\mathsf D_j^{[s,N]}
+\to
+\operatorname{commit}/\operatorname{rollback}.
+}
+\] Here \(\mathcal M_t\) is the mature deletion-target universe,
+\(\mathcal N_1(t)\) is the cheap deletion-target nomination set,
+\(W_j^{[s]}(t)\) are surviving-coordinate refit windows for a fixed
+target \(j\), \(\Gamma_j^{\mathrm{proj},[s]}\) is an optional cached
+geometry screen, \(\mathcal C_{\mathrm{trial}}(t)\) is the capped set
+sent to exact remove-refit, and \(\mathsf D_j^{[s,N]}\) is the
+confidence-controlled decision. No amplitude score, commutation
+relation, cached projection, or Schur surrogate deletes a coordinate by
+itself.
+
+\hypertarget{prune-0-permission-maturity-and-protected-coordinates}{%
+\paragraph{Prune 0: permission, maturity, and protected
+coordinates}\label{prune-0-permission-maturity-and-protected-coordinates}}
+
+Prune may open after an accepted admission, after a no-admit plateau, at
+scheduled compression checkpoints, or at the terminal scaffold. Let
 \(\mathcal T_{\mathrm{chk}}\subseteq\mathbb N\) be the scheduled
 checkpoint set, let \(\operatorname{Plateau}_t\) mean that no useful
 admission has survived the current controller patience window, and let
 \(\operatorname{StableRefit}_t\) mean that the latest local refit
-completed without optimizer or numerical failure. The prune permission
-gate is \[
+completed without optimizer or numerical failure. The permission gate is
+\[
 \begin{aligned}
-\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)
+\Gamma_{\mathrm{prune}}^{\mathrm{perm}}(t)
 &:=
 \mathbf 1[|\mathcal O_t^+|\ge 2]\,
 \mathbf 1[\operatorname{StableRefit}_t]\,
@@ -1710,34 +1693,72 @@ t\in\mathcal T_{\mathrm{chk}}
 t=t_{\mathrm{terminal}}
 ].
 \end{aligned}
-\] Thus prune is a compression lane for mature scaffolds and plateaued
-scaffolds, not merely a cleanup after a weak latest admission.
+\] The scale used later for prune tolerance is \[
+\Delta_{\mathrm{scr}}(t)
+:=
+\max\!\bigl(
+\tau_{\mathrm{use},t},
+\operatorname{EWMA}_{\mathrm{recent}}(\Delta_{\mathrm{adm}}),
+\Delta_{\mathrm{num}}
+\bigr).
+\] A scalar prune-pressure signal may schedule candidate caps, window
+fractions, and cached-screen thresholds. For example, with normalized
+pressure \(\bar\lambda_{\mathrm{pr}}(t)\in[0,1]\), one may set \[
+Q_{\mathrm{pr}}(t)
+:=
+\left\lceil
+Q_{\mathrm{pr}}^{\min}+
+(Q_{\mathrm{pr}}^{\max}-Q_{\mathrm{pr}}^{\min})\bar\lambda_{\mathrm{pr}}(t)
+\right\rceil,
+\] \[
+\rho_s(t)
+:=
+\operatorname{clip}_{[0,1]}\!\left(
+\rho_s^{\min}+(\rho_s^{\max}-\rho_s^{\min})\bar\lambda_{\mathrm{pr}}(t)
+\right),
+\qquad s=1,\dots,4,
+\] and may tighten or relax \(\tau_F^{\mathrm{pr}}(t)\) and
+\(\tau_{\mathrm{Schur}}^{\mathrm{pr}}(t)\) according to the scheduled
+compression policy. This pressure changes what is worth testing; it does
+not change the final deletion authority.
 
 Newly admitted coordinates are protected for \(\ell_{\mathrm{protect}}\)
-admitted steps via
-\(\mathcal P_{\mathrm{protect}}(t):=\{\,j:\ t-\iota_j<\ell_{\mathrm{protect}}\,\}\).
-Let \(s_j^{\mathrm{stag}}(t)\) denote the branch-local \(t\)-indexed
-lift of the earlier coordinate stagnation indicator \(s_j^{(m)}\), with
-larger values meaning less recent parameter motion and therefore greater
-local stagnation, and let \(\operatorname{age}_{j,t}:=t-\iota_j\). The
-mature prune-eligible set is \[
+admitted steps, \[
+\mathcal P_{\mathrm{protect}}(t)
+:=
+\{j\in\mathcal J_t:t-\iota_j<\ell_{\mathrm{protect}}\}.
+\] Let \(\operatorname{age}_{j,t}:=t-\iota_j\), and let
+\(s_j^{\mathrm{stag}}(t)\) be the branch-local coordinate stagnation
+indicator, with larger values meaning less recent parameter motion. The
+mature deletion-target universe is \[
+\boxed{
 \mathcal M_t
 :=
 \Bigl\{
-j:\ 
+ j\in\mathcal J_t:
 \operatorname{age}_{j,t}\ge a_{\min},
-\ 
-j\notin\mathcal P_{\mathrm{protect}}(t),
-\ 
-c_j(t)=0
+\ j\notin\mathcal P_{\mathrm{protect}}(t),
+\ c_j(t)=0
 \Bigr\}.
-\] Hence prune eligibility is branch-local and conservative: old enough,
-not recently admitted, and not under temporary cooldown. Staleness
-affects cheap nomination through \(R_j^{\mathrm{cheap}}\), not hard
-eligibility.
+}
+\] Prune eligibility is therefore branch-local and conservative: old
+enough, not recently admitted, and not under temporary cooldown.
+Staleness affects cheap nomination through a normalized feature, not
+through hard eligibility.
 
-Cheap nomination is a recoverability prior, not a deletion decision.
-Define late-window activity, motion, and stationarity summaries \[
+\hypertarget{prune-1-cheap-deletion-target-nomination-and-pairwise-compensator-evidence}{%
+\paragraph{Prune 1: cheap deletion-target nomination and pairwise
+compensator
+evidence}\label{prune-1-cheap-deletion-target-nomination-and-pairwise-compensator-evidence}}
+
+Prune 1 has two outputs. First, it nominates deletion targets that are
+cheap enough to test. Second, it records pairwise evidence that Prune 2
+uses to build compensator windows. Let \(\mathcal H_t\) be the recent
+time-history region of accepted or refit states used for empirical
+co-motion estimates. This is a time-index region, not a coordinate refit
+window.
+
+Define activity, motion, and stationarity summaries \[
 \widetilde A_j(t)
 :=
 \frac{A_j^{\mathrm{late}}(t)}{A_{\mathrm{ref}}+\varepsilon_A},
@@ -1748,373 +1769,437 @@ Define late-window activity, motion, and stationarity summaries \[
 \qquad
 \widetilde G_j(t)
 :=
-\frac{|g_j^{\mathrm{late}}(t)|}{G_{\mathrm{ref}}+\varepsilon_G},
-\] where \(A_j^{\mathrm{late}}\) is an EWMA or windowed mean of
-\(|\theta_j|\), \(V_j^{\mathrm{late}}\) is a windowed parameter-motion
-scale, and \(g_j^{\mathrm{late}}\) is a cached gradient or stationarity
-signal. Compensability is measured from historical coordinate co-motion
-and, when available, tangent overlap: \[
-\boxed{
-C_j^{\mathrm{comp}}(t)
+\frac{|g_j^{\mathrm{late}}(t)|}{G_{\mathrm{ref}}+\varepsilon_G}.
+\] Here \(A_j^{\mathrm{late}}\) is an EWMA or windowed mean of the
+normalized amplitude history, \[
+A_j^{\mathrm{late}}(t)
 :=
-\max_{i\ne j}
-\left\{
-|\operatorname{corr}_W(\theta_j,\theta_i)|,\,
-|\operatorname{corr}_W(g_j,g_i)|,\,
-|\operatorname{corr}_W(\Delta\theta_j,\Delta\theta_i)|
-\right\},
+\operatorname{EWMA}_{q\in\mathcal H_t} a_j(q),
+\] \(V_j^{\mathrm{late}}\) is a recent parameter-motion scale, and
+\(g_j^{\mathrm{late}}\) is a cached gradient or stationarity signal.
+Define normalized burden, age, and staleness features by \[
+\widetilde\kappa_j(t):=\frac{\kappa_j}{\kappa_{\mathrm{ref}}+\varepsilon_\kappa},
+\qquad
+z_j^{\mathrm{age}}(t):=\operatorname{norm}(\operatorname{age}_{j,t}),
+\qquad
+z_j^{\mathrm{stale}}(t):=\operatorname{norm}(s_j^{\mathrm{stag}}(t)).
+\] For \(i\ne j\), define the pairwise historical co-motion score \[
+\boxed{
+C_{ij}^{\mathrm{hist}}(t)
+:=
+\max\!\left\{
+|\operatorname{corr}_{\mathcal H_t}(\theta_j,\theta_i)|,
+|\operatorname{corr}_{\mathcal H_t}(g_j,g_i)|,
+|\operatorname{corr}_{\mathcal H_t}(\Delta\theta_j,\Delta\theta_i)|
+\right\}.
 }
-\] and, if tangent data are already cached, \[
+\] If tangent data are current and cached, define the pairwise
+tangent-overlap score \[
 \boxed{
-C_j^{\mathrm{tan}}(t)
+C_{ij}^{\mathrm{tan}}(t)
 :=
-\max_{i\ne j}
 \frac{
-\left|\operatorname{Re}\langle\bar T_j,\bar T_i\rangle\right|
+\left|\operatorname{Re}\langle\bar\tau_j,\bar\tau_i\rangle\right|
 }{
-\|\bar T_j\|_2\,\|\bar T_i\|_2+\varepsilon_T
-}.
+\|\bar\tau_j\|_2\,\|\bar\tau_i\|_2+\varepsilon_T
+},
 }
-\] Define
-\(C_{ij}^{\mathrm{hist}}(t):=\max\{|\operatorname{corr}_W(\theta_j,\theta_i)|,|\operatorname{corr}_W(g_j,g_i)|,|\operatorname{corr}_W(\Delta\theta_j,\Delta\theta_i)|\}\)
-and
-\(C_{ij}^{\mathrm{tan}}(t):=\frac{|\operatorname{Re}\langle\bar T_j,\bar T_i\rangle|}{\|\bar T_j\|_2\,\|\bar T_i\|_2+\varepsilon_T}\)
-when tangent data are cached. Let \(\mathcal J_{\mathrm{down}}(j;t)\) be
-the recent downstream or later-in-order scaffold coordinates used to
-estimate whether deleting \(j\) would remove a noncommuting bridge. The
-commutation-aware nomination features are \[
+\] where \(\bar\tau_i:=Q_{\psi_t}\partial_{\theta_i}|\psi_t\rangle\) is
+the horizontal tangent at the current post-admission state. If tangent
+data are unavailable or stale, set \(C_{ij}^{\mathrm{tan}}(t)=0\). The
+combined pairwise compensability evidence is \[
 \boxed{
-C_j^{\mathrm{comm}}(t)
+E_{ij}^{\mathrm{corr}}(t)
 :=
-\max_{i\ne j}
-\left\{
-\mathbf 1[\Omega_{m_im_j}=1]\,\mathbf 1[\mathsf C_{m_im_j}=1]\,
-\max\!\big(C_{ij}^{\mathrm{hist}}(t),C_{ij}^{\mathrm{tan}}(t)\big)
-\right\},
+\max\!\left(C_{ij}^{\mathrm{hist}}(t),C_{ij}^{\mathrm{tan}}(t)\right).
+}
+\] The static algebraic metadata are the support-overlap bit
+\(\Omega_{m_i m_j}\), the bare-commutation bit \(\mathsf C_{m_i m_j}\),
+and the exactness tag \(\mathsf q_{m_i m_j}\). Define the pairwise
+algebraic evidence bits \[
+\boxed{
+E_{ij}^{\mathrm{flat}}
+:=
+\mathbf 1[\Omega_{m_i m_j}=1]\,
+\mathbf 1[\mathsf C_{m_i m_j}=1]\,
+\mathbf 1[\mathsf q_{m_i m_j}=\mathrm{exact}],
+}
+\] \[
+\boxed{
+E_{ij}^{\mathrm{curv}}
+:=
+\mathbf 1[\Omega_{m_i m_j}=1]\,
+\mathbf 1[\mathsf C_{m_i m_j}=0]\,
+\mathbf 1[\mathsf q_{m_i m_j}=\mathrm{exact}],
 }
 \] and \[
+\boxed{
+E_{ij}^{\mathrm{disj}}
+:=
+\mathbf 1[\Omega_{m_i m_j}=0]\,
+\mathbf 1[\mathsf C_{m_i m_j}=1]\,
+\mathbf 1[\mathsf q_{m_i m_j}=\mathrm{exact}].
+}
+\] The disjoint commuting bit is telemetry or batching context only. It
+is not flat-sector redundancy evidence.
+
+Aggregate features for cheap deletion-target ranking are \[
+C_j^{\mathrm{comp}}(t)
+:=
+\max_{i\in\mathcal J_t\setminus\{j\}}E_{ij}^{\mathrm{corr}}(t),
+\] \[
+C_j^{\mathrm{tan}}(t)
+:=
+\max_{i\in\mathcal J_t\setminus\{j\}}C_{ij}^{\mathrm{tan}}(t),
+\qquad
+C_j^{\mathrm{comm}}(t)
+:=
+\max_{i\in\mathcal J_t\setminus\{j\}}E_{ij}^{\mathrm{flat}}E_{ij}^{\mathrm{corr}}(t).
+\] Let
+\(\mathcal J_{\mathrm{down}}(j;t)\subseteq\mathcal J_t\setminus\{j\}\)
+be the recent downstream or later-in-order scaffold coordinates used to
+estimate whether deleting \(j\) would remove a noncommuting bridge.
+Define \[
 \boxed{
 B_j^{\mathrm{bridge}}(t)
 :=
 \operatorname{clip}_{[0,1]}\!\left(
 \operatorname{noncomm\_bridge\_score}_j
-+\frac{1}{|\mathcal J_{\mathrm{down}}(j;t)|+\varepsilon}
-\sum_{i\in\mathcal J_{\mathrm{down}}(j;t)}
-\Omega_{m_im_j}(1-\mathsf C_{m_im_j})
++
+\frac{
+\sum_{i\in\mathcal J_{\mathrm{down}}(j;t)}E_{ij}^{\mathrm{curv}}
+}{
+|\mathcal J_{\mathrm{down}}(j;t)|+\varepsilon
+}
 \right).
 }
-\] Here \(C_j^{\mathrm{comm}}\) is high when nearby support-overlapping
-commuting scaffold coordinates are plausible compensators, while
-\(B_j^{\mathrm{bridge}}\) is high when \(j\) has noncommuting-bridge
-centrality or strongly noncommutes with recent downstream scaffold
-coordinates. These are ranking and risk features, not hard prune gates.
-The local weights \(w_{\mathrm{comm}}\) and \(w_{\mathrm{bridge}}\) are
-bounded realizations of the emitted policy weights
-\(\beta_{\mathrm{comm\_recover}}\) and
-\(\beta_{\mathrm{bridge\_protect}}\), respectively. The cheap
-recoverability-prior score is \[
+\] Here \(C_j^{\mathrm{comp}}\), \(C_j^{\mathrm{tan}}\), and
+\(C_j^{\mathrm{comm}}\) make deletion easier to nominate, while
+\(B_j^{\mathrm{bridge}}\) protects bridge-like targets by raising their
+cheap deletion score. The bridge feature is a risk feature for the
+target \(j\), not a compensator-window definition.
+
+The cheap recoverability-prior score is \[
 \boxed{
+\begin{aligned}
 R_j^{\mathrm{cheap}}(t)
 :=
-w_A\widetilde A_j
-+
-w_V\widetilde V_j
-+
-w_G\widetilde G_j
--
-w_C C_j^{\mathrm{comp}}
--
-w_T C_j^{\mathrm{tan}}
--
-w_{\mathrm{comm}}C_j^{\mathrm{comm}}
-+
-w_{\mathrm{bridge}}B_j^{\mathrm{bridge}}
--
-w_{\kappa}\widetilde\kappa_j
--
-w_{\mathrm{age}}z_j^{\mathrm{age}}
--
-w_{\mathrm{stale}}z_j^{\mathrm{stale}}.
+&\ w_A\widetilde A_j
++w_V\widetilde V_j
++w_G\widetilde G_j
+-w_C C_j^{\mathrm{comp}}
+-w_T C_j^{\mathrm{tan}}
+-w_{\mathrm{comm}}C_j^{\mathrm{comm}}\\
+&+w_{\mathrm{bridge}}B_j^{\mathrm{bridge}}
+-w_{\kappa}\widetilde\kappa_j
+-w_{\mathrm{age}}z_j^{\mathrm{age}}
+-w_{\mathrm{stale}}z_j^{\mathrm{stale}}.
+\end{aligned}
 }
-\] Here \(\widetilde\kappa_j\), \(z_j^{\mathrm{age}}\), and
-\(z_j^{\mathrm{stale}}\) are normalized selector-burden, age, and
-stagnation features. Low \(R_j^{\mathrm{cheap}}\) means ``try deleting
-this,'' not ``delete this.'' Small angle and amplitude collapse are
-therefore just components of local activity evidence; they are not hard
-gates.
+\] Low \(R_j^{\mathrm{cheap}}\) means
+\texttt{try\ testing\ this\ target,\textquotesingle{}\textquotesingle{}\ not}delete
+this target.'\,' Define the cheap-score order by \[
+j_1\preceq_{\mathrm{cheap}} j_2
+\Longleftrightarrow
+R_{j_1}^{\mathrm{cheap}}(t)\le R_{j_2}^{\mathrm{cheap}}(t),
+\] with deterministic ties resolved by the fixed scaffold order.
 
-Prune pressure controls nomination cadence and ranking, not final
-safety. Let \[
-Q_{\mathrm{pr}}(t):=
-\left\lceil
-Q_{\mathrm{pr}}^{\min}+
-(Q_{\mathrm{pr}}^{\max}-Q_{\mathrm{pr}}^{\min})g_t
-\right\rceil.
-\] The initial nomination set is \[
+The pure amplitude/activity-collapse lane is \[
 \boxed{
-\mathcal P_t^{(0)}
+\mathcal P_{\mathrm{amp}}(t)
+:=
+\left\{
+ j\in\mathcal M_t:
+\widetilde A_j(t)\le\tau_A^{\mathrm{pr}}(t),
+\ \widetilde V_j(t)\le\tau_V^{\mathrm{pr}}(t),
+\ \widetilde G_j(t)\le\tau_G^{\mathrm{pr}}(t)
+\right\}.
+}
+\] The broader cheap recoverability-prior lane is \[
+\boxed{
+\mathcal P_{\mathrm{cheap}}(t)
 :=
 \operatorname{Bottom}_{Q_{\mathrm{pr}}(t)}
 \left(
 R_j^{\mathrm{cheap}}(t);
-j\in\mathcal M_t
+\ j\in\mathcal M_t
 \right).
 }
-\] Thus a non-small but highly compensable coordinate can reach the
-trial layer.
+\] Prune 1 ends with the cheap deletion-target nomination set \[
+\boxed{
+\mathcal N_1(t)
+:=
+\mathcal P_{\mathrm{amp}}(t)
+\cup
+\mathcal P_{\mathrm{cheap}}(t).
+}
+\] The same pairwise evidence used to rank cheap nominees now constructs
+the surviving-coordinate compensator windows.
 
-The ideal local quadratic Schur model remains the target geometry, not
-the default measured object. Near a locally refit point, \[
-E(\theta+\delta\theta)
-\approx
-E(\theta)+g^\top\delta\theta+\frac12\delta\theta^\top H\delta\theta,
-\qquad
-g\approx0.
-\] For a deleted block \(B\) and compensator set \(C=[n]\setminus B\),
-deletion imposes \(\delta\theta_B=-\theta_B\), and the local compensated
-quadratic cost is \[
-\boxed{
-\widehat{\delta E}_{B,\mathrm{Schur}}
-:=
-\frac12\theta_B^\top
-\left(
-H_{BB}
--
-H_{BC}(H_{CC}+\lambda I)^+H_{CB}
-\right)
-\theta_B.
-}
-\] For one coordinate, \[
-\boxed{
-\widehat{\delta E}_{j,\mathrm{Schur}}
-:=
-\frac12\theta_j^2
-\left(
-H_{jj}
--
-H_{jC}(H_{CC}+\lambda I)^+H_{Cj}
-\right).
-}
-\] If a cheap Hessian surrogate \(\widetilde H_t\) already exists, it
-may define a Schur surrogate ladder over the typed nested windows used
-below: \[
-\boxed{
-\widehat{\delta E}_{j,\mathrm{Schur}}^{[s]}(t)
-:=
-\frac12\theta_{t,j}^2
-\left[
-\widetilde H_{jj}
--
-\widetilde H_{jW_j^{[s]}}
-\left(
-\widetilde H_{W_j^{[s]}W_j^{[s]}}+\lambda I
-\right)^+
-\widetilde H_{W_j^{[s]}j}
-\right].
-}
-\] The same cache also exposes a commutation-aware split, \[
-\begin{aligned}
-\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{comm}}(t)
-&:=
-\frac12\theta_{t,j}^2
-\left[
-\widetilde H_{jj}
--
-\widetilde H_{jW_{\mathrm{comm}}(j)}
-\left(
-\widetilde H_{W_{\mathrm{comm}}(j)W_{\mathrm{comm}}(j)}+\lambda I
-\right)^+
-\widetilde H_{W_{\mathrm{comm}}(j)j}
-\right],\\[1mm]
-\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{curv}}(t)
-&:=
-\frac12\theta_{t,j}^2
-\left[
-\widetilde H_{jj}
--
-\widetilde H_{j(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))}
-\left(
-\widetilde H_{(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))}+\lambda I
-\right)^+
-\widetilde H_{(W_{\mathrm{comm}}(j)\cup W_{\mathrm{nc}}(j))j}
-\right].
-\end{aligned}
-\] If \(\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{comm}}\) is
-already small, the deletion has low-risk flat-sector Schur evidence. If
-only \(\widehat{\delta E}_{j,\mathrm{Schur}}^{\mathrm{curv}}\) is small,
-the deletion has higher-risk curvature-mediated evidence and must
-escalate. If neither is small, reject or defer. This split avoids
-measurement-heavy ablation while preserving the distinction between
-flat-sector compensation and noncommuting reparameterization. For
-positive semidefinite \(\widetilde H_t+\lambda I\), \[
-\widehat{\delta E}_{j,\mathrm{Schur}}^{[0]}
-\ge
-\widehat{\delta E}_{j,\mathrm{Schur}}^{[1]}
-\ge
-\cdots
-\ge
-\widehat{\delta E}_{j,\mathrm{Schur}}^{[M]}.
-\] This is optional simulation or quasi-Newton evidence. The default
-static-ADAPT trial is the remove-refit ladder below.
+\hypertarget{prune-2-typed-compensator-windows-and-cached-fubinischur-screens}{%
+\paragraph{Prune 2: typed compensator windows and cached Fubini--Schur
+screens}\label{prune-2-typed-compensator-windows-and-cached-fubinischur-screens}}
 
-When the live implementation does maintain such a surrogate, its
-authority is strictly ranking, compensator-window selection, and shot
-allocation. It is not the deletion certificate. The true static prune
-objective remains \[
-\boxed{
-\delta E_B^\star(t)
-:=
-\min_{\xi\in\Theta_{\mathcal O_t^{(-B)}}}
-E(\mathcal O_t^{(-B)},\xi)
--
-E(\mathcal O_t,\theta_t^+).
-}
-\] A quasi-Newton surrogate may estimate the compensated deletion cost
-\[
-\boxed{
-\widetilde q_B^{[s]}(t)
-:=
-\frac12\theta_B^\top
-\left[
-\widetilde H_{BB}
--
-\widetilde H_{BW_B^{[s]}}
-\left(
-\widetilde H_{W_B^{[s]}W_B^{[s]}}+\lambda I
-\right)^+
-\widetilde H_{W_B^{[s]}B}
-\right]
-\theta_B,
-}
-\] over block analogues of the typed compensator windows defined below,
-\[
-\varnothing=W_B^{[0]}\subset W_B^{[1]}\subset\cdots\subset W_B^{[M_B]}
-\subseteq [n]\setminus B.
-\] For positive semidefinite \(\widetilde H_t\), the sequence should be
-monotone nonincreasing as the compensator window grows. Nonmonotonicity
-is a health failure of the surrogate--noise, indefiniteness, staleness,
-or bad scaling--and may downgrade the surrogate to weak ranking evidence
-only.
+For each mature coordinate \(j\in\mathcal M_t\), define the
+surviving-coordinate universe \[
+I_{-j}:=\mathcal J_t\setminus\{j\},
+\] identified with the coordinates of \(\mathcal O_{t,-j}^+\) after the
+obvious index shift. A compensator window is a subset of \(I_{-j}\); it
+contains surviving amplitudes allowed to refit after \(j\) is removed.
+These windows are not nomination lanes.
 
-A concrete surrogate cache should use damped, metric-scaled quasi-Newton
-updates. With \[
-s_\ell:=\theta_{\ell+1}-\theta_\ell,
-\qquad
-y_\ell:=g_{\ell+1}-g_\ell,
-\] accept a raw secant pair only when \[
-s_\ell^\top y_\ell
-\ge
-\eta_{\mathrm{curv}}\|s_\ell\|\,\|y_\ell\|.
-\] Otherwise use Powell damping \[
-\widetilde y_\ell
+The typed compensator pools are constructed from the Prune-1 pairwise
+evidence: \[
+\boxed{
+W_{\mathrm{comm}}(j;t)
 :=
-\beta_\ell y_\ell+(1-\beta_\ell)\widetilde H_\ell s_\ell
-\] or skip the update. The BFGS update is then \[
-\widetilde H_{\ell+1}
-=
-\widetilde H_\ell
--
-\frac{\widetilde H_\ell s_\ell s_\ell^\top\widetilde H_\ell}
-{s_\ell^\top\widetilde H_\ell s_\ell+\varepsilon}
-+
-\frac{\widetilde y_\ell\widetilde y_\ell^\top}
-{s_\ell^\top\widetilde y_\ell+\varepsilon},
-\] followed by symmetrization, positive-semidefinite projection, and
-ridge: \[
-\widetilde H_t
-\leftarrow
-\Pi_{\succeq0}\!\left(\frac{\widetilde H_t+\widetilde H_t^\top}{2}\right)
-+
-\lambda_H I.
-\] Because ansatz coordinates are not canonical, the safer cache is
-maintained in metric coordinates \[
-M_t:=\Re(\bar T_t^\dagger\bar T_t)+\epsilon_M I,\qquad
-M_t=L_t^\top L_t,\qquad
-z=L_t(\theta-\theta_t),
-\] then mapped back by \[
-\widetilde H_\theta=L_t^\top\widetilde H_z L_t.
-\] After append or prune, the cache must be embedded or reset with
-scaffold identity metadata; new coordinates begin with diagonal
-curvature until enough accepted secant evidence exists.
-
-Thus the static-ADAPT controller chain is \[
-\boxed{
-\text{cheap/stale/activity screen}
-\to
-\text{surrogate Schur ranking}
-\to
-\text{surrogate-selected remove-refit window}
-\to
-\text{shot-controlled energy confirmation}
-\to
-\text{commit or rollback}.
+\{i\in I_{-j}:E_{ij}^{\mathrm{flat}}=1\},
 }
-\] The final confidence-controlled accept rule remains \[
+\] \[
 \boxed{
-\widehat{\delta E}_B^{[s,N]}
-+
-z_\alpha\widehat\sigma_B^{[s,N]}
-\le
-\Delta_{\mathrm{pr}}^{\mathrm{tol}}(t).
-}
-\] The surrogate may increase prune pressure intelligently; it may not
-replace remove-refit energy safety.
-
-For each \(j\in\mathcal P_t^{(0)}\), let \(\mathcal O_{t,-j}^+\) denote
-the scaffold obtained from \(\mathcal O_t^+\) by deleting coordinate
-\(j\), and let \((\theta_t^+)_{-j}\) be \(\theta_t^+\) with the same
-entry removed. Define the retained-index universe
-\(I_{-j}:=\{1,\dots,n_t^+\}\setminus\{j\}\), identified with the
-coordinates of \(\mathcal O_{t,-j}^+\) after the obvious index shift.
-The typed compensator pools are \[
-\begin{aligned}
-W_{\mathrm{comm}}(j)
-&:=\{i\in I_{-j}:\Omega_{m_im_j}=1,\ \mathsf C_{m_im_j}=1\},\\
 W_{\mathrm{corr}}(j;t)
-&:=\{i\in I_{-j}:i\text{ is historically correlated with }j\text{ by amplitude motion, gradient motion, or tangent overlap}\},\\
-W_{\mathrm{nc}}(j)
-&:=\{i\in I_{-j}:\Omega_{m_im_j}=1,\ \mathsf C_{m_im_j}=0\},\\
-W_{\mathrm{age}}(j;t)
-&:=\{i\in I_{-j}:i\text{ is retained by the maturity/old-coordinate rule}\}.
-\end{aligned}
-\] For any pool \(W\subseteq I_{-j}\), write \(W^\rho\) for the first
-\(\lceil \rho |W|\rceil\) records under the fixed compensator priority
-order for that pool, with \(\rho\in[0,1]\). Use the typed nested
-compensating refit ladder \[
-\boxed{
-\varnothing=W_j^{[0]}
-\subset
-W_j^{[1]}
-\subset
-W_j^{[2]}
-\subset
-W_j^{[3]}
-\subset
-W_j^{[4]}
-\subseteq I_{-j},
+:=
+\{i\in I_{-j}:E_{ij}^{\mathrm{corr}}(t)\ge\tau_{\mathrm{corr}}^{\mathrm{pr}}(t)\},
 }
-\] with \[
-\begin{aligned}
-W_j^{[0]}&:=\varnothing,
-&&\text{frozen deletion only},\\
-W_j^{[1]}&:=W_{\mathrm{comm}}^{\rho_1}(j),
-&&\text{local commuting compensators only},\\
-W_j^{[2]}&:=W_{\mathrm{comm}}^{\rho_2}(j)\cup W_{\mathrm{corr}}^{\rho_2}(j;t),
-&&\text{commuting plus correlated compensators},\\
-W_j^{[3]}&:=W_{\mathrm{comm}}^{\rho_3}(j)\cup W_{\mathrm{corr}}^{\rho_3}(j;t)\cup W_{\mathrm{nc}}^{\rho_3}(j),
-&&\text{previous rungs plus noncommuting compensators},\\
-W_j^{[4]}&:=W_j^{[3]}\cup W_{\mathrm{age}}^{\rho_4}(j;t)\cup W_{\mathrm{term}}(j;t),
-&&\text{scheduled full or broad terminal window}.
-\end{aligned}
+\] \[
+\boxed{
+W_{\mathrm{nc}}(j;t)
+:=
+\{i\in I_{-j}:E_{ij}^{\mathrm{curv}}=1\},
+}
+\] and \[
+\boxed{
+W_{\mathrm{age}}(j;t)
+:=
+\{i\in I_{-j}:\operatorname{age}_{i,t}\ge a_{\mathrm{comp}},\ i\notin\mathcal P_{\mathrm{protect}}(t)\}.
+}
+\] Thus \(W_{\mathrm{comm}}\) is the exact overlapping commuting pool,
+\(W_{\mathrm{corr}}\) is the empirical or tangent-correlated pool,
+\(W_{\mathrm{nc}}\) is the overlapping noncommuting pool, and
+\(W_{\mathrm{age}}\) is the broad old-coordinate pool. Support-disjoint
+commuting coordinates do not enter \(W_{\mathrm{comm}}\).
+
+For a pool \(P(j;t)\subseteq I_{-j}\), write \(T_\rho(P,p)\) for the top
+\(\lceil \rho |P|\rceil\) coordinates under priority score
+\(p_{ij}(t)\), with deterministic ties. A conservative choice is \[
+p_{ij}^{\mathrm{comm}}(t):=E_{ij}^{\mathrm{flat}}\bigl(\varepsilon_{\mathrm{comm}}+E_{ij}^{\mathrm{corr}}(t)\bigr),
+\qquad
+p_{ij}^{\mathrm{corr}}(t):=E_{ij}^{\mathrm{corr}}(t),
+\] \[
+p_{ij}^{\mathrm{nc}}(t):=E_{ij}^{\mathrm{curv}}E_{ij}^{\mathrm{corr}}(t),
+\qquad
+p_i^{\mathrm{age}}(t):=z_i^{\mathrm{age}}(t)+z_i^{\mathrm{stale}}(t).
+\] Define truncated pools, for example, \[
+W_{\mathrm{comm}}^{\rho}(j;t):=T_\rho(W_{\mathrm{comm}},p^{\mathrm{comm}}),
+\] and analogously for \(W_{\mathrm{corr}}^\rho\),
+\(W_{\mathrm{nc}}^\rho\), and \(W_{\mathrm{age}}^\rho\).
+
+The nested refit ladder is recursive: \[
+\boxed{W_j^{[0]}(t):=\varnothing,}
+\] \[
+\boxed{W_j^{[1]}(t):=W_{\mathrm{comm}}^{\rho_1}(j;t),}
+\] \[
+\boxed{W_j^{[2]}(t):=W_j^{[1]}(t)\cup W_{\mathrm{comm}}^{\rho_2}(j;t)\cup W_{\mathrm{corr}}^{\rho_2}(j;t),}
+\] \[
+\boxed{W_j^{[3]}(t):=W_j^{[2]}(t)\cup W_{\mathrm{nc}}^{\rho_3}(j;t),}
+\] \[
+\boxed{W_j^{[4]}(t):=W_j^{[3]}(t)\cup W_{\mathrm{age}}^{\rho_4}(j;t)\cup W_{\mathrm{term}}(j;t).}
 \] Here \(0\le\rho_1\le\rho_2\le\rho_3\le\rho_4\le1\), and
 \(W_{\mathrm{term}}(j;t)\subseteq I_{-j}\) is the optional broad
-terminal or scheduled-compression window; terminal compression may set
-\(W_{\mathrm{term}}(j;t)=I_{-j}\). Recovery before opening
-\(W_{\mathrm{nc}}\) is classified as flat-sector redundancy. Recovery
-only after opening noncommuting compensators is classified as
-curvature-compensated recovery: it may be valid, but it is higher risk
-because the surviving scaffold uses frame-rotating directions to
-compensate for the deleted coordinate.
+terminal or scheduled-compression window. The recursion guarantees \[
+\varnothing=W_j^{[0]}(t)
+\subseteq
+W_j^{[1]}(t)
+\subseteq
+W_j^{[2]}(t)
+\subseteq
+W_j^{[3]}(t)
+\subseteq
+W_j^{[4]}(t)
+\subseteq I_{-j}.
+\] Rungs \(s\le2\) are frozen, flat-sector, or correlated recovery
+attempts. Rungs \(s\ge3\) have opened noncommuting or broad compensators
+and therefore are curvature-compensated unless the first accepted rung
+occurred earlier.
+
+Before launching an expensive exact remove-refit trial, a branch may
+apply a cached Fubini--Schur screen. Let \[
+\operatorname{valid}_{j}^{\mathrm{cache},[s]}(t)
+:=
+\operatorname{valid}_{j}^{\mathrm{cache}}(W_j^{[s]}(t);t)
+\] mean that the cached tangent-overlap and Hessian/Schur blocks for
+coordinate \(j\) were evaluated at the current branch state
+\((\mathcal O_t^+,\theta_t^+)\) and for the same rung window
+\(W_j^{[s]}(t)\). If this validity flag is zero, the projected screen
+for that rung abstains; stale geometry cannot authorize a prune trial.
+
+For nonempty \(W\subseteq I_{-j}\), define \[
+\bigl(Q_j(W;t)\bigr)_{ik}
+:=
+\operatorname{Re}\langle \bar\tau_i,\bar\tau_k\rangle,
+\qquad
+\bigl(q_j(W;t)\bigr)_i
+:=
+\operatorname{Re}\langle \bar\tau_i,\bar\tau_j\rangle,
+\] for \(i,k\in W\), and \[
+F_j(t):=\operatorname{Re}\langle\bar\tau_j,\bar\tau_j\rangle+\varepsilon_F.
+\] With \(\lambda_F>0\), the scale-free tangent residual is \[
+\boxed{
+\rho_j^{\mathrm{tan}}(W;t)
+:=
+\operatorname{clip}_{[0,1]}\!\left(
+1-
+\frac{
+q_j(W;t)^\top\bigl(Q_j(W;t)+\lambda_F I\bigr)^{-1}q_j(W;t)
+}{F_j(t)}
+\right).
+}
+\] The amplitude-scaled Fubini deletion residual is obtained from \[
+\delta_{W,F}^{\star}(j;t)
+:=
+\theta_{t,j}\bigl(Q_j(W;t)+\lambda_F I\bigr)^{-1}q_j(W;t),
+\] \[
+\boxed{
+D_{j\mid W,F}^{2}(t)
+:=
+\theta_{t,j}^2F_j(t)
+-2\theta_{t,j}q_j(W;t)^\top\delta_{W,F}^{\star}(j;t)
++
+\bigl(\delta_{W,F}^{\star}(j;t)\bigr)^\top Q_j(W;t)\delta_{W,F}^{\star}(j;t).
+}
+\] In the unregularized ideal case, \[
+D_{j\mid W,F}^{2}(t)
+=
+\theta_{t,j}^2
+\left(F_j(t)-q_j(W;t)^\top Q_j(W;t)^+q_j(W;t)\right).
+\] Thus \(\rho_j^{\mathrm{tan}}\) is a scale-free tangent-rank
+diagnostic, while \(D_{j\mid W,F}^{2}\) is the state-space prune-screen
+quantity.
+
+For the energy-side screen, let \(H_W(t)\) be the Hessian block on
+\(W\), let \(h_{Wj}(t)\) be the mixed Hessian vector between \(W\) and
+coordinate \(j\), let \(h_{jW}(t):=h_{Wj}(t)^\top\), let
+\(g_W(t):=(g_i(t))_{i\in W}\), and let \(h_{jj}(t)\) be the
+one-coordinate curvature of \(j\). Define \[
+R_j(W;t):=\frac12\left(H_W(t)+H_W(t)^\top\right)+\lambda_H I.
+\] The gradient-aware quadratic deletion-refit surrogate is \[
+\boxed{
+\widehat L_j^{\mathrm{Schur}}(W;t)
+:=
+-g_j(t)\theta_{t,j}
++\frac12h_{jj}(t)\theta_{t,j}^2
+-\frac12
+\bigl(g_W(t)-h_{Wj}(t)\theta_{t,j}\bigr)^\top
+R_j(W;t)^{-1}
+\bigl(g_W(t)-h_{Wj}(t)\theta_{t,j}\bigr).
+}
+\] Near a locally refit state, the curvature-only version is \[
+\widetilde h_j^{(-)}(W;t)
+:=
+h_{jj}(t)-h_{jW}(t)R_j(W;t)^{-1}h_{Wj}(t),
+\] \[
+\boxed{
+L_j^{\mathrm{Schur}}(W;t)
+:=
+\frac12\theta_{t,j}^2\max\{\widetilde h_j^{(-)}(W;t),0\}.
+}
+\] If the branch is not near a stable local refit,
+\(\widehat L_j^{\mathrm{Schur}}\) is the safer nomination proxy; if the
+gradient/Hessian cache is missing or stale, the cached screen abstains
+rather than launching new measurements only for nomination.
+
+For \(s\in\{1,2,3,4\}\), define the rungwise projected screen \[
+\boxed{
+\Gamma_j^{\mathrm{proj},[s]}(t)
+:=
+\mathbf 1[\operatorname{valid}_{j}^{\mathrm{cache},[s]}(t)=1]\,
+\mathbf 1[D_{j\mid W_j^{[s]},F}^{2}(t)\le(\tau_F^{\mathrm{pr}}(t))^2]\,
+\mathbf 1[L_j^{\mathrm{Schur}}(W_j^{[s]};t)\le\tau_{\mathrm{Schur}}^{\mathrm{pr}}(t)].
+}
+\] Set \(\Gamma_j^{\mathrm{proj},[s]}(t)=0\) when
+\(W_j^{[s]}(t)=\varnothing\). The first geometrically passing rung is \[
+\boxed{
+s_{\mathrm{geo}}(j;t)
+:=
+\min\{s\in\{1,2,3,4\}:\Gamma_j^{\mathrm{proj},[s]}(t)=1\},
+}
+\] with \(s_{\mathrm{geo}}(j;t)=\infty\) if no cached rung passes. The
+projected flat and curvature-compensated sets are \[
+\boxed{
+\mathcal C_{\mathrm{flat}}^{\mathrm{proj}}(t)
+:=
+\{j\in\mathcal M_t:s_{\mathrm{geo}}(j;t)\le2\},
+}
+\] \[
+\boxed{
+\mathcal C_{\mathrm{curv}}^{\mathrm{proj}}(t)
+:=
+\{j\in\mathcal M_t:3\le s_{\mathrm{geo}}(j;t)\le4\}.
+}
+\] If only one side of the cache is available, weak geometry lanes may
+also be recorded: \[
+\mathcal P_F(t)
+:=
+\{j\in\mathcal M_t:\exists s,\ \operatorname{valid}_{j}^{\mathrm{cache},[s]}(t)=1,
+\ D_{j\mid W_j^{[s]},F}^{2}(t)\le(\tau_F^{\mathrm{pr}}(t))^2\},
+\] \[
+\mathcal P_{\mathrm{Schur}}(t)
+:=
+\{j\in\mathcal M_t:\exists s,\ \operatorname{valid}_{j}^{\mathrm{cache},[s]}(t)=1,
+\ L_j^{\mathrm{Schur}}(W_j^{[s]};t)\le\tau_{\mathrm{Schur}}^{\mathrm{pr}}(t)\}.
+\] The uncapped trial universe is \[
+\boxed{
+\mathcal U_{\mathrm{trial}}(t)
+:=
+\mathcal N_1(t)
+\cup
+\mathcal C_{\mathrm{flat}}^{\mathrm{proj}}(t)
+\cup
+\mathcal C_{\mathrm{curv}}^{\mathrm{proj}}(t)
+\cup
+\mathcal P_F(t)
+\cup
+\mathcal P_{\mathrm{Schur}}(t).
+}
+\] The capped exact-trial set is \[
+\boxed{
+\mathcal C_{\mathrm{trial}}(t)
+:=
+\operatorname{Top}_{Q_{\mathrm{trial}}(t)}
+\left(\preceq_{\mathrm{pr}};\ j\in\mathcal U_{\mathrm{trial}}(t)\right).
+}
+\] A conservative ordering is lexicographic in \[
+\left(
+\chi_{\mathrm{curv}}(j),
+\ s_{\mathrm{geo}}(j;t),
+\ L_j^{\mathrm{Schur}}(W_j^{[s_{\mathrm{geo}}]};t),
+\ D_{j\mid W_j^{[s_{\mathrm{geo}}]},F}^{2}(t),
+\ R_j^{\mathrm{cheap}}(t)
+\right),
+\] where
+\(\chi_{\mathrm{curv}}(j):=\mathbf 1[s_{\mathrm{geo}}(j;t)\ge3]\), and
+candidates with \(s_{\mathrm{geo}}=\infty\) are ranked by the cheap
+order unless a scheduled compression pass overrides this. In all cases,
+\(\mathcal C_{\mathrm{trial}}\) only selects what to test. It is not a
+prune decision.
+
+Optional cache-maintenance details such as block-prune Schur formulae,
+monotonicity diagnostics, damped BFGS updates, and metric-coordinate
+cache transport are auxiliary. They may improve ranking and shot
+allocation, but they are not part of the deletion certificate.
+
+\hypertarget{prune-3-exact-removerefit-ladder}{%
+\paragraph{Prune 3: exact remove--refit
+ladder}\label{prune-3-exact-removerefit-ladder}}
+
+Prune 3 is the first stage that actually changes the trial scaffold. For
+a candidate \(j\in\mathcal C_{\mathrm{trial}}(t)\), the controller
+deletes \(j\), chooses a typed compensator window \(W_j^{[s]}\), and
+refits only that surviving window while all other coordinates remain
+fixed. The rung \(s\) controls how much compensating freedom is opened:
+\(s=0\) is frozen deletion, \(s=1,2\) are flat-sector or correlated
+recovery attempts, \(s=3\) opens noncommuting compensators, and \(s=4\)
+is the broad terminal or scheduled-compression attempt.
 
 The exact remove-refit ladder is \[
 \boxed{
@@ -2124,7 +2209,7 @@ The exact remove-refit ladder is \[
 \left\{
 E(\mathcal O_{t,-j}^+,\xi):
 \xi_i=((\theta_t^+)_{-j})_i
-\ \forall i\notin W_j^{[s]}
+\ \forall i\notin W_j^{[s]}(t)
 \right\}
 -
 E(\mathcal O_t^+,\theta_t^+),
@@ -2150,11 +2235,8 @@ E(\mathcal O_t^+,\theta_t^+),
 \ge
 \delta E_j^\star(t).
 }
-\] This is the static analogue of a Schur ladder without pretending that
-a full Hessian was measured.
-
-Append and prune use separate refit breadth schedules. Append may shrink
-its inherited old-coordinate fraction with maturity, while prune
+\] Append and prune use separate refit-breadth schedules. Append may
+shrink its inherited old-coordinate fraction with maturity, while prune
 broadens typed compensating windows with maturity: \[
 \rho_W^{\mathrm{app}}(t)\downarrow,
 \qquad
@@ -2167,9 +2249,9 @@ uses the paired remove-refit estimator \[
 \left\{
 \widehat E_N(\mathcal O_{t,-j}^+,\xi):
 \xi_i=((\theta_t^+)_{-j})_i
-\ \forall i\notin W_j^{[s]}
+\ \forall i\notin W_j^{[s]}(t)
 \right\},
-\] and \[
+\] \[
 \boxed{
 \widehat{\delta E}_{j}^{[s,N]}
 :=
@@ -2188,7 +2270,7 @@ difference is estimated directly: \[
 -
 \widehat E_N(\mathcal O_t^+,\theta_t^+)
 \right].
-\] Define the upper and lower confidence bounds \[
+\] The upper and lower confidence bounds are \[
 U_j^{[s,N]}
 :=
 \widehat{\delta E}_{j}^{[s,N]}
@@ -2200,20 +2282,34 @@ L_j^{[s,N]}
 \widehat{\delta E}_{j}^{[s,N]}
 -
 z_\alpha\widehat\sigma_j(s,N).
-\] The recovery tolerance is absolute, shot-aware, and scale-aware, not
-automatically tied to the last admitted gain: \[
+\] These confidence bounds now pass to the final confirmation stage.
+
+\hypertarget{prune-4-shot-confirmation-recovery-class-and-rollback}{%
+\paragraph{Prune 4: shot confirmation, recovery class, and
+rollback}\label{prune-4-shot-confirmation-recovery-class-and-rollback}}
+
+Prune 4 converts the remove-refit trial into a committed deletion or an
+exact rollback. It uses confidence bounds on the paired energy
+regression, a retained admitted-gain guard, and an extra curvature guard
+for any rung that opened noncommuting compensators. Cached projection,
+amplitude collapse, and Schur proxies do not appear as deletion
+certificates here; they have already done their job by choosing which
+trial to spend budget on.
+
+The recovery tolerance is absolute, shot-aware, and scale-aware: \[
 \boxed{
 \Delta_{\mathrm{pr}}^{\mathrm{tol}}(t)
 :=
 \max\!\left(
 \Delta_{\mathrm{num}},
-c_{\mathrm{shot}}\sigma_E(t),
-c_{\mathrm{scr}}\Delta_{\mathrm{scr}}(t),
-\Delta_{\mathrm{chem}},
-c_{\mathrm{rel}}|E_t^+-E_{\mathrm{target}}|
-\right)
+ c_{\mathrm{shot}}\sigma_E(t),
+ c_{\mathrm{scr}}\Delta_{\mathrm{scr}}(t),
+ \Delta_{\mathrm{chem}},
+ c_{\mathrm{rel}}|E_t^+-E_{\mathrm{target}}|
+\right),
 }
-\] dropping unavailable terms from the maximum. Define \[
+\] dropping unavailable terms from the maximum. The retained-gain guard
+is \[
 \Gamma_{\mathrm{ret}}(j,t;s,N)
 :=
 \mathbf 1[\Delta_{\mathrm{adm}}(t)<\Delta_{\mathrm{ret,on}}]
@@ -2229,40 +2325,36 @@ z_\alpha\widehat\sigma_j(s,N)
 \right].
 \] Define the stronger retained-gain guard
 \(\Gamma_{\mathrm{ret}}^{\mathrm{strong}}(j,t;s,N)\) by replacing
-\(\eta_{\mathrm{ret}}\) in \(\Gamma_{\mathrm{ret}}\) with a stricter
-value \(\eta_{\mathrm{ret}}^{\mathrm{strong}}\ge\eta_{\mathrm{ret}}\),
-and let \(\operatorname{CompressionMode}_t\in\{0,1\}\) denote a
-scheduled high-confidence compression pass. For curvature-compensated
-rungs, define the stricter confirmation guard \[
+\(\eta_{\mathrm{ret}}\) with
+\(\eta_{\mathrm{ret}}^{\mathrm{strong}}\ge\eta_{\mathrm{ret}}\). Let
+\(\operatorname{CompressionMode}_t\in\{0,1\}\) denote a scheduled
+high-confidence compression pass. The curvature-compensated guard is \[
 \boxed{
+\begin{aligned}
 \Gamma_{\mathrm{curv}}(j,t;s,N)
 :=
-\mathbf 1[s\le2]
+&\ \mathbf 1[s\le2]
 \vee
 \mathbf 1[N\ge N_{\mathrm{hi}}]
 \vee
 \mathbf 1[s=4]
 \vee
-\mathbf 1\!\left[\frac{|W_j^{[s]}|}{|I_{-j}|+\varepsilon}\ge\rho_{\mathrm{near}}\right]
-\vee
+\mathbf 1\!\left[\frac{|W_j^{[s]}(t)|}{|I_{-j}|+\varepsilon}\ge\rho_{\mathrm{near}}\right]\\
+&\vee
 \mathbf 1\!\left[U_j^{[s,N]}\le \gamma_{\mathrm{curv}}\Delta_{\mathrm{pr}}^{\mathrm{tol}}(t)\right]
 \vee
 \mathbf 1\!\left[\Gamma_{\mathrm{ret}}^{\mathrm{strong}}(j,t;s,N)=1\right]
 \vee
 \mathbf 1[\operatorname{CompressionMode}_t=1],
+\end{aligned}
 }
-\] where \(0<\gamma_{\mathrm{curv}}<1\) and the stricter curvature
-settings are scheduled from the bounded policy weight
-\(\beta_{\mathrm{curv\_recover}}\). Thus any accepted rung that has
-opened noncommuting compensators must be backed by at least one of a
-higher shot budget, terminal or near-terminal window, smaller prune
-tolerance, stronger retained-gain requirement, or scheduled compression
-mode. Recovery through noncommuting compensators is not interpreted as
-proof of redundancy; it is interpreted as a successful
-curvature-mediated reparameterization and therefore requires stricter
-confirmation.
+\] where \(0<\gamma_{\mathrm{curv}}<1\). Any accepted rung that has
+opened noncommuting compensators must be backed by at least one stronger
+confirmation condition. Recovery through noncommuting compensators is
+interpreted as curvature-mediated reparameterization, not proof of flat
+redundancy.
 
-The rung decision is the trichotomy \[
+The rung decision is \[
 \boxed{
 \mathsf D_j^{[s,N]}
 :=
@@ -2296,31 +2388,30 @@ first accepted rung has \(s\ge3\), set
 all scheduled rungs reject or defer without acceptance, set
 \(\operatorname{recovery\_class}_j=\mathrm{failed}\). Escalation may
 increase \(N\), move from \(W_j^{[s]}\) to \(W_j^{[s+1]}\), or defer to
-a scheduled compression pass. The final prune rule is \[
+a scheduled compression pass.
+
+The final prune rule is \[
+\boxed{
 \operatorname{Prune}_j(t)=1
 \Longleftrightarrow
-\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)=1
+\Gamma_{\mathrm{prune}}^{\mathrm{perm}}(t)=1
 \ \wedge\
-j\in\mathcal M_t
+j\in\mathcal C_{\mathrm{trial}}(t)
 \ \wedge\
-\exists(s,N):
-j\in\mathcal P_t^{(0)}
-\ \wedge\
-\mathsf D_j^{[s,N]}=\mathrm{accept}.
-\] The cheap score, amplitude history, compensability, tangent overlap,
-and optional Schur surrogate are nomination and escalation guides only.
-They raise compression pressure by deciding what to try next, not by
-weakening the recovery requirement.
-
-Before remove-refit trials, store the exact rollback snapshot
-\(\Xi_t^{\mathrm{pr}}:=(\mathcal O_t^+,\theta_t^+,E_t^+,\{c_i(t)\}_i,\text{current local optimizer state})\).
-If \(\Gamma_{\mathrm{prune}}^{\mathrm{perm,new}}(t)=0\) or
-\(\mathcal P_t^{(0)}=\varnothing\), no prune trial is launched and the
-committed branch state remains \((\mathcal O_t^+,\theta_t^+,E_t^+)\).
-Otherwise test candidates in nomination order up to the configured probe
-cap. If a prune is accepted, commit
-\((\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]},\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]}))\)
-as the new branch state, write
+\exists(s,N):\mathsf D_j^{[s,N]}=\mathrm{accept}.
+}
+\] Before remove-refit trials, store the rollback snapshot \[
+\Xi_t^{\mathrm{pr}}
+:=
+(\mathcal O_t^+,\theta_t^+,E_t^+,\{c_i(t)\}_i,\text{current local optimizer state}).
+\] If \(\Gamma_{\mathrm{prune}}^{\mathrm{perm}}(t)=0\) or
+\(\mathcal C_{\mathrm{trial}}(t)=\varnothing\), no prune trial is
+launched and the committed branch state remains
+\((\mathcal O_t^+,\theta_t^+,E_t^+)\). Otherwise test candidates in
+\(\preceq_{\mathrm{pr}}\) order up to the configured probe cap. If a
+prune is accepted, commit \[
+(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]},\widehat E_N(\mathcal O_{t,-j}^+,\widehat\theta_{-j}^{[s,N]}))
+\] as the new branch state, write
 \((j,s,N,\operatorname{recovery\_class}_j)\) to the branch prune-event
 log, and then delete the live metadata carried by coordinate \(j\). If
 it is rejected, restore the branch state exactly to
@@ -2637,6 +2728,90 @@ The resulting state is
 \(|\psi_*\rangle=U(\theta_*^{\mathrm{adapt}};\mathcal O_*)|\phi_0\rangle\),
 so the active HH scaffold manifold selected by ADAPT may be written as
 \(\mathcal M_{\mathrm{scaf}}(\mathcal O_*)=\{\,U(\vartheta;\mathcal O_*)|\phi_0\rangle:\vartheta\in\prod_{j=1}^{n_*}\mathbb R^{q_j}\,\}\).
+
+\hypertarget{appendix-11-s.-supplemental-algebraic-telemetry}{%
+\subsection{Appendix 11-S. Supplemental algebraic
+telemetry}\label{appendix-11-s.-supplemental-algebraic-telemetry}}
+
+The canonical selector uses exact local relation counts to assign
+algebraic lanes. The continuous quantities below are supplemental
+telemetry only. They may be logged, used in lane-budget diagnostics,
+used in prune-risk bookkeeping, or activated in ablation studies, but
+they do not multiply \(S_{1,\mathrm{rank}}\), \(S_2\), or \(S_3\).
+
+Let \(\varepsilon_{\mathrm{alg}}>0\) be the small denominator stabilizer
+used in algebraic ratios. For a candidate-position record \(r=(m,p)\),
+define \[
+\begin{aligned}
+\operatorname{local\_comm\_degree}(r)
+&:=
+\frac{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}\mathsf C_{mn}
+}{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}+\varepsilon_{\mathrm{alg}}
+},\\[1mm]
+\operatorname{local\_noncomm\_degree}(r)
+&:=
+\frac{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}(1-\mathsf C_{mn})
+}{
+\sum_{n\in\mathcal N_{\mathrm{loc}}(m)}
+\Omega_{mn}+\varepsilon_{\mathrm{alg}}
+},\\[1mm]
+\operatorname{noncomm\_bridge\_score}(r)
+&:=
+\operatorname{clip}_{[0,1]}\!\left(
+\frac{
+\#\{(a,b):a\neq b,\ a,b\in\mathcal N_{\mathrm{loc}}(m),\
+\mathsf C_{ab}=1,\ \mathsf C_{ma}=0,\ \mathsf C_{mb}=0\}
+}{
+\#\{(a,b):a\neq b,\ a,b\in\mathcal N_{\mathrm{loc}}(m),\ \mathsf C_{ab}=1\}
++\varepsilon_{\mathrm{alg}}
+}
+\right),\\[1mm]
+\operatorname{flat\_cluster\_saturation}(r;t)
+&:=
+\sum_{j\in\mathcal O_t}
+\mathbf 1[c(m_j)=c(m)]\,\mathbf 1[\Omega_{m_jm}=1].
+\end{aligned}
+\] The corresponding supplemental record fields are
+\(\operatorname{comm\_cluster\_id}\),
+\(\operatorname{local\_comm\_degree}\),
+\(\operatorname{local\_noncomm\_degree}\),
+\(\operatorname{noncomm\_bridge\_score}\), and
+\(\operatorname{flat\_cluster\_saturation}\). These fields describe
+algebraic context after the exact lane assignment has already been made.
+
+For continuity with the retired continuous-prior route, let
+\(\mathcal J_{\mathrm{rec}}(t)\) be the newest protected or active
+scaffold coordinates considered by the selector, with recency weights
+\(\omega_{j,t}\ge0\), and let
+\(q_{0.9}^{\mathrm{cluster}}(t):=\operatorname{Quantile}_{0.9}\bigl(\{\operatorname{flat\_cluster\_saturation}(u;t):u\in\mathcal R_k(t)\}\bigr)\)
+on the current phase-input record family. The retired telemetry
+quantities are \[
+\begin{aligned}
+\rho_{\mathrm{nc}}^{\mathrm{rec}}(r;t)
+&:=
+\frac{
+\sum_{j\in\mathcal J_{\mathrm{rec}}(t)}
+\omega_{j,t}\,\Omega_{m_jm}\,(1-\mathsf C_{m_jm})
+}{
+\sum_{j\in\mathcal J_{\mathrm{rec}}(t)}
+\omega_{j,t}\,\Omega_{m_jm}+\varepsilon_{\mathrm{alg}}
+},\\[1mm]
+\pi_{\mathrm{flat}}(r;t)
+&:=
+\operatorname{clip}_{[0,1]}\!\left(
+\frac{\operatorname{flat\_cluster\_saturation}(r;t)}{
+q_{0.9}^{\mathrm{cluster}}(t)+\varepsilon_{\mathrm{alg}}}
+\right).
+\end{aligned}
+\] These ratios summarize recent noncommutation and flat-cluster
+saturation as continuous diagnostics. They are not authoritative
+selection terms.
 
 \hypertarget{a.-projective-mclachlan-real-time-dynamics-and-hybrid-checkpoint-adaptive-snake-control}{%
 \section{17A. Projective McLachlan Real-Time Dynamics and Hybrid
@@ -3544,6 +3719,150 @@ observable shadow certificate below. Exact target/reference trajectories
 may be plotted or logged for diagnostics, but they are not inputs to
 this controller ladder or to the shadow accept decision.
 
+Exact static commutation metadata may be shared with the checkpoint
+controller as prune anatomy. It may annotate dynamic prune events,
+define bounded ordering under a candidate cap, construct optional typed
+live-Schur diagnostic windows, or label a successful deletion. It is not
+a deletion certificate and it does not replace the live McLachlan loss,
+projected reduced-state safety, differential miss guard, shadow/no-harm
+check, or persistence. Thus commutation classifies the prune anatomy,
+while live McLachlan geometry decides the prune.
+
+Let \(\mathcal B_k\) be the active block set at checkpoint \(k\). Each
+block \(b\in\mathcal B_k\) owns runtime coordinates \(I_{b,k}\) and,
+when available, a multiset of inherited static generator labels \[
+\mathcal G_b:=\{m_{b,1},\ldots,m_{b,r_b}\}.
+\] For generator labels \(m,n\), reuse the exact static metadata \[
+\Omega_{mn}:=\mathbf 1[\operatorname{supp}(m)\cap\operatorname{supp}(n)\neq\varnothing],
+\qquad
+\mathsf C_{mn}:=\mathbf 1[[A_m,A_n]=0],
+\qquad
+\mathsf q_{mn}\in\{\mathrm{exact},\mathrm{approx}\}.
+\] For any generator pair, set \[
+\begin{aligned}
+e_{mn}^{\mathrm{flat}}
+&:=
+\mathbf 1[\Omega_{mn}=1]\,
+\mathbf 1[\mathsf C_{mn}=1]\,
+\mathbf 1[\mathsf q_{mn}=\mathrm{exact}],\\
+e_{mn}^{\mathrm{curv}}
+&:=
+\mathbf 1[\Omega_{mn}=1]\,
+\mathbf 1[\mathsf C_{mn}=0]\,
+\mathbf 1[\mathsf q_{mn}=\mathrm{exact}],\\
+e_{mn}^{\mathrm{disj}}
+&:=
+\mathbf 1[\Omega_{mn}=0]\,
+\mathbf 1[\mathsf C_{mn}=1]\,
+\mathbf 1[\mathsf q_{mn}=\mathrm{exact}].
+\end{aligned}
+\] For single-generator dynamic blocks \(i,b\), define the block
+relation directly: \[
+\begin{aligned}
+E_{ib}^{\mathrm{flat,dyn}}
+&:=e_{m_i m_b}^{\mathrm{flat}},\\
+E_{ib}^{\mathrm{curv,dyn}}
+&:=e_{m_i m_b}^{\mathrm{curv}},\\
+E_{ib}^{\mathrm{disj,dyn}}
+&:=e_{m_i m_b}^{\mathrm{disj}}.
+\end{aligned}
+\] The first relation is exact support-overlapping commutation; the
+second is exact support-overlapping noncommutation; the third is exact
+support-disjoint commutation. Support-disjoint commutation may be logged
+or used as batching context, but it is not dynamic redundancy evidence:
+\[
+E_{ib}^{\mathrm{disj,dyn}}=1
+\quad\not\Longrightarrow\quad
+E_{ib}^{\mathrm{flat,dyn}}=1.
+\] For composite blocks, the default first-pass controller does not lift
+a single favorable generator pair into a block-level flat relation. If a
+block has \(|\mathcal G_b|>1\) or \(|\mathcal G_i|>1\), and no explicit
+typed diagnostic mode is enabled, set the algebraic block-pair class to
+unclassified and use the live-only pruning path. In an optional typed
+diagnostic mode, choose normalized internal weights \[
+\alpha_{b,n}\ge0,\qquad
+\sum_{n\in\mathcal G_b}\alpha_{b,n}=1,
+\] and summarize pair types by weighted histograms \[
+\phi_{ib}^{x}
+:=
+\sum_{m\in\mathcal G_i}
+\sum_{n\in\mathcal G_b}
+\alpha_{i,m}\alpha_{b,n}e_{mn}^{x},
+\qquad
+x\in\{\mathrm{flat},\mathrm{curv},\mathrm{disj}\}.
+\] These histograms are diagnostic or ordering metadata unless the route
+explicitly enables a typed-prune diagnostic; they do not alter the
+default acceptance predicate.
+
+When typed diagnostics are enabled, construct live compensator windows
+from active blocks, not from bare generator metadata alone: \[
+\begin{aligned}
+W_{b,\mathrm{flat}}^{\mathrm{dyn}}(k)
+&:=
+\bigcup_{\substack{i\in\mathcal B_k\setminus\{b\}\\
+E_{ib}^{\mathrm{flat,dyn}}=1}}
+I_{i,k},\\
+W_{b,\mathrm{curv}}^{\mathrm{dyn}}(k)
+&:=
+W_{b,\mathrm{flat}}^{\mathrm{dyn}}(k)
+\cup
+\bigcup_{\substack{i\in\mathcal B_k\setminus\{b\}\\
+E_{ib}^{\mathrm{curv,dyn}}=1}}
+I_{i,k},\\
+W_{b,\mathrm{full}}^{\mathrm{dyn}}(k)
+&:=I_{b,k}^{c}.
+\end{aligned}
+\] For \(W\subseteq I_{b,k}^{c}\), reuse the live McLachlan-Schur loss
+\[
+L_{b,k}(W)
+:=
+\frac{
+f_k^\top K_{k,\tau}^{\dagger}f_k
+-
+f_{W,k}^{\top}
+\left(K_{WW,k}+\lambda I\right)^+
+f_{W,k}
+}{
+\|\bar b_k\|_2^2+\varepsilon
+}.
+\] Then \[
+L_{b,k}^{\mathrm{flat}}
+:=L_{b,k}(W_{b,\mathrm{flat}}^{\mathrm{dyn}}),
+\qquad
+L_{b,k}^{\mathrm{curv}}
+:=L_{b,k}(W_{b,\mathrm{curv}}^{\mathrm{dyn}}),
+\qquad
+L_{b,k}^{\mathrm{full}}
+:=L_{b,k}(W_{b,\mathrm{full}}^{\mathrm{dyn}}).
+\] Let \(\operatorname{TypedLoss}_{b,k}=1\) when
+\(L_{b,k}^{\mathrm{flat}},L_{b,k}^{\mathrm{curv}},L_{b,k}^{\mathrm{full}}\)
+are all recorded, and set it to zero otherwise. If typed losses are
+recorded, an accepted prune may be labeled by the first live window that
+explains the deletion: \[
+\operatorname{dyn\_recovery\_class}_{b,k}
+:=
+\begin{cases}
+\mathrm{flat\_dynamic\_redundant},
+&\operatorname{accept}_{\mathrm{prune}}(b)=1,\ 
+L_{b,k}^{\mathrm{flat}}\le\tau_{\mathrm{loss}}^{\mathrm{pr}},\\
+\mathrm{curvature\_dynamic\_compensated},
+&\operatorname{accept}_{\mathrm{prune}}(b)=1,\ 
+L_{b,k}^{\mathrm{flat}}>\tau_{\mathrm{loss}}^{\mathrm{pr}},\
+L_{b,k}^{\mathrm{curv}}\le\tau_{\mathrm{loss}}^{\mathrm{pr}},\\
+\mathrm{broad\_dynamic\_compensated},
+&\operatorname{accept}_{\mathrm{prune}}(b)=1,\ 
+L_{b,k}^{\mathrm{curv}}>\tau_{\mathrm{loss}}^{\mathrm{pr}},\
+L_{b,k}^{\mathrm{full}}\le\tau_{\mathrm{loss}}^{\mathrm{pr}},\\
+\mathrm{unclassified},
+&\operatorname{accept}_{\mathrm{prune}}(b)=1,\
+\operatorname{TypedLoss}_{b,k}=0,\\
+\mathrm{failed},
+&\operatorname{accept}_{\mathrm{prune}}(b)=0.
+\end{cases}
+\] The label is explanatory. It cannot accept a deletion whose live
+loss, ray displacement, differential miss, shadow/no-harm, or
+persistence guard fails.
+
 \[
 \begin{aligned}
 \mathcal P_{\mathrm{protect}}(k)
@@ -3720,9 +4039,62 @@ P_{b,k}^{\mathrm{pr,td}};
 \Gamma_k^{\mathrm{prune,perm,new}}(b)=1
 \right).
 \end{aligned}
-\] The block norm \(\Theta_{b,k}^{\mathrm{blk}}\) may rank numerical
-trust or trigger a wider projection solve, but it is not a hard
-mathematical proof of nonredundancy.
+\] If the algebraic prune anatomy above is available, it may modify this
+capped ordering only through a bounded perturbation. A simple
+live-algebraic context pair is \[
+\begin{aligned}
+C_{ib,k}^{\mathrm{live}}
+&:=
+\frac{
+\|G_k[I_{i,k},I_{b,k}]\|_{\mathrm F}
+}{
+\sqrt{
+\|G_k[I_{i,k},I_{i,k}]\|_{\mathrm F}
+\|G_k[I_{b,k},I_{b,k}]\|_{\mathrm F}
+}
++\varepsilon
+},\\
+F_{b,k}^{\mathrm{flat}}
+&:=
+\max_{i\in\mathcal B_k\setminus\{b\}}
+E_{ib}^{\mathrm{flat,dyn}}\,C_{ib,k}^{\mathrm{live}},\\
+B_{b,k}^{\mathrm{bridge}}
+&:=
+\operatorname{clip}_{[0,1]}
+\left(
+B_b^{\mathrm{static}}
++
+\max_{i\in\mathcal B_k\setminus\{b\}}
+E_{ib}^{\mathrm{curv,dyn}}\,C_{ib,k}^{\mathrm{live}}
+\right),
+\end{aligned}
+\] with \(B_b^{\mathrm{static}}:=0\) when no inherited bridge score is
+available. Then, for example, \[
+\begin{aligned}
+\delta P_{b,k}^{\mathrm{alg}}
+&:=
+-w_{\mathrm{flat}}F_{b,k}^{\mathrm{flat}}
++w_{\mathrm{bridge}}B_{b,k}^{\mathrm{bridge}},\\
+\left|\delta P_{b,k}^{\mathrm{alg}}\right|
+&\le
+\mu_{\mathrm{alg}}
+\left(
+L_{b,k}^{\mathrm{cache}}
++\tau_{\mathrm{loss}}^{\mathrm{pr}}
++\varepsilon
+\right),
+\qquad
+0<\mu_{\mathrm{alg}}\ll1,\\
+P_{b,k}^{\mathrm{pr,td,alg}}
+&:=
+P_{b,k}^{\mathrm{pr,td}}
++\delta P_{b,k}^{\mathrm{alg}}.
+\end{aligned}
+\] The controller may use \(P_{b,k}^{\mathrm{pr,td,alg}}\) in the
+candidate cap when this option is enabled, but the acceptance predicate
+below is unchanged. The block norm \(\Theta_{b,k}^{\mathrm{blk}}\) may
+rank numerical trust or trigger a wider projection solve, but it is not
+a hard mathematical proof of nonredundancy.
 
 For each \(b\in\mathcal D_k^{\mathrm{pr}}\), run a shadow-prune branch
 over \(H_{\mathrm{pr}}\) checkpoints from the incumbent state and from

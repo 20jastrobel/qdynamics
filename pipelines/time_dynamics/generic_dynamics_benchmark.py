@@ -31,8 +31,18 @@ from pipelines.time_dynamics.benchmarks import registry as benchmark_registry
 from pipelines.time_dynamics.benchmarks.common import write_skipped_generic_dynamics_row
 from pipelines.time_dynamics.benchmarks.registry import GENERIC_CONTROLLER_ABLATION_MATRIX_ALGORITHM
 from pipelines.time_dynamics.dynamics_benchmark_contract import DynamicsBenchmarkCase
+from pipelines.time_dynamics.dynamics_benchmark_contract import (
+    DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE,
+    DYNAMICS_HH_LEGACY_TUNING_SOURCE,
+    DYNAMICS_SKIPPED_TUNING_SOURCE,
+    build_dynamics_tuning_provenance,
+)
 from pipelines.time_dynamics.generic_dynamics_cases import (
     cases_for_family,
+)
+from pipelines.time_dynamics.table_lock_contract import (
+    table_lock_provenance_for_case,
+    with_class_settings_lock_manifest,
 )
 
 # Compatibility aliases; ownership of the HH map lives in benchmarks.hh_legacy.
@@ -57,11 +67,11 @@ def _case_ids_for_family(
     *,
     case_manifest: Path | str | None = None,
 ) -> tuple[str, ...]:
-    if family == "hh":
-        return _HH_DYNAMICS_CASES
     cases = cases_for_family(family, case_manifest)
     if cases:
         return tuple(case.case_id for case in cases)
+    if family == "hh":
+        return _HH_DYNAMICS_CASES
     return (f"{family}_dynamics_default",)
 
 
@@ -83,6 +93,47 @@ def _placeholder_case(*, family: str, case_id: str) -> DynamicsBenchmarkCase:
     )
 
 
+def _hh_legacy_case(*, case_id: str) -> DynamicsBenchmarkCase:
+    return DynamicsBenchmarkCase(
+        case_id=str(case_id),
+        family="hh",
+        table_class="mixed_fermion_boson",
+        tuning_class="mixed_fermion_boson",
+        artifact_json="",
+        description="HH legacy dynamics wrapper; class-tuning provenance is not locked",
+    )
+
+
+def _job_tuning_provenance(
+    *,
+    family: str,
+    case_id: str,
+    algorithm_id: str,
+    status: str,
+    case: DynamicsBenchmarkCase | None,
+) -> dict:
+    if case is not None:
+        source = (
+            DYNAMICS_CLASS_TUNING_DEFAULT_SOURCE
+            if str(status) == "runnable"
+            else DYNAMICS_SKIPPED_TUNING_SOURCE
+        )
+        source_case = case
+    elif str(family) == "hh":
+        source = DYNAMICS_HH_LEGACY_TUNING_SOURCE
+        source_case = _hh_legacy_case(case_id=case_id)
+    else:
+        source = DYNAMICS_SKIPPED_TUNING_SOURCE
+        source_case = _placeholder_case(family=family, case_id=case_id)
+    return build_dynamics_tuning_provenance(
+        case=source_case,
+        algorithm_id=algorithm_id,
+        settings_kind="benchmark_job",
+        settings_source=source,
+        locked=False,
+    )
+
+
 def _command_for_job(
     *,
     family: str,
@@ -90,6 +141,8 @@ def _command_for_job(
     algorithm_id: str,
     output_dir: Path,
     case_manifest: Path | str | None = None,
+    class_settings_manifest: Path | str | None = None,
+    require_locked_class_settings: bool = False,
 ) -> tuple[str, ...]:
     command = [
         sys.executable,
@@ -107,6 +160,10 @@ def _command_for_job(
     ]
     if case_manifest is not None:
         command.extend(["--case-manifest", str(case_manifest)])
+    if class_settings_manifest is not None:
+        command.extend(["--class-settings-manifest", str(class_settings_manifest)])
+    if bool(require_locked_class_settings):
+        command.append("--require-locked-class-settings")
     return tuple(command)
 
 
@@ -121,12 +178,14 @@ def build_dynamics_jobs(
     algorithm_ids: Sequence[str] | None = None,
     include_skipped: bool = True,
     case_manifest: Path | str | None = None,
+    class_settings_manifest: Path | str | None = None,
+    require_locked_class_settings: bool = False,
 ) -> list[BenchmarkJob]:
     fams = _families_from_args(families)
     algs = _dynamics_algorithms_from_args(algorithm_ids)
     jobs: list[BenchmarkJob] = []
     for family in fams:
-        case_lookup = _generic_case_lookup(family, case_manifest=case_manifest) if family != "hh" else {}
+        case_lookup = _generic_case_lookup(family, case_manifest=case_manifest)
         for case_id in _case_ids_for_family(family, case_manifest=case_manifest):
             case = case_lookup.get(case_id)
             for alg in algs:
@@ -135,11 +194,13 @@ def build_dynamics_jobs(
                 reason = app.reason
                 command: tuple[str, ...] = ()
                 job_output = output_root / "dynamics" / family / case_id / alg.algorithm_id
-                hh_runner_available = family == "hh" and hh_legacy.has_legacy_runner(alg.algorithm_id)
-                generic_runner_available = (
-                    family != "hh"
-                    and case is not None
-                    and benchmark_registry.supports_isolated_benchmark(alg.algorithm_id)
+                generic_runner_available = case is not None and benchmark_registry.supports_isolated_benchmark(
+                    alg.algorithm_id
+                )
+                hh_runner_available = (
+                    family == "hh"
+                    and case is None
+                    and hh_legacy.has_legacy_runner(alg.algorithm_id)
                 )
                 if status == "runnable" and not (hh_runner_available or generic_runner_available):
                     status = "skipped_no_runner"
@@ -151,6 +212,8 @@ def build_dynamics_jobs(
                         algorithm_id=alg.algorithm_id,
                         output_dir=job_output,
                         case_manifest=case_manifest,
+                        class_settings_manifest=class_settings_manifest,
+                        require_locked_class_settings=bool(require_locked_class_settings),
                     )
                 if status != "runnable" and not include_skipped:
                     continue
@@ -158,7 +221,20 @@ def build_dynamics_jobs(
                     "required_pool_key": app.required_pool_key,
                     "resolved_pool_key": app.resolved_pool_key,
                 }
+                tuning = _job_tuning_provenance(
+                    family=family,
+                    case_id=case_id,
+                    algorithm_id=alg.algorithm_id,
+                    status=status,
+                    case=case,
+                )
+                metadata.update(dict(tuning))
+                metadata["tuning_provenance"] = dict(tuning)
                 if case is not None:
+                    metadata.update(table_lock_provenance_for_case(case))
+                    if class_settings_manifest is not None:
+                        metadata["class_settings_lock_manifest"] = str(class_settings_manifest)
+                        metadata["require_locked_class_settings"] = bool(require_locked_class_settings)
                     metadata.update(
                         {
                             "table_class": case.table_class,
@@ -234,13 +310,20 @@ def run_single(
     algorithm_id: str,
     output_dir: Path,
     case_manifest: Path | str | None = None,
+    class_settings_manifest: Path | str | None = None,
+    require_locked_class_settings: bool = False,
 ) -> dict:
     app = evaluate_algorithm_for_family(algorithm_id, family)
     if app.status != "runnable":
-        if family != "hh":
-            case = _generic_case_lookup(family, case_manifest=case_manifest).get(
-                case_id,
-                _placeholder_case(family=family, case_id=case_id),
+        case = _generic_case_lookup(family, case_manifest=case_manifest).get(
+            case_id,
+            _placeholder_case(family=family, case_id=case_id),
+        )
+        if family != "hh" or case.artifact_json:
+            case = with_class_settings_lock_manifest(
+                case,
+                manifest_path=class_settings_manifest,
+                require_locked=bool(require_locked_class_settings),
             )
             row = write_skipped_generic_dynamics_row(
                 case=case,
@@ -259,11 +342,14 @@ def run_single(
             reason=app.reason,
         )
 
-    if family != "hh":
+    case_lookup = _generic_case_lookup(family, case_manifest=case_manifest)
+    case = case_lookup.get(case_id)
+    if case is not None:
         if not benchmark_registry.supports_isolated_benchmark(algorithm_id):
-            case = _generic_case_lookup(family, case_manifest=case_manifest).get(
-                case_id,
-                _placeholder_case(family=family, case_id=case_id),
+            case = with_class_settings_lock_manifest(
+                case,
+                manifest_path=class_settings_manifest,
+                require_locked=bool(require_locked_class_settings),
             )
             row = write_skipped_generic_dynamics_row(
                 case=case,
@@ -273,23 +359,27 @@ def run_single(
                 reason="no concrete generic dynamics row runner is wired for this algorithm",
             )
             return _row_payload(row)
-        case_lookup = _generic_case_lookup(family, case_manifest=case_manifest)
-        case = case_lookup.get(case_id)
-        if case is None:
-            row = write_skipped_generic_dynamics_row(
-                case=_placeholder_case(family=family, case_id=case_id),
-                algorithm_id=algorithm_id,
-                output_dir=output_dir,
-                status="skipped_no_runner",
-                reason="no explicit generic dynamics case is available for this family/case_id",
-            )
-            return _row_payload(row)
+        case = with_class_settings_lock_manifest(
+            case,
+            manifest_path=class_settings_manifest,
+            require_locked=bool(require_locked_class_settings),
+        )
         result = benchmark_registry.run_isolated_benchmark(
             case=case,
             algorithm_id=algorithm_id,
             output_dir=Path(output_dir),
         )
         return _row_payload(result)
+
+    if family != "hh":
+        row = write_skipped_generic_dynamics_row(
+            case=_placeholder_case(family=family, case_id=case_id),
+            algorithm_id=algorithm_id,
+            output_dir=output_dir,
+            status="skipped_no_runner",
+            reason="no explicit generic dynamics case is available for this family/case_id",
+        )
+        return _row_payload(row)
 
     if not hh_legacy.has_legacy_runner(algorithm_id):
         return _write_skip_payload(
@@ -317,6 +407,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--algorithm-id", action="append", dest="algorithm_ids", default=None)
     parser.add_argument("--case-id", type=str, default=None)
     parser.add_argument("--case-manifest", type=Path, default=None)
+    parser.add_argument("--class-settings-manifest", type=Path, default=None)
+    parser.add_argument("--require-locked-class-settings", action="store_true")
     parser.add_argument("--include-skipped", action="store_true", default=False)
     parser.add_argument("--run-single", action="store_true", default=False)
     return parser
@@ -337,6 +429,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             algorithm_id=str(args.algorithm_ids[0]),
             output_dir=Path(args.output_dir),
             case_manifest=args.case_manifest,
+            class_settings_manifest=args.class_settings_manifest,
+            require_locked_class_settings=bool(args.require_locked_class_settings),
         )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
@@ -347,6 +441,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         algorithm_ids=args.algorithm_ids,
         include_skipped=bool(args.include_skipped),
         case_manifest=args.case_manifest,
+        class_settings_manifest=args.class_settings_manifest,
+        require_locked_class_settings=bool(args.require_locked_class_settings),
     )
     summary = write_manifest_bundle(output_dir=args.output_dir, jobs=jobs, label="generic_dynamics_benchmark")
     print(json.dumps(summary, indent=2, sort_keys=True))

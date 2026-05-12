@@ -23,6 +23,10 @@ def test_builtin_smoke_cases_load_over_existing_fixtures() -> None:
     assert "spin_boson_dynamics_default" in by_id
     assert "spinless_tv_dynamics_default" in by_id
     assert all(case.table_class for case in cases)
+    assert by_id["hubbard_dynamics_default"].tuning_class == "fermionic"
+    assert by_id["spinless_tv_dynamics_default"].tuning_class == "fermionic"
+    assert by_id["bose_hubbard_dynamics_default"].tuning_class == "bosonic"
+    assert by_id["spin_boson_dynamics_default"].tuning_class == "bosonic"
     assert all(Path(case.artifact_json).exists() for case in cases)
 
 
@@ -105,4 +109,5 @@ def test_relative_artifact_paths_in_case_manifest_resolve_from_manifest_dir(tmp_
         family="hubbard",
         table_class="fermionic_lattice",
         artifact_json=str(artifact.resolve()),
+        tuning_class="fermionic",
     )

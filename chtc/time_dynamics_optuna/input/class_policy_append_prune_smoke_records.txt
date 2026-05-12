@@ -1,0 +1,3 @@
+td_class_policy_fermionic_strict_append_prune_smoke
+td_class_policy_bosonic_strict_append_prune_smoke
+td_class_policy_mixed_strict_append_prune_smoke

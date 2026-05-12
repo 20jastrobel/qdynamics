@@ -10,8 +10,11 @@ from pipelines.time_dynamics.dynamics_benchmark_contract import (
     DYNAMICS_ROW_STATUS_VALUES,
     DYNAMICS_TABLE_BUNDLE_SCHEMA,
     DYNAMICS_TABLE_FIELD_KEYS,
+    DynamicsBenchmarkCase,
     DynamicsBenchmarkRow,
     DynamicsTableFields,
+    build_dynamics_tuning_provenance,
+    coarse_dynamics_tuning_class_for_family,
     dynamics_table_bundle_payload,
     json_safe,
     table_iv_prune_pilot_contract,
@@ -24,6 +27,7 @@ def test_contract_schema_versions_and_required_table_fields() -> None:
     assert tuple(DYNAMICS_TABLE_FIELD_KEYS) == (
         "mean_abs_energy_total_error",
         "epsilon_obs_2",
+        "one_minus_min_fidelity_exact",
         "epsilon_spec",
         "compiled_count_2q_total",
         "compiled_depth_2q_total",
@@ -34,6 +38,59 @@ def test_contract_schema_versions_and_required_table_fields() -> None:
 
     fields = DynamicsTableFields(table_status_label="unit").to_dict()
     assert set(fields) == set(DYNAMICS_TABLE_FIELD_KEYS)
+
+
+def test_dynamics_tuning_provenance_is_class_scoped_and_rejects_case_specific_keys() -> None:
+    case = DynamicsBenchmarkCase(
+        case_id="unit_hubbard_case",
+        family="hubbard",
+        table_class="fermionic_lattice",
+        artifact_json="raw_outputs/unit_seed.json",
+    )
+
+    provenance = build_dynamics_tuning_provenance(
+        case=case,
+        algorithm_id="dyn_controller_full",
+        settings_kind="controller",
+        settings_payload={"append_enabled": True, "prune_mode": "schur_projected_shadow_v1"},
+        locked=False,
+    )
+
+    assert provenance["tuning_schema"] == "dynamics_tuning_provenance_v2"
+    assert provenance["tuning_granularity"] == "coarse_hamiltonian_class"
+    assert provenance["tuning_class"] == "fermionic"
+    assert provenance["source_table_class"] == "fermionic_lattice"
+    assert provenance["controller_settings_id"] == provenance["settings_id"]
+    assert provenance["comparator_settings_id"] is None
+    assert provenance["static_scaffold_scope"] == "benchmark_point"
+    assert provenance["class_tuned_result_locked"] is False
+    assert provenance["tuning_validation_status"] == "provisional_unlocked_coarse_class"
+    assert "unit_hubbard_case" not in provenance["settings_id"]
+    assert "raw_outputs/unit_seed.json" not in provenance["settings_id"]
+
+    with pytest.raises(ValueError, match="case-specific keys: case_id"):
+        build_dynamics_tuning_provenance(
+            case=case,
+            algorithm_id="dyn_controller_full",
+            settings_kind="controller",
+            settings_payload={"case_id": "unit_hubbard_case"},
+        )
+
+    with pytest.raises(ValueError, match="case-specific keys: drive_A"):
+        build_dynamics_tuning_provenance(
+            case=case,
+            algorithm_id="dyn_controller_full",
+            settings_kind="controller",
+            settings_payload={"drive_A": 0.2},
+        )
+
+
+def test_coarse_dynamics_tuning_class_policy_is_explicit() -> None:
+    assert coarse_dynamics_tuning_class_for_family("hubbard") == "fermionic"
+    assert coarse_dynamics_tuning_class_for_family("spinless_tv") == "fermionic"
+    assert coarse_dynamics_tuning_class_for_family("spin_boson") == "bosonic"
+    assert coarse_dynamics_tuning_class_for_family("bose_hubbard") == "bosonic"
+    assert coarse_dynamics_tuning_class_for_family("hh") == "mixed_fermion_boson"
 
 
 def test_dynamics_row_json_safety_converts_nan_to_none() -> None:

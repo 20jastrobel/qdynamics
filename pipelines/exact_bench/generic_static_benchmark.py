@@ -46,6 +46,17 @@ _PHASE3_ADAPT_ALGORITHM_IDS = frozenset(
     }
 )
 _GENERIC_QISKIT_HEA_ALGORITHM_IDS = frozenset({"static_hea_qiskit_vqe"})
+_GENERIC_FAMILY_INFORMED_VQE_ALGORITHM_IDS = frozenset({"static_family_informed_vqe"})
+_GENERIC_QISKIT_ADAPTVQE_ALGORITHM_IDS = frozenset({"static_qiskit_adapt_vqe"})
+_GENERIC_STATIC_ADAPT_VARIANT_ALGORITHM_IDS = frozenset(
+    {
+        "static_qubit_qeb_adapt_vqe",
+        "static_tetris_qubit_adapt_vqe",
+        "static_geo_qubit_adapt_vqe",
+        "static_geo_qeb_adapt_vqe",
+        "static_pos_geo_adapt_vqe",
+    }
+)
 _GENERIC_STATIC_ED_REFERENCE_ALGORITHM_IDS = frozenset({"static_ed_reference"})
 _EXTERNAL_STATIC_ADAPT_ALGORITHM_IDS = frozenset({"static_ceo_adapt_phase3", "static_tetris_adapt_phase3"})
 _EXTERNAL_STATIC_ADAPT_DISPATCHES = frozenset(
@@ -62,6 +73,11 @@ def _static_algorithms_from_args(values: Sequence[str] | None):
     if not values:
         return algs
     wanted = set(str(v) for v in values)
+    known = {alg.algorithm_id for alg in algs}
+    unknown = sorted(wanted - known)
+    if unknown:
+        known_msg = ", ".join(sorted(known))
+        raise ValueError(f"Unknown static benchmark algorithm id(s): {unknown}. Known static algorithms: {known_msg}")
     return tuple(alg for alg in algs if alg.algorithm_id in wanted)
 
 
@@ -93,6 +109,26 @@ def _case_ids_for_family(family: str, algorithm_id: str) -> tuple[str, ...]:
         from pipelines.exact_bench.generic_static_hea_qiskit_vqe import default_static_hea_case_ids
 
         ids = tuple(default_static_hea_case_ids(family))
+        if ids:
+            return ids
+    if algorithm_id in _GENERIC_FAMILY_INFORMED_VQE_ALGORITHM_IDS:
+        from pipelines.exact_bench.generic_static_family_informed_vqe import (
+            default_static_family_informed_vqe_case_ids,
+        )
+
+        ids = tuple(default_static_family_informed_vqe_case_ids(family))
+        if ids:
+            return ids
+    if algorithm_id in _GENERIC_QISKIT_ADAPTVQE_ALGORITHM_IDS:
+        from pipelines.exact_bench.generic_static_qiskit_adapt_vqe import default_static_qiskit_adapt_vqe_case_ids
+
+        ids = tuple(default_static_qiskit_adapt_vqe_case_ids(family))
+        if ids:
+            return ids
+    if algorithm_id in _GENERIC_STATIC_ADAPT_VARIANT_ALGORITHM_IDS:
+        from pipelines.exact_bench.generic_static_adapt_variants import default_static_adapt_variant_case_ids
+
+        ids = tuple(default_static_adapt_variant_case_ids(family, algorithm_id))
         if ids:
             return ids
     if algorithm_id in _GENERIC_STATIC_ED_REFERENCE_ALGORITHM_IDS:
@@ -141,6 +177,23 @@ def _dispatch_kind(*, family: str, case_id: str, algorithm_id: str) -> str | Non
 
         if case_id in default_static_hea_case_ids(family):
             return "generic_static_hea_qiskit_vqe"
+    if algorithm_id in _GENERIC_FAMILY_INFORMED_VQE_ALGORITHM_IDS:
+        from pipelines.exact_bench.generic_static_family_informed_vqe import (
+            default_static_family_informed_vqe_case_ids,
+        )
+
+        if case_id in default_static_family_informed_vqe_case_ids(family):
+            return "generic_static_family_informed_vqe"
+    if algorithm_id in _GENERIC_QISKIT_ADAPTVQE_ALGORITHM_IDS:
+        from pipelines.exact_bench.generic_static_qiskit_adapt_vqe import default_static_qiskit_adapt_vqe_case_ids
+
+        if case_id in default_static_qiskit_adapt_vqe_case_ids(family):
+            return "generic_static_qiskit_adapt_vqe"
+    if algorithm_id in _GENERIC_STATIC_ADAPT_VARIANT_ALGORITHM_IDS:
+        from pipelines.exact_bench.generic_static_adapt_variants import default_static_adapt_variant_case_ids
+
+        if case_id in default_static_adapt_variant_case_ids(family, algorithm_id):
+            return "generic_static_adapt_variants"
     if algorithm_id in _GENERIC_STATIC_ED_REFERENCE_ALGORITHM_IDS:
         from pipelines.exact_bench.generic_static_ed_reference import default_static_ed_reference_case_ids
 
@@ -165,6 +218,12 @@ def _resources_for_dispatch(dispatch: str | None) -> dict[str, str | int]:
         return {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
     if dispatch == "generic_static_hea_qiskit_vqe":
         return {"request_cpus": 1, "request_memory": "8GB", "request_disk": "8GB"}
+    if dispatch == "generic_static_family_informed_vqe":
+        return {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
+    if dispatch == "generic_static_qiskit_adapt_vqe":
+        return {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
+    if dispatch == "generic_static_adapt_variants":
+        return {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
     if dispatch == "generic_static_ed_reference":
         return {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
     if dispatch in _EXTERNAL_STATIC_ADAPT_DISPATCHES:
@@ -208,18 +267,37 @@ def build_static_jobs(
                     "required_pool_key": app.required_pool_key,
                     "resolved_pool_key": app.resolved_pool_key,
                     "external_algorithm": bool(
-                        dispatch == "generic_static_hea_qiskit_vqe" or dispatch in _EXTERNAL_STATIC_ADAPT_DISPATCHES
+                        dispatch in {
+                            "generic_static_hea_qiskit_vqe",
+                            "generic_static_qiskit_adapt_vqe",
+                        }
+                        or dispatch in _EXTERNAL_STATIC_ADAPT_DISPATCHES
                     ),
+                    "benchmark_local_competitor": bool(dispatch == "generic_static_adapt_variants"),
                     "optional_dependencies": (
                         ["qiskit"]
                         if dispatch == "generic_static_hea_qiskit_vqe"
+                        else ["qiskit", "qiskit_algorithms"]
+                        if dispatch == "generic_static_qiskit_adapt_vqe"
+                        else ["scipy"]
+                        if dispatch == "generic_static_family_informed_vqe"
+                        else ([] if alg.algorithm_id == "static_geo_qeb_adapt_vqe" else ["scipy"])
+                        if dispatch == "generic_static_adapt_variants"
                         else ["adaptvqe", "openfermion", "qiskit", "quimb", "scipy"]
                         if dispatch in _EXTERNAL_STATIC_ADAPT_DISPATCHES
                         else []
                     ),
                     "phase3_controller_called": bool(dispatch == "phase3_static_adapt"),
                     "uses_existing_exact_target": bool(dispatch == "generic_static_ed_reference"),
-                    "resource_guarded_execution": bool(dispatch == "generic_static_ed_reference"),
+                    "resource_guarded_execution": bool(
+                        dispatch
+                        in {
+                            "generic_static_ed_reference",
+                            "generic_static_qiskit_adapt_vqe",
+                            "generic_static_family_informed_vqe",
+                            "generic_static_adapt_variants",
+                        }
+                    ),
                 }
                 metadata.update(
                     external_algorithm_manifest_metadata(
@@ -342,6 +420,33 @@ def run_single(*, family: str, case_id: str, algorithm_id: str, output_dir: Path
         return run_static_hea_qiskit_vqe_single(
             family=family,
             case_id=case_id,
+            output_dir=output_dir,
+        )
+    if dispatch == "generic_static_qiskit_adapt_vqe":
+        from pipelines.exact_bench.generic_static_qiskit_adapt_vqe import run_static_qiskit_adapt_vqe_single
+
+        return run_static_qiskit_adapt_vqe_single(
+            family=family,
+            case_id=case_id,
+            output_dir=output_dir,
+        )
+    if dispatch == "generic_static_family_informed_vqe":
+        from pipelines.exact_bench.generic_static_family_informed_vqe import (
+            run_static_family_informed_vqe_single,
+        )
+
+        return run_static_family_informed_vqe_single(
+            family=family,
+            case_id=case_id,
+            output_dir=output_dir,
+        )
+    if dispatch == "generic_static_adapt_variants":
+        from pipelines.exact_bench.generic_static_adapt_variants import run_generic_static_adapt_variant_single
+
+        return run_generic_static_adapt_variant_single(
+            family=family,
+            case_id=case_id,
+            algorithm_id=algorithm_id,
             output_dir=output_dir,
         )
     if dispatch == "generic_static_ed_reference":

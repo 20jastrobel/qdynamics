@@ -52,6 +52,10 @@ _QISKIT_HEA_DEPENDENCY_MESSAGE = (
     "Qiskit benchmark-only HEA support requires qiskit.circuit.QuantumCircuit, "
     "qiskit.circuit.ParameterVector, and qiskit.quantum_info.Statevector."
 )
+_QISKIT_HEA_SHOTS_PER_PAULI_TERM_PROXY = 1024
+_QISKIT_HEA_SHOT_PROXY_FORMULA = (
+    "shots_total = shots_per_pauli_term_proxy * hamiltonian_pauli_term_count * energy_eval_count_proxy"
+)
 
 
 def default_hh_conventional_vqe_config(num_sites: int, n_ph_max: int) -> dict[str, Any]:
@@ -101,6 +105,58 @@ def _num_qubits_from_state_vector(psi_ref: np.ndarray) -> int:
     return int(size.bit_length() - 1)
 
 
+def _qiskit_circuit_stats(circuit: Any) -> dict[str, Any]:
+    if circuit is None:
+        return {
+            "compiled_depth_total": None,
+            "compiled_count_2q_total": None,
+            "compiled_op_counts": {},
+            "compiled_circuit_stats_status": "unavailable_no_circuit",
+        }
+    compiled = circuit
+    try:
+        from qiskit import transpile
+
+        compiled = transpile(circuit, basis_gates=["id", "x", "sx", "rx", "ry", "rz", "h", "s", "sdg", "cx", "cz"], optimization_level=1)
+        status = "qiskit_transpile_basis_proxy"
+    except Exception:
+        status = "qiskit_circuit_proxy_untranspiled"
+    try:
+        op_counts_raw = dict(compiled.count_ops())
+    except Exception:
+        op_counts_raw = {}
+    op_counts = {str(key): int(value) for key, value in op_counts_raw.items()}
+    try:
+        depth = int(compiled.depth())
+    except Exception:
+        depth = None
+    count_2q = int(sum(op_counts.get(gate, 0) for gate in ("cx", "cz", "swap", "iswap", "ecr")))
+    return {
+        "compiled_depth_total": depth,
+        "compiled_count_2q_total": count_2q,
+        "compiled_op_counts": op_counts,
+        "compiled_circuit_stats_status": status,
+    }
+
+
+def _hamiltonian_pauli_term_count(hamiltonian: Any, *, tol: float = 1e-12) -> int:
+    try:
+        terms = list(hamiltonian.return_polynomial())
+    except Exception:
+        return 0
+    labels: set[str] = set()
+    for term in terms:
+        try:
+            coeff = complex(term.p_coeff)
+            label = str(term.pw2strng()).lower()
+        except Exception:
+            continue
+        if abs(coeff) <= float(tol) or not label or label == "e" * len(label):
+            continue
+        labels.add(label)
+    return int(len(labels))
+
+
 class _QiskitStatevectorAnsatzAdapter:
     """Minimal Qiskit circuit adapter for the repo-native VQE minimizer."""
 
@@ -110,6 +166,9 @@ class _QiskitStatevectorAnsatzAdapter:
         self._statevector_cls = statevector_cls
         self.num_qubits = int(getattr(circuit, "num_qubits"))
         self.num_parameters = int(len(self._parameters))
+
+    def circuit_stats(self) -> dict[str, Any]:
+        return _qiskit_circuit_stats(self._circuit)
 
     def prepare_state(self, theta: np.ndarray, psi_ref: np.ndarray) -> np.ndarray:
         theta_arr = np.asarray(theta, dtype=float).ravel()
@@ -313,6 +372,10 @@ def run_hh_conventional_vqe_trial(
     delta_e = float(energy - exact_energy)
     optimizer_success = bool(getattr(result, "success", False))
     optimizer_message = str(getattr(result, "message", ""))
+    compiled_stats = ansatz.circuit_stats() if kind == "qiskit_hea" and hasattr(ansatz, "circuit_stats") else {}
+    hamiltonian_pauli_term_count = _hamiltonian_pauli_term_count(h_poly)
+    energy_eval_count_proxy = int(getattr(result, "nfev", 0))
+    shots_total = int(_QISKIT_HEA_SHOTS_PER_PAULI_TERM_PROXY * hamiltonian_pauli_term_count * max(energy_eval_count_proxy, 0))
     if ai_log is not None:
         ai_log(
             "trial_done",
@@ -336,7 +399,7 @@ def run_hh_conventional_vqe_trial(
         "delta_e": delta_e,
         "abs_delta_e": abs(delta_e),
         "delta_E_abs": abs(delta_e),
-        "nfev": int(getattr(result, "nfev", 0)),
+        "nfev": energy_eval_count_proxy,
         "nit": int(getattr(result, "nit", 0)),
         "num_parameters": int(ansatz.num_parameters),
         "num_params": int(ansatz.num_parameters),
@@ -351,6 +414,23 @@ def run_hh_conventional_vqe_trial(
         "converged": optimizer_success,
         "best_restart": int(getattr(result, "best_restart", -1)),
         "runtime_s": elapsed_s,
+        "phase3_controller_called": False,
+        "phase3_emulation": False,
+        "uses_exact_for_decision": False,
+        "algorithm_origin": "qiskit_hea_exact_bench" if kind == "qiskit_hea" else "repo_native_hh_conventional_vqe",
+        "hamiltonian_pauli_term_count": hamiltonian_pauli_term_count,
+        "energy_eval_count_proxy": energy_eval_count_proxy,
+        "shots_per_pauli_term_proxy": _QISKIT_HEA_SHOTS_PER_PAULI_TERM_PROXY,
+        "shot_proxy_formula": _QISKIT_HEA_SHOT_PROXY_FORMULA,
+        "shots_total": shots_total,
+        "static_shot_estimate_status": "deterministic_proxy_not_physical_shots",
+        "compiled_depth_total": compiled_stats.get("compiled_depth_total"),
+        "compiled_count_2q_total": compiled_stats.get("compiled_count_2q_total"),
+        "compiled_op_counts": compiled_stats.get("compiled_op_counts", {}),
+        "compiled_circuit_stats_status": compiled_stats.get("compiled_circuit_stats_status"),
+        "circuit_depth": compiled_stats.get("compiled_depth_total"),
+        "count_2q": compiled_stats.get("compiled_count_2q_total"),
+        "depth_proxy": compiled_stats.get("compiled_depth_total"),
         "theta": theta.tolist(),
         "restart_summaries": getattr(result, "restart_summaries", None),
         "num_sites": int(num_sites),

@@ -133,6 +133,90 @@ Strict `oracle_v1` does not require finite shots: `noise_mode=ideal` is the
 cheap infinite-shot observable-estimator path, while `noise_mode=shots` is the
 finite-shot stress path.
 
+Dynamics-II benchmark rows must separate static-scaffold provenance from
+McLachlan/controller tuning provenance. Static ADAPT scaffolds may remain
+benchmark-point-specific when all comparators share the same prepared scaffold,
+but dynamics algorithm settings used for paper claims are tuned only at the
+coarse class level:
+
+```text
+tuning_granularity = coarse_hamiltonian_class
+tuning_class in {fermionic, bosonic, mixed_fermion_boson}
+static_scaffold_scope = benchmark_point
+```
+
+Use `source_table_class` for the finer reporting bucket
+(`fermionic_lattice`, `spinless_fermion_lattice`, `bosonic_lattice`,
+`mixed_fermion_boson`, etc.). New class-tuned Optuna/CHTC records should carry a
+`tuning_class` column, and strict validators should reject settings identifiers
+that encode Hamiltonian family, case id, artifact path, time grid, drive
+parameters, or fine table class. `class_tuned_result_locked=false` means the row
+is provisional fixture/table-fill data, not a locked class-tuned result.
+
+### Paper II class-canonical tuning preparation (2026-05-12)
+
+Paper II class-tuned dynamics evidence uses exactly three controller policy
+classes and no benchmark-point-specific controller settings:
+
+```text
+fermionic
+bosonic
+mixed_fermion_boson
+```
+
+Canonical prep paths:
+
+```text
+chtc/time_dynamics_optuna/input/class_policy_append_prune_smoke_records.txt
+chtc/time_dynamics_optuna/input/class_policy_candidate_records.txt
+chtc/time_dynamics_optuna/input/class_policy_validation_records.txt
+chtc/generic_time_dynamics_table/input/paper_ii_class_tuned_cases_v1.json
+chtc/generic_time_dynamics_table/input/paper_ii_class_tuned_records.tsv
+chtc/generic_time_dynamics_table/input/paper_ii_class_tuned_smoke_records.tsv
+chtc/generic_time_dynamics_table/input/class_settings/paper_ii_class_settings_smoke_lock_v1.json
+chtc/generic_time_dynamics_table/input/class_settings/paper_ii_class_settings_lock_v1.json  # deferred final promotion output
+```
+
+Local/CHTC sequence:
+
+```bash
+# 1. Validate/stage strict append-prune Optuna smoke inputs; does not submit jobs.
+python chtc/time_dynamics_optuna/preflight_inputs.py \
+  --record-list chtc/time_dynamics_optuna/input/class_policy_append_prune_smoke_records.txt
+
+# 2. Local single-record rehearsal, if desired; writes raw_outputs/chtc_time_dynamics_optuna/<record>/.
+python chtc/time_dynamics_optuna/run_task.py \
+  td_class_policy_fermionic_strict_append_prune_smoke
+
+# 3. After reviewing exactly one strict exact-free candidate per class, promote the final lock.
+python chtc/time_dynamics_optuna/promote_class_settings.py \
+  --candidate-json raw_outputs/chtc_time_dynamics_optuna/td_class_policy_fermionic_strict_append_prune_smoke/run/class_settings_candidate.json \
+  --candidate-json raw_outputs/chtc_time_dynamics_optuna/td_class_policy_bosonic_strict_append_prune_smoke/run/class_settings_candidate.json \
+  --candidate-json raw_outputs/chtc_time_dynamics_optuna/td_class_policy_mixed_strict_append_prune_smoke/run/class_settings_candidate.json \
+  --output chtc/generic_time_dynamics_table/input/class_settings/paper_ii_class_settings_lock_v1.json
+
+# 4. Local generic-table smoke with the smoke-only lock; does not submit CHTC.
+GENERIC_TD_CLASS_SETTINGS_MANIFEST=chtc/generic_time_dynamics_table/input/class_settings/paper_ii_class_settings_smoke_lock_v1.json \
+GENERIC_TD_REQUIRE_LOCKED_CLASS_SETTINGS=1 \
+bash chtc/generic_time_dynamics_table/run_task.sh \
+  paper_ii_class_tuned_smoke_table_lock_hubbard_A0p2_t8_dt321_available_phase3_dyn_fixed_mclachlan \
+  chtc/generic_time_dynamics_table/input/paper_ii_class_tuned_smoke_records.tsv
+```
+
+Deferred CHTC submit descriptors are prepared but must not be submitted until
+final class candidates are reviewed and promoted:
+
+```text
+chtc/generic_time_dynamics_table/submit_paper_ii_class_tuned_smoke.sub
+chtc/generic_time_dynamics_table/submit_paper_ii_class_tuned_full.sub
+```
+
+Strict append/prune Optuna feedback may use only measurement-compatible
+prepared-state telemetry. Exact references may appear in output artifacts for
+diagnostics, but strict objective weights/gates, candidate promotion, and
+class-settings manifests must reject `exact_v1`, `benchmark_exact`, and exact
+forecast decision payloads.
+
 Current recovered HH strict/QPU-faithful reference artifacts:
 
 ```text

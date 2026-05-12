@@ -35,6 +35,9 @@ _STATIC_HEA_QISKIT_RUNNABLE_FAMILIES = (
     "molecular_restricted_closed_shell",
 )
 
+_STATIC_QISKIT_ADAPTVQE_RUNNABLE_FAMILIES = ("hh",) + _NON_HH_STATIC_ED_REFERENCE_FAMILIES
+_STATIC_ADAPT_VARIANT_RUNNABLE_FAMILIES = ("hh",) + _NON_HH_STATIC_ED_REFERENCE_FAMILIES
+
 
 def test_registry_contains_static_and_dynamics_algorithms() -> None:
     static_ids = {alg.algorithm_id for alg in default_benchmark_algorithms(domain="static")}
@@ -42,8 +45,16 @@ def test_registry_contains_static_and_dynamics_algorithms() -> None:
 
     assert "static_hea_qiskit_vqe" in static_ids
     assert "static_lang_firsov_vqe" in static_ids
+    assert "static_family_informed_vqe" in static_ids
     assert "static_family_native_adapt_phase3" in static_ids
     assert "static_append_only_adapt_phase3" in static_ids
+    assert "static_qiskit_adapt_vqe" in static_ids
+    assert "static_qubit_qeb_adapt_vqe" in static_ids
+    assert "static_tetris_qubit_adapt_vqe" in static_ids
+    assert "static_geo_qubit_adapt_vqe" in static_ids
+    assert "static_geo_qeb_adapt_vqe" in static_ids
+    assert "static_qubit_qeb_adapt_phase3" not in static_ids
+    assert "static_tetris_ceo_style_adapt_phase3" not in static_ids
     assert "dyn_product_formula_envelope" in dynamics_ids
     assert "dyn_vff_like" in dynamics_ids
     assert "dyn_controller_ablation_matrix" in dynamics_ids
@@ -94,8 +105,57 @@ def test_project_controller_and_append_only_rows_are_runnable_for_non_hh() -> No
     assert native.resolved_pool_key == "full_meta"
     assert append_only.status == "runnable"
     assert append_only.resolved_pool_key == "full_meta"
+    assert append_only.hamiltonian_generic is True
     assert ceo.status == "runnable"
     assert ceo.resolved_pool_key == "uccsd"
+
+
+def test_static_qiskit_adapt_vqe_is_runnable_for_non_hh_first_slices() -> None:
+    for family in _STATIC_QISKIT_ADAPTVQE_RUNNABLE_FAMILIES:
+        app = evaluate_algorithm_for_family("static_qiskit_adapt_vqe", family)
+        assert app.status == "runnable", family
+        assert app.runner_module == "pipelines.exact_bench.generic_static_benchmark"
+        assert app.required_pool_key == "full_meta"
+        assert app.resolved_pool_key == "full_meta"
+        assert app.exact_assisted is False
+        assert app.diagnostic is False
+        assert app.hamiltonian_generic is True
+
+
+def test_generic_static_adapt_variants_are_runnable_for_non_hh_first_slices() -> None:
+    expected_pool = {
+        "static_qubit_qeb_adapt_vqe": None,
+        "static_tetris_qubit_adapt_vqe": "full_meta",
+        "static_geo_qubit_adapt_vqe": "full_meta",
+        "static_geo_qeb_adapt_vqe": None,
+    }
+    for algorithm_id, pool_key in expected_pool.items():
+        for family in _STATIC_ADAPT_VARIANT_RUNNABLE_FAMILIES:
+            app = evaluate_algorithm_for_family(algorithm_id, family)
+            assert app.status == "runnable", (algorithm_id, family)
+            assert app.runner_module == "pipelines.exact_bench.generic_static_benchmark"
+            assert app.required_pool_key == pool_key
+            assert app.resolved_pool_key == pool_key
+            assert app.exact_assisted is False
+            assert app.diagnostic is False
+            assert app.hamiltonian_generic is True
+
+    old_geo = next(alg for alg in default_benchmark_algorithms(domain="static") if alg.algorithm_id == "static_geo_qubit_adapt_vqe")
+    new_geo = next(alg for alg in default_benchmark_algorithms(domain="static") if alg.algorithm_id == "static_geo_qeb_adapt_vqe")
+    assert old_geo.display_name == "full-meta metric ADAPT (Geo-style)"
+    assert old_geo.required_pool_key == "full_meta"
+    assert new_geo.display_name == "Geo-ADAPT-VQE"
+    assert new_geo.required_pool_key is None
+
+
+def test_family_informed_fixed_vqe_row_is_runnable_with_full_meta_pool() -> None:
+    for family in _STATIC_QISKIT_ADAPTVQE_RUNNABLE_FAMILIES:
+        app = evaluate_algorithm_for_family("static_family_informed_vqe", family)
+        assert app.status == "runnable", family
+        assert app.runner_module == "pipelines.exact_bench.generic_static_benchmark"
+        assert app.hamiltonian_generic is True
+        assert app.required_pool_key == "full_meta"
+        assert app.resolved_pool_key == "full_meta"
 
 
 def test_generic_dynamics_rows_are_runnable_for_supported_non_hh_families() -> None:

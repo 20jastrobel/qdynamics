@@ -17,11 +17,15 @@ from typing import Any, Mapping, Sequence
 from pipelines.time_dynamics.dynamics_benchmark_contract import (
     DYNAMICS_TABLE_FIELD_KEYS,
     DYNAMICS_TABLE_BUNDLE_SCHEMA,
+    DYNAMICS_CASE_METADATA_OVERRIDE_SOURCE,
+    DYNAMICS_COARSE_TUNING_CLASSES,
+    DYNAMICS_TUNING_GRANULARITY_CLASS,
     DynamicsBenchmarkRow,
     dynamics_table_bundle_payload,
     json_safe,
     table_iv_prune_pilot_contract,
 )
+from pipelines.time_dynamics.table_lock_contract import validate_same_seed_rows
 
 DYNAMICS_TABLE_SUMMARY_SCHEMA = "generic_dynamics_table_summary_v1"
 DYN_CLAIMS_TABLE_ID = "tab:dyn_claims"
@@ -39,6 +43,7 @@ _CONTROLLER_ABLATION_ALGORITHM_VARIANTS: dict[str, str] = {
 
 _DYN_CLAIMS_COLUMNS: tuple[str, ...] = (
     "table_class",
+    "source_table_classes",
     "algorithm_id",
     "method_label",
     "completed_case_count",
@@ -56,6 +61,21 @@ _DYN_CLAIMS_COLUMNS: tuple[str, ...] = (
     "aggregate_case_ids",
     "excluded_case_ids",
     "status_counts",
+    "tuning_granularity",
+    "tuning_class",
+    "settings_source_values",
+    "settings_id_values",
+    "controller_settings_id_values",
+    "comparator_settings_id_values",
+    "static_scaffold_scope_values",
+    "same_seed_comparator_group_ids",
+    "same_seed_validation_status",
+    "seed_artifact_hash_values",
+    "class_settings_lock_manifest_values",
+    "source_json_paths",
+    "class_settings_selected_trial_numbers",
+    "class_tuned_result_locked",
+    "tuning_validation_status",
 )
 
 _DYN_ABLATION_COLUMNS: tuple[str, ...] = (
@@ -90,6 +110,21 @@ _DYN_ABLATION_COLUMNS: tuple[str, ...] = (
     "final_runtime_parameter_count",
     "delta_final_runtime_parameter_count_disabled_minus_full",
     "strict_decision_contract_passed",
+    "tuning_granularity",
+    "tuning_class",
+    "settings_source_values",
+    "settings_id_values",
+    "controller_settings_id_values",
+    "comparator_settings_id_values",
+    "static_scaffold_scope_values",
+    "same_seed_comparator_group_ids",
+    "same_seed_validation_status",
+    "seed_artifact_hash_values",
+    "class_settings_lock_manifest_values",
+    "source_json_paths",
+    "class_settings_selected_trial_numbers",
+    "class_tuned_result_locked",
+    "tuning_validation_status",
 )
 
 _ABLATION_DELTA_KEYS: tuple[str, ...] = (
@@ -183,6 +218,167 @@ def _provenance(row: Mapping[str, Any]) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _tuning_value(row: Mapping[str, Any], key: str) -> Any:
+    prov = _provenance(row)
+    if key in prov:
+        return prov.get(key)
+    nested = prov.get("tuning_provenance", {})
+    if isinstance(nested, Mapping):
+        return nested.get(key)
+    return None
+
+
+def _unique_tuning_values(rows: Sequence[Mapping[str, Any]], key: str) -> list[Any]:
+    values: list[Any] = []
+    for row in rows:
+        value = _tuning_value(row, key)
+        if value in {None, ""}:
+            continue
+        if value not in values:
+            values.append(value)
+    return sorted(values, key=lambda item: str(item))
+
+
+def _seed_value(row: Mapping[str, Any], key: str) -> Any:
+    prov = _provenance(row)
+    if key in prov:
+        return prov.get(key)
+    seed_lock = prov.get("seed_lock", {})
+    if isinstance(seed_lock, Mapping):
+        return seed_lock.get(key)
+    return None
+
+
+def _unique_seed_values(rows: Sequence[Mapping[str, Any]], key: str) -> list[Any]:
+    values: list[Any] = []
+    for row in rows:
+        value = _seed_value(row, key)
+        if value in {None, ""}:
+            continue
+        if value not in values:
+            values.append(value)
+    return sorted(values, key=lambda item: str(item))
+
+
+def _source_json_paths(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    values: list[str] = []
+    for row in rows:
+        prov = _provenance(row)
+        for value in (
+            row.get("source_json_path"),
+            prov.get("source_json_path"),
+            prov.get("source_row_json"),
+            prov.get("source_result_json"),
+        ):
+            if value in {None, ""}:
+                continue
+            text = str(value)
+            if text not in values:
+                values.append(text)
+    return sorted(values)
+
+
+def _class_settings_manifest_values(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    values: list[str] = []
+    for row in rows:
+        prov = _provenance(row)
+        meta = prov.get("case_metadata", {}) if isinstance(prov.get("case_metadata", {}), Mapping) else {}
+        for value in (
+            _tuning_value(row, "class_settings_lock_manifest"),
+            prov.get("class_settings_lock_manifest"),
+            meta.get("class_settings_lock_manifest"),
+        ):
+            if value in {None, ""}:
+                continue
+            text = str(value)
+            if text not in values:
+                values.append(text)
+    return sorted(values)
+
+
+def _selected_trial_numbers(rows: Sequence[Mapping[str, Any]]) -> list[int]:
+    values: list[int] = []
+    for row in rows:
+        value = _tuning_value(row, "class_settings_selected_trial_number")
+        if value in {None, ""}:
+            continue
+        try:
+            number = int(value)
+        except Exception:
+            continue
+        if number not in values:
+            values.append(number)
+    return sorted(values)
+
+
+def _same_seed_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    validation = validate_same_seed_rows(rows)
+    if not rows:
+        status = "no_rows"
+    elif not _unique_seed_values(rows, "same_seed_comparator_group_id"):
+        status = "missing_same_seed_group"
+    elif not _unique_seed_values(rows, "static_seed_artifact_sha256"):
+        status = "same_seed_group_without_hash"
+    elif bool(validation.get("passed", False)):
+        status = "same_seed_locked"
+    else:
+        status = "same_seed_mismatch"
+    return {
+        "same_seed_comparator_group_ids": _unique_seed_values(rows, "same_seed_comparator_group_id"),
+        "same_seed_validation_status": status,
+        "seed_artifact_hash_values": _unique_seed_values(rows, "static_seed_artifact_sha256"),
+    }
+
+
+
+def _tuning_validation_status(table_class: str, rows: Sequence[Mapping[str, Any]]) -> str:
+    completed = [row for row in rows if str(row.get("status")) == "completed"]
+    if not completed:
+        return "no_completed_rows"
+    if any(not _tuning_value(row, "settings_id") for row in completed):
+        return "provisional_missing_tuning_provenance"
+    granularities = set(str(value) for value in _unique_tuning_values(completed, "tuning_granularity"))
+    if granularities and granularities != {DYNAMICS_TUNING_GRANULARITY_CLASS}:
+        return "inconsistent_tuning_granularity"
+    classes = set(str(value) for value in _unique_tuning_values(completed, "tuning_class"))
+    if not classes:
+        return "provisional_missing_tuning_provenance"
+    if any(item not in DYNAMICS_COARSE_TUNING_CLASSES for item in classes):
+        return "inconsistent_tuning_class"
+    if str(table_class) != "all_classes" and classes != {str(table_class)}:
+        return "inconsistent_tuning_class_within_group"
+    if len(_unique_tuning_values(completed, "settings_id")) > 1:
+        return "inconsistent_tuning_settings_within_class"
+    sources = set(str(value) for value in _unique_tuning_values(completed, "settings_source"))
+    statuses = set(str(value) for value in _unique_tuning_values(completed, "tuning_validation_status"))
+    if DYNAMICS_CASE_METADATA_OVERRIDE_SOURCE in sources or "provisional_case_metadata_override" in statuses:
+        return "provisional_case_metadata_override"
+    if not completed or not all(bool(_tuning_value(row, "class_tuned_result_locked")) for row in completed):
+        return "provisional_unlocked_coarse_class"
+    return "locked_coarse_class_tuned" if len(classes) == 1 else "locked_multi_coarse_class_tuned"
+
+
+def _tuning_summary(table_class: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    completed = [row for row in rows if str(row.get("status")) == "completed"]
+    summary = {
+        "tuning_granularity": ",".join(str(value) for value in _unique_tuning_values(rows, "tuning_granularity")),
+        "tuning_class": ",".join(str(value) for value in _unique_tuning_values(rows, "tuning_class")),
+        "settings_source_values": _unique_tuning_values(rows, "settings_source"),
+        "settings_id_values": _unique_tuning_values(rows, "settings_id"),
+        "controller_settings_id_values": _unique_tuning_values(rows, "controller_settings_id"),
+        "comparator_settings_id_values": _unique_tuning_values(rows, "comparator_settings_id"),
+        "static_scaffold_scope_values": _unique_tuning_values(rows, "static_scaffold_scope"),
+        "class_tuned_result_locked": bool(completed)
+        and all(bool(_tuning_value(row, "class_tuned_result_locked")) for row in completed),
+        "tuning_validation_status": _tuning_validation_status(table_class, rows),
+        "class_settings_lock_manifest_values": _class_settings_manifest_values(rows),
+        "source_json_paths": _source_json_paths(rows),
+        "class_settings_selected_trial_numbers": _selected_trial_numbers(rows),
+    }
+    summary.update(_same_seed_summary(rows))
+    return summary
+
+
 def _case_metadata(row: Mapping[str, Any]) -> Mapping[str, Any]:
     value = _provenance(row).get("case_metadata", {})
     return value if isinstance(value, Mapping) else {}
@@ -217,7 +413,9 @@ def _numeric_cell(row: Mapping[str, Any], key: str) -> float | int | None:
 
 
 def _group_key_for_claim(row: Mapping[str, Any]) -> tuple[str, str]:
-    return (str(row.get("table_class", "unclassified")), str(row.get("algorithm_id", "")))
+    tuning_class = _tuning_value(row, "tuning_class")
+    table_class = str(tuning_class or row.get("table_class", "unclassified"))
+    return (table_class, str(row.get("algorithm_id", "")))
 
 
 def build_dyn_claims_table(
@@ -228,6 +426,8 @@ def build_dyn_claims_table(
     row_dicts = _row_dicts(rows)
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in row_dicts:
+        if _is_disabled_ablation(row):
+            continue
         grouped.setdefault(_group_key_for_claim(row), []).append(row)
 
     table_rows: list[dict[str, Any]] = []
@@ -240,6 +440,7 @@ def build_dyn_claims_table(
         status_counts = _status_counts(group_rows)
         output_row = {
             "table_class": str(table_class),
+            "source_table_classes": sorted({str(row.get("table_class", "")) for row in group_rows}),
             "algorithm_id": str(algorithm_id),
             "method_label": str(first.get("method_label", algorithm_id)),
             "completed_case_count": int(len(main_completed)),
@@ -262,6 +463,7 @@ def build_dyn_claims_table(
             if key == "table_status_label":
                 continue
             output_row[f"{key}_mean"] = _mean_or_none([_numeric_cell(row, key) for row in aggregate_rows])
+        output_row.update(_tuning_summary(str(table_class), aggregate_rows))
         table_rows.append(output_row)
 
     return json_safe(
@@ -309,6 +511,11 @@ def _is_full_ablation(row: Mapping[str, Any]) -> bool:
         variant == FULL_CONTROLLER_ABLATION_VARIANT
         or str(row.get("algorithm_id", "")) == FULL_CONTROLLER_ALGORITHM_ID
     )
+
+
+def _is_disabled_ablation(row: Mapping[str, Any]) -> bool:
+    variant = _ablation_variant(row)
+    return bool(variant is not None and variant != FULL_CONTROLLER_ABLATION_VARIANT)
 
 
 def _paired_delta(
@@ -393,8 +600,42 @@ def build_dyn_ablation_matrix_table(
             output_row[f"delta_{key}_disabled_minus_full"] = (
                 0 if _is_full_ablation(row) and _numeric_cell(row, key) is not None else _paired_delta(row, full, key)
             )
+        output_row.update(_tuning_summary(str(row.get("table_class", "unclassified")), [row]))
         table_rows.append(output_row)
 
+    completed_rows = [row for row in table_rows if str(row.get("status")) == "completed"]
+    full_completed = [
+        row for row in completed_rows if str(row.get("variant_id")) == FULL_CONTROLLER_ABLATION_VARIANT
+    ]
+    append_cases = sorted(
+        {
+            str(row.get("case_id", ""))
+            for row in full_completed
+            if (_int_or_none(row.get("append_count")) or 0) > 0
+        }
+    )
+    prune_cases = sorted(
+        {
+            str(row.get("case_id", ""))
+            for row in full_completed
+            if (_int_or_none(row.get("prune_count")) or 0) > 0
+        }
+    )
+    if append_cases and prune_cases:
+        bidirectional_status = "sufficient"
+    elif append_cases:
+        bidirectional_status = "missing_prune_evidence"
+    elif prune_cases:
+        bidirectional_status = "missing_append_evidence"
+    else:
+        bidirectional_status = "missing_append_and_prune_evidence"
+    append_prune_evidence = {
+        "full_controller_completed_case_count": int(len(full_completed)),
+        "cases_with_append": append_cases,
+        "cases_with_prune": prune_cases,
+        "bidirectional_evidence_status": bidirectional_status,
+        "policy": "append_count/prune_count counted only on completed full-controller rows",
+    }
     prune_pilot = table_iv_prune_pilot_contract() if include_prune_pilot else None
     return json_safe(
         {
@@ -410,6 +651,7 @@ def build_dyn_ablation_matrix_table(
             "delta_keys": list(_ABLATION_DELTA_KEYS),
             "prune_pilot_label": (None if prune_pilot is None else prune_pilot["status"]),
             "prune_pilot": prune_pilot,
+            "append_prune_evidence": append_prune_evidence,
             "aggregation_notes": [
                 "Skipped and failed ablation rows are retained with null deltas.",
                 "The prune pilot is a single explicit paired pilot and is not class-wide evidence.",
@@ -449,17 +691,27 @@ def load_dynamics_rows(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
     for raw_path in paths:
         path = Path(raw_path).expanduser().resolve()
         payload = json.loads(path.read_text(encoding="utf-8"))
+        source_path = str(path)
+
+        def _annotated(item: Mapping[str, Any]) -> dict[str, Any]:
+            row = dict(item)
+            row.setdefault("source_json_path", source_path)
+            provenance = dict(row.get("provenance", {}) or {}) if isinstance(row.get("provenance", {}), Mapping) else {}
+            provenance.setdefault("source_json_path", source_path)
+            row["provenance"] = provenance
+            return row
+
         if isinstance(payload, list):
-            loaded.extend(dict(item) for item in payload if isinstance(item, Mapping))
+            loaded.extend(_annotated(item) for item in payload if isinstance(item, Mapping))
         elif isinstance(payload, Mapping):
             if isinstance(payload.get("rows"), list):
                 loaded.extend(
-                    dict(item) for item in payload["rows"] if isinstance(item, Mapping)
+                    _annotated(item) for item in payload["rows"] if isinstance(item, Mapping)
                 )
             elif payload.get("schema") == "dynamics_benchmark_row_v1":
-                loaded.append(dict(payload))
+                loaded.append(_annotated(payload))
             elif isinstance(payload.get("row"), Mapping):
-                loaded.append(dict(payload["row"]))
+                loaded.append(_annotated(payload["row"]))
     return loaded
 
 

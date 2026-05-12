@@ -68,6 +68,14 @@ _POLICY_SEARCH_PROFILES = (
     "fermionic_protected_correlation",
     "bosonic_fullmeta_compact",
 )
+_PHASE2_NOVELTY_MODE_CHOICES = ("collective_span_v1", "legacy_pairwise_v1")
+_DEFAULT_PHASE2_NOVELTY_MODE = "collective_span_v1"
+_ACTIVE_PHASE2_NOVELTY_MODE = os.environ.get("PHASE3_POLICY_PHASE2_NOVELTY_MODE", _DEFAULT_PHASE2_NOVELTY_MODE).strip().lower()
+if _ACTIVE_PHASE2_NOVELTY_MODE not in _PHASE2_NOVELTY_MODE_CHOICES:
+    raise ValueError(
+        "PHASE3_POLICY_PHASE2_NOVELTY_MODE must be one of "
+        f"{_PHASE2_NOVELTY_MODE_CHOICES}; got {_ACTIVE_PHASE2_NOVELTY_MODE!r}."
+    )
 _REQUIRED_TARGET_PROFILES = ("none", "fermionic_hubbard_core")
 _FERMIONIC_HUBBARD_CORE_REQUIRED_IDS = (
     "hubbard_L2",
@@ -130,6 +138,11 @@ _PHASE3_SELECTOR_POLICY_CHOICES = (_DEFAULT_PHASE3_SELECTOR_POLICY,)
 _DEFAULT_PHASE1_PRUNE_POLICY = "recoverability_ladder_v1"
 _PHASE1_PRUNE_POLICY_CHOICES = (_DEFAULT_PHASE1_PRUNE_POLICY,)
 _ARCHIVAL_PHASE1_PRUNE_POLICY_CHOICES = (_DEFAULT_PHASE1_PRUNE_POLICY, "legacy_small_angle_v1")
+_DEFAULT_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD = 0.10
+_DEFAULT_ALGEBRAIC_PHASE1_LANE_QUOTA_PRESSURE = 0.70
+_DEFAULT_ALGEBRAIC_PHASE2_LANE_QUOTA_PRESSURE = 0.70
+_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD_RANGE = (0.0, 0.35)
+_ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE = (0.25, 1.0)
 _FORCE_ACTIVE_INNER_OPTIMIZER = "__active_phase3_policy_inner_optimizer__"
 _SPSA_SCHEDULE_PARAM_RANGES: dict[str, tuple[float, float]] = {
     "spsa_a": (1e-3, 1.0),
@@ -394,6 +407,10 @@ class StaticScaffoldPolicy:
     adapt_allow_repeats: bool = False
     phase1_probe_max_positions: int = 6
     phase2_shortlist_fraction: float = 0.25
+    algebraic_phase2_lane_rel_threshold: float = _DEFAULT_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD
+    algebraic_phase1_lane_quota_pressure: float = _DEFAULT_ALGEBRAIC_PHASE1_LANE_QUOTA_PRESSURE
+    algebraic_phase2_lane_quota_pressure: float = _DEFAULT_ALGEBRAIC_PHASE2_LANE_QUOTA_PRESSURE
+    phase2_novelty_mode: str = _DEFAULT_PHASE2_NOVELTY_MODE
     phase2_enable_batching: bool = False
     phase2_batch_target_size: int = 8
     phase2_batch_size_cap: int = 16
@@ -404,9 +421,26 @@ class StaticScaffoldPolicy:
     phase1_prune_policy: str = _DEFAULT_PHASE1_PRUNE_POLICY
     phase1_prune_mode: str = "both"
     phase1_prune_fraction: float = 0.25
+    phase1_prune_min_candidates: int = 1
+    phase1_prune_max_candidates: int = 6
     phase1_prune_max_regression: float = 1e-8
+    phase1_prune_tolerance_mode: str = "auto"
+    phase1_prune_tolerance_shot_coeff: float = 0.0
+    phase1_prune_tolerance_screen_coeff: float = 0.01
+    phase1_prune_tolerance_chem: float = 0.0
+    phase1_prune_tolerance_rel_coeff: float = 0.0
     phase1_prune_retained_gain_ratio: float = 0.25
     phase1_prune_protect_steps: int = 1
+    phase1_prune_stale_age: int = 2
+    phase1_prune_stagnation_threshold: float = 0.0
+    phase1_prune_small_theta_abs: float = 1e-3
+    phase1_prune_small_theta_relative: float = 0.5
+    phase1_prune_cooldown_steps: int = 2
+    phase1_prune_local_window_size: int = 4
+    phase1_prune_old_fraction: float = 0.25
+    phase1_prune_checkpoint_period: int = 3
+    phase1_prune_maturity_threshold: float = 0.5
+    phase1_prune_snr_threshold: float = 1.0
     phase1_prune_amplitude_witness_required: bool = True
     phase1_prune_collapse_peak_abs_min: float = 1e-3
     phase1_prune_collapse_current_abs_max: float = 1e-3
@@ -502,28 +536,64 @@ def _normalize_active_policy(
     static = policy.static
     batch_cap = max(1, int(static.phase2_batch_size_cap))
     batch_target = min(max(1, int(static.phase2_batch_target_size)), int(batch_cap))
-    phase3_selector_policy = str(
-        getattr(static, "phase3_selector_policy", _DEFAULT_PHASE3_SELECTOR_POLICY)
-        or _DEFAULT_PHASE3_SELECTOR_POLICY
-    ).strip().lower()
-    if phase3_selector_policy not in set(_PHASE3_SELECTOR_POLICY_CHOICES):
-        phase3_selector_policy = _DEFAULT_PHASE3_SELECTOR_POLICY
-    phase2_enable_batching = bool(static.phase2_enable_batching)
-    if phase3_selector_policy == "algebraic_nested_v1":
-        phase2_enable_batching = False
-    if (
-        batch_cap != int(static.phase2_batch_size_cap)
-        or batch_target != int(static.phase2_batch_target_size)
-        or phase3_selector_policy != str(static.phase3_selector_policy)
-        or phase2_enable_batching != bool(static.phase2_enable_batching)
-    ):
-        static = replace(
-            static,
-            phase2_batch_size_cap=int(batch_cap),
-            phase2_batch_target_size=int(batch_target),
-            phase2_enable_batching=bool(phase2_enable_batching),
-            phase3_selector_policy=str(phase3_selector_policy),
-        )
+    prune_max_candidates = max(1, int(static.phase1_prune_max_candidates))
+    prune_min_candidates = min(
+        max(1, int(static.phase1_prune_min_candidates)),
+        int(prune_max_candidates),
+    )
+    def _clamped_static_float(value: Any, *, default: float, low: float, high: float) -> float:
+        try:
+            out = float(value)
+        except Exception:
+            out = float(default)
+        if not math.isfinite(out):
+            out = float(default)
+        return float(max(float(low), min(float(high), out)))
+
+    phase3_selector_policy = _DEFAULT_PHASE3_SELECTOR_POLICY
+    phase2_novelty_mode = _ACTIVE_PHASE2_NOVELTY_MODE
+    phase2_enable_batching = False
+    phase1_prune_enabled = True
+    phase1_prune_policy = _DEFAULT_PHASE1_PRUNE_POLICY
+    phase1_prune_mode = "both"
+    phase1_prune_amplitude_witness_required = True
+    algebraic_phase2_lane_rel_threshold = _clamped_static_float(
+        getattr(static, "algebraic_phase2_lane_rel_threshold", _DEFAULT_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD),
+        default=_DEFAULT_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD,
+        low=_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD_RANGE[0],
+        high=_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD_RANGE[1],
+    )
+    algebraic_phase1_lane_quota_pressure = _clamped_static_float(
+        getattr(static, "algebraic_phase1_lane_quota_pressure", _DEFAULT_ALGEBRAIC_PHASE1_LANE_QUOTA_PRESSURE),
+        default=_DEFAULT_ALGEBRAIC_PHASE1_LANE_QUOTA_PRESSURE,
+        low=_ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[0],
+        high=_ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[1],
+    )
+    algebraic_phase2_lane_quota_pressure = _clamped_static_float(
+        getattr(static, "algebraic_phase2_lane_quota_pressure", _DEFAULT_ALGEBRAIC_PHASE2_LANE_QUOTA_PRESSURE),
+        default=_DEFAULT_ALGEBRAIC_PHASE2_LANE_QUOTA_PRESSURE,
+        low=_ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[0],
+        high=_ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[1],
+    )
+    canonical_static = replace(
+        static,
+        phase2_batch_size_cap=int(batch_cap),
+        phase2_batch_target_size=int(batch_target),
+        phase1_prune_min_candidates=int(prune_min_candidates),
+        phase1_prune_max_candidates=int(prune_max_candidates),
+        phase2_novelty_mode=str(phase2_novelty_mode),
+        phase2_enable_batching=bool(phase2_enable_batching),
+        phase3_selector_policy=str(phase3_selector_policy),
+        phase1_prune_enabled=bool(phase1_prune_enabled),
+        phase1_prune_policy=str(phase1_prune_policy),
+        phase1_prune_mode=str(phase1_prune_mode),
+        phase1_prune_amplitude_witness_required=bool(phase1_prune_amplitude_witness_required),
+        algebraic_phase2_lane_rel_threshold=float(algebraic_phase2_lane_rel_threshold),
+        algebraic_phase1_lane_quota_pressure=float(algebraic_phase1_lane_quota_pressure),
+        algebraic_phase2_lane_quota_pressure=float(algebraic_phase2_lane_quota_pressure),
+    )
+    if canonical_static != static:
+        static = canonical_static
     if inner == policy.inner_optimizer and static == policy.static:
         return policy
     return replace(policy, static=static, inner_optimizer=inner)
@@ -964,9 +1034,26 @@ def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) 
     if static.phase1_prune_enabled:
         args = _set_option(args, "--phase1-prune-mode", static.phase1_prune_mode)
         args = _set_option(args, "--phase1-prune-fraction", static.phase1_prune_fraction)
+        args = _set_option(args, "--phase1-prune-min-candidates", static.phase1_prune_min_candidates)
+        args = _set_option(args, "--phase1-prune-max-candidates", static.phase1_prune_max_candidates)
         args = _set_option(args, "--phase1-prune-max-regression", static.phase1_prune_max_regression)
+        args = _set_option(args, "--phase1-prune-tolerance-mode", static.phase1_prune_tolerance_mode)
+        args = _set_option(args, "--phase1-prune-tolerance-shot-coeff", static.phase1_prune_tolerance_shot_coeff)
+        args = _set_option(args, "--phase1-prune-tolerance-screen-coeff", static.phase1_prune_tolerance_screen_coeff)
+        args = _set_option(args, "--phase1-prune-tolerance-chem", static.phase1_prune_tolerance_chem)
+        args = _set_option(args, "--phase1-prune-tolerance-rel-coeff", static.phase1_prune_tolerance_rel_coeff)
         args = _set_option(args, "--phase1-prune-retained-gain-ratio", static.phase1_prune_retained_gain_ratio)
         args = _set_option(args, "--phase1-prune-protect-steps", static.phase1_prune_protect_steps)
+        args = _set_option(args, "--phase1-prune-stale-age", static.phase1_prune_stale_age)
+        args = _set_option(args, "--phase1-prune-stagnation-threshold", static.phase1_prune_stagnation_threshold)
+        args = _set_option(args, "--phase1-prune-small-theta-abs", static.phase1_prune_small_theta_abs)
+        args = _set_option(args, "--phase1-prune-small-theta-relative", static.phase1_prune_small_theta_relative)
+        args = _set_option(args, "--phase1-prune-cooldown-steps", static.phase1_prune_cooldown_steps)
+        args = _set_option(args, "--phase1-prune-local-window-size", static.phase1_prune_local_window_size)
+        args = _set_option(args, "--phase1-prune-old-fraction", static.phase1_prune_old_fraction)
+        args = _set_option(args, "--phase1-prune-checkpoint-period", static.phase1_prune_checkpoint_period)
+        args = _set_option(args, "--phase1-prune-maturity-threshold", static.phase1_prune_maturity_threshold)
+        args = _set_option(args, "--phase1-prune-snr-threshold", static.phase1_prune_snr_threshold)
         args = _set_toggle_pair(
             args,
             "--phase1-prune-amplitude-witness-required",
@@ -981,6 +1068,10 @@ def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) 
 
     args = _set_option(args, "--phase2-shortlist-fraction", static.phase2_shortlist_fraction)
     args = _set_option(args, "--phase2-shortlist-size", phase2_shortlist)
+    args = _set_option(args, "--algebraic-phase2-lane-rel-threshold", static.algebraic_phase2_lane_rel_threshold)
+    args = _set_option(args, "--algebraic-phase1-lane-quota-pressure", static.algebraic_phase1_lane_quota_pressure)
+    args = _set_option(args, "--algebraic-phase2-lane-quota-pressure", static.algebraic_phase2_lane_quota_pressure)
+    args = _set_option(args, "--phase2-novelty-mode", static.phase2_novelty_mode)
     args = _set_option(args, "--phase2-frontier-ratio", static.phase2_frontier_ratio)
     args = _set_option(args, "--phase2-compile-cx-proxy-weight", static.compile_cx_weight)
     args = _set_option(args, "--phase2-compile-sq-proxy-weight", static.compile_sq_weight)
@@ -1141,6 +1232,95 @@ class _ActiveSubprocess:
     process: Any = field(repr=False, compare=False)
 
 
+class _ProgressReporter:
+    """Fail-soft JSONL/current-file reporter for CHTC-visible Optuna progress."""
+
+    def __init__(self, progress_dir: str | Path | None) -> None:
+        self.progress_dir = None if progress_dir in {None, ""} else Path(progress_dir)
+        self.errors: list[str] = []
+        self._lock = threading.RLock()
+        if self.progress_dir is not None:
+            try:
+                self.progress_dir.mkdir(parents=True, exist_ok=True)
+            except Exception as exc:  # pragma: no cover - filesystem dependent
+                self.errors.append(f"mkdir:{type(exc).__name__}:{exc}")
+                self.progress_dir = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.progress_dir is not None
+
+    def _safe(self, label: str, func: Callable[[], None]) -> None:
+        if self.progress_dir is None:
+            return
+        try:
+            with self._lock:
+                func()
+        except Exception as exc:  # progress reporting must never fail the study
+            self.errors.append(f"{label}:{type(exc).__name__}:{exc}")
+
+    def append_event(self, event: str, **fields: Any) -> None:
+        def _write() -> None:
+            assert self.progress_dir is not None
+            payload = {
+                "schema": "phase3_progress_event_v1",
+                "timestamp_utc": _now_utc(),
+                "event": str(event),
+                **_jsonable(fields),
+            }
+            with (self.progress_dir / "trial_events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, sort_keys=True) + "\n")
+
+        self._safe(f"append_event:{event}", _write)
+
+    def write_current(self, **fields: Any) -> None:
+        def _write() -> None:
+            assert self.progress_dir is not None
+            _write_json(
+                self.progress_dir / "current.json",
+                {
+                    "schema": "phase3_progress_current_v1",
+                    "timestamp_utc": _now_utc(),
+                    **fields,
+                },
+            )
+
+        self._safe("write_current", _write)
+
+    def write_status_snapshot(self, **fields: Any) -> None:
+        def _write() -> None:
+            assert self.progress_dir is not None
+            _write_json(
+                self.progress_dir / "status_snapshot.json",
+                {
+                    "schema": "phase3_progress_status_snapshot_v1",
+                    "timestamp_utc": _now_utc(),
+                    "reporter_errors": list(self.errors),
+                    **fields,
+                },
+            )
+
+        self._safe("write_status_snapshot", _write)
+
+    def write_active_processes(self, processes: Sequence[Mapping[str, Any]]) -> None:
+        def _write() -> None:
+            assert self.progress_dir is not None
+            _write_json(
+                self.progress_dir / "active_processes.json",
+                {
+                    "schema": "phase3_active_processes_v1",
+                    "timestamp_utc": _now_utc(),
+                    "active_processes": list(processes),
+                    "active_process_count": len(processes),
+                },
+            )
+
+        self._safe("write_active_processes", _write)
+
+    def summary_payload(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, "progress_dir": None if self.progress_dir is None else str(self.progress_dir), "errors": list(self.errors)}
+
+
 def _terminate_process_group_for_proc(
     proc: Any,
     *,
@@ -1184,12 +1364,19 @@ def _terminate_process_group_for_proc(
 class _ManagedOptunaRunLifecycle:
     """Run-scoped owner for local Optuna trials and child process groups."""
 
-    def __init__(self, *, run_id: str | None = None, optuna_module: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        run_id: str | None = None,
+        optuna_module: Any | None = None,
+        progress_reporter: _ProgressReporter | None = None,
+    ) -> None:
         self.run_id = str(run_id or uuid.uuid4())
         self.run_pid = int(os.getpid())
         self.started_utc = _now_utc()
         self.study: Any | None = None
         self._optuna = optuna_module
+        self.progress_reporter = progress_reporter
         self.active_processes: dict[int, _ActiveSubprocess] = {}
         self.owned_trial_numbers: set[int] = set()
         self.shutdown_requested = threading.Event()
@@ -1341,20 +1528,56 @@ class _ManagedOptunaRunLifecycle:
         command: Sequence[str],
     ) -> None:
         pid = int(getattr(proc, "pid"))
+        record = _ActiveSubprocess(
+            pid=pid,
+            label=str(label),
+            benchmark_id=None if benchmark_id is None else str(benchmark_id),
+            trial_number=None if trial_number is None else int(trial_number),
+            command=tuple(str(x) for x in command),
+            started_utc=_now_utc(),
+            process=proc,
+        )
         with self._lock:
-            self.active_processes[pid] = _ActiveSubprocess(
+            self.active_processes[pid] = record
+        if self.progress_reporter is not None:
+            self.progress_reporter.append_event(
+                "subprocess_started",
                 pid=pid,
-                label=str(label),
-                benchmark_id=None if benchmark_id is None else str(benchmark_id),
-                trial_number=None if trial_number is None else int(trial_number),
-                command=tuple(str(x) for x in command),
-                started_utc=_now_utc(),
-                process=proc,
+                label=record.label,
+                benchmark_id=record.benchmark_id,
+                trial_number=record.trial_number,
             )
+            self.progress_reporter.write_active_processes(self.active_process_payloads())
 
-    def unregister_process(self, pid: int) -> None:
+    def active_process_payloads(self) -> list[dict[str, Any]]:
         with self._lock:
-            self.active_processes.pop(int(pid), None)
+            records = list(self.active_processes.values())
+        return [
+            {
+                "pid": int(record.pid),
+                "label": record.label,
+                "benchmark_id": record.benchmark_id,
+                "trial_number": record.trial_number,
+                "started_utc": record.started_utc,
+                "command": list(record.command),
+            }
+            for record in records
+        ]
+
+    def unregister_process(self, pid: int, *, returncode: int | None = None, elapsed_s: float | None = None) -> None:
+        with self._lock:
+            record = self.active_processes.pop(int(pid), None)
+        if record is not None and self.progress_reporter is not None:
+            self.progress_reporter.append_event(
+                "subprocess_exited",
+                pid=int(pid),
+                label=record.label,
+                benchmark_id=record.benchmark_id,
+                trial_number=record.trial_number,
+                returncode=returncode,
+                elapsed_s=elapsed_s,
+            )
+            self.progress_reporter.write_active_processes(self.active_process_payloads())
 
     def terminate_process_group(self, pid: int, reason: str) -> None:
         with self._lock:
@@ -1388,6 +1611,7 @@ class _ManagedOptunaRunLifecycle:
             "failed_owned_running_trial_numbers": list(self.failed_owned_running_trial_numbers),
             "cleanup_errors": list(self.cleanup_errors),
             "active_process_count_after_cleanup": int(self.active_process_count()),
+            "active_processes_after_cleanup": self.active_process_payloads(),
         }
 
 
@@ -1409,6 +1633,7 @@ def _run_subprocess_logged(
     with stdout_path.open("w", encoding="utf-8") as stdout_fh, stderr_path.open("w", encoding="utf-8") as stderr_fh:
         timeout = None if timeout_s is None or float(timeout_s) <= 0.0 else float(timeout_s)
         proc: subprocess.Popen[str] | None = None
+        returncode: int | None = None
         try:
             if run_lifecycle is not None and run_lifecycle.shutdown_requested.is_set():
                 stderr_fh.write(
@@ -1432,7 +1657,7 @@ def _run_subprocess_logged(
                     trial_number=trial_number,
                     command=command,
                 )
-            returncode = proc.wait(timeout=timeout)
+            returncode = int(proc.wait(timeout=timeout))
         except subprocess.TimeoutExpired:
             elapsed = float(time.perf_counter() - started)
             stderr_fh.write(
@@ -1454,7 +1679,11 @@ def _run_subprocess_logged(
             raise
         finally:
             if proc is not None and run_lifecycle is not None:
-                run_lifecycle.unregister_process(proc.pid)
+                run_lifecycle.unregister_process(
+                    proc.pid,
+                    returncode=None if returncode is None else int(returncode),
+                    elapsed_s=float(time.perf_counter() - started),
+                )
     return int(returncode), float(time.perf_counter() - started)
 
 
@@ -2131,22 +2360,64 @@ def sample_policy_from_trial(
         adapt_allow_repeats=bool(trial.suggest_categorical("adapt_allow_repeats", [False, True])),
         phase1_probe_max_positions=int(trial.suggest_int("phase1_probe_max_positions", 2, 12)),
         phase2_shortlist_fraction=float(trial.suggest_float("phase2_shortlist_fraction", 0.05, 1.0)),
-        phase2_enable_batching=bool(trial.suggest_categorical("phase2_enable_batching", [False, True])),
+        algebraic_phase2_lane_rel_threshold=float(
+            trial.suggest_float(
+                "algebraic_phase2_lane_rel_threshold",
+                _ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD_RANGE[0],
+                _ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD_RANGE[1],
+            )
+        ),
+        algebraic_phase1_lane_quota_pressure=float(
+            trial.suggest_float(
+                "algebraic_phase1_lane_quota_pressure",
+                _ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[0],
+                _ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[1],
+            )
+        ),
+        algebraic_phase2_lane_quota_pressure=float(
+            trial.suggest_float(
+                "algebraic_phase2_lane_quota_pressure",
+                _ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[0],
+                _ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE[1],
+            )
+        ),
+        phase2_enable_batching=False,
         phase2_batch_target_size=int(phase2_batch_target_size),
         phase2_batch_size_cap=int(phase2_batch_size_cap),
         phase2_batch_near_degenerate_ratio=float(trial.suggest_float("phase2_batch_near_degenerate_ratio", 0.90, 1.0)),
         phase2_batch_rank_rel_tol=float(trial.suggest_float("phase2_batch_rank_rel_tol", 1e-9, 1e-3, log=True)),
         phase2_batch_additivity_tol=float(trial.suggest_float("phase2_batch_additivity_tol", 1e-3, 1.0, log=True)),
-        phase1_prune_enabled=bool(trial.suggest_categorical("phase1_prune_enabled", [True, False])),
-        phase1_prune_policy=str(trial.suggest_categorical("phase1_prune_policy", list(_PHASE1_PRUNE_POLICY_CHOICES))),
-        phase1_prune_mode=str(trial.suggest_categorical("phase1_prune_mode", ["live", "final", "both"])),
-        phase1_prune_fraction=float(trial.suggest_float("phase1_prune_fraction", 0.0, 0.75)),
-        phase1_prune_max_regression=float(trial.suggest_float("phase1_prune_max_regression", 1e-12, 1e-4, log=True)),
-        phase1_prune_retained_gain_ratio=float(trial.suggest_float("phase1_prune_retained_gain_ratio", 0.0, 1.0)),
-        phase1_prune_protect_steps=int(trial.suggest_int("phase1_prune_protect_steps", 0, 4)),
-        phase1_prune_amplitude_witness_required=bool(
-            trial.suggest_categorical("phase1_prune_amplitude_witness_required", [True, False])
+        phase1_prune_enabled=True,
+        phase1_prune_policy=_DEFAULT_PHASE1_PRUNE_POLICY,
+        phase1_prune_mode="both",
+        phase1_prune_fraction=float(trial.suggest_float("phase1_prune_fraction", 0.05, 0.50)),
+        phase1_prune_min_candidates=int(trial.suggest_int("phase1_prune_min_candidates", 1, 3)),
+        phase1_prune_max_candidates=int(trial.suggest_int("phase1_prune_max_candidates", 2, 10)),
+        phase1_prune_max_regression=float(trial.suggest_float("phase1_prune_max_regression", 1e-10, 1e-6, log=True)),
+        phase1_prune_tolerance_mode=str(
+            trial.suggest_categorical("phase1_prune_tolerance_mode", ["auto", "fixed", "adaptive_v1"])
         ),
+        phase1_prune_tolerance_shot_coeff=float(trial.suggest_float("phase1_prune_tolerance_shot_coeff", 0.0, 2.0)),
+        phase1_prune_tolerance_screen_coeff=float(
+            trial.suggest_float("phase1_prune_tolerance_screen_coeff", 1e-4, 5e-2, log=True)
+        ),
+        phase1_prune_tolerance_chem=float(trial.suggest_float("phase1_prune_tolerance_chem", 0.0, 1e-6)),
+        phase1_prune_tolerance_rel_coeff=float(trial.suggest_float("phase1_prune_tolerance_rel_coeff", 0.0, 0.10)),
+        phase1_prune_retained_gain_ratio=float(trial.suggest_float("phase1_prune_retained_gain_ratio", 0.10, 0.60)),
+        phase1_prune_protect_steps=int(trial.suggest_int("phase1_prune_protect_steps", 1, 4)),
+        phase1_prune_stale_age=int(trial.suggest_int("phase1_prune_stale_age", 1, 6)),
+        phase1_prune_stagnation_threshold=float(
+            trial.suggest_float("phase1_prune_stagnation_threshold", 0.0, 1e-5)
+        ),
+        phase1_prune_small_theta_abs=float(trial.suggest_float("phase1_prune_small_theta_abs", 1e-5, 1e-1, log=True)),
+        phase1_prune_small_theta_relative=float(trial.suggest_float("phase1_prune_small_theta_relative", 0.05, 1.0)),
+        phase1_prune_cooldown_steps=int(trial.suggest_int("phase1_prune_cooldown_steps", 0, 8)),
+        phase1_prune_local_window_size=int(trial.suggest_int("phase1_prune_local_window_size", 1, 16)),
+        phase1_prune_old_fraction=float(trial.suggest_float("phase1_prune_old_fraction", 0.0, 0.75)),
+        phase1_prune_checkpoint_period=int(trial.suggest_int("phase1_prune_checkpoint_period", 2, 6)),
+        phase1_prune_maturity_threshold=float(trial.suggest_float("phase1_prune_maturity_threshold", 0.35, 0.80)),
+        phase1_prune_snr_threshold=float(trial.suggest_float("phase1_prune_snr_threshold", 0.0, 3.0)),
+        phase1_prune_amplitude_witness_required=True,
         phase1_prune_collapse_peak_abs_min=float(
             trial.suggest_float("phase1_prune_collapse_peak_abs_min", 1e-5, 1e-1, log=True)
         ),
@@ -2292,6 +2563,24 @@ def _apply_trial_param_search_profile(params: Mapping[str, Any], profile: str | 
     return out
 
 
+def _force_canonical_static_trial_route(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Force the current Optuna route identity after defaults/profile/import transforms."""
+
+    out = dict(params)
+    out.update(
+        {
+            "phase3_selector_policy": _DEFAULT_PHASE3_SELECTOR_POLICY,
+            "phase2_novelty_mode": _ACTIVE_PHASE2_NOVELTY_MODE,
+            "phase2_enable_batching": False,
+            "phase1_prune_enabled": True,
+            "phase1_prune_policy": _DEFAULT_PHASE1_PRUNE_POLICY,
+            "phase1_prune_mode": "both",
+            "phase1_prune_amplitude_witness_required": True,
+        }
+    )
+    return out
+
+
 def default_trial_params(policy_search_profile: str | None = "default") -> dict[str, Any]:
     """Neutral warm-start point for Optuna ``enqueue_trial``.
 
@@ -2350,6 +2639,10 @@ def default_trial_params(policy_search_profile: str | None = "default") -> dict[
         "adapt_allow_repeats": False,
         "phase1_probe_max_positions": 6,
         "phase2_shortlist_fraction": 0.25,
+        "algebraic_phase2_lane_rel_threshold": _DEFAULT_ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD,
+        "algebraic_phase1_lane_quota_pressure": _DEFAULT_ALGEBRAIC_PHASE1_LANE_QUOTA_PRESSURE,
+        "algebraic_phase2_lane_quota_pressure": _DEFAULT_ALGEBRAIC_PHASE2_LANE_QUOTA_PRESSURE,
+        "phase2_novelty_mode": _ACTIVE_PHASE2_NOVELTY_MODE,
         "phase2_enable_batching": False,
         "phase3_selector_policy": _DEFAULT_PHASE3_SELECTOR_POLICY,
         "phase2_batch_target_size": 8,
@@ -2361,9 +2654,26 @@ def default_trial_params(policy_search_profile: str | None = "default") -> dict[
         "phase1_prune_policy": _DEFAULT_PHASE1_PRUNE_POLICY,
         "phase1_prune_mode": "both",
         "phase1_prune_fraction": 0.25,
+        "phase1_prune_min_candidates": 1,
+        "phase1_prune_max_candidates": 6,
         "phase1_prune_max_regression": 1e-8,
+        "phase1_prune_tolerance_mode": "auto",
+        "phase1_prune_tolerance_shot_coeff": 0.0,
+        "phase1_prune_tolerance_screen_coeff": 0.01,
+        "phase1_prune_tolerance_chem": 0.0,
+        "phase1_prune_tolerance_rel_coeff": 0.0,
         "phase1_prune_retained_gain_ratio": 0.25,
         "phase1_prune_protect_steps": 1,
+        "phase1_prune_stale_age": 2,
+        "phase1_prune_stagnation_threshold": 0.0,
+        "phase1_prune_small_theta_abs": 1e-3,
+        "phase1_prune_small_theta_relative": 0.5,
+        "phase1_prune_cooldown_steps": 2,
+        "phase1_prune_local_window_size": 4,
+        "phase1_prune_old_fraction": 0.25,
+        "phase1_prune_checkpoint_period": 3,
+        "phase1_prune_maturity_threshold": 0.5,
+        "phase1_prune_snr_threshold": 1.0,
         "phase1_prune_amplitude_witness_required": True,
         "phase1_prune_collapse_peak_abs_min": 1e-3,
         "phase1_prune_collapse_current_abs_max": 1e-3,
@@ -2405,7 +2715,9 @@ def default_trial_params(policy_search_profile: str | None = "default") -> dict[
                 "spsa_gamma": 0.101,
             }
         )
-    return _apply_trial_param_search_profile(params, policy_search_profile)
+    return _force_canonical_static_trial_route(
+        _apply_trial_param_search_profile(params, policy_search_profile)
+    )
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -2505,7 +2817,9 @@ def trial_params_from_cli_command(
         "adapt_insertion_mode": "adapt_insertion_mode",
         "adapt_rollback_mode": "adapt_rollback_mode",
         "phase3_selector_policy": "phase3_selector_policy",
+        "phase2_novelty_mode": "phase2_novelty_mode",
         "phase1_prune_policy": "phase1_prune_policy",
+        "phase1_prune_tolerance_mode": "phase1_prune_tolerance_mode",
         "adapt_inner_optimizer": "inner_optimizer",
     }
     for option_key, param_key in direct_str.items():
@@ -2524,7 +2838,13 @@ def trial_params_from_cli_command(
         "adapt_drop_min_depth": "adapt_drop_min_depth",
         "phase2_batch_target_size": "phase2_batch_target_size",
         "phase2_batch_size_cap": "phase2_batch_size_cap",
+        "phase1_prune_min_candidates": "phase1_prune_min_candidates",
+        "phase1_prune_max_candidates": "phase1_prune_max_candidates",
         "phase1_prune_protect_steps": "phase1_prune_protect_steps",
+        "phase1_prune_stale_age": "phase1_prune_stale_age",
+        "phase1_prune_cooldown_steps": "phase1_prune_cooldown_steps",
+        "phase1_prune_local_window_size": "phase1_prune_local_window_size",
+        "phase1_prune_checkpoint_period": "phase1_prune_checkpoint_period",
         "phase1_prune_collapse_min_observations": "phase1_prune_collapse_min_observations",
         "phase_maturity_shot_min": "phase_maturity_shot_min",
         "phase_maturity_shot_max": "phase_maturity_shot_max",
@@ -2547,13 +2867,26 @@ def trial_params_from_cli_command(
         "adapt_rollback_tolerance": "adapt_rollback_tolerance",
         "phase1_lambda_leak": "phase1_lambda_leak",
         "phase2_shortlist_fraction": "phase2_shortlist_fraction",
+        "algebraic_phase2_lane_rel_threshold": "algebraic_phase2_lane_rel_threshold",
+        "algebraic_phase1_lane_quota_pressure": "algebraic_phase1_lane_quota_pressure",
+        "algebraic_phase2_lane_quota_pressure": "algebraic_phase2_lane_quota_pressure",
         "phase2_leakage_cap": "phase2_leakage_cap",
         "phase2_batch_near_degenerate_ratio": "phase2_batch_near_degenerate_ratio",
         "phase2_batch_rank_rel_tol": "phase2_batch_rank_rel_tol",
         "phase2_batch_additivity_tol": "phase2_batch_additivity_tol",
         "phase1_prune_fraction": "phase1_prune_fraction",
         "phase1_prune_max_regression": "phase1_prune_max_regression",
+        "phase1_prune_tolerance_shot_coeff": "phase1_prune_tolerance_shot_coeff",
+        "phase1_prune_tolerance_screen_coeff": "phase1_prune_tolerance_screen_coeff",
+        "phase1_prune_tolerance_chem": "phase1_prune_tolerance_chem",
+        "phase1_prune_tolerance_rel_coeff": "phase1_prune_tolerance_rel_coeff",
         "phase1_prune_retained_gain_ratio": "phase1_prune_retained_gain_ratio",
+        "phase1_prune_stagnation_threshold": "phase1_prune_stagnation_threshold",
+        "phase1_prune_small_theta_abs": "phase1_prune_small_theta_abs",
+        "phase1_prune_small_theta_relative": "phase1_prune_small_theta_relative",
+        "phase1_prune_old_fraction": "phase1_prune_old_fraction",
+        "phase1_prune_maturity_threshold": "phase1_prune_maturity_threshold",
+        "phase1_prune_snr_threshold": "phase1_prune_snr_threshold",
         "phase1_prune_collapse_peak_abs_min": "phase1_prune_collapse_peak_abs_min",
         "phase1_prune_collapse_current_abs_max": "phase1_prune_collapse_current_abs_max",
         "phase1_prune_collapse_ratio": "phase1_prune_collapse_ratio",
@@ -2708,9 +3041,22 @@ def _sanitize_trial_params(
         "phase2_batch_near_degenerate_ratio": (0.90, 1.0),
         "phase2_batch_rank_rel_tol": (1e-9, 1e-3),
         "phase2_batch_additivity_tol": (1e-3, 1.0),
-        "phase1_prune_fraction": (0.0, 0.75),
-        "phase1_prune_max_regression": (1e-12, 1e-4),
-        "phase1_prune_retained_gain_ratio": (0.0, 1.0),
+        "algebraic_phase2_lane_rel_threshold": _ALGEBRAIC_PHASE2_LANE_REL_THRESHOLD_RANGE,
+        "algebraic_phase1_lane_quota_pressure": _ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE,
+        "algebraic_phase2_lane_quota_pressure": _ALGEBRAIC_PHASE_LANE_QUOTA_PRESSURE_RANGE,
+        "phase1_prune_fraction": (0.05, 0.50),
+        "phase1_prune_max_regression": (1e-10, 1e-6),
+        "phase1_prune_tolerance_shot_coeff": (0.0, 5.0),
+        "phase1_prune_tolerance_screen_coeff": (0.0, 0.1),
+        "phase1_prune_tolerance_chem": (0.0, 1e-4),
+        "phase1_prune_tolerance_rel_coeff": (0.0, 0.25),
+        "phase1_prune_retained_gain_ratio": (0.10, 0.60),
+        "phase1_prune_stagnation_threshold": (0.0, 1e-4),
+        "phase1_prune_small_theta_abs": (1e-5, 1e-1),
+        "phase1_prune_small_theta_relative": (0.0, 1.0),
+        "phase1_prune_old_fraction": (0.0, 1.0),
+        "phase1_prune_maturity_threshold": (0.35, 0.80),
+        "phase1_prune_snr_threshold": (0.0, 3.0),
         "phase1_prune_collapse_peak_abs_min": (1e-5, 1e-1),
         "phase1_prune_collapse_current_abs_max": (1e-6, 1e-2),
         "phase1_prune_collapse_ratio": (0.05, 0.95),
@@ -2730,7 +3076,11 @@ def _sanitize_trial_params(
         "phase3_tie_beam_abs_tol": (1e-8, 1e-3),
         "adapt_rollback_tolerance": (0.0, 1e-7),
         "phase2_shortlist_fraction": (0.05, 1.0),
-        "adapt_drop_floor": (1e-10, 1e-5),
+        # Historical HH/Powell/SPSA oracle policies used drop floors up to the
+        # high 1e-4 range as an intentional compact-scaffold stop.  Clamping
+        # warm starts to 1e-5 silently turns those policies into deeper runs,
+        # which breaks exact replay and biases cost-at-accuracy searches.
+        "adapt_drop_floor": (1e-10, 1e-3),
     }
     float_ranges.update(_SPSA_SCHEDULE_PARAM_RANGES)
     for name in ("depth", "group", "shot", "optdim", "reuse"):
@@ -2763,7 +3113,13 @@ def _sanitize_trial_params(
         "adapt_drop_min_depth": (8, 32),
         "phase2_batch_target_size": (2, 16),
         "phase2_batch_size_cap": (4, 32),
-        "phase1_prune_protect_steps": (0, 4),
+        "phase1_prune_min_candidates": (1, 3),
+        "phase1_prune_max_candidates": (2, 10),
+        "phase1_prune_protect_steps": (1, 4),
+        "phase1_prune_stale_age": (1, 6),
+        "phase1_prune_cooldown_steps": (0, 16),
+        "phase1_prune_local_window_size": (1, 32),
+        "phase1_prune_checkpoint_period": (2, 6),
         "phase1_prune_collapse_min_observations": (2, 6),
         "phase_maturity_shot_min": (1, 2),
         "phase_maturity_shot_max": (1, 8),
@@ -2780,6 +3136,10 @@ def _sanitize_trial_params(
         out["phase2_batch_target_size"] = int(
             min(int(out["phase2_batch_target_size"]), int(out["phase2_batch_size_cap"]))
         )
+    if "phase1_prune_min_candidates" in out and "phase1_prune_max_candidates" in out:
+        out["phase1_prune_min_candidates"] = int(
+            min(int(out["phase1_prune_min_candidates"]), int(out["phase1_prune_max_candidates"]))
+        )
     if "inner_optimizer" in out:
         out["inner_optimizer"] = str(out["inner_optimizer"]).strip().upper()
     categories = {
@@ -2789,6 +3149,8 @@ def _sanitize_trial_params(
         "adapt_rollback_mode": {"structural", "parameter", "off"},
         "phase1_prune_mode": {"live", "final", "both"},
         "phase1_prune_policy": set(_PHASE1_PRUNE_POLICY_CHOICES),
+        "phase1_prune_tolerance_mode": {"auto", "fixed", "adaptive_v1"},
+        "phase2_novelty_mode": set(_PHASE2_NOVELTY_MODE_CHOICES),
         "phase3_selector_policy": set(_PHASE3_SELECTOR_POLICY_CHOICES),
         "inner_optimizer": set(_ARCHIVAL_INNER_OPTIMIZERS),
     }
@@ -2816,8 +3178,7 @@ def _sanitize_trial_params(
             else force_inner_optimizer
         )
         out["inner_optimizer"] = _normalize_fixed_inner_optimizer(effective_force)
-    if str(out.get("phase3_selector_policy", "")).strip().lower() == "algebraic_nested_v1":
-        out["phase2_enable_batching"] = False
+    out = _force_canonical_static_trial_route(out)
     return out
 
 
@@ -2954,6 +3315,12 @@ def _runtime_payload_summary(result_payload: Mapping[str, Any] | None) -> dict[s
     phase2 = continuation.get("phase2", {})
     if not isinstance(phase2, Mapping):
         phase2 = {}
+    algebraic_lane_policy = continuation.get("algebraic_lane_policy", {})
+    if not isinstance(algebraic_lane_policy, Mapping):
+        algebraic_lane_policy = {}
+    algebraic_shortlist_controls = algebraic_lane_policy.get("shortlist_controls", {})
+    if not isinstance(algebraic_shortlist_controls, Mapping):
+        algebraic_shortlist_controls = {}
     active_surface = continuation.get("active_phase3_surface_summary", {})
     if not isinstance(active_surface, Mapping):
         active_surface = {}
@@ -2989,6 +3356,9 @@ def _runtime_payload_summary(result_payload: Mapping[str, Any] | None) -> dict[s
                     "selector_tie_break_score_key",
                     "secondary_geometry_score_key",
                     "auxiliary_terms_primary_mode",
+                    "phase2_novelty_mode",
+                    "phase2_raw_score_formula",
+                    "phase2_novelty_eps",
                     "batch_target_size_requested",
                     "batch_target_size_effective",
                     "batch_size_cap_requested",
@@ -3001,6 +3371,7 @@ def _runtime_payload_summary(result_payload: Mapping[str, Any] | None) -> dict[s
             limit=32,
         ),
         "active_phase3_surface_score_config": _compact_mapping(score_config, limit=32),
+        "algebraic_shortlist_controls": _compact_mapping(algebraic_shortlist_controls, limit=16),
         "controller_measurement_work_summary": _strip_controller_summary(controller if isinstance(controller, Mapping) else {}),
         "phase3_scored_row_count": (
             int(len(scored_rows))
@@ -3020,6 +3391,15 @@ def _policy_audit_summary(policy: AlgorithmPolicy) -> dict[str, Any]:
         "final_optimizer_type": str(inner.final_optimizer_type),
         "phase2_batch_target_size": int(static.phase2_batch_target_size),
         "phase2_batch_size_cap": int(static.phase2_batch_size_cap),
+        "phase2_novelty_mode": str(static.phase2_novelty_mode),
+        "phase2_enable_batching": bool(static.phase2_enable_batching),
+        "phase1_prune_enabled": bool(static.phase1_prune_enabled),
+        "phase1_prune_policy": str(static.phase1_prune_policy),
+        "phase1_prune_mode": str(static.phase1_prune_mode),
+        "phase1_prune_amplitude_witness_required": bool(static.phase1_prune_amplitude_witness_required),
+        "algebraic_phase2_lane_rel_threshold": float(static.algebraic_phase2_lane_rel_threshold),
+        "algebraic_phase1_lane_quota_pressure": float(static.algebraic_phase1_lane_quota_pressure),
+        "algebraic_phase2_lane_quota_pressure": float(static.algebraic_phase2_lane_quota_pressure),
         "phase3_selector_geometry_mode": str(static.phase3_selector_geometry_mode),
         "phase3_novelty_ablation_mode": str(static.phase3_novelty_ablation_mode),
         "phase3_window_relaxation_mode": str(static.phase3_window_relaxation_mode),
@@ -3227,6 +3607,210 @@ def build_policy_roundtrip_audit(
         )
     )
 
+    rows.append(
+        _roundtrip_audit_row(
+            knob="phase2_enable_batching",
+            sampled_params=sampled,
+            policy_value=bool(static.phase2_enable_batching),
+            emitted_options=emitted_options,
+            parsed_cli_params=parsed_cli_params,
+            result_payload=result_payload,
+            emitted_flag="--phase2-no-batching",
+            parsed_param_key="phase2_enable_batching",
+            runtime_path="adapt_vqe.continuation.phase2.batching_enabled",
+            status="forced",
+            reason="canonical_algebraic_optuna_route_forces_batching_off",
+        )
+    )
+
+    for key, flag, policy_value, runtime_path in (
+        (
+            "phase1_prune_enabled",
+            "--phase1-prune-enabled",
+            bool(static.phase1_prune_enabled),
+            "adapt_vqe.continuation.phase1_prune.enabled",
+        ),
+        (
+            "phase1_prune_policy",
+            "--phase1-prune-policy",
+            str(static.phase1_prune_policy),
+            "adapt_vqe.continuation.phase1_prune.prune_policy",
+        ),
+        (
+            "phase1_prune_mode",
+            "--phase1-prune-mode",
+            str(static.phase1_prune_mode),
+            "adapt_vqe.continuation.phase1_prune.prune_mode",
+        ),
+        (
+            "phase1_prune_amplitude_witness_required",
+            "--phase1-prune-amplitude-witness-required",
+            bool(static.phase1_prune_amplitude_witness_required),
+            "adapt_vqe.continuation.phase1_prune.amplitude_witness_required",
+        ),
+    ):
+        rows.append(
+            _roundtrip_audit_row(
+                knob=key,
+                sampled_params=sampled,
+                policy_value=policy_value,
+                emitted_options=emitted_options,
+                parsed_cli_params=parsed_cli_params,
+                result_payload=result_payload,
+                emitted_flag=flag,
+                parsed_param_key=key,
+                runtime_path=runtime_path,
+            )
+        )
+
+    for key, flag, policy_value, runtime_path in (
+        (
+            "algebraic_phase2_lane_rel_threshold",
+            "--algebraic-phase2-lane-rel-threshold",
+            float(static.algebraic_phase2_lane_rel_threshold),
+            "adapt_vqe.continuation.algebraic_lane_policy.shortlist_controls.phase2_lane_rel_threshold",
+        ),
+        (
+            "algebraic_phase1_lane_quota_pressure",
+            "--algebraic-phase1-lane-quota-pressure",
+            float(static.algebraic_phase1_lane_quota_pressure),
+            "adapt_vqe.continuation.algebraic_lane_policy.shortlist_controls.phase1_lane_quota_pressure",
+        ),
+        (
+            "algebraic_phase2_lane_quota_pressure",
+            "--algebraic-phase2-lane-quota-pressure",
+            float(static.algebraic_phase2_lane_quota_pressure),
+            "adapt_vqe.continuation.algebraic_lane_policy.shortlist_controls.phase2_lane_quota_pressure",
+        ),
+    ):
+        rows.append(
+            _roundtrip_audit_row(
+                knob=key,
+                sampled_params=sampled,
+                policy_value=policy_value,
+                emitted_options=emitted_options,
+                parsed_cli_params=parsed_cli_params,
+                result_payload=result_payload,
+                emitted_flag=flag,
+                parsed_param_key=key,
+                runtime_path=runtime_path,
+            )
+        )
+
+    for key, flag, policy_value in (
+        (
+            "phase1_prune_min_candidates",
+            "--phase1-prune-min-candidates",
+            int(static.phase1_prune_min_candidates),
+        ),
+        (
+            "phase1_prune_max_candidates",
+            "--phase1-prune-max-candidates",
+            int(static.phase1_prune_max_candidates),
+        ),
+        (
+            "phase1_prune_stale_age",
+            "--phase1-prune-stale-age",
+            int(static.phase1_prune_stale_age),
+        ),
+        (
+            "phase1_prune_stagnation_threshold",
+            "--phase1-prune-stagnation-threshold",
+            float(static.phase1_prune_stagnation_threshold),
+        ),
+        (
+            "phase1_prune_small_theta_abs",
+            "--phase1-prune-small-theta-abs",
+            float(static.phase1_prune_small_theta_abs),
+        ),
+        (
+            "phase1_prune_small_theta_relative",
+            "--phase1-prune-small-theta-relative",
+            float(static.phase1_prune_small_theta_relative),
+        ),
+        (
+            "phase1_prune_cooldown_steps",
+            "--phase1-prune-cooldown-steps",
+            int(static.phase1_prune_cooldown_steps),
+        ),
+        (
+            "phase1_prune_local_window_size",
+            "--phase1-prune-local-window-size",
+            int(static.phase1_prune_local_window_size),
+        ),
+        (
+            "phase1_prune_old_fraction",
+            "--phase1-prune-old-fraction",
+            float(static.phase1_prune_old_fraction),
+        ),
+        (
+            "phase1_prune_checkpoint_period",
+            "--phase1-prune-checkpoint-period",
+            int(static.phase1_prune_checkpoint_period),
+        ),
+        (
+            "phase1_prune_maturity_threshold",
+            "--phase1-prune-maturity-threshold",
+            float(static.phase1_prune_maturity_threshold),
+        ),
+        (
+            "phase1_prune_snr_threshold",
+            "--phase1-prune-snr-threshold",
+            float(static.phase1_prune_snr_threshold),
+        ),
+        (
+            "phase1_prune_tolerance_mode",
+            "--phase1-prune-tolerance-mode",
+            str(static.phase1_prune_tolerance_mode),
+        ),
+        (
+            "phase1_prune_tolerance_shot_coeff",
+            "--phase1-prune-tolerance-shot-coeff",
+            float(static.phase1_prune_tolerance_shot_coeff),
+        ),
+        (
+            "phase1_prune_tolerance_screen_coeff",
+            "--phase1-prune-tolerance-screen-coeff",
+            float(static.phase1_prune_tolerance_screen_coeff),
+        ),
+        (
+            "phase1_prune_tolerance_chem",
+            "--phase1-prune-tolerance-chem",
+            float(static.phase1_prune_tolerance_chem),
+        ),
+        (
+            "phase1_prune_tolerance_rel_coeff",
+            "--phase1-prune-tolerance-rel-coeff",
+            float(static.phase1_prune_tolerance_rel_coeff),
+        ),
+    ):
+        rows.append(
+            _roundtrip_audit_row(
+                knob=key,
+                sampled_params=sampled,
+                policy_value=policy_value,
+                emitted_options=emitted_options,
+                parsed_cli_params=parsed_cli_params,
+                result_payload=result_payload,
+                emitted_flag=flag,
+                parsed_param_key=key,
+            )
+        )
+
+    rows.append(
+        _roundtrip_audit_row(
+            knob="phase2_novelty_mode",
+            sampled_params=sampled,
+            policy_value=str(static.phase2_novelty_mode),
+            emitted_options=emitted_options,
+            parsed_cli_params=parsed_cli_params,
+            result_payload=result_payload,
+            emitted_flag="--phase2-novelty-mode",
+            parsed_param_key="phase2_novelty_mode",
+            runtime_path="adapt_vqe.continuation.phase2.phase2_novelty_mode",
+        )
+    )
+
     for key, flag, policy_value, runtime_path in (
         (
             "phase2_batch_size_cap",
@@ -3352,6 +3936,7 @@ def build_policy_roundtrip_audit(
 
     for knob, runtime_path in (
         ("canonical_score_formula", "adapt_vqe.continuation.phase2.canonical_score_formula"),
+        ("phase2_raw_score_formula", "adapt_vqe.continuation.phase2.phase2_raw_score_formula"),
         ("primary_selector_score_key", "adapt_vqe.continuation.phase2.primary_selector_score_key"),
         ("selector_tie_break_score_key", "adapt_vqe.continuation.phase2.selector_tie_break_score_key"),
         ("secondary_geometry_score_key", "adapt_vqe.continuation.phase2.secondary_geometry_score_key"),
@@ -3732,12 +4317,17 @@ def _dedupe_warm_start_candidates(
     records: Sequence[WarmStartCandidate],
     *,
     enqueue_default: bool,
+    policy_search_profile: str | None = "default",
 ) -> tuple[tuple[WarmStartCandidate, ...], tuple[WarmStartSkip, ...]]:
     seen: dict[str, WarmStartCandidate] = {}
     skips: list[WarmStartSkip] = []
-    defaults = _sanitize_trial_params(default_trial_params())
+    defaults = _sanitize_trial_params(default_trial_params(policy_search_profile))
     for record in records:
-        params = _sanitize_trial_params(record.params)
+        # Historical summaries predate newly introduced policy dimensions.  A
+        # warm start must keep old winning coordinates and fill new knobs with
+        # deterministic route defaults; otherwise Optuna samples the missing
+        # dimensions randomly and the first "warm-start" trial is not a replay.
+        params = _sanitize_trial_params({**defaults, **dict(record.params)})
         key = json.dumps(params, sort_keys=True)
         if enqueue_default and params == defaults:
             skips.append(
@@ -4223,6 +4813,7 @@ def _run_global_benchmarks_for_policy(
     benchmarks_per_trial_jobs: int = 1,
     run_lifecycle: _ManagedOptunaRunLifecycle | None = None,
     trial_number: int | None = None,
+    progress_reporter: _ProgressReporter | None = None,
 ) -> dict[str, BenchmarkResult]:
     selected = tuple(specs)
     if not selected:
@@ -4231,38 +4822,60 @@ def _run_global_benchmarks_for_policy(
     if jobs <= 0:
         jobs = len(selected)
     jobs = max(1, min(jobs, len(selected)))
-    if jobs == 1:
-        results: dict[str, BenchmarkResult] = {}
-        for spec in selected:
-            try:
-                results[spec.benchmark_id] = _call_benchmark_runner(
-                    runner,
-                    spec,
-                    policy,
-                    output_dir=trial_dir,
-                    run_lifecycle=run_lifecycle,
-                    trial_number=trial_number,
-                )
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except BaseException as exc:  # pragma: no cover - defensive subprocess harness guard
-                results[spec.benchmark_id] = _benchmark_exception_result(spec, exc)
-        return results
 
-    results: dict[str, BenchmarkResult] = {}
-    with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="phase3-benchmark") as pool:
-        future_to_spec = {
-            pool.submit(
-                _call_benchmark_runner,
+    def _run_one(spec: HamiltonianBenchmarkSpec) -> BenchmarkResult:
+        started = time.perf_counter()
+        if progress_reporter is not None:
+            progress_reporter.append_event(
+                "benchmark_started",
+                trial_number=trial_number,
+                benchmark_id=spec.benchmark_id,
+                family=spec.family,
+            )
+            progress_reporter.write_current(
+                state="benchmark_running",
+                trial_number=trial_number,
+                benchmark_id=spec.benchmark_id,
+                family=spec.family,
+            )
+        try:
+            result = _call_benchmark_runner(
                 runner,
                 spec,
                 policy,
                 output_dir=trial_dir,
                 run_lifecycle=run_lifecycle,
                 trial_number=trial_number,
-            ): spec
-            for spec in selected
-        }
+            )
+        except (KeyboardInterrupt, SystemExit):
+            if progress_reporter is not None:
+                progress_reporter.append_event(
+                    "benchmark_interrupted",
+                    trial_number=trial_number,
+                    benchmark_id=spec.benchmark_id,
+                    elapsed_s=float(time.perf_counter() - started),
+                )
+            raise
+        except BaseException as exc:  # pragma: no cover - defensive subprocess harness guard
+            result = _benchmark_exception_result(spec, exc)
+        if progress_reporter is not None:
+            progress_reporter.append_event(
+                "benchmark_completed",
+                trial_number=trial_number,
+                benchmark_id=spec.benchmark_id,
+                family=spec.family,
+                success=bool(result.success),
+                failure_reason=result.failure_reason,
+                elapsed_s=float(time.perf_counter() - started),
+            )
+        return result
+
+    if jobs == 1:
+        return {spec.benchmark_id: _run_one(spec) for spec in selected}
+
+    results: dict[str, BenchmarkResult] = {}
+    with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="phase3-benchmark") as pool:
+        future_to_spec = {pool.submit(_run_one, spec): spec for spec in selected}
         for future in as_completed(future_to_spec):
             spec = future_to_spec[future]
             try:
@@ -4285,6 +4898,7 @@ def objective_global_agnostic(
     benchmarks_per_trial_jobs: int = 1,
     run_lifecycle: _ManagedOptunaRunLifecycle | None = None,
     policy_search_profile: str | None = "default",
+    progress_reporter: _ProgressReporter | None = None,
 ) -> float:
     policy = sample_policy_from_trial(trial, policy_search_profile=policy_search_profile)
     trial_number = int(getattr(trial, "number", seed))
@@ -4298,6 +4912,7 @@ def objective_global_agnostic(
         benchmarks_per_trial_jobs=benchmarks_per_trial_jobs,
         run_lifecycle=run_lifecycle,
         trial_number=trial_number,
+        progress_reporter=progress_reporter,
     )
     results = {
         spec.benchmark_id: _ensure_policy_roundtrip_audit(
@@ -4523,6 +5138,7 @@ def run_optuna_study(
     config: GlobalObjectiveConfig = GlobalObjectiveConfig(),
     benchmarks_per_trial_jobs: int = 1,
     policy_search_profile: str | None = "default",
+    progress_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run one executable Optuna study for a single oracle spec or global suite."""
 
@@ -4530,6 +5146,7 @@ def run_optuna_study(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     selected = tuple(specs)
+    progress = _ProgressReporter(progress_dir)
     if not selected:
         raise ValueError("run_optuna_study requires at least one benchmark spec")
     if mode not in {"oracle", "global"}:
@@ -4566,7 +5183,11 @@ def run_optuna_study(
         )
     else:
         raw_records = tuple(enqueue_records)
-    enqueued_records, dedupe_skips = _dedupe_warm_start_candidates(raw_records, enqueue_default=enqueue_default)
+    enqueued_records, dedupe_skips = _dedupe_warm_start_candidates(
+        raw_records,
+        enqueue_default=enqueue_default,
+        policy_search_profile=policy_search_profile_key,
+    )
     enqueued_historical = [_sanitize_trial_params(record.params) for record in enqueued_records]
     for params in enqueued_historical:
         study.enqueue_trial(params)
@@ -4594,7 +5215,24 @@ def run_optuna_study(
             benchmarks_per_trial_jobs=benchmarks_per_trial_jobs,
             run_lifecycle=run_lifecycle,
             policy_search_profile=policy_search_profile_key,
+            progress_reporter=progress,
         )
+
+    progress.append_event(
+        "study_started",
+        mode=mode,
+        study_name=study.study_name,
+        benchmark_count=len(selected),
+        n_trials_requested=int(n_trials),
+    )
+    progress.write_status_snapshot(
+        state="study_started",
+        mode=mode,
+        study_name=study.study_name,
+        benchmark_count=len(selected),
+        n_trials_requested=int(n_trials),
+    )
+    progress.write_active_processes([])
 
     def _build_summary(run_lifecycle: _ManagedOptunaRunLifecycle | None) -> dict[str, Any]:
         complete = [trial for trial in study.trials if trial.state == optuna.trial.TrialState.COMPLETE]
@@ -4629,7 +5267,9 @@ def run_optuna_study(
             "seed": int(seed),
             "fixed_inner_optimizer": _ACTIVE_INNER_OPTIMIZER,
             "inner_optimizer_policy": _INNER_OPTIMIZER_POLICY_LABEL,
+            "fixed_phase2_novelty_mode": _ACTIVE_PHASE2_NOVELTY_MODE,
             "policy_search_profile": policy_search_profile_key,
+            "progress_reporter": _jsonable(progress.summary_payload()),
             "required_target_benchmark_ids": list(config.required_target_benchmark_ids),
             "required_target_abs_delta_e": config.required_target_abs_delta_e,
             "required_target_penalty": float(config.required_target_penalty),
@@ -4668,9 +5308,11 @@ def run_optuna_study(
         study.optimize(_objective, n_trials=int(max(0, n_trials)), n_jobs=int(max(1, n_jobs)))
         summary = _build_summary(None)
         _write_json(output_dir / "summary.json", summary)
+        progress.append_event("study_summary_written", mode=mode, study_name=study.study_name, summary_path=str(output_dir / "summary.json"))
+        progress.write_status_snapshot(state="study_summary_written", mode=mode, study_name=study.study_name)
         return summary
 
-    lifecycle = _ManagedOptunaRunLifecycle(optuna_module=optuna)
+    lifecycle = _ManagedOptunaRunLifecycle(optuna_module=optuna, progress_reporter=progress)
     summary: dict[str, Any] | None = None
     with lifecycle:
         lifecycle.attach_study(study)
@@ -4681,13 +5323,19 @@ def run_optuna_study(
                     break
                 trial = study.ask()
                 lifecycle.adopt_trial(trial)
+                progress.append_event("trial_started", trial_number=int(trial.number), mode=mode, study_name=study.study_name)
+                progress.write_current(state="trial_running", trial_number=int(trial.number), mode=mode, study_name=study.study_name)
                 try:
                     value = _objective(trial, run_lifecycle=lifecycle)
                     if lifecycle.shutdown_requested.is_set():
                         lifecycle.fail_trial_number(trial.number, reason="shutdown_requested")
+                        progress.append_event("trial_failed", trial_number=int(trial.number), reason="shutdown_requested")
                         break
                     study.tell(trial, float(value))
+                    progress.append_event("trial_completed", trial_number=int(trial.number), value=float(value), state="COMPLETE")
+                    progress.write_current(state="trial_completed", trial_number=int(trial.number), value=float(value), mode=mode, study_name=study.study_name)
                 except BaseException as exc:
+                    progress.append_event("trial_failed", trial_number=int(trial.number), exception_type=type(exc).__name__, exception=str(exc))
                     lifecycle.terminate_all_process_groups(f"trial_exception:{type(exc).__name__}")
                     lifecycle.fail_trial_number(trial.number, reason=f"trial_exception:{type(exc).__name__}")
                     raise
@@ -4698,6 +5346,8 @@ def run_optuna_study(
             lifecycle.fail_owned_running_trials("run_finally")
             summary = _build_summary(lifecycle)
             _write_json(output_dir / "summary.json", summary)
+            progress.append_event("study_summary_written", mode=mode, study_name=study.study_name, summary_path=str(output_dir / "summary.json"))
+            progress.write_status_snapshot(state="study_summary_written", mode=mode, study_name=study.study_name)
     return summary
 
 
@@ -5031,6 +5681,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Size-aware Optuna outer policy studies for canonical phase3 static ADAPT.")
     p.add_argument("--mode", choices=["global", "oracle-grid"], default="global")
     p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--progress-dir", type=Path, default=None, help="Optional directory for fail-soft JSONL/current progress artifacts.")
     p.add_argument("--n-trials", type=int, default=1)
     p.add_argument("--n-jobs", type=int, default=1, help="Optuna trial-level jobs. Keep this at 1 for canonical global local runs.")
     p.add_argument("--benchmarks-per-trial-jobs", type=int, default=1, help="Global-mode benchmark subprocesses to evaluate concurrently inside one Optuna trial. Use <=0 for all selected benchmarks.")
@@ -5060,6 +5711,15 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[_ACTIVE_INNER_OPTIMIZER],
         default=_ACTIVE_INNER_OPTIMIZER,
         help="Phase3 Optuna route identity for this process; default is SPSA unless PHASE3_POLICY_INNER_OPTIMIZER is set before launch.",
+    )
+    p.add_argument(
+        "--fixed-phase2-novelty-mode",
+        choices=[_ACTIVE_PHASE2_NOVELTY_MODE],
+        default=_ACTIVE_PHASE2_NOVELTY_MODE,
+        help=(
+            "Fixed Phase-2 novelty route identity for this process; default is collective_span_v1 unless "
+            "PHASE3_POLICY_PHASE2_NOVELTY_MODE is set before launch. Used for A/B bakeoffs."
+        ),
     )
     p.add_argument(
         "--policy-search-profile",
@@ -5177,6 +5837,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _normalize_fixed_inner_optimizer(args.fixed_inner_optimizer)
+    if str(args.fixed_phase2_novelty_mode).strip().lower() != _ACTIVE_PHASE2_NOVELTY_MODE:
+        raise ValueError("fixed_phase2_novelty_mode does not match PHASE3_POLICY_PHASE2_NOVELTY_MODE")
     policy_search_profile = _normalize_policy_search_profile(args.policy_search_profile)
     required_ids = set(required_target_benchmark_ids_for_profile(args.required_target_profile))
     required_ids.update(str(x) for x in (args.required_target_benchmark_id or ()) if str(x).strip())
@@ -5332,6 +5994,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config=config,
             benchmarks_per_trial_jobs=args.benchmarks_per_trial_jobs,
             policy_search_profile=policy_search_profile,
+            progress_dir=args.progress_dir,
         )
     else:
         enqueue_records_by_benchmark = {spec.benchmark_id: _merged_records_for(spec) for spec in specs}

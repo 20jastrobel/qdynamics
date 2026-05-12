@@ -417,6 +417,17 @@ def build_controller_config(args: argparse.Namespace) -> RealtimeCheckpointConfi
         gain_ratio_threshold=float(args.checkpoint_controller_gain_ratio_threshold),
         append_margin_abs=float(args.checkpoint_controller_append_margin_abs),
         append_enabled=bool(args.checkpoint_controller_append_enabled),
+        append_no_harm_guard_enabled=bool(args.checkpoint_controller_append_no_harm_guard_enabled),
+        append_no_harm_condition_ratio_cap=float(args.checkpoint_controller_append_no_harm_condition_ratio_cap),
+        append_no_harm_displacement_ratio_cap=float(args.checkpoint_controller_append_no_harm_displacement_ratio_cap),
+        append_no_harm_condition_abs_floor=float(args.checkpoint_controller_append_no_harm_condition_abs_floor),
+        append_no_harm_kink_min_step_gain_delta=float(args.checkpoint_controller_append_no_harm_kink_min_step_gain_delta),
+        append_no_harm_kink_max_condition_ratio=float(args.checkpoint_controller_append_no_harm_kink_max_condition_ratio),
+        append_no_harm_kink_max_displacement_ratio=float(args.checkpoint_controller_append_no_harm_kink_max_displacement_ratio),
+        append_no_harm_rho_only_min_step_gain_delta=float(args.checkpoint_controller_append_no_harm_rho_only_min_step_gain_delta),
+        append_no_harm_rho_only_condition_ratio_cap=float(args.checkpoint_controller_append_no_harm_rho_only_condition_ratio_cap),
+        append_no_harm_rho_only_step_residual_ratio_cap=float(args.checkpoint_controller_append_no_harm_rho_only_step_residual_ratio_cap),
+        append_no_harm_rho_only_displacement_ratio_cap=float(args.checkpoint_controller_append_no_harm_rho_only_displacement_ratio_cap),
         confirm_score_mode=str(args.checkpoint_controller_confirm_score_mode),
         prune_mode=str(args.checkpoint_controller_prune_mode),
         prune_miss_threshold=float(args.checkpoint_controller_prune_miss_threshold),
@@ -1685,6 +1696,25 @@ def build_parser() -> argparse.ArgumentParser:
             "separately by --checkpoint-controller-exact-input-mode."
         ),
     )
+    parser.add_argument(
+        "--checkpoint-controller-append-no-harm-guard-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Enable the measurement-compatible append no-harm veto. This guard may inspect "
+            "prepared-state observable/geometry diagnostics, not exact target/reference trajectories."
+        ),
+    )
+    parser.add_argument("--checkpoint-controller-append-no-harm-condition-ratio-cap", type=float, default=1.0, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-displacement-ratio-cap", type=float, default=1.0, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-condition-abs-floor", type=float, default=1.0, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-kink-min-step-gain-delta", type=float, default=1.0e-3, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-kink-max-condition-ratio", type=float, default=1.0, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-kink-max-displacement-ratio", type=float, default=1.0, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-rho-only-min-step-gain-delta", type=float, default=1.0e-3, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-rho-only-condition-ratio-cap", type=float, default=1.5, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-rho-only-step-residual-ratio-cap", type=float, default=1.5, help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint-controller-append-no-harm-rho-only-displacement-ratio-cap", type=float, default=1.5, help=argparse.SUPPRESS)
     parser.add_argument("--checkpoint-controller-shortlist-size", type=int, default=4)
     parser.add_argument("--checkpoint-controller-shortlist-fraction", type=float, default=0.15)
     parser.add_argument("--checkpoint-controller-active-window-size", type=int, default=3)
