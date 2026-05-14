@@ -27,7 +27,7 @@ Use `full_meta` for same-pool ADAPT rows whenever the algorithm can naturally op
 
 - append-only ADAPT: `full_meta`;
 - TETRIS-ADAPT: `full_meta` with batching/disjoint-support admission;
-- full-meta metric ADAPT (Geo-style): `full_meta` with projected tangent-metric/natural-gradient operator selection, but legacy raw-gradient stopping and BFGS refit;
+- Pos-Geo-ADAPT-VQE: `full_meta` with projected tangent-metric/natural-gradient selection, position search, and QNGD/SPSA refit;
 - SNAKE: problem-local `full_meta` or the declared SNAKE pool for that row.
 
 Keep Qubit/QEB-ADAPT and the faithful-enough Geo-ADAPT-VQE row separate as operator-class comparators:
@@ -46,8 +46,8 @@ Keep Qubit/QEB-ADAPT and the faithful-enough Geo-ADAPT-VQE row separate as opera
 | append-only ADAPT | same-pool ADAPT baseline | `full_meta`, tail append | yes | Canonical append-only adaptive growth under the same problem-local pool. |
 | Qubit/QEB-ADAPT-VQE | operator-class comparator | QEB singles/doubles | yes if clearly labeled; optionally separate from same-pool average | Do not describe as pool-matched to SNAKE. |
 | TETRIS-ADAPT-VQE | same-pool batching comparator | `full_meta` plus TETRIS batching | yes | Fair batching comparison requires same candidate universe. |
-| full-meta metric ADAPT (Geo-style) | same-pool geometry-style comparator | `full_meta` plus projected tangent metric / natural-gradient operator selection | yes, under this relabel only | Existing `static_geo_qubit_adapt_vqe` artifacts belong here; they are not faithful Geo-ADAPT-VQE numbers. |
-| Geo-ADAPT-VQE | operator-class geometry comparator | QEB singles/doubles plus projected Fubini--Study natural-gradient selection/stopping and QNGD-style refit | yes if clearly labeled; fermionic claims should prioritize this row | Fresh `static_geo_qeb_adapt_vqe` runs are required before citing this as the cited Geo-ADAPT competitor. Bosonic/mixed rows are mapped-qubit diagnostics. |
+| Pos-Geo-ADAPT-VQE | same-pool geometry comparator | `full_meta` plus projected Fubini--Study natural-gradient selection/stopping, position search, and QNGD/SPSA refit | yes | Main Geo-family literature comparator. |
+| Geo-ADAPT-VQE | operator-class geometry diagnostic | QEB singles/doubles plus projected Fubini--Study natural-gradient selection/stopping and QNGD-style refit | optional diagnostic only | Not a default Table-I row unless explicitly requested. |
 | SNAKE | full method | problem-local acquisition pool with candidate-position scoring | yes | Main method. |
 
 Do not merge TETRIS with CEO-style ADAPT. They are distinct algorithms.
@@ -79,11 +79,11 @@ The Table I caption and source map should say which rows are pool-matched and wh
 
 Suggested caption language:
 
-> Ground-state Pareto benchmark by Hamiltonian class. HEA and family-informed VQE are fixed-ansatz baselines. Append-only ADAPT, TETRIS-ADAPT, full-meta metric ADAPT (Geo-style), and SNAKE use the same problem-local candidate pool where compatible. Qubit/QEB-ADAPT-VQE and Geo-ADAPT-VQE are retained as mapped-qubit excitation-pool comparators; the Geo-ADAPT-VQE row uses projected Fubini--Study natural-gradient selection/stopping and a benchmark-local QNGD-style refit.
+> Ground-state Pareto benchmark by Hamiltonian class. HEA and family-informed VQE are fixed-ansatz baselines. Append-only ADAPT, TETRIS-ADAPT, Pos-Geo-ADAPT-VQE, and SNAKE use the same problem-local candidate pool where compatible. Qubit/QEB-ADAPT-VQE is retained as a mapped-qubit excitation-pool comparator.
 
 Suggested prose near the results table:
 
-> The benchmark separates fixed-ansatz baselines from adaptive-selection rules and operator-class comparators. Append-only ADAPT, TETRIS-ADAPT, full-meta metric ADAPT (Geo-style), and SNAKE are evaluated over the problem-local pool whenever the method admits such a pool. Qubit/QEB-ADAPT-VQE and Geo-ADAPT-VQE are reported separately as qubit-excitation-pool baselines, because their defining feature is the operator class rather than the problem-local full-meta candidate universe.
+> The benchmark separates fixed-ansatz baselines from adaptive-selection rules and operator-class comparators. Append-only ADAPT, TETRIS-ADAPT, Pos-Geo-ADAPT-VQE, and SNAKE are evaluated over the problem-local pool whenever the method admits such a pool. Qubit/QEB-ADAPT-VQE is reported separately as a qubit-excitation-pool baseline because its defining feature is the operator class rather than the problem-local full-meta candidate universe.
 
 Avoid saying:
 
@@ -97,13 +97,13 @@ Avoid saying:
 Historical/completed checklist for the current comparator suite:
 
 1. Rewire TETRIS-ADAPT benchmark-local row to use `full_meta`, not QEB singles/doubles.
-2. Relabel the existing `static_geo_qubit_adapt_vqe` artifacts as `full-meta metric ADAPT (Geo-style)`; do not cite those numbers as faithful Geo-ADAPT-VQE.
-3. Add fresh `static_geo_qeb_adapt_vqe` runs before using the `Geo-ADAPT-VQE` label for the cited competitor.
+2. Remove `static_geo_qubit_adapt_vqe` from the default Table-I suite; it is an invented diagnostic row, not a literature benchmark.
+3. Keep `static_pos_geo_adapt_vqe` as the Geo-family Table-I comparator.
 4. Rewire append-only ADAPT to use a Qiskit-compatible `full_meta` operator pool where feasible, or add a benchmark-local append-only full-meta statevector runner if Qiskit cannot accept the pool cleanly.
 5. Keep Qubit/QEB-ADAPT on QEB singles/doubles and label it as an operator-class comparator.
 6. Add a `static_family_informed_vqe` row for the physics-informed fixed ansatz policy in Sec. 4.
 7. Keep HEA VQE as a separate fixed-ansatz row.
-8. Update table-generation labels so the manuscript sees both fixed VQE rows: `HEA VQE` and `family-informed VQE`, and both Geo-related rows: `full-meta metric ADAPT (Geo-style)` and `Geo-ADAPT-VQE`.
+8. Update table-generation labels so the manuscript sees both fixed VQE rows: `HEA VQE` and `family-informed VQE`, with `Pos-Geo-ADAPT-VQE` as the sole Geo-family default row.
 9. Smoke locally before CHTC. Do not submit a full CHTC batch until all row schemas, pool labels, and guardrails are validated.
 
 ## 7. Interpretation rule for future paper agents
@@ -117,7 +117,7 @@ When updating Table I, average rows only after confirming that the source record
 - exact-reference usage as reporting-only;
 - compiled depth/two-qubit proxy and shot proxy.
 
-If old records labeled `Geo-ADAPT-VQE` come from `static_geo_qubit_adapt_vqe`, preserve them only under `full-meta metric ADAPT (Geo-style)`. Do not copy them into the faithful Geo-ADAPT-VQE row. The `Geo-ADAPT-VQE` row requires fresh `static_geo_qeb_adapt_vqe` artifacts.
+If old records come from `static_geo_qubit_adapt_vqe`, treat them as legacy diagnostic artifacts only. Do not copy them into Table I or into the `Pos-Geo-ADAPT-VQE` row.
 
 ## 8. Current bosonic SNAKE evidence note
 
@@ -147,8 +147,8 @@ Paper-editing implication:
 Current non-SNAKE comparator source for Table I before the QEB Geo rerun:
 
 - CHTC smoke cluster: `6335354`; status: 13/13 benchmarked, no contract violations. These smoke records predate `static_geo_qeb_adapt_vqe`.
-- CHTC full comparator cluster: `6335355`; status: 70/72 benchmarked, 0 unusable, 0 quality-nonpassing, 0 contract violations. These outputs predate `static_geo_qeb_adapt_vqe`; old `static_geo_qubit_adapt_vqe` rows must be read as `full-meta metric ADAPT (Geo-style)`.
-- Updated exact-bench catalog target after adding `static_geo_qeb_adapt_vqe`: 82 comparator records and 16 smoke records, plus the separate SNAKE/full-method rows when included.
+- CHTC full comparator cluster: `6335355`; status: 70/72 benchmarked, 0 unusable, 0 quality-nonpassing, 0 contract violations. These outputs predate the current default taxonomy; old `static_geo_qubit_adapt_vqe` rows are legacy geometry diagnostics and must not be promoted into Table I.
+- Updated exact-bench catalog target after removing the invented `static_geo_qubit_adapt_vqe` default row: 72 comparator records and 14 smoke records, plus SNAKE/full-method run inputs managed by the SNAKE execution workflow.
 - Intentionally missing/stopped rows: `static_table__molecular_restricted_closed_shell__molecular_restricted_closed_shell_h2o_sto3g_L7__static_hea_qiskit_vqe` and `static_table__molecular_restricted_closed_shell__molecular_restricted_closed_shell_lih_sto3g_L6__static_hea_qiskit_vqe`. These were the two large-molecule HEA rows and were stopped after roughly one hour because they were not converging on the table-building timescale.
 - Records file: `chtc/phase3_optuna/input/generic_static_table_records.tsv`.
 - Raw output root: `raw_outputs/chtc_phase3_optuna/generic_static_table/`.
@@ -157,4 +157,35 @@ Current non-SNAKE comparator source for Table I before the QEB Geo rerun:
 - CSV aggregate: `raw_outputs/table_i_static_paper/table_i_static_results_rows.csv`.
 - Generated TeX row block: `raw_outputs/table_i_static_paper/table_i_static_claim_rows.tex`.
 
-Paper I Table I (`tab:static_claims`) has been updated with the non-SNAKE comparator aggregate above while preserving the existing SNAKE rows as separate full-method placeholders/results. Future SNAKE/full-method agents should update only the SNAKE rows unless the comparator suite is rerun.
+Paper I Table I (`tab:static_claims`) has been updated with the non-SNAKE comparator aggregate above while leaving the current SNAKE cells unchanged. Future SNAKE/full-method updates should touch only the SNAKE cells unless the comparator suite is rerun.
+
+## 10. Normalized measurement-work status
+
+The comparator rows now report measurement work through the normalized
+`S_norm` schema:
+
+```text
+S_norm = N_H_eval + N_grad + N_metric + N_refit_eval
+```
+
+This is a reporting currency for estimator/probe work, not a physical shot
+count. It regularizes the old raw `shots_total`, `shot_cost_proxy`, and
+`measurement_shots_proxy` fields by separating energy evaluations, adaptive
+gradient probes, metric probes, and refit evaluations.
+
+SNAKE support artifacts now carry the same
+`normalized_measurement_work_v1` metadata. Current SNAKE rows are marked
+`S_norm_status = missing_component_breakdown` because the available support
+artifact exposes raw scalar proxies but not the four explicit components. Their
+`measurement_work_proxy` is therefore a visible raw fallback, not promoted
+`S_norm`; future SNAKE rows may be promoted only when all four components are
+present, finite, and nonnegative.
+
+Paper-editing implication:
+
+- Use `S_norm` / normalized measurement work for comparator rows with
+  `S_norm_status = ok`.
+- Do not compare raw SNAKE fallback values as normalized `S_norm`.
+- If a SNAKE row is updated from a new run, require explicit
+  `N_H_eval`, `N_grad`, `N_metric`, and `N_refit_eval` telemetry before filling
+  the normalized measurement-work cell as apples-to-apples.

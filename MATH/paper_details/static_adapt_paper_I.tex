@@ -99,7 +99,7 @@
 
 
 \begin{abstract}
-Mixed fermion--boson Hamiltonians combine electronic correlation with truncated bosonic motion, producing compact few-site benchmarks whose informative observables are already difficult for noisy quantum processors because two-qubit depth, measurement burden, and variational refit cost grow rapidly.  We present SNAKE, a geometry- and cost-aware ADAPT procedure for ground-state ansatz construction.  Candidate generators are promoted to candidate--position records and scored through lower-confidence Fubini--Study trust-region gain, hardware and measurement cost penalties, tangent novelty, reduced-window Schur reranking, batching, beam continuation, and rollback-safe generator ablation.  Across Hubbard--Holstein and spin--boson benchmarks, SNAKE is evaluated against fixed ansatz VQE, append-only ADAPT, Qubit-ADAPT-VQE, TETRIS-ADAPT-VQE, and Geo-ADAPT-VQE.  Relative to the lowest-error recovered non-SNAKE competitor in the fermion--boson aggregate, SNAKE lowers mean energy error from $6.57\!\times\!10^{-3}$ to \tentative{$4.89\!\times\!10^{-5}$}, a \tentative{$99.3\%$} reduction, with the compiled-resource columns reporting the corresponding Pareto tradeoff.
+Mixed fermion--boson Hamiltonians combine electronic correlation with truncated bosonic motion, producing compact few-site benchmarks whose informative observables are already difficult for noisy quantum processors because two-qubit depth, measurement burden, and variational refit cost grow rapidly.  We present SNAKE, a geometry- and cost-aware ADAPT procedure for ground-state ansatz construction.  Candidate generators are promoted to candidate--position records and scored through lower-confidence Fubini--Study trust-region gain, hardware and measurement cost penalties, tangent novelty, reduced-window Schur reranking, batching, beam continuation, and rollback-safe generator ablation.  Across Hubbard--Holstein and spin--boson benchmarks, SNAKE is evaluated against fixed ansatz VQE, append-only ADAPT, Qubit-ADAPT-VQE, TETRIS-ADAPT-VQE, and Pos-Geo-ADAPT-VQE.  The current benchmark table reports the resulting class-stratified energy, fidelity, compiled-resource, and normalized measurement-work tradeoffs, with remaining tentative SNAKE cells tied to separately tracked full-method runs.
 \end{abstract}
 
 \maketitle
@@ -108,7 +108,11 @@ Mixed fermion--boson Hamiltonians combine electronic correlation with truncated 
 \section{Introduction}
 
 \structlabel{Problem, Hamiltonian, importance of solving it}
-Mixed fermion--boson Hamiltonians encode electronic correlation, lattice motion, and electron--phonon dressing within a single truncated Hilbert space \cite{Hubbard1963,Holstein1959a,Holstein1959b}.  The problem is to prepare low-energy states of these models at a hardware cost compatible with present noisy processors, while retaining enough bosonic expressivity to resolve density, doublon, site-occupation, and phonon-dressing observables.  Classical references remain essential, but their costs set the motivation for a circuit-level Pareto problem: dense exact diagonalization scales as $O(D_{\rm trunc}^3)$ in the truncated Hilbert dimension \cite{Weisse2008}, sparse eigensolvers still scale with Hamiltonian sparsity and the requested low-energy subspace \cite{Schollwock2011}, fermionic Monte Carlo can encounter sign-problem scaling \cite{Troyer2005}, and tensor-network cost can grow rapidly with bond dimension and bosonic local dimension \cite{Schollwock2011}.  Quantum algorithms move this burden rather than removing it.  A fixed ansatz buys a predetermined depth and optimizer dimension \cite{Kandala2017}; append-only ADAPT screens an operator pool at each iteration \cite{Grimsley2019}; and insertion-aware ADAPT expands the raw acquisition surface from $O(|\Gset|)$ tail candidates to $O(\sum_{m\in\Gset}|\Pcal_m|)$ candidate--position records before any metric, refit, or measurement decision is made \cite{Anastasiou2024,Ramoa2025}.  We consider Hamiltonians with the generic decomposition \cite{Dutta2024BosonicChemistry,Peng2025BosonHamiltonians}
+Mixed fermion--boson Hamiltonians describe weakly to strongly coupled many-body problems in which electronic correlation, lattice motion, and electron--phonon dressing jointly determine the relevant eigenstates and observables \cite{Hubbard1963,Holstein1959a,Holstein1959b}.  Important examples include Hubbard, Hubbard--Holstein, spin-boson, molecular electronic, and vibronic instances.  A standard objective in condensed-matter, molecular, and quantum-simulation applications is approximating low-energy states of the Hilbert space in order to determine site-resolved densities/occupations, doublon correlations, phonon dressing, and mode-resolved bosonic occupation.  Ground-state preparation can further provide the basis for variational real-time dynamics and subspace-based excited-state spectra \cite{LiBenjamin2017VQS,Yuan2019VQS,McClean2017QSE}.
+
+Classical solvers are effective for small system sizes, though increasing orbital number, lattice size, and bosonic cutoff rapidly enlarge the truncated Hilbert space.  Exact diagonalization scales cubically with Hilbert dimension \cite{Weisse2008}; sparse eigensolvers scale with Hamiltonian sparsity and the requested low-energy subspace \cite{Schollwock2011}; tensor-network cost can grow with entanglement-controlled bond dimension and bosonic local dimension \cite{Schollwock2011}; and quantum Monte Carlo can encounter sign- or phase-problem scaling \cite{Troyer2005}.  Qubit encodings can reduce the register component of this scaling pressure by representing an \(N\)-level local bosonic cutoff with \(O(\log N)\) qubits \cite{Sawaya2020,Li2023}.  On current quantum processors, the bottleneck then shifts to efficient ansatz--circuit compilation because errors compound with entangling depth, routing, and repeated measurements.
+
+We consider Hamiltonians with the generic decomposition \cite{Dutta2024BosonicChemistry,Peng2025BosonHamiltonians}
 \begin{align}
 H&=H_f+H_b+H_{fb},
 \nonumber\\
@@ -121,7 +125,7 @@ H_{fb}&=\sum_{\mu}X_\mu F_\mu[c^\dagger,c]
 +\sum_{\mu}P_\mu G_\mu[c^\dagger,c],
 \label{eq:general_fb_terms_static}
 \end{align}
-where $X_\mu=b_\mu^\dagger+b_\mu$ and $P_\mu=\ii(b_\mu^\dagger-b_\mu)$.  Hubbard, Hubbard--Holstein, boson-only, spin-boson, molecular electronic, and vibronic instances are treated as limiting cases. Detailed benchmark families can be found in Appendix~\ref{app:hamiltonian_families}.  Specific phonon-boson qubit encodings can be found in Appendix~\ref{app:encodings}, which have been studied in digital and hybrid quantum-simulation settings \cite{Macridin2018,Sawaya2020,Li2023,Denner2023}.  Because hardware noise scales with circuit depth, entangling operations, routing overhead, and measurement burden, practical NISQ optimization revolves around an accuracy--resource Pareto trade-off between minimizing circuit cost and ensuring simulation expressibility.
+where $X_\mu=b_\mu^\dagger+b_\mu$ and $P_\mu=\ii(b_\mu^\dagger-b_\mu)$.  Hubbard, Hubbard--Holstein, boson-only, spin-boson, molecular electronic, and vibronic instances are treated as limiting cases, with specific benchmark forms given in Appendix~\ref{app:hamiltonian_families}.  For qubit representation, we use Jordan--Wigner fermionic encodings together with binary bosonic encodings and blocked fermionic/bosonic registers; details are given in Appendix~\ref{app:encodings}.
 
 \structlabel{Current solution strategies}
 NISQ ground-state algorithms usually minimize a Rayleigh--Ritz objective on a parameterized circuit \cite{Peruzzo2014,McClean2016,Kandala2017},
@@ -151,144 +155,252 @@ In either case, the parameterization update rule is
 Recent variants improve circuit compactness by batching compatible generators (TETRIS-ADAPT) \cite{Anastasiou2024}, using operator sequencing with coupled-exchange strategies (CEO-ADAPT) \cite{Ramoa2025}, and promoting novel tangent directional growth (Overlap-ADAPT) \cite{Feniou2023}. Although traditional ADAPT uses first-order gradient information to expand the circuit, second-order information improves convergence \cite{Grimsley2023ADAPT} and allows the warm-start of parameters across iterations to cut optimizer overhead \cite{Ramoa2025HessianRecycling}. Concurrent with this work, Geo-ADAPT-VQE further improved convergence by replacing the \(\theta\)-space Euclidean metric with a state-space Fubini--Study metric within Eq.~(5) operator-selection score, and enabled generator insertion instead of append-only \cite{Sohail2026GeoADAPT}. In a similiar vein, Prune ADAPT tracks plaussibly archaic generators to ablate based off amplitude and iteration history \cite{Vaquero2025PrunedADAPT}.
 
 \structlabel{Problem with current solutions}
-Standard ADAPT, Qubit-ADAPT, and qubit-excitation ADAPT select operators from first-order energy gradients \cite{Grimsley2019,Tang2021,Yordanov2021} and remain susceptible to gradient plateaus and local-minimum traps \cite{Feniou2023,Grimsley2023ADAPT}. Although TETRIS-ADAPT improves circuit compactness by adding multiple high-gradient, qubit-disjoint operators in the same ADAPT iteration, it still inherits the same first-order plateau issue \cite{Anastasiou2024}. A common correction for first-order stagnation is a second-order derivative signal \cite{Ramoa2025HessianRecycling}. Because these methods score parameter-space derivatives, coordinate sensitivity can be mistaken for physical state-space displacement \cite{ProvostVallee1980,Stokes2020QNG}. Geo-ADAPT corrects this parameter-space defect by scoring operators with the Fubini--Study metric rather than the Euclidean metric on parameter space \cite{Sohail2026GeoADAPT}; however, this improvement does not integrate second-order information, batching, nor pruning.
+Standard ADAPT, Qubit-ADAPT, and qubit-excitation ADAPT select operators from first-order energy gradients \cite{Grimsley2019,Tang2021,Yordanov2021} and remain susceptible to gradient plateaus and local-minimum traps \cite{Feniou2023,Grimsley2023ADAPT}. Although TETRIS-ADAPT improves circuit compactness by adding multiple high-gradient, qubit-disjoint operators in the same ADAPT iteration, it still inherits the same first-order plateau issue \cite{Anastasiou2024}. A common correction for first-order stagnation is a second-order derivative signal \cite{Ramoa2025HessianRecycling}. Because these methods score parameter-space derivatives, coordinate sensitivity can be mistaken for physical state-space displacement \cite{ProvostVallee1980,Stokes2020QNG}. Geo-ADAPT corrects this parameter-space defect by scoring operators with the Fubini--Study metric rather than a Euclidean treatment \cite{Sohail2026GeoADAPT}; however, this introduces an inverse pool-metric dependency, which can become rank-deficient or ill-conditioned in overcomplete or heterogeneous operator pools where distinct generators induce null, duplicate, or nearly redundant tangent directions. The integration of Fubini--Study/QIM scoring with second-order curvature, batching, and pruning remains an open additional complexity.
 
 Two oversights remain across these variants: (1) an iteration-independent shot budget can overpay early and underpay late stage due to the iteration-dependent decrease in candidate signal-to-noise ratio \cite{Ikhtiarudin2025ShotEfficient}, and (2) absent a cost penalty, a candidate operator with a marginal gradient advantage can score higher despite having arbitrarily greater circuit-burden.
 
 \structlabel{Solution strategy}
-To avoid the parameter-coordinate sensitivity identified above, SNAKE, like (Pos-)Geo-ADAPT, evaluates operator-position records with the Fubini--Study metric \cite{Sohail2026GeoADAPT}. SNAKE incorporates a second-order Taylor model into the energy-gradient objective of Eq. (3), but constrains the maximization to a geometric trust region \cite{Nocedal2006TrustRegion}. SNAKE allows a local-reparameterization window to avoid full-ansatz reparameterization after each admission; this window is the coordinate set used by the Schur reduction. The reduced Schur model ranks candidates by residual trust-region gain after accounting for coupling between existing ansatz tangent directions and candidate tangents under mutual reparameterization through a regularized Hessian treatment.
+To avoid parameter-coordinate sensitivity and unreduced inverse pool-metric dependence, SNAKE evaluates operator-position records with a regularized Fubini--Study metric \cite{Sohail2026GeoADAPT}. SNAKE incorporates a second-order Taylor model into the energy-gradient objective of Eq. (3), but constrains the maximization to a geometric trust region \cite{Nocedal2006TrustRegion}. SNAKE allows a local-reparameterization window to avoid full-ansatz reparameterization after each admission; this window is the coordinate set used by the Schur reduction. The reduced Schur model ranks candidates by residual trust-region gain after accounting for coupling between existing ansatz tangent directions and candidate tangents under mutual reparameterization through a regularized Hessian treatment.
 
-Then, degenerately scored candidates can be admitted jointly via TETRIS-ADAPT \cite{Anastasiou2024}, conditional on tangent nonredundancy. Similarly, Schur gain enables analytical recoverability qualification for generator ablation \cite{Vaquero2025PrunedADAPT}. SNAKE further down-regulates circuit burden by an inter-pool variance weighting within the gradient-descent objective, penalizing candidate scoring by proxied two-qubit, circuit-depth, and shot burden \cite{Verteletskyi2020CliqueCover,Yen2020CompatibleMeasurements,Ikhtiarudin2025ShotEfficient}.
+Then, degenerately scored candidates can be admitted jointly via TETRIS-ADAPT \cite{Anastasiou2024}, conditional on tangent nonredundancy. Under degenerate batch candidacy, SNAKE borrows Lowerre-style beam search to branch candidate circuits in parallel, with branch pruning upon dominance or budget pressure \cite{Lowerre1976Beam}.
 
-SNAKE uses tripartite scoring phases with intermittent quadripartite shortlisting based on Pauli support, commutation status, and class-wise prior-phase rank. The generator-position record set is iteration-dependent. As the ansatz matures, local-reparameterization windows contract, shortlist pressure increases, expensive phases retire, and shot counts rise as candidate signal-to-noise decreases. Under degenerate batch candidacy, SNAKE borrows Lowerre-style beam search to branch candidate circuits in parallel, with branch pruning upon dominance or budget pressure \cite{Lowerre1976Beam}.
+To reduce persistent circuit cost, SNAKE enables a nested Schur ladder that analytically qualifies local recoverability under generator ablation \cite{Vaquero2025PrunedADAPT}. SNAKE further down-regulates circuit burden by an inter-pool variance weighting within the gradient-descent objective, penalizing candidate scoring by proxied two-qubit, circuit-depth, and shot burden \cite{Verteletskyi2020CliqueCover,Yen2020CompatibleMeasurements,Ikhtiarudin2025ShotEfficient}.
 
-Finally, SNAKE is evaluated on fermionic, bosonic, and mixed fermion--boson Hamiltonians; no ADAPT-VQE method has, up to now, been successfully demonstrated on bosonic or mixed fermion--boson systems. We compare against leading fixed-structure VQE and ADAPT competitors under shared Hamiltonian parameterization, encoding, and operator pools.
+SNAKE uses tripartite scoring phases with intermittent quadripartite shortlisting based on Pauli support and commutation status. This shortlisting limits shot overhead by restricting expensive metric, curvature, and Schur evaluations to candidates that survive algebraically partitioned prior-phase scoring.
+
+The generator-position record set is iteration-dependent. As the ansatz matures, local-reparameterization windows contract, shortlist pressure increases, expensive phases retire, and shot counts rise as candidate signal-to-noise decreases.
+
+Finally, SNAKE is evaluated on fermionic, bosonic, and mixed fermion--boson Hamiltonians. Fixed-structure VQE has been applied to bosonic qumode/model Hamiltonians and to bosonic or supersymmetric high-energy matrix models \cite{Dutta2026QumodeVQE,Rinaldi2022MatrixModels,Dao2025SU2MatrixVQE}; however, to our knowledge, no ADAPT-VQE method has been demonstrated on condensed-matter bosonic or mixed fermion--boson Hamiltonians such as the bosonic-chain and Hubbard--Holstein families considered here. We compare against leading fixed-structure VQE and ADAPT competitors under shared Hamiltonian parameterization, encoding, and operator pools.
 
 Appendix~\ref{app:schur_convergence} proves that the single-record reduced-geometry selector converges to a finite stationary energy with vanishing Schur residual, and that convergence to the pool-reachable ground-state energy follows under the stated Schur-QGI/expressibility condition.
 
-The name SNAKE, State--Novel ADAPT Kost Evaluator, reflects the explicit state-directed novelty \(\mathcal N\) and cost \(K\) joint objectives along with tail truncation and head growth of the generator sequence as it iteratively varies throughout state space.
+The name SNAKE, State--Novel ADAPT Kost Evaluator, reflects the joint state-tangent-directed novelty \(\mathcal N\) and cost \(K\) objectives; pictorially, generator-sequence tail truncation with biased head growth iteratively traverses state space.
+
+
 
 \section{SNAKE ADAPT ansatz-construction procedure}
 \label{sec:static_method}
 
-\begin{widetext}
-\begin{center}
-\includegraphics[width=\textwidth]{paper_I_static_adapt_root_images/static_adapt_selector_flow_attatched.png}
-\captionof{figure}{SNAKE ADAPT ansatz-construction flow. Candidate--position records are generated from the operator pool, first filtered by first order energy gradient and hardware cost penalties; operator-commutation-class shortlists are further filtered by tangent span novelty and curvature; finally a Schur gain phase 3 scores the shortlist, and batch-compatible top scores are admitted where universe-branching fires if scores are degenerate. Cached history then probes for archaic-utility generators to remove prior to repeating the selection step.}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/static_adapt_selector_flow_attached.png}
+\caption{SNAKE static ADAPT generator-selection flow. The broad generator pool is reduced through staged gradient--cost scoring, commutation filtering, algebraic identity shortlisting, final batch-compatible record selection, optional beam branching, and post-admission generator-ablation feedback.}
 \label{fig:static_adapt_selector_flow}
-\end{center}
-\end{widetext}
+\end{figure*}
 
 \subsection{Three-phase generator-position ranking}
 
-Contrary to traditional ADAPT, which appends a generator $A$ at the tail of the gate-sequence ansatz, SNAKE considers a live window of available insertion points within the existing gate sequence $U(\theta)$. The effect of inserting generator $A$ at position $p$ is equivalent to conjugation of $A$ by the subsequent ansatz gates, which is equal to the partial derivative with respect to the inserted parameter $\alpha$. That is, $[U(\theta)]_r^+|\psi \rangle=U(\theta)\oplus_p A_m |\psi \rangle= U_{>p}A_mU_{>p}^{\dagger}|\psi \rangle=\partial_\alpha |\psi_r(\theta \oplus \alpha)\rangle$. We denote these candidate--position record pairs as $r=(m,p)$, with admitted generator $m=A_m$. In the limit $p=|U(\theta)|+1$, we recover traditional append-only ADAPT.
+SNAKE implements generator selection as a three-phase restriction of a candidate record set, beginning from all admissible generator--position pairs and ending with records eligible for insertion, batching, or beam branching, while a separate ablation check acts on stale entries of the existing ansatz.
 
-Because subsequent candidate scoring mechanisms can be expensive, we introduce a tripartite scoring mechanism that incrementally reduces the candidate set while increasing the measurement burden. Briefly, Phase I scores the broad candidate--position surface with cheap uncertainty, hardware proxies, and a Fubini--Study trust region; algebraic shortlisting preserves support- and commutation-distinct survivors; Phase II reranks the retained records using inherited-window tangent novelty and curvature information; and Phase III applies the local reduced-window relaxation geometry used for final admission, batching, and beam continuation. Because shot cost increases with the expanded circuit, shortlisting pressure is iteration-dependent, and expensive phases may retire in the order Phase III then Phase II before termination by energy plateau or circuit-budget saturation.
-
-\subsubsection{Phase I}
-Phase 1 scoring takes the form of
+Define generator set $\Gset$, and position set $\Pcal$,
 \begin{equation}
-S_1(r;t)=\frac{\Delta E_{1}(r)}{1+K(r;t)}.
-\label{eq:phase1_score}
+\begin{aligned}
+\Gset&=\{A_1,\ldots,A_m,\ldots,A_{|\Gset|}\},\\
+\Pcal
+&=
+\left\{
+p\in W(\theta;t)
+\;\middle|\;
+W(\theta;t)\subseteq\{1,\ldots,|U(\theta)|+1\}
+\right\},
+\end{aligned}
+\label{eq:generator_position_sets}
 \end{equation}
-where $K(r;t)$ denotes the hardware cost of candidate $r$, and $\Delta E_{1}(r)$ represents a shot-noise uncertainty-aware energy gradient within a Fubini--Study metric trust region \cite{Nocedal2006TrustRegion}. Explicitly,
+where $W(\theta;t)$ is a rolling window of admissible insertion positions of the existing ordered ansatz $U(\theta)$.  Define the mapping
 \begin{equation}
-\begin{split}
-\Delta E_{1}(r)={}&\max_{|\alpha|\le \frac{\rho}{\sqrt{F(r)}}} \left[g(r)|\alpha|-\frac{\lambda_FF_{\rm raw}(r)\alpha^2}{2}\right].
-\end{split}
-\label{eq:phase1_gain}
+\Phi:(\Gset,\Pcal)\longrightarrow
+\mathcal R
+=
+\{r=(m,p)\mid A_m\in\Gset,\;p\in\Pcal\},
+\label{eq:record_mapping}
 \end{equation}
-Where the energy gradient estimate,
+so $\mathcal R$ is the full candidate position-generator record set. For the three-phase recursion, set $\mathcal R_0:=\mathcal R$, let $t\in\{1,2,3\}$ index the phase, and let $\ell\in\mathcal L$ index the four-lane partition induced by the Cartesian product of qubit-support overlap and windowed operator-commutation status. Each phase maps $\mathcal R_{t-1}$ to $\mathcal R_t$ by lane-wise score thresholding
 \begin{equation}
-g(r)=\left|2\Re\langle\psi|H|U_{>p}A_mU_{>p}^{\dagger}\ket{\psi}\rangle\right|-z_{\alpha}\sigma_r \geq0,
-\label{eq:lcb_gradient}
+\mathcal R_t
+:=
+\bigcup_{\ell\in\mathcal L}
+\left\{
+r\in\mathcal R_{t-1}
+\;\middle|\;
+S_{t,\ell}(r)\ge\tau_{t,\ell}
+\right\},
+\qquad t\in\{1,2,3\}.
+\label{eq:phase_restriction_map}
 \end{equation}
-is computed within a confidence interval of standard error $\sigma_r$, and $z_{\alpha}$ is the one-sided normal quantile fixing the lower-confidence level \cite{Ikhtiarudin2025ShotEfficient}. The regularized raw tangent scale $F(r)=\langle\bar\tau_r,\bar\tau_r\rangle+\eps_F$ defines a single-coordinate trust-region proxy. Here $\bar \tau = Q_\psi\tau= Q_\psi\partial_\theta |\psi\rangle=(I-|\psi\rangle \langle \psi |) \partial_\theta |\psi \rangle$ is the tangent direction induced from $r$'s parameter $\theta$, projected onto the state's horizontal subspace. The Fubini--Study metric regularizes generator comparison by state displacement, whereas traditional ADAPT scores by unit parameter displacement and can bias local parameter speed rather than physical state-space motion \cite{ProvostVallee1980,Stokes2020QNG}.
-
-The hardware-cost penalty $K(r;t)$, results from proxy rules and inexpensive pool metadata. It sums estimated two-qubit count, layout-sensitive two-qubit depth, new parameter cost, measurement-group or shot cost, and remaining-budget pressure; Here each cost-component is centered and scaled over the live record family before weighting such that candidate cost competition is closed. Measurement-grouping work supports treating Pauli burden as part of the adaptive algorithmic cost, rather than as post hoc accounting \cite{Verteletskyi2020CliqueCover,Yen2020CompatibleMeasurements}.
-
-Consider the compiled generator, $A_m=\sum_{\ell}a_{m\ell}P_{m\ell}$ where $P$ is a tensor-product of Pauli-matricies tensor-plus identitity, $\sigma \in \{I,X,Y,Z\}$. Define the Pauli-support, $S:=\operatorname{supp}(P)=\{q:P_q\ne I\}$. Then, for a Pauli exponential compiled by a CNOT ladder, the total 2q gate count is given by,
+The phase score is
 \begin{equation}
-\widehat C_{\twq}(r)=\sum_{\ell}2\,[|S_{m\ell}|-1]_+,
+S_{t,\ell}(r)
+=
+\frac{\Delta E_t(r)\mathcal N_t(r)}{1+K_t(r)}.
+\label{eq:master_phase_score}
+\end{equation}
+Here $\Delta E_t(r)$ is the phase-$t$ state-gradient gain, $\mathcal N_t(r)\in[0,1]$ is the geometric novelty factor, and $K_t(r)$ is the hardware-cost penalty. The lane set satisfies $|\mathcal L|=4$, and $\tau_{t,\ell}$ is a phase- and lane-dependent threshold determined by candidate-record inter-competition. This provides the Eq.~(\ref{eq:theta_opt})-analogous ansatz update rule,
+\begin{equation}
+U_{k+1}(\theta_{k+1})
+=
+U_k(\theta_k)
+\oplus
+\bigcup_{r_i\in\mathcal B\subseteq\mathcal R_3}r_i
+\ominus
+\bigcup_{d_j\in\mathcal D\subseteq U_k(\theta_k)}d_j .
+\label{eq:snake_ansatz_update}
+\end{equation}
+Here $\mathcal B$ is the batch-admissible set of retained Phase-III records, and $\mathcal D$ is the ablation-admissible set of existing ansatz entries.
+
+\subsubsection{Hardware cost penalty}
+
+The phase-$t$ hardware-cost penalty is built from raw burden proxies for two-qubit count, layout-aware depth, new parameters, and shot demand. Consider the compiled generator, $A_m=\sum_{\nu}a_{m\nu}P_{m\nu}$ where $P_{m\nu}$ is a tensor-product of Pauli matrices and identities, $\sigma \in \{I,X,Y,Z\}$. Define the Pauli-support, $S_{m\nu}:=\operatorname{supp}(P_{m\nu})=\{q:(P_{m\nu})_q\ne I\}$. Then, for a Pauli exponential compiled by a CNOT ladder, the total 2q gate count is given by,
+\begin{equation}
+\widehat C_{\twq}(r)=\sum_{\nu}2\,[|S_{m\nu}|-1]_+,
 \label{eq:pauli_2count_proxy}
 \end{equation}
 whereas the layout-aware two-qubit depth is given by,
 \begin{equation}
-\widehat D_{\twq}(r)=\sum_{\ell}2\,\operatorname{span}_{\mathcal L}
-\bigl(S\bigr),
+\widehat C_d(r)=\sum_{\nu}2\,\operatorname{span}_{G}
+\bigl(S_{m\nu}\bigr),
 \label{eq:pauli_2depth_proxy}
 \end{equation}
-where $\operatorname{span}_{\mathcal L}(S)$ is the number of edges in the shortest connected subgraph of the qubit-hardware QPU graph, $\mathcal L = (V,E)$ containing $S$, and is zero for $|S|\le1$. The parameter proxy is the precomputed number of new free amplitudes for a given generator. For measurement burden, the gradient observable $O_r=i[H,\widetilde A_r]$ is partitioned into qubit-wise commuting groups $O_{r,b}=\sum_{\ell\in B_{r,b}}c_{r,b\ell}P_{r,b\ell}$. If $\mathcal B_r^{\rm new}$ denotes groups not already covered by measurement reuse, the shot proxy scales as,
+where $G=(V,E)$ is the qubit-hardware QPU graph and $\operatorname{span}_{G}(S)$ is the number of edges in the shortest connected subgraph containing $S$, and is zero for $|S|\le1$. The new-parameter feature is the increase in parameter-vector length from adding the candidate scalar coordinate $\vartheta_r$,
 \begin{equation}
-\widehat C_{\rm shot}(r)\propto
+\widehat C_\theta(r)
+=
+|\theta\oplus\vartheta_r|-|\theta|.
+\label{eq:parameter_cost_proxy}
+\end{equation}
+For measurement burden, the gradient observable $O_r=i[H,\widetilde A_r]$ is partitioned into qubit-wise commuting groups $O_{r,b}=\sum_{\nu\in B_{r,b}}c_{r,b\nu}P_{r,b\nu}$. If $\mathcal B_r$ denotes this grouped Pauli partition, the per-candidate shot proxy scales as,
+\begin{equation}
+\widehat C_{\rm shot}(r)=
 \frac{1}{\sigma_\star^2}
 \left(
-\sum_{b\in\mathcal B_r^{\rm new}}
-\sqrt{\sum_{\ell\in B_{r,b}}|c_{r,b\ell}|^2}
+\sum_{b\in\mathcal B_r}
+\sqrt{\sum_{\nu\in B_{r,b}}|c_{r,b\nu}|^2}
 \right)^2,
 \label{eq:shot_cost_proxy}
 \end{equation}
-with $\sigma_\star$ the target standard error for the candidate-gradient estimate \cite{Ikhtiarudin2025ShotEfficient}. Final reported resources are always obtained from the frozen compiler and measurement allocator; these proxies only rank live candidates. Candidates of a sufficiently high score are then shortlisted by algebraic type before Phase II.
+with $\sigma_\star$ the target standard error for the candidate-gradient estimate \cite{Ikhtiarudin2025ShotEfficient}.
+
+For a nonnegative raw feature $\widehat C_x$, the normalized excess cost is
+\begin{equation}
+\bar C_x(r;t):=
+\operatorname{asinh}
+\left(
+\frac{[\widehat C_x(r)-m_x(t)]_+}{s_x(t)}
+\right),
+\label{eq:cost_robust_excess}
+\end{equation}
+where $m_x(t)$ and $s_x(t)$ are the median and robust positive scale over the live phase-$t$ record family. Measurement-grouping work supports treating Pauli burden as part of the adaptive algorithmic cost \cite{Verteletskyi2020CliqueCover,Yen2020CompatibleMeasurements}.
+
+The final phase-$t$ hardware-cost penalty is the weighted sum of these robust-normalized excess features,
+\begin{equation}
+\begin{aligned}
+K_t(r)
+={}&
+\lambda_{\twq}\bar C_{\twq}(r;t)
++\lambda_d \bar C_d(r;t)\\
+&+\lambda_\theta \bar C_\theta(r;t)
++\lambda_{\rm shot}\bar C_{\rm shot}(r;t),
+\end{aligned}
+\label{eq:hardware_cost_sum}
+\end{equation}
+where each barred feature is Eq.~(\ref{eq:cost_robust_excess}) applied to its corresponding raw proxy.
+
+\subsubsection{Phase I}
+
+Phase I is the $t=1$ specialization of Eq.~(\ref{eq:master_phase_score}), with $\mathcal N_1(r)\equiv1$. The retained gain term $\Delta E_{1}(r)$ represents a shot-noise uncertainty-aware energy gradient within a Fubini--Study metric trust region \cite{Nocedal2006TrustRegion}. Explicitly, for candidate $r$, let $\alpha$ denote its scalar trial amplitude,
+\begin{equation}
+\begin{split}
+\Delta E_{1}(r)={}&\max_{|\alpha|\le \frac{\rho}{\sqrt{F(r)}}} \left[g(r)|\alpha|-\frac{\lambda_FF(r)\alpha^2}{2}\right],
+\end{split}
+\label{eq:phase1_gain}
+\end{equation}
+where the energy-gradient estimate,
+\begin{equation}
+g(r)=\left|2\Re\langle\psi|H|U_{>p}A_mU_{>p}^{\dagger}\ket{\psi}\rangle\right|-z_{\alpha}\sigma_r \geq0,
+\label{eq:lcb_gradient}
+\end{equation}
+where $\sigma_r$ is the standard error of the empirical gradient estimate, and $z_{\alpha}$ is the one-sided normal quantile fixing the lower-confidence level \cite{Ikhtiarudin2025ShotEfficient}. The tangent scale is
+\begin{equation}
+\begin{aligned}
+F(r)&=\|Q_\psi\tau_r\|^2,\\
+Q_\psi&=I-\ket{\psi}\bra{\psi},\\
+\tau_r&=\partial_{\vartheta_r}\ket{\psi}.
+\end{aligned}
+\label{eq:phase1_tangent_scale}
+\end{equation}
+Here $\vartheta_r$ is the candidate coordinate; in implementation, a small positive floor is added to $F(r)$ to prevent division by zero. Thus $F(r)$ supplies the Phase-I state-displacement scale in Eq.~(\ref{eq:phase1_gain}).
 
 \subsubsection{Algebraic shortlisting}
-After Phase I assigns each candidate--position record a trust-region and cost score, SNAKE preserves algebraically distinct survivors before the more expensive tangent-geometry evaluation.  For a candidate record $r=(m,p)$, let $\mathcal C_1(r;t)$ denote the generators in its local candidate context, including local pool neighbors and inherited-window generators.  For each $A_n\in\mathcal C_1(r;t)$, the selector checks support overlap and commutation,
+
+After Phase I assigns each candidate--position record a trust-region and cost score, SNAKE preserves algebraically distinct survivors before the more expensive tangent-geometry evaluation. For $r$, let $\mathcal C_1(r;t)$ denote the generators in its local candidate context, including local pool neighbors and inherited-window generators. For each $A_n\in\mathcal C_1(r;t)$, the selector checks support overlap and commutation,
 \begin{equation}
 \operatorname{supp}(A_m)\cap\operatorname{supp}(A_n),
 \qquad
 [A_m,A_n].
 \label{eq:algebraic_shortlist_checks}
 \end{equation}
-For Pauli-expanded generators, let $N_{\rm ac}(m,n)$ be the number of sites in the shared support where $P_q^{(m)}$ and $P_q^{(n)}$ anticommute.  The commutation test is
+For Pauli-expanded generators, let $N_{\rm ac}(m,n)$ be the number of sites in the shared support where $P_q^{(m)}$ and $P_q^{(n)}$ anticommute. The commutation test is
 \begin{equation}
 [A_m,A_n]=0
 \quad\Longleftrightarrow\quad
 N_{\rm ac}(m,n)\equiv 0 \pmod 2.
 \label{eq:pauli_commutation_parity}
 \end{equation}
-The resulting four-way shortlist preserves support-overlapping commuting records, support-overlapping noncommuting records, support-disjoint commuting records, and mixed or unresolved records.  Within each type, records remain ordered by the Phase-I trust-region and cost score, so this step preserves algebraically distinct candidates before tangent geometry is measured.
+The resulting four-way shortlist preserves support-overlapping commuting records, support-overlapping noncommuting records, support-disjoint commuting records, and mixed or unresolved records. Within each type, records remain ordered by the Phase-I trust-region and cost score, so this step preserves algebraically distinct candidates before tangent geometry is measured.
 
 \subsubsection{Phase II}
-Typical ADAPT's ignorance of ansatz-space expressibility can admit operators that induce state shifts already expressible by simple coordinate refit. As such, introducing a reward for geometrically novel state-space directions improves convergence to lower-energy adaptive ansätze. We denote the $[0,1]$-ranged geometric novelty reward as $\mathcal N(r;t)$.
 
-The phase II score then becomes,
+Phase II refines the Phase-I energy estimate with second-order curvature before applying inherited-window novelty. The energy term uses the trust-region estimate
 \begin{equation}
-S_2(r;t)=\frac{\Delta E_{2}(r)\,\mathcal N_2(r;t)}{1+K_2(r;t)}.
-\label{eq:phase2_score}
+\Delta E_{2}(r)
+=\max_{|\alpha|\le \frac{ \rho}{\sqrt{F(r)}}}
+\Bigl[g(r)|\alpha| -\frac{h_r\alpha^2}{2}\Bigr],
+\label{eq:phase2_gain}
 \end{equation}
-where
+where $g(r)$ is the cached gradient information from Phase I. The non-negative directional Hessian is
+\begin{align}
+h_r&=
+2\Re\!\left[
+(\partial_{\alpha}\langle \psi|)H|\partial_{\alpha}\psi\rangle
++\langle\psi|H|\partial^2_{\alpha}\psi\rangle
+\right],
+\label{eq:phase2_hessian}\\
+\partial^2_{\alpha}\ket{\psi}
+&
+=-(U_{>p}A_mU_{>p}^{\dagger})^2\ket{\psi}.
+\label{eq:phase2_second_derivative}
+\end{align}
+For $r$, let $i,j$ index the inherited overlap window $W_r$. The window Gram block and candidate-window covariance vector are
 \begin{equation*}
+(Q_r)_{ij}=\Re\langle\tau_i,\tau_j\rangle,
+\qquad
+(q_r)_i=\Re\langle\tau_i,\tau_r\rangle.
+\end{equation*}
+Here $Q_r$ is the Fubini--Study Gram matrix over the inherited window, and $q_r$ measures the covariance of the candidate tangent with that window. The Phase-II novelty term is
+\begin{equation}
 \mathcal N_2(r;t)
 =
-\operatorname{clip}_{[0,1]}
-\left(
 1-
 \frac{
 q_r^{\top}(Q_r+\lambda_{\rm nov}I)^{-1}q_r
 }{
-F_{\rm raw}(r)
-}
-\right),
-\end{equation*}
-with
-\begin{equation*}
-(Q_r)_{ij}=\Re\langle\tau_i,\tau_j\rangle,
-\qquad
-(q_r)_i=\Re\langle\tau_i,\tau_r\rangle,
-\qquad
-i,j\in W_r.
-\end{equation*}
-Here $W_r$ is an inherited overlap window, $Q_r$ is its Fubini--Study Gram block, and $q_r$ is the candidate-to-window tangent covariance vector.  The factor $\mathcal N_2(r;t)$ is therefore a regularized residual-span score: it is small when $\tau_r$ is already expressible by the inherited tangent family and large when the candidate contributes a new state-space direction.
-
-We then use second order energy estimation
-\begin{equation*}
-\Delta E_{2}(r)
-=\max_{|\alpha|\le \frac{ \rho}{\sqrt{F(r)}}}
-\Bigl[g(r)|\alpha| -\frac{h_r\alpha^2}{2}\Bigr],
-\end{equation*}
-where the non-negative $h_r=2\Re\!\left( ( \partial_{\alpha}\langle \psi|)H|\partial_{\alpha}\psi\rangle+\langle\psi|H|\partial^2_{\alpha}\psi\rangle\right)$, and $g(r)$ is the cashed gradient information from phase I. Here the second derivative of the current state is found from $\partial^2_{\alpha}|\psi \rangle=-(U_{>p}A_mU_{>p}^{\dagger})^2|\psi\rangle$.
+F(r)
+},
+\label{eq:phase2_novelty}
+\end{equation}
+The factor $\mathcal N_2(r;t)$ is therefore a regularized residual-span score: it is small when $\tau_r$ is already expressible by the inherited tangent family and large when the candidate contributes a new state-space direction.
 
 \subsubsection{Phase III}
-Phase 3 performs reduced-window reranking.  This is the optional higher-cost Schur extension of the core Phase-I/II selector: if it is disabled, SNAKE reduces to geometry- and cost-screened ADAPT with ordinary local refit. The candidate is inserted locally, a reduced refit window $W_r$ is opened, and the local quadratic model
+
+Phase III performs reduced-window reranking. The Phase-III energy gain is
+\begin{equation}
+\Delta E_{3}(r)=
+\max_{|\alpha|\le \frac{\rho}{\sqrt{F_{\rm red}(r)}}}
+\left[g(r)|\alpha|-\frac{\widetilde h_r \alpha^2}{2}\right].
+\label{eq:phase3_gain}
+\end{equation}
+Here $g(r)$ is the lower-confidence gradient from Eq.~(\ref{eq:lcb_gradient}); $F_{\rm red}(r)$ and $\widetilde h_r$ are defined in Eqs.~(\ref{eq:phase3_reduced_geometry}) and~(\ref{eq:phase3_schur_response}).
+
+Phase III assumes a local quadratic model after candidate insertion and reduced-window refit, given by
 \begin{equation}
 \begin{split}
 E(\alpha,\delta\theta_{W_r};r)\approx{}&E_0+g_r\alpha+\frac12h_r\alpha^2 \\
@@ -296,48 +408,92 @@ E(\alpha,\delta\theta_{W_r};r)\approx{}&E_0+g_r\alpha+\frac12h_r\alpha^2 \\
 \end{split}
 \label{eq:local_quadratic}
 \end{equation}
-is used, where we eliminate window variables $\delta \theta_W$ to produce a Schur-complement 1-D model based on candidate parameter $\alpha$.
-The treatment is as follows:
-Let $b_r$ and $H_{W_r}$ be the mixed vector and window Hessian block respectively of the local model, defined by $b_j:=
+The mixed vector and window Hessian block have entries
+\begin{equation}
+\begin{aligned}
+b_j&:=
 \left.
-\frac{\partial^2 E(\alpha,\delta\theta_W)}
+\frac{\partial^2E(\alpha,\delta\theta_W)}
 {\partial\alpha\,\partial(\delta\theta_j)}
-\right|_{\alpha=0,\delta\theta_W=0}$, and $(H_W)_{jk}:=
+\right|_0,\\
+(H_W)_{jk}&:=
 \left.
-\frac{\partial^2 E(\alpha,\delta\theta_W)}
+\frac{\partial^2E(\alpha,\delta\theta_W)}
 {\partial(\delta\theta_j)\,\partial(\delta\theta_k)}
-\right|_{\alpha=0,\delta\theta_W=0},$ for $j,k\in W_r.$
-For the expected energy benefit after window refit, SNAKE predicts the refit response after generator insertion. The required quantities are the Schur-complemented relaxed curvature of candidate $r$, $(Q_r)_{jk}=\Re\langle\bar\tau_j,\bar\tau_k\rangle,$ the window-tangent Gram matrix $(q_r)_j=\Re\langle\bar\tau_j,\bar\tau_r\rangle$, and the noise-regularized window Hessian $\mathbf R_r=\frac12(H_{W_r}+H_{W_r}^{\top})+\lambda_H I$, symmetrized and shifted to ensure positive definiteness.
-
-Thus the regularized Schur complement relaxed curvature becomes, $\widetilde h_r=h_r-b_r^{\top}\mathbf R_r^{-1}b_r,$ the Fubini-Study norm of the candidate after subtracting state-space displacement due to window relaxation becomes $F_{\rm red}=F(r)-2q_r^{\top}\mathbf R_r^{-1}b_r+b_r^{\top}\mathbf R_r^{-1}Q_r\mathbf R_r^{-1}b_r,$ the relaxed overlap after refit becomes $q_r^{\rm red}=q_r-Q_r\mathbf R_r^{-1}b_r$, which motivates the geometrical novelty factor post-window refit:
+\right|_0,
+\qquad j,k\in W_r .
+\end{aligned}
+\label{eq:phase3_window_derivatives}
+\end{equation}
+Since the window Hessian is used inside an inverse solve, we symmetrize and damp it:
+\begin{equation}
+\mathbf R_r=\frac12(H_{W_r}+H_{W_r}^{\top})+\lambda_H I.
+\label{eq:phase3_regularized_hessian}
+\end{equation}
+Eliminating the window variables quotients out the local refit response. The compensating window displacement and Schur-relaxed curvature are
+\begin{equation}
+\delta\theta_W^\star=-\alpha\mathbf R_r^{-1}b_r,
+\qquad
+\widetilde h_r=h_r-b_r^{\top}\mathbf R_r^{-1}b_r .
+\label{eq:phase3_schur_response}
+\end{equation}
+Here $\delta\theta_W^\star$ is the local refit displacement predicted to compensate the candidate, and $\widetilde h_r$ subtracts the curvature explained by that compensating window response. This allows a reduced Fubini--Study norm and reduced candidate-window overlap:
+\begin{equation}
+\begin{aligned}
+F_{\rm red}(r)
+&=F(r)+2q_r^{\top}\frac{\delta\theta_W^\star}{\alpha}
++\frac{(\delta\theta_W^\star)^{\top}}{\alpha}Q_r\frac{\delta\theta_W^\star}{\alpha},\\
+q_r^{\rm red}
+&=q_r+Q_r\frac{\delta\theta_W^\star}{\alpha}.
+\end{aligned}
+\label{eq:phase3_reduced_geometry}
+\end{equation}
+Here $F_{\rm red}(r)$ is the Fubini--Study norm remaining after quotienting out the inherited-window response, and $q_r^{\rm red}$ is the candidate-window overlap after the same reduction. These quantities complete Eq.~(\ref{eq:phase3_gain}) and define the Phase-III novelty factor:
 \begin{equation}
 \mathcal N_3(r;t)=1-\frac{(q_r^{\rm red})^{\top}(Q_r+\eps_{\rm nov}I)^{-1}q_r^{\rm red}}
-{F_{\rm red}}
-\qquad \in [0,1] .
-\end{equation}
-Then,
-\begin{equation}
-\Delta E_{\TR}(r)=
-\max_{|\alpha|\le \frac{\rho}{\sqrt{F_{\rm red}(r)}}}
-\left[g(r)|\alpha|-\frac{\widetilde h_r \alpha^2}{2}\right].
-\label{eq:phase3_gain}
-\end{equation}
-And consequently the authoritative single-record score is
-\begin{equation}
-\begin{split}
-S_3(r;t)=\frac{\Delta E_{3}(r)\,\mathcal N_3(r;t)}{K_3(r;t)}
-\end{split}
-\label{eq:phase3_score}
+{F_{\rm red}(r)}.
+\label{eq:phase3_novelty}
 \end{equation}
 
-\subsubsection{Batching and Beaming}
-The phase III results produces a ranked scoring set, $\mathcal R_3=\{(r,p) \mid r \in \mathcal A, p\in W, S_3(r,p) \geq \tau\}$. Batching is an optional admission accelerator layered on the same candidate--position score. We employ a TETRIS-ADAPT-VQE-inspired batching criterion; TETRIS-ADAPT-VQE appends batched operators under mutual-commutation, disjoint-qubit action, and gradient-threshold conditions \cite{Anastasiou2024}. We use these conditions, together with joint insertability, support overlap, layout scheduling, and measurement-reuse checks, as a shortlisting mechanism before a more shot-intensive geometric distinguishability test for reduced tangent independence/additivity.
+\subsubsection{Batching}
 
-Consider further degenerately scored batched-admission candidates. Beam continuation is likewise optional: disabling it leaves a single greedy branch closer to ordinary ADAPT, while enabling it preserves several high-value early operator-order hypotheses until the local evidence separates them. A beam treatment splits into $k$ parallel ADAPT quantum circuits, each run for $i$ iterations until a winning circuit is discernible, after which losing branches are terminated. SNAKE employs this same treatment with the three-phase selection mechanism and a specific iteration-index dependency described in the next section.
-% \placeholder{Citation needed for beam/branch continuation; identify a direct prior-work anchor if one is retained.}
-% \placeholder{Add candidate-record deduplication by ansatz identity and rounded amplitudes if retained.}
+$B\subseteq\mathcal R_3$ is the set of eligible batch candidates that satisfy disjoint qubit support and mutually commute.
+
+For the inherited reparameterization window associated with $B$, let $H_{BB}=[\partial_{\alpha_i}\partial_{\alpha_j}E]_{i,j=1}^s$ be the Hessian block among candidate amplitudes, and let $H_{W_BB}=[\partial_{\theta_a}\partial_{\alpha_i}E]_{a\in W_B,\,i=1,\ldots,s}$ be the mixed window-candidate block. Then, the regularized window Hessian $\mathbf R_B=\frac12(H_{W_BW_B}+H_{W_BW_B}^{\top})+\lambda_H I$, with $H_{W_BW_B}=[\partial_{\theta_a}\partial_{\theta_b}E]_{a,b\in W_B}$, admits the Schur-relaxed batch curvature,
+\begin{equation}
+\widetilde H_B
+=
+H_{BB}
+-
+H_{BW_B}\mathbf R_B^{-1}H_{W_BB}.
+\label{eq:batch_schur_curvature}
+\end{equation}
+
+For an induced gradient vector of $r$, define the batched gradient $g_B=\big(g(r_1),\ldots,g(r_s)\big)^\top$. This enables an expected batch gain,
+\begin{equation}
+\Delta E_3(B)
+=
+\max_{\alpha_B^\top G_B\alpha_B\le \rho_B^2}
+\left[
+g_B^\top|\alpha_B|
+-
+\frac12\alpha_B^\top\widetilde H_B\alpha_B
+\right],
+\label{eq:batch_expected_gain}
+\end{equation}
+where $G_B$ is the reduced Fubini--Study Gram matrix of the batch residual tangents. The admitted batch is therefore
+\begin{equation}
+B^\star\in\arg\max_{B\subseteq\mathcal R_3}\frac{\Delta E_3(B)}{1+K_3(B)}.
+\label{eq:batch_argmax}
+\end{equation}
+In implementation, SNAKE uses greedy ordered admission rather than solving the full combinatorial batch problem.
+
+\subsubsection{Beaming}
+
+Under degenerate batch candidacy, SNAKE borrows Lowerre-style beam search to branch candidate circuits in parallel \cite{Lowerre1976Beam}. Each branch admits one candidate batch and undergoes the same local refit as ordinary admission. Branches are terminated once differences of energy or cost distinguish a preferred continuation.
 
 \subsection{Iteration-Dependent Gate-Selection \& Other Features}
+
 Although the tripartite scoring sequence evaluation occurs at a fixed iteration indicie, the weightings of its features, such as novelty reward, energy drop, and cost have monotonic time-dependency. Their weighted behavior is determined by a useful-runway forecast estimator which determines how many profitable insertions remain under the live depth and shot budgets, with further possible bounds being the signal to noise-ratio and energy-plateau behavior.
 
 Specifically, novelty and cost are respectively rewarded and penalized more early, whereas energy drop is rewarded more later. Furthermore, insertion position candidates, refit windows, and short-listing sizes are down-sized with iterations in order to combat the increasing shot cost from an expanded circuit, and to counter-balance a mechanism which increases the shot-count of candidates in late iteration-horizon scoring such that the typically decreasing signal-to-noise ratio behavior is nullified. Such shot-count is further combatted by phase retirement -- namely, the scoring pipeline retires expensive phases in the order Phase 3 then Phase 2, with eventual algorithm termination according to either circuit-budget saturation, or vanishing projected gradients/plateaus of energy drops satisfying a patience interval.
@@ -348,72 +504,57 @@ Although the emphasis on geometrical utility increases the probability of late-s
 
 See appendix~\ref{app:static_controller_details} for explicit telemetry, SNR-floor, shortlist, and remaining useful runway formulas.
 
-
 \subsection{Encoding and layout surface}
-\label{sec:encoding_surface}
 
 SNAKE is defined over mapped Pauli generators, but the resource consequences depend on the mapping that produced them. We therefore treat the encoding as part of the benchmark surface rather than as a hidden preprocessing detail. Fermion mappings include Jordan--Wigner, parity, and Bravyi--Kitaev; boson encodings include binary, Gray-code, unary, and variational basis-state registers; and register layouts include spin-blocked fermions, site-interleaved fermions, and site-local fermion--boson blocks. Specific phonon-boson qubit encodings have been studied in digital and hybrid quantum-simulation settings \cite{Macridin2018,Sawaya2020,Li2023,Denner2023}, and these encodings are made explicit in Appendix~\ref{app:encodings}. The selector is not allowed to change the physics Hamiltonian across this surface, but it may observe the compiled support, two-qubit-depth proxy, and measurement grouping induced by each encoding. The canonical formulas are collected in Appendix~\ref{app:encodings}, while Appendix~\ref{app:evaluation_details} records the reduced encoding panel used to separate physics accuracy from mapping-dependent resource variance.
-
 
 \section{Results}
 \label{sec:results}
 \label{sec:benchmarks}
 
-The results are organized around accuracy--resource Pareto comparisons. We compare final ground-state energy accuracy, state fidelity, compiled two-qubit count, compiled depth, and shot-cost proxy against HEA VQE, family-informed VQE, append-only ADAPT, Qubit/QEB-ADAPT-VQE, TETRIS-ADAPT-VQE, full-meta metric ADAPT, and Geo-ADAPT-VQE. We then isolate the contribution of the three-phase SNAKE selector, hardware-cost terms, tangent novelty, local-window refit, batching, beam continuation, and generator ablation through paired ablations. The Hubbard--Holstein rows provide, to our knowledge, the first ADAPT-VQE validation on mixed fermion--boson Hamiltonians rather than purely fermionic molecular Hamiltonians. Each reported cell is tied to the corresponding benchmark observable rather than inferred from a different metric.
-
-\subsection{Ground-state results}
-
-\structlabel{Ground-state results}Table~\ref{tab:static_claims} gives the ground-state comparison by Hamiltonian class averages. The same-cutoff columns test whether the adaptive ansatz can reproduce the ED target in the working Hilbert space \cite{Weisse2008}; the $n_{\rm ph}=4$ columns test the residual cutoff error for phonon-bearing systems after embedding the lower-cutoff variational state. Fixed VQE is reported with two baselines: an unstructured HEA VQE row and a family-informed VQE row using UCCSD-style blocks for spinful fermions and molecular active spaces, number-conserving quadrature/HVA-style blocks for spinless and bosonic systems, and lifted electronic plus bosonic dressing blocks for mixed systems. Append-only ADAPT, TETRIS-ADAPT-VQE, and full-meta metric ADAPT use the same problem-local candidate pool where compatible. Qubit/QEB-ADAPT-VQE and Geo-ADAPT-VQE are retained as qubit-excitation-pool comparators; the Geo-ADAPT row uses projected Fubini--Study/natural-gradient selection and stopping with a QNGD-style refit. SNAKE is reported from the separately generated full-method runs. Resource columns report final compiled two-qubit count, two-qubit depth when available, total compiled depth, and total shot-cost proxy. The recovered competitor batch now contains $80$ benchmarked rows after the Geo-ADAPT-VQE patch; two large-molecule HEA rows, H$_2$O/STO--3G and LiH/STO--3G, were stopped after one hour and excluded from the HEA averages. One Geo-ADAPT-VQE spinless-TV stress outcome carries a QNGD quality-gate nonpass tag, but its benchmark metrics are present and included in the class averages.
-
 \begin{widetext}
-\inlinetablecaption{tab:static_claims}{Ground-state Pareto benchmark by Hamiltonian class and method. HEA and family-informed VQE are fixed-ansatz baselines. Append-only ADAPT, TETRIS-ADAPT-VQE, and full-meta metric ADAPT are same-pool adaptive comparators; Qubit/QEB-ADAPT-VQE and Geo-ADAPT-VQE are qubit-excitation-pool comparators.}
+\inlinetablecaption{tab:fixed_accuracy_claims}{Fixed-accuracy resource-to-threshold comparison. Phonon-bearing benchmark rows use the working cutoff $n_{\rm ph}=2$; one-higher cutoff references are retained in the machine-readable support ledger. Each block reports mean achieved working-cutoff energy error and resources at the first recorded threshold-reaching point when available; if a case does not reach the threshold, terminal resources are still included rather than leaving the cost cells blank.}
 \begin{center}
 \scriptsize
+\setlength{\tabcolsep}{2.5pt}
 \begin{ruledtabular}
-\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.105\textwidth}p{0.195\textwidth}cccccccc@{}}
-Class & Method & $|\Delta E|_{\rm same}$ & $|\Delta E|_{4}$ & $1-F_{\rm same}$ & $1-F_{4}$ & $N_{\twq}$ & $D_{\twq}$ & $D_{\rm circ}$ & $S_{\rm shot}$ \\
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.09\textwidth}p{0.17\textwidth}|ccccc|ccccc@{}}
+Class & Method & \multicolumn{5}{c|}{$|\Delta E_{\rm work}|\le 10^{-6}$} & \multicolumn{5}{c}{$|\Delta E_{\rm work}|\le 10^{-8}$} \\
+ & & $|\Delta E|$ & $N_{\twq}$ & $D_{\twq}$ & $D_{\rm circ}$ & $S_{\rm norm}$ & $|\Delta E|$ & $N_{\twq}$ & $D_{\twq}$ & $D_{\rm circ}$ & $S_{\rm norm}$ \\
 \colrule
-fermionic & HEA VQE & $0.3539$ & -- & -- & -- & $6.9$ & -- & $35.4$ & $1.14\!\times\!10^{7}$ \\
-fermionic & family-informed VQE & $6.29\!\times\!10^{-16}$ & -- & -- & -- & $48.3$ & -- & $37.5$ & $9.27\!\times\!10^{5}$ \\
-fermionic & append-only ADAPT & $0.1642$ & -- & -- & -- & $30$ & -- & $200$ & $1.48\!\times\!10^{6}$ \\
-fermionic & Qubit/QEB-ADAPT-VQE & $1.02\!\times\!10^{-15}$ & -- & -- & -- & $46$ & -- & $29$ & $2.55\!\times\!10^{6}$ \\
-fermionic & TETRIS-ADAPT-VQE & $0.1095$ & -- & -- & -- & $31.3$ & -- & $18$ & $3.84\!\times\!10^{6}$ \\
-fermionic & full-meta metric ADAPT & $0.1642$ & -- & -- & -- & $30$ & -- & $21$ & $1.18\!\times\!10^{7}$ \\
-fermionic & Geo-ADAPT-VQE & $2.52\!\times\!10^{-4}$ & -- & -- & -- & $46$ & -- & $29$ & $6.73\!\times\!10^{6}$ \\ % includes one QNGD quality-gate nonpassing stress outcome
-fermionic & SNAKE & \tentative{$5.74\!\times\!10^{-8}$} & -- & \placeholder{...} & -- & \tentative{$51.1$} & \placeholder{...} & \tentative{$199.4$} & \tentative{$875.9$} \\
+fermionic & HEA VQE & $0.3127$ & $5.2$ & $4.4$ & $34.4$ & $669.9$ & $0.3127$ & $5.2$ & $4.4$ & $34.4$ & $669.9$ \\ % n=10; hits@1e-6=2/10; hits@1e-8=1/10
+fermionic & family-informed VQE & $1.01\!\times\!10^{-15}$ & $46.8$ & $46.8$ & $37.8$ & $131.1$ & $1.01\!\times\!10^{-15}$ & $46.8$ & $46.8$ & $37.8$ & $131.1$ \\ % n=10; hits@1e-6=10/10; hits@1e-8=10/10
+fermionic & append-only ADAPT & $0.1462$ & $28$ & $24$ & $194.6$ & $110.8$ & $0.1462$ & $28$ & $24$ & $194.6$ & $68.6$ \\ % n=10; hits@1e-6=5/10; hits@1e-8=2/10
+fermionic & Qubit/QEB-ADAPT-VQE & $8.22\!\times\!10^{-16}$ & $45.6$ & $45.6$ & $30$ & $274.2$ & $8.22\!\times\!10^{-16}$ & $45.6$ & $45.6$ & $30$ & $274.2$ \\ % n=10; hits@1e-6=10/10; hits@1e-8=10/10
+fermionic & TETRIS-ADAPT-VQE & $0.1201$ & $30$ & $26$ & $18.6$ & $337.7$ & $0.1201$ & $30$ & $26$ & $18.6$ & $337.7$ \\ % n=10; hits@1e-6=6/10; hits@1e-8=6/10
+fermionic & Pos-Geo-ADAPT-VQE & $4.45\!\times\!10^{-8}$ & $54.4$ & $54.4$ & $33.6$ & $21958$ & $4.45\!\times\!10^{-8}$ & $54.4$ & $54.4$ & $33.6$ & $20925$ \\ % n=10; hits@1e-6=10/10; hits@1e-8=8/10
+fermionic & SNAKE & $5.74\!\times\!10^{-8}$ & $51.1$ & $51.1$ & $199.4$ & $875.9$ & $5.74\!\times\!10^{-8}$ & $51.1$ & $51.1$ & $199.4$ & $875.9$ \\ % n=1; hits@1e-6=1/1; hits@1e-8=0/1
 \colrule
-bosonic & HEA VQE & $0.0803$ & -- & -- & -- & $8$ & -- & $36$ & $3.97\!\times\!10^{7}$ \\
-bosonic & family-informed VQE & $0.4598$ & -- & -- & -- & $435$ & -- & $360$ & $3.47\!\times\!10^{7}$ \\
-bosonic & append-only ADAPT & $0.3168$ & -- & -- & -- & $168$ & -- & $1283$ & $1.27\!\times\!10^{7}$ \\
-bosonic & Qubit/QEB-ADAPT-VQE & $0.5597$ & -- & -- & -- & $2$ & -- & $3$ & $8.35\!\times\!10^{5}$ \\
-bosonic & TETRIS-ADAPT-VQE & $0.0307$ & -- & -- & -- & $96$ & -- & $66$ & $2.08\!\times\!10^{7}$ \\
-bosonic & full-meta metric ADAPT & $0.3205$ & -- & -- & -- & $168$ & -- & $114$ & $2.86\!\times\!10^{8}$ \\
-bosonic & Geo-ADAPT-VQE & $0.5597$ & -- & -- & -- & $2$ & -- & $3$ & $3.67\!\times\!10^{6}$ \\
-bosonic & SNAKE & \tentative{$2.15\!\times\!10^{-6}$} & \placeholder{...} & \tentative{$9.57\!\times\!10^{-7}$} & \placeholder{...} & \tentative{$106.5$} & \placeholder{...} & \tentative{$387.5$} & \tentative{$145.5$} \\
+bosonic & HEA VQE & $0.0135$ & $6$ & $5$ & $35$ & $800$ & $0.0135$ & $6$ & $5$ & $35$ & $800$ \\ % n=6; hits@1e-6=0/6; hits@1e-8=0/6
+bosonic & family-informed VQE & $0.3902$ & $303.3$ & $303.3$ & $278$ & $764$ & $0.3902$ & $303.3$ & $303.3$ & $278$ & $764$ \\ % n=6; hits@1e-6=2/6; hits@1e-8=0/6
+bosonic & append-only ADAPT & $0.0114$ & $159.7$ & $154$ & $1256$ & $172$ & $0.0114$ & $159.7$ & $154$ & $1256$ & $125$ \\ % n=6; hits@1e-6=2/6; hits@1e-8=0/6
+bosonic & Qubit/QEB-ADAPT-VQE & $0.4611$ & $1.3$ & $4$ & $2$ & $8.7$ & $0.4611$ & $1.3$ & $4$ & $2$ & $8.7$ \\ % n=6; hits@1e-6=2/6; hits@1e-8=2/6
+bosonic & TETRIS-ADAPT-VQE & $0.0116$ & $84.7$ & $78.7$ & $64$ & $884.8$ & $0.0116$ & $84.7$ & $78.7$ & $64$ & $808.2$ \\ % n=6; hits@1e-6=2/6; hits@1e-8=0/6
+bosonic & Pos-Geo-ADAPT-VQE & $1.78\!\times\!10^{-7}$ & $467.5$ & $467.5$ & $346.5$ & $2.55\!\times\!10^{5}$ & $1.78\!\times\!10^{-7}$ & $467.5$ & $467.5$ & $346.5$ & $27148$ \\ % n=4; hits@1e-6=4/4; hits@1e-8=0/4
+bosonic & SNAKE & $1.68\!\times\!10^{-6}$ & $7.3$ & $7.3$ & $33.7$ & $2.28\!\times\!10^{5}$ & $1.68\!\times\!10^{-6}$ & $7.3$ & $7.3$ & $33.7$ & $2.28\!\times\!10^{5}$ \\ % n=1; hits@1e-6=0/1; hits@1e-8=0/1
 \colrule
-fermion--boson & HEA VQE & $0.2345$ & -- & -- & -- & $11.6$ & -- & $18.6$ & $3.29\!\times\!10^{7}$ \\
-fermion--boson & family-informed VQE & $0.3440$ & -- & -- & -- & $689$ & -- & $409.5$ & $1.76\!\times\!10^{7}$ \\
-fermion--boson & append-only ADAPT & $6.57\!\times\!10^{-3}$ & -- & -- & -- & $64.5$ & -- & $526.5$ & $8.49\!\times\!10^{6}$ \\
-fermion--boson & Qubit/QEB-ADAPT-VQE & $0.0505$ & -- & -- & -- & $28$ & -- & $18$ & $1.99\!\times\!10^{7}$ \\
-fermion--boson & TETRIS-ADAPT-VQE & $6.57\!\times\!10^{-3}$ & -- & -- & -- & $73$ & -- & $57$ & $1.34\!\times\!10^{7}$ \\
-fermion--boson & full-meta metric ADAPT & $6.57\!\times\!10^{-3}$ & -- & -- & -- & $73$ & -- & $57$ & $2.19\!\times\!10^{8}$ \\
-fermion--boson & Geo-ADAPT-VQE & $0.0505$ & -- & -- & -- & $28$ & -- & $18$ & $1.41\!\times\!10^{9}$ \\
-fermion--boson & SNAKE & \tentative{$4.89\!\times\!10^{-5}$} & \placeholder{...} & -- & \placeholder{...} & \tentative{$69$} & \placeholder{...} & \tentative{$163$} & -- \\
-\colrule
-all averaged & HEA VQE & $0.2693$ & -- & -- & -- & $8.3$ & -- & $31.3$ & $2.24\!\times\!10^{7}$ \\
-all averaged & family-informed VQE & $0.1608$ & -- & -- & -- & $253.8$ & -- & $176.4$ & $1.10\!\times\!10^{7}$ \\
-all averaged & append-only ADAPT & $0.1632$ & -- & -- & -- & $64.5$ & -- & $481.9$ & $5.12\!\times\!10^{6}$ \\
-all averaged & Qubit/QEB-ADAPT-VQE & $0.1220$ & -- & -- & -- & $33.6$ & -- & $21.6$ & $5.67\!\times\!10^{6}$ \\
-all averaged & TETRIS-ADAPT-VQE & $0.0731$ & -- & -- & -- & $52.6$ & -- & $35.4$ & $9.15\!\times\!10^{6}$ \\
-all averaged & full-meta metric ADAPT & $0.1639$ & -- & -- & -- & $66.2$ & -- & $46.8$ & $1.08\!\times\!10^{8}$ \\
-all averaged & Geo-ADAPT-VQE & $0.1222$ & -- & -- & -- & $33.6$ & -- & $21.6$ & $2.87\!\times\!10^{8}$ \\ % includes one QNGD quality-gate nonpassing stress outcome
-all averaged & SNAKE & \tentative{$7.01\!\times\!10^{-5}$} & \placeholder{...} & \tentative{$2.98\!\times\!10^{-5}$} & \placeholder{...} & \tentative{$78$} & \tentative{$243$} & \placeholder{...} & \tentative{$4.0\!\times\!10^{3}$} \\
+fermion--boson & HEA VQE & $0.0993$ & $11$ & $7.5$ & $37.5$ & $800$ & $0.0993$ & $11$ & $7.5$ & $37.5$ & $800$ \\ % n=2; hits@1e-6=0/2; hits@1e-8=0/2
+fermion--boson & family-informed VQE & $0.3001$ & $821$ & $821$ & $462$ & $909.5$ & $0.3001$ & $821$ & $821$ & $462$ & $909.5$ \\ % n=2; hits@1e-6=1/2; hits@1e-8=1/2
+fermion--boson & append-only ADAPT & $4.88\!\times\!10^{-5}$ & $144$ & $126$ & $942$ & $229.5$ & $4.88\!\times\!10^{-5}$ & $144$ & $126$ & $942$ & $184$ \\ % n=2; hits@1e-6=1/2; hits@1e-8=0/2
+fermion--boson & Qubit/QEB-ADAPT-VQE & $8.3\!\times\!10^{-3}$ & $52$ & $52$ & $30$ & $260.5$ & $8.3\!\times\!10^{-3}$ & $52$ & $52$ & $30$ & $260.5$ \\ % n=2; hits@1e-6=0/2; hits@1e-8=0/2
+fermion--boson & TETRIS-ADAPT-VQE & $6.19\!\times\!10^{-5}$ & $148$ & $128$ & $78$ & $1285$ & $6.19\!\times\!10^{-5}$ & $148$ & $128$ & $78$ & $1285$ \\ % n=2; hits@1e-6=1/2; hits@1e-8=1/2
+fermion--boson & Pos-Geo-ADAPT-VQE & $6.19\!\times\!10^{-5}$ & $286$ & $286$ & $219$ & $60768$ & $6.19\!\times\!10^{-5}$ & $286$ & $286$ & $219$ & $60768$ \\ % n=2; hits@1e-6=1/2; hits@1e-8=1/2
+fermion--boson & SNAKE & $6.47\!\times\!10^{-3}$ & $68.5$ & $64$ & $263$ & $34236$ & $6.47\!\times\!10^{-3}$ & $68.5$ & $64$ & $263$ & $34236$ \\ % n=1; hits@1e-6=0/1; hits@1e-8=0/1
 \end{tabular*}
 \end{ruledtabular}
 \end{center}
 \end{widetext}
 
-Across the fermion--boson block, the lowest-error non-SNAKE competitors in the recovered pre-Geo-split batch are append-only ADAPT, TETRIS-ADAPT-VQE, and full-meta metric ADAPT, each at $6.57\!\times\!10^{-3}$ mean energy error after rounding. SNAKE remains the lower-error row at \tentative{$4.89\!\times\!10^{-5}$}. The corresponding compiled-resource columns show an accuracy--resource tradeoff rather than uniform resource dominance: SNAKE uses \tentative{$69$} compiled two-qubit gates and \tentative{$163$} compiled depth, compared with $64.5$/$526.5$ for append-only ADAPT and $73$/$57$ for TETRIS-ADAPT-VQE and full-meta metric ADAPT.
+% Machine-readable fixed-accuracy Table I support: MATH/paper_facing/paper_I_static_scaffold/table_i_fixed_accuracy_nph2_ref3_20260514.json
+% Source: CHTC cluster 6351659, suite_profile=nph2_ref3_v1, records chtc/phase3_optuna/input/table_i_nph2_ref3_v1/generic_static_table_records.tsv.
+% Edit-time coverage: 106/108 non-SNAKE records complete; two harmonic-Kerr Pos-Geo-ADAPT-VQE rows still running, so that row is marked n=4/6 in the hidden row comment and must be refreshed after completion.
+
+
 
 Table~\ref{tab:ablation_matrix} isolates SNAKE mechanism efficacy by disabled-minus-full comparison. Hamiltonian, seed, cutoff, encoding, backend, and optimizer settings are fixed. Positive $\delta|\Delta E|$ means worse final energy accuracy; positive resource deltas mean heavier compilation or overhead cost. The shot column is the live selector proxy: nominal selector-measurement work spent by shortlist, rerank, beam, batch, generator-ablation, and rollback decisions. It excludes final Hamiltonian readout shots and calibrated hardware-shot accounting. Daggered rows are targeted stress ablations.
 
@@ -460,26 +601,66 @@ We presented SNAKE, a geometry- and cost-aware ADAPT procedure for mixed fermion
 \clearpage
 \appendix
 
+\structlabel{Appendix Pareto table}
+The duplicated final-run benchmark table is retained here as supporting context for the fixed-accuracy resource comparison in Table~\ref{tab:fixed_accuracy_claims}.
+
+\begin{widetext}
+\inlinetablecaption{tab:static_claims}{Ground-state Pareto benchmark by Hamiltonian class and method. HEA and family-informed VQE are fixed-ansatz baselines. Append-only ADAPT, TETRIS-ADAPT-VQE, and Pos-Geo-ADAPT-VQE are same-pool adaptive comparators where the problem-local full-meta pool is available; Qubit/QEB-ADAPT-VQE is a qubit-excitation-pool comparator. The working-reference columns use the native Hilbert space of each case, equal to $n_{\rm ph}=1$ for phonon-bearing rows; the cutoff-stress columns use an $n_{\rm ph}=4$ ED reference when the registry supports that embedding. Blank cutoff-stress cells are non-applicable or unsupported by the current Hamiltonian registry, not zeros. Resource columns are Qiskit-compiled circuit metrics except for $S_{\rm norm}$, which counts normalized estimator/probe work rather than calibrated physical shots.}
+\begin{center}
+\scriptsize
+\begin{ruledtabular}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.105\textwidth}p{0.195\textwidth}cccccccc@{}}
+Class & Method & $|\Delta E|_{\rm work}$ & $|\Delta E|_{4}$ & $1-F_{\rm work}$ & $1-F_{4}$ & $N_{\twq}$ & $D_{\twq}$ & $D_{\rm circ}$ & $S_{\rm norm}$ \\
+\colrule
+fermionic & HEA VQE & $0.3127$ & -- & $0.7009$ & -- & $5.2$ & $4.4$ & $34.4$ & $669.9$ \\
+fermionic & family-informed VQE & $1.02\!\times\!10^{-15}$ & -- & $6.88\!\times\!10^{-16}$ & -- & $46.8$ & $43.6$ & $248$ & $131.1$ \\
+fermionic & append-only ADAPT & $0.1468$ & -- & $0.2079$ & -- & $27.6$ & $23.9$ & $193.5$ & $151.5$ \\
+fermionic & Qubit/QEB-ADAPT-VQE & $9.6\!\times\!10^{-16}$ & -- & $6.22\!\times\!10^{-16}$ & -- & $45.6$ & $42.4$ & $232.2$ & $279$ \\
+fermionic & TETRIS-ADAPT-VQE & $0.1201$ & -- & $0.1646$ & -- & $30$ & $26$ & $169.5$ & $370.7$ \\
+fermionic & Pos-Geo-ADAPT-VQE & $4.45\!\times\!10^{-8}$ & -- & $2.22\!\times\!10^{-8}$ & -- & $54.4$ & $54.4$ & $308.3$ & $22263$ \\
+fermionic & SNAKE & \tentative{$5.74\!\times\!10^{-8}$} & -- & \placeholder{...} & -- & \tentative{$51.1$} & \placeholder{...} & \tentative{$199.4$} & \placeholder{...} \\
+\colrule
+bosonic & HEA VQE & $9.82\!\times\!10^{-6}$ & $0.1819$ & $5.86\!\times\!10^{-5}$ & $0.0546$ & $2.7$ & $2.7$ & $32.7$ & $629.5$ \\
+bosonic & family-informed VQE & $4.22\!\times\!10^{-3}$ & $0.1861$ & $3.87\!\times\!10^{-3}$ & $0.0516$ & $23.3$ & $23.3$ & $282$ & $648.5$ \\
+bosonic & append-only ADAPT & $4.22\!\times\!10^{-3}$ & $0.1861$ & $3.87\!\times\!10^{-3}$ & $0.0516$ & $4$ & $4$ & $55.7$ & $81.8$ \\
+bosonic & Qubit/QEB-ADAPT-VQE & $0.3037$ & $0.4856$ & $0.1698$ & $0.2593$ & $2.7$ & $2.7$ & $28$ & $29.3$ \\
+bosonic & TETRIS-ADAPT-VQE & $4.22\!\times\!10^{-3}$ & $0.1861$ & $3.87\!\times\!10^{-3}$ & $0.0516$ & $4$ & $4$ & $51$ & $87.5$ \\
+bosonic & Pos-Geo-ADAPT-VQE & $4.71\!\times\!10^{-13}$ & $0.1819$ & $1.51\!\times\!10^{-13}$ & $0.0546$ & $5.3$ & $5.3$ & $72.3$ & $1334$ \\
+bosonic & SNAKE & \tentative{$1.68\!\times\!10^{-6}$} & \tentative{$0.1819$} & \tentative{$6.07\!\times\!10^{-7}$} & \tentative{$0.0545$} & \tentative{$7.3$} & \tentative{$7.3$} & \tentative{$33.7$} & \placeholder{...} \\
+\colrule
+fermion--boson & HEA VQE & $0.0819$ & -- & $0.5219$ & -- & $9$ & $6.5$ & $36.5$ & $800$ \\
+fermion--boson & family-informed VQE & $3.5\!\times\!10^{-5}$ & -- & $1.49\!\times\!10^{-5}$ & -- & $237$ & $232$ & $1560$ & $1428$ \\
+fermion--boson & append-only ADAPT & $3.56\!\times\!10^{-5}$ & -- & $1.89\!\times\!10^{-5}$ & -- & $120$ & $114.5$ & $840.5$ & $434$ \\
+fermion--boson & Qubit/QEB-ADAPT-VQE & $8.19\!\times\!10^{-3}$ & -- & $3.19\!\times\!10^{-3}$ & -- & $52$ & $50$ & $256$ & $279.5$ \\
+fermion--boson & TETRIS-ADAPT-VQE & $3.5\!\times\!10^{-5}$ & -- & $1.49\!\times\!10^{-5}$ & -- & $116$ & $111.5$ & $607$ & $942.5$ \\
+fermion--boson & Pos-Geo-ADAPT-VQE & $3.5\!\times\!10^{-5}$ & -- & $1.49\!\times\!10^{-5}$ & -- & $182$ & $176.5$ & $1146$ & $45628$ \\
+fermion--boson & SNAKE & \tentative{$2.47\!\times\!10^{-5}$} & \placeholder{...} & -- & \placeholder{...} & \tentative{$77.7$} & \placeholder{...} & \tentative{$208$} & \placeholder{...} \\
+\end{tabular*}
+\end{ruledtabular}
+\end{center}
+\end{widetext}
+
 
 \section{Tentative table provenance ledger}
 \label{app:data_ledger}
 
 \tentative{Draft-only provenance appendix for Table~\ref{tab:static_claims} and Table~\ref{tab:ablation_matrix}. This section is for repo-agent maintenance and must be removed, hidden, or converted into archival support material before journal submission.}
 
-\subsection{Table I source map}
+\subsection{Pareto table source map}
 \label{app:table_i_source_map}
 
-Table~\ref{tab:static_claims} combines recovered non-SNAKE competitor rows with SNAKE rows. The non-SNAKE rows come from the recovered CHTC table suite; the SNAKE rows are separate SNAKE-support artifacts and should not be overwritten by the competitor aggregator.
+Table~\ref{tab:static_claims} combines recovered non-SNAKE competitor rows with SNAKE rows. The non-SNAKE rows come from the recovered CHTC table suite; the SNAKE rows are separate SNAKE-support artifacts and should not be overwritten by the competitor aggregator. Legacy raw SNAKE shot/work proxies are retained in the support JSON as provenance, but they are not promoted into the $S_{\rm norm}$ table column.
+% Machine-readable SNAKE row support: MATH/paper_facing/paper_I_static_scaffold/table_i_snake_support_20260514_snorm_mixed_recovered.json; source map MATH/paper_facing/paper_I_static_scaffold/table_i_snake_snorm_source_map_20260514_mixed_recovered.json
 
 \begin{itemize}
-\item \textbf{Recovered non-SNAKE competitor suite.} Records file: \path{chtc/phase3_optuna/input/generic_static_table_records.tsv}. Raw output root: \path{raw_outputs/chtc_phase3_optuna/generic_static_table/}. Validation summary after the Geo patch: \path{raw_outputs/chtc_phase3_optuna/generic_static_table_full_output_check_after_geo_6336888.json}. The refreshed validation status is expected $82$, benchmarked $80$, missing $2$, unusable $0$, quality-nonpassing $1$, contract violations $0$. The missing records remain the stopped large-molecule HEA rows \path{static_table__molecular_restricted_closed_shell__molecular_restricted_closed_shell_h2o_sto3g_L7__static_hea_qiskit_vqe} and \path{static_table__molecular_restricted_closed_shell__molecular_restricted_closed_shell_lih_sto3g_L6__static_hea_qiskit_vqe} from CHTC cluster $6335355$. The faithful Geo-ADAPT-VQE patch records are isolated in \path{chtc/phase3_optuna/input/generic_static_table_geo_qeb_records.tsv} and were submitted to CHTC as cluster $6336888$ on 2026-05-12.
-\item \textbf{Recovered-row aggregator.} Regenerate the non-SNAKE rows with \path{pipelines/exact_bench/summarize_table_i_static_results.py}. The current generated outputs are \path{raw_outputs/table_i_static_paper/table_i_static_results_summary.json}, \path{raw_outputs/table_i_static_paper/table_i_static_results_rows.csv}, and \path{raw_outputs/table_i_static_paper/table_i_static_claim_rows.tex}.
-\item \textbf{Paper-label mapping for recovered rows.} \path{static_hea_qiskit_vqe} maps to HEA VQE; \path{static_family_informed_vqe} maps to family-informed VQE; \path{static_qiskit_adapt_vqe} maps to append-only ADAPT; \path{static_qubit_qeb_adapt_vqe} maps to Qubit/QEB-ADAPT-VQE; \path{static_tetris_qubit_adapt_vqe} maps to TETRIS-ADAPT-VQE; \path{static_geo_qubit_adapt_vqe} maps to full-meta metric ADAPT; \path{static_geo_qeb_adapt_vqe} maps to Geo-ADAPT-VQE. The source key containing \path{qeb} is an implementation key for the qubit-excitation comparator; it is not a same-pool full-meta controller row.
-\item \textbf{Fermionic SNAKE row.} Remote CHTC root: \path{/home/jsstrobel/Holstein_phase3_optuna_chtc}. The current collective-span record is \path{tripartite_spsa_A_current_collective_fermionic_smallrobust_target5e5_v1}, CHTC job $6305147.0$, with trace targets \path{raw_outputs/tripartite_spsa_A_current_collective_fermionic_smallrobust_target5e5_v1/summary.json}, \path{raw_outputs/tripartite_spsa_A_current_collective_fermionic_smallrobust_target5e5_v1/command.sh}, and \path{logs/phase3-tripartite-spsa-ab.6305147.0.*}. The historical comparison record is \path{tripartite_spsa_B_pre_phase2_novelty_legacy_fermionic_smallrobust_target5e5_v1}, CHTC job $6305147.3$.
-\item \textbf{Bosonic and fermion--boson SNAKE rows.} The L2/$n_{\rm ph}=1$ reset manifest is \path{chtc/phase3_optuna/input/global_tripartite_spsa_ab_l2nph1_reset_manifest.json}, generated by \path{chtc/phase3_optuna/generate_tripartite_spsa_ab_l2nph1_reset_records.py} from \path{chtc/phase3_optuna/input/global_tripartite_spsa_ab_records.tsv}. Current reset output roots include \path{raw_outputs/reset6305147_spsa_A_bosonic_bose_hubbard_L2_nph1_smallrobust_target5e5_v1} and \path{raw_outputs/reset6305147_spsa_A_mixed_hh_L2_nph1_smallrobust_target5e5_v1}. The current bosonic SNAKE same-cutoff/fidelity/selector-shot cells are promoted from the Route-A HK-warm CHTC job $6335344$, record \path{routeA_spsa_bosonic_L2_nph1_bh_hk_hkwarm_smallrobust_target5e5_v1}, with summary \path{/home/jsstrobel/Holstein_phase3_optuna_chtc/raw_outputs/routeA_spsa_bosonic_L2_nph1_bh_hk_hkwarm_smallrobust_target5e5_v1/summary.json}; per-instance winners are \path{trial_0020/bose_hubbard_L2}, \path{trial_0020/bose_hubbard_L2_u2}, \path{trial_0044/harmonic_kerr_chain_L2}, and \path{trial_0042/harmonic_kerr_chain_L2_w0p75}. That run did not emit a FakeMarrakesh backend compile sidecar, so any compiled-resource cells retained from earlier support artifacts should be replaced after a post-hoc compile scout. If a future Table~\ref{tab:static_claims} fermion--boson aggregate uses both Hubbard--Holstein and spin--boson SNAKE rows, add the spin--boson SNAKE artifact path here before promoting the aggregate.
+\item \textbf{Recovered non-SNAKE competitor suite.} Records file: \path{chtc/phase3_optuna/input/generic_static_table_records.tsv}. Combined local output root: \path{raw_outputs/chtc_phase3_optuna/generic_static_table_6349829_table_update_combined}. The base comparator cluster is CHTC $6347766$; Pos-Geo-ADAPT-VQE rows are taken from the corrected CHTC $6349829$ rerun. The repaired validation status is $108$ completed rows out of $108$ submitted, with no benchmark contract violations. The six non-SNAKE methods are HEA VQE, family-informed VQE, append-only ADAPT, Qubit/QEB-ADAPT-VQE, TETRIS-ADAPT-VQE, and Pos-Geo-ADAPT-VQE.
+\item \textbf{Recovered-row aggregator.} Regenerate the non-SNAKE rows with \path{pipelines/exact_bench/summarize_table_i_static_results.py}. The current repaired generated outputs are \path{raw_outputs/table_i_static_summary_6349829_table_update/table_i_static_results_summary.json}, \path{raw_outputs/table_i_static_summary_6349829_table_update/table_i_static_results_rows.csv}, and \path{raw_outputs/table_i_static_summary_6349829_table_update/table_i_static_claim_rows.tex}. The repaired enrichment sidecar root is \path{raw_outputs/chtc_phase3_optuna/generic_static_table_6349829_table_update_enrichment}. The enrichment pass emitted Qiskit-compiled two-qubit counts, Qiskit-compiled two-qubit layer depths, total circuit depths, working-cutoff fidelities, and cutoff-stress metrics wherever the Hamiltonian registry supports the $n_{\rm ph}=1$ to $n_{\rm ph}=4$ embedding.
+\item \textbf{Paper-label mapping for recovered rows.} \path{static_hea_qiskit_vqe} maps to HEA VQE; \path{static_family_informed_vqe} maps to family-informed VQE; \path{static_qiskit_adapt_vqe} maps to append-only ADAPT; \path{static_qubit_qeb_adapt_vqe} maps to Qubit/QEB-ADAPT-VQE; \path{static_tetris_qubit_adapt_vqe} maps to TETRIS-ADAPT-VQE; \path{static_pos_geo_adapt_vqe} maps to Pos-Geo-ADAPT-VQE. The retained \path{static_geo_qubit_adapt_vqe} and \path{static_geo_qeb_adapt_vqe} keys are legacy/diagnostic geometry references, not default Table~\ref{tab:static_claims} rows.
+\item \textbf{Fermionic SNAKE row.} Remote CHTC root: \path{/home/jsstrobel/Holstein_phase3_optuna_chtc}. The canonical Route-A SPSA fermionic row is pending CHTC job $6345233.0$ under record \path{routeA_spsa_fermionic_L2_warm_smallrobust_target5e5_v2}. The older collective-span records \path{tripartite_spsa_A_current_collective_fermionic_smallrobust_target5e5_v1} and \path{tripartite_spsa_B_pre_phase2_novelty_legacy_fermionic_smallrobust_target5e5_v1} are retained only as historical/provenance support until the Route-A result is promoted.
+\item \textbf{Bosonic and fermion--boson SNAKE rows.} The L2/$n_{\rm ph}=1$ reset manifest is \path{chtc/phase3_optuna/input/global_tripartite_spsa_ab_l2nph1_reset_manifest.json}, generated by \path{chtc/phase3_optuna/generate_tripartite_spsa_ab_l2nph1_reset_records.py} from \path{chtc/phase3_optuna/input/global_tripartite_spsa_ab_records.tsv}. Current reset output roots include \path{raw_outputs/reset6305147_spsa_A_bosonic_bose_hubbard_L2_nph1_smallrobust_target5e5_v1} and \path{raw_outputs/reset6305147_spsa_A_mixed_hh_L2_nph1_smallrobust_target5e5_v1}. The current bosonic SNAKE row is promoted from the Route-A SPSA CHTC job record \path{routeA_spsa_bosonic_L1L2_nph1_bh_hk_spinboson_warm_smallrobust_target5e5_v1}, with source summary \path{/home/jsstrobel/Holstein_phase3_optuna_chtc/raw_outputs/routeA_spsa_bosonic_L1L2_nph1_bh_hk_spinboson_warm_smallrobust_target5e5_v1/summary.json} and local support file \path{MATH/paper_facing/paper_I_static_scaffold/table_i_snake_support_20260514_snorm_mixed_recovered.json}. The corrected fermion--boson SNAKE accuracy and compiled-resource cells are promoted from \path{routeA_spsa_mixed_hhL2_vibh2L2_nph1_full_target5e5_v1}, trial 43, averaging HH L2 and molecular-vibronic H2 L2; spin--boson is bosonic, not mixed. The SNAKE runtime-work reconstructions in the support JSON are provenance only until shared event-count semantics are verified. The fermionic SNAKE row remains pending CHTC job $6345233.0$.
 \end{itemize}
 
-\subsection{Table II source map}
+\subsection{Ablation table source map}
 \label{app:table_ii_source_map}
 
 Table~\ref{tab:ablation_matrix} is currently a local-pilot paired-delta table, not the final canonical ablation sweep. A repo agent updating this table should replace the whole row block only after locating or regenerating normalized machine-readable full-versus-ablated artifacts.
@@ -495,9 +676,12 @@ Table~\ref{tab:ablation_matrix} is currently a local-pilot paired-delta table, n
 \section{Benchmark Hamiltonian families}
 \label{app:hamiltonian_families}
 
-The benchmark registry contains spinful Hubbard variants, Hubbard--Holstein instances, spinless $t$--$V$ chains, boson-only chains, spin-boson/generalized-Rabi controls, and restricted closed-shell molecular tests. Onsite coefficients below absorb the sign convention used by a particular benchmark specification; the operator content is the invariant part of the family definition.
+The benchmark registry is grouped according to the three class labels used in Table~\ref{tab:static_claims}. Onsite coefficients below absorb the sign convention used by a particular benchmark specification; the operator content is the invariant part of the family definition.
 
-The spinful lattice base is
+\subsection{Fermionic Hamiltonians}
+\label{app:fermionic_hamiltonians}
+
+The fermionic class contains spinful Hubbard-family lattice models, spinless $t$--$V$ chains, and restricted closed-shell molecular electronic tests. The spinful lattice base is
 \begin{align}
 H_{\rm Hub}[\epsilon]={}&
 -t\sum_{\langle i,j\rangle,\sigma}
@@ -532,19 +716,19 @@ H_{tV}=
 +\sum_i\epsilon_i n_i .
 \label{eq:app_spinless_tv}
 \end{equation}
+The restricted closed-shell molecular electronic tests use
+\begin{equation}
+H_{\rm mol}=E_{\rm nuc}I
++\sum_{pq}h_{pq}a_p^\dagger a_q
++\frac12\sum_{pqrs}(pr|qs)
+a_p^\dagger a_q^\dagger a_s a_r .
+\label{eq:app_molecular}
+\end{equation}
 
-The Hubbard--Holstein benchmark augments Eq.~(\ref{eq:app_hubbard}) with truncated phonons and density-coupled lattice displacement,
-\begin{align}
-H_{\hh}=&H_{\rm Hub}[\epsilon]
-+\omega_0\sum_i b_i^{\dagger}b_i
-+g\sum_i X_i(n_i-\bar n),
-\qquad
-X_i=b_i^\dagger+b_i .
-\label{eq:app_hh}
-\end{align}
-For the half-filled lattice cases $\bar n=1$. Field offsets enter through the onsite coefficients $\epsilon_i$ in the Hubbard term.
+\subsection{Bosonic Hamiltonians}
+\label{app:bosonic_hamiltonians}
 
-The boson-only benchmark families use the same truncated local Fock operators. The number-conserving Bose--Hubbard chain is
+The bosonic class uses truncated local Fock operators. The number-conserving Bose--Hubbard chain is
 \begin{align}
 H_{\rm BH}={}&
 -t\sum_{\langle i,j\rangle}
@@ -581,14 +765,21 @@ H_{\rm SB}={}&
 \qquad X_b=b^\dagger+b .
 \label{eq:app_spin_boson}
 \end{align}
-The restricted closed-shell molecular electronic tests use
-\begin{equation}
-H_{\rm mol}=E_{\rm nuc}I
-+\sum_{pq}h_{pq}a_p^\dagger a_q
-+\frac12\sum_{pqrs}(pr|qs)
-a_p^\dagger a_q^\dagger a_s a_r .
-\label{eq:app_molecular}
-\end{equation}
+
+\subsection{Mixed fermion--boson system Hamiltonians}
+\label{app:mixed_fermion_boson_hamiltonians}
+
+The mixed class contains electron--phonon lattice models and vibronic systems where fermionic degrees of freedom are coupled to truncated bosonic modes. The Hubbard--Holstein benchmark augments Eq.~(\ref{eq:app_hubbard}) with density-coupled lattice displacement,
+\begin{align}
+H_{\hh}=&H_{\rm Hub}[\epsilon]
++\omega_0\sum_i b_i^{\dagger}b_i
++g\sum_i X_i(n_i-\bar n),
+\qquad
+X_i=b_i^\dagger+b_i .
+\label{eq:app_hh}
+\end{align}
+For the half-filled lattice cases $\bar n=1$. Field offsets enter through the onsite coefficients $\epsilon_i$ in the Hubbard term.
+
 Molecular vibronic and generalized electron--phonon instances add truncated modes to Eq.~(\ref{eq:app_molecular}) through
 \begin{align}
 H_{\rm vib}={}&H_{\rm mol}
@@ -1001,6 +1192,21 @@ J.~R. McClean, S. Boixo, V.~N. Smelyanskiy, R. Babbush, and H. Neven,
 ``Barren plateaus in quantum neural network training landscapes,''
 \emph{Nature Communications} \textbf{9}, 4812 (2018).
 
+\bibitem{LiBenjamin2017VQS}
+Y. Li and S.~C. Benjamin,
+``Efficient variational quantum simulator incorporating active error minimization,''
+\emph{Physical Review X} \textbf{7}, 021050 (2017).
+
+\bibitem{Yuan2019VQS}
+X. Yuan, S. Endo, Q. Zhao, Y. Li, and S.~C. Benjamin,
+``Theory of variational quantum simulation,''
+\emph{Quantum} \textbf{3}, 191 (2019).
+
+\bibitem{McClean2017QSE}
+J.~R. McClean, M.~E. Kimchi-Schwartz, J. Carter, and W.~A. de Jong,
+``Hybrid quantum-classical hierarchy for mitigation of decoherence and determination of excited states,''
+\emph{Physical Review A} \textbf{95}, 042308 (2017).
+
 \bibitem{Grimsley2019}
 H.~R. Grimsley, S.~E. Economou, E. Barnes, and N.~J. Mayhall,
 ``An adaptive variational algorithm for exact molecular simulations on a quantum computer,''
@@ -1111,6 +1317,21 @@ M.~M. Denner, H. Yan, N. A. Sinitsyn, and others,
 R. Dutta et al.,
 ``Simulating chemistry on bosonic quantum devices,''
 \emph{Journal of Chemical Theory and Computation} \textbf{20}, 6426--6441 (2024).
+
+\bibitem{Dutta2026QumodeVQE}
+R. Dutta, C. Cianci, A.~V. Soudackov, Y. Wang, C. Xu, D. Mazziotti, L.~F. Santos, and V.~S. Batista,
+``Qumode-Based Variational Quantum Eigensolver for Molecular Excited States,''
+\emph{Journal of Chemical Theory and Computation} \textbf{22}, 993--1003 (2026).
+
+\bibitem{Rinaldi2022MatrixModels}
+E. Rinaldi, X. Han, M. Hassan, Y. Feng, F. Nori, M. McGuigan, and M. Hanada,
+``Matrix-Model Simulations Using Quantum Computing, Deep Learning, and Lattice Monte Carlo,''
+\emph{PRX Quantum} \textbf{3}, 010324 (2022).
+
+\bibitem{Dao2025SU2MatrixVQE}
+H.~L. Dao,
+``Exploring new variational quantum circuit ansatzes for solving SU(2) matrix models,''
+\emph{European Physical Journal C} \textbf{85}, 705 (2025).
 
 \bibitem{Peng2025BosonHamiltonians}
 B. Peng, Y. Su, D. Claudino, K. Kowalski, G. H. Low, and M. Roetteler,

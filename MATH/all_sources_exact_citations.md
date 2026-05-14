@@ -58,6 +58,45 @@ DOI: \href{https://doi.org/10.1021/acs.jctc.5c01494}{10.1021/acs.jctc.5c01494}; 
   - > "using the Fock basis of bosonic qumodes"
   - > "electronic structure Hamiltonian is first mapped to a qubit representation"
 
+### LiBenjamin2017VQS
+**[LiBenjamin2017VQS]**  
+Y. Li and S.~C. Benjamin,  
+``Efficient variational quantum simulator incorporating active error minimization,''  
+\emph{Physical Review X} \textbf{7}, 021050 (2017).  
+DOI: \href{https://doi.org/10.1103/PhysRevX.7.021050}{10.1103/PhysRevX.7.021050}; arXiv:1611.09301.  
+
+- **contribution:** Introduces a variational simulator for quantum-system dynamics on near-term processors with explicit attention to error accumulation.
+- **relation:** Supports the Paper I introduction claim that ground-state ansatz preparation can seed downstream variational real-time dynamics.
+- **abstract:**
+  - > "One of the key applications for quantum computers will be the simulation of other quantum systems"
+  - > "we propose a variational method involving closely integrated classical and quantum coprocessors"
+
+### Yuan2019VQS
+**[Yuan2019VQS]**  
+X. Yuan, S. Endo, Q. Zhao, Y. Li, and S.~C. Benjamin,  
+``Theory of variational quantum simulation,''  
+\emph{Quantum} \textbf{3}, 191 (2019).  
+DOI: \href{https://doi.org/10.22331/q-2019-10-07-191}{10.22331/q-2019-10-07-191}; arXiv:1812.08767.  
+
+- **contribution:** Formalizes variational principles for static, real-time, and imaginary-time quantum simulation on near-term hardware.
+- **relation:** Supports the Paper I introduction claim that ground-state preparation interfaces with variational real-time dynamics.
+- **abstract:**
+  - > "efficiently solving static many-body problems and simulating real and imaginary time dynamics"
+  - > "applicable to near-term quantum hardware"
+
+### McClean2017QSE
+**[McClean2017QSE]**  
+J.~R. McClean, M.~E. Kimchi-Schwartz, J. Carter, and W.~A. de Jong,  
+``Hybrid quantum-classical hierarchy for mitigation of decoherence and determination of excited states,''  
+\emph{Physical Review A} \textbf{95}, 042308 (2017).  
+DOI: \href{https://doi.org/10.1103/PhysRevA.95.042308}{10.1103/PhysRevA.95.042308}; arXiv:1603.05681.  
+
+- **contribution:** Introduces the quantum subspace expansion hierarchy for excited-state determination and decoherence mitigation.
+- **relation:** Supports the Paper I introduction claim that ground-state ansatz preparation can seed subspace-based excited-state spectra.
+- **abstract:**
+  - > "allows for the accurate determination of excited electronic states"
+  - > "without using any additional quantum coherence time or formal error correction codes"
+
 ### Hubbard1963
 **[Hubbard1963]**  
 J. Hubbard,  

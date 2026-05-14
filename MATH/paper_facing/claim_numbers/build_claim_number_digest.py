@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 from statistics import mean
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 REPO = Path(__file__).resolve().parents[3]
 OUT_DIR = REPO / "MATH" / "paper_facing" / "claim_numbers" / "generated"
@@ -70,6 +70,11 @@ def ratio(numerator: float | None, denominator: float | None) -> float | None:
     return numerator / denominator
 
 
+def snake_route_a_evidence_ready(row: Mapping[str, Any]) -> bool:
+    route = row.get("static_route_identity")
+    return isinstance(route, dict) and bool(route.get("canonical_snake_eligible", False))
+
+
 def pct_reduction(new: float | None, old: float | None) -> float | None:
     if new is None or old in (None, 0):
         return None
@@ -116,6 +121,8 @@ def group_static_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 and r.get("status") == "ok"
                 and r.get("static_compile_status") == "ok"
             ]
+            if label == "SNAKE":
+                selected = [r for r in selected if snake_route_a_evidence_ready(r)]
             case_rows[case] = selected
             case_metrics[case] = {
                 out_key: safe_mean(r.get(field) for r in selected)
@@ -137,6 +144,14 @@ def group_static_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 str(r.get("paper_role"))
                 for rs in case_rows.values() for r in rs if r.get("paper_role") is not None
             }),
+            "route_identity_gate": (
+                {
+                    "required": "static_route_identity.canonical_snake_eligible == true",
+                    "passed_row_count": sum(len(v) for v in case_rows.values()),
+                }
+                if label == "SNAKE"
+                else {"required": False}
+            ),
         }
     return grouped
 
