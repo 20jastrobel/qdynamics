@@ -709,6 +709,69 @@ class TestAdaptResolvedProblemContext:
         assert "ham_block::molecular_two_body" in labels
         assert any(label.startswith("ham_term(") for label in labels)
 
+    def test_molecular_vibronic_h2_fixture_context_and_pool_smoke(self):
+        resolved = resolve_problem_context(
+            ProblemRequest(
+                problem_key="molecular_vibronic_h2",
+                num_sites=2,
+                t=0.0,
+                u=0.0,
+                dv=0.0,
+                omega0=1.0,
+                g_ep=0.5,
+                n_ph_max=1,
+                boson_encoding="binary",
+                ordering="blocked",
+                boundary="open",
+                include_zero_point=True,
+            )
+        )
+        assert resolved.family_key == "molecular_vibronic_h2"
+        assert resolved.layout.total_qubits == 5
+        assert resolved.layout.fermion_qubits == 4
+        assert resolved.layout.boson_qubits == 1
+        assert resolved.sector.num_particles == (1, 1)
+        assert resolved.reference_state.build_state().shape == (32,)
+        assert math.isfinite(float(resolved.exact_target.resolve_energy()))
+
+        plan = resolve_pool_plan(
+            resolved_problem=resolved,
+            continuation_mode="phase3_v1",
+            adapt_pool="full_meta",
+            paop_r=1,
+            paop_split_paulis=False,
+            paop_prune_eps=0.0,
+            paop_normalization="none",
+            phase3_symmetry_mitigation_mode="verify_only",
+        )
+        labels = [str(op.label) for op in plan.pool]
+        assert plan.pool_key == "full_meta"
+        assert plan.method_name == "hardcoded_adapt_vqe_full_meta_molecular_vibronic_h2"
+        assert plan.phase1_core_limit == len(plan.pool)
+        assert plan.phase1_residual_indices == set()
+        assert any(label.startswith("el::") for label in labels)
+        assert "boson::p" in labels
+        assert any(label.startswith("coupled::") for label in labels)
+
+    def test_molecular_vibronic_h2_rejects_noncanonical_fixture_controls(self):
+        with pytest.raises(ValueError, match="L=2"):
+            resolve_problem_context(
+                ProblemRequest(
+                    problem_key="molecular_vibronic_h2",
+                    num_sites=3,
+                    t=0.0,
+                    u=0.0,
+                    dv=0.0,
+                    omega0=1.0,
+                    g_ep=0.5,
+                    n_ph_max=1,
+                    boson_encoding="binary",
+                    ordering="blocked",
+                    boundary="open",
+                    include_zero_point=True,
+                )
+            )
+
     def test_wrapped_h2o_molecular_asset_loads_as_closed_shell_problem(self):
         json_path = REPO_ROOT / "src" / "quantum" / "chemistry" / "h2o_sto3g_fast_result.json"
         molecular_problem = load_restricted_closed_shell_problem_from_json(json_path)
@@ -1327,6 +1390,26 @@ class TestAdaptCLIParsing:
         assert str(args.problem) == "bose_hubbard"
         assert str(args.adapt_pool) == "full_meta"
 
+    def test_parse_accepts_molecular_vibronic_h2_problem(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--problem",
+                "molecular_vibronic_h2",
+                "--adapt-pool",
+                "full_meta",
+                "--L",
+                "2",
+                "--n-ph-max",
+                "1",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.problem) == "molecular_vibronic_h2"
+        assert str(args.adapt_pool) == "full_meta"
+
     def test_parse_accepts_molecular_problem_json(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         json_path = _write_molecular_problem_json(tmp_path)
         monkeypatch.setattr(
@@ -1412,6 +1495,14 @@ class TestAdaptCLIParsing:
         args = _adapt_mod.parse_args()
         assert str(args.adapt_continuation_mode) == "phase3_v1"
 
+    def test_parse_defaults_to_hardware_resolvable_phase3_selector_policy(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(sys, "argv", ["adapt_pipeline.py"])
+        args = _adapt_mod.parse_args()
+        assert str(args.phase3_selector_policy) == "hardware_resolvable_v1"
+        assert str(args.hardware_resolution_mode) == "ideal"
+        assert float(args.gradient_hw_floor) == pytest.approx(0.0)
+        assert float(args.gradient_drift_floor) == pytest.approx(0.0)
+
     def test_parse_accepts_phase3_selector_policy(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
             sys,
@@ -1420,6 +1511,25 @@ class TestAdaptCLIParsing:
         )
         args = _adapt_mod.parse_args()
         assert str(args.phase3_selector_policy) == "algebraic_nested_v1"
+
+    def test_parse_accepts_hardware_resolution_manual_floors(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--hardware-resolution-mode",
+                "manual",
+                "--gradient-hw-floor",
+                "0.02",
+                "--gradient-drift-floor",
+                "0.03",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.hardware_resolution_mode) == "manual"
+        assert float(args.gradient_hw_floor) == pytest.approx(0.02)
+        assert float(args.gradient_drift_floor) == pytest.approx(0.03)
 
     def test_parse_accepts_algebraic_lane_shortlist_controls(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -3925,11 +4035,11 @@ class TestHHPhase1Continuation:
             phase3_lifetime_cost_mode="phase3_v1",
         )
         policy = payload["continuation"]["algebraic_lane_policy"]
-        assert policy["selector_policy"] == "legacy_phase3_v1"
+        assert policy["selector_policy"] == "hardware_resolvable_v1"
         assert policy["enabled"] is False
         assert policy["status"] == "inactive"
         row = payload["history"][0]
-        assert row["phase3_selector_policy"] == "legacy_phase3_v1"
+        assert row["phase3_selector_policy"] == "hardware_resolvable_v1"
         assert row["nested_refit_window_applied"] is False
         assert row["nested_refit_window_status"] == "policy_inactive"
         assert not row["active_post_refit_indices"]
@@ -4645,7 +4755,7 @@ class TestHHPhase3Continuation:
         admitted = row["admitted_records"][0]
         assert retained and admitted
         assert any(rec.get("algebraic_lane_health") is not None for rec in retained)
-        assert admitted["phase3_canonical_score_formula"] == "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+        assert admitted["phase3_canonical_score_formula"] == "DeltaE_TR * N3 / (1 + K3)"
         component_keys = " ".join(str(k) for k in admitted.get("phase_score_components", {}).keys())
         assert "algebraic" not in component_keys.lower()
 
@@ -5479,16 +5589,25 @@ class TestHHPhase3Continuation:
             phase3_oracle_gradient_config=self._oracle_cfg(gradient_step=0.1),
         )
 
-        history_row = payload["history"][0]
-        assert payload["continuation"]["gradient_uncertainty_source"] == "oracle_fd_stderr_v1"
-        assert payload["continuation"]["oracle_gradient_scope"] == "selection_only"
-        assert payload["continuation"]["oracle_gradient_calls_total"] == 2 * len(history_row["candidate_gradient_scout"])
-        assert payload["continuation"]["oracle_backend_info"]["backend_name"] == "FakeNighthawk"
-        assert payload["continuation"]["reoptimization_backend"] == "exact_statevector"
-        assert history_row["gradient_source"] == "oracle_fd_v1"
-        assert history_row["max_gradient_stderr"] > 0.0
-        assert history_row["candidate_gradient_scout"]
-        assert any(float(row["sigma_hat"]) > 0.0 for row in history_row["candidate_gradient_scout"])
+        continuation = payload["continuation"]
+        scout_rows = (
+            payload["history"][0]["candidate_gradient_scout"]
+            if payload["history"]
+            else continuation["last_candidate_gradient_scout"]
+        )
+        max_stderr = (
+            payload["history"][0]["max_gradient_stderr"]
+            if payload["history"]
+            else continuation["last_max_gradient_stderr"]
+        )
+        assert continuation["gradient_uncertainty_source"] == "oracle_fd_stderr_v1"
+        assert continuation["oracle_gradient_scope"] == "selection_only"
+        assert continuation["oracle_gradient_calls_total"] == 2 * len(scout_rows)
+        assert continuation["oracle_backend_info"]["backend_name"] == "FakeNighthawk"
+        assert continuation["reoptimization_backend"] == "exact_statevector"
+        assert scout_rows
+        assert max_stderr > 0.0
+        assert any(float(row["sigma_hat"]) > 0.0 for row in scout_rows)
         assert oracle_instances and getattr(oracle_instances[0], "closed", False) is True
 
     def test_phase3_oracle_gradient_mode_keeps_reoptimization_exact(self, monkeypatch: pytest.MonkeyPatch):
@@ -5924,25 +6043,29 @@ class TestHHPhase3Continuation:
             ),
         )
 
-        history_row = payload["history"][0]
         continuation = payload["continuation"]
+        scout_rows = (
+            payload["history"][0]["candidate_gradient_scout"]
+            if payload["history"]
+            else continuation["last_candidate_gradient_scout"]
+        )
         assert continuation["oracle_execution_surface"] == "raw_measurement_v1"
         assert continuation["oracle_gradient_raw_records_total"] > 0
-        assert continuation["oracle_symmetry_diagnostic_calls_total"] == 2 * len(history_row["candidate_gradient_scout"])
+        assert continuation["oracle_symmetry_diagnostic_calls_total"] == 2 * len(scout_rows)
         assert continuation["oracle_symmetry_diagnostic_raw_records_total"] > 0
-        assert continuation["oracle_gradient_calls_total"] == 2 * len(history_row["candidate_gradient_scout"])
+        assert continuation["oracle_gradient_calls_total"] == 2 * len(scout_rows)
         assert continuation["reoptimization_backend"] == "exact_statevector"
         assert continuation["oracle_raw_transport"] == "sampler_v2"
-        assert history_row["candidate_gradient_scout"]
-        assert all(row["raw_summary"] is not None for row in history_row["candidate_gradient_scout"])
+        assert scout_rows
+        assert all(row["raw_summary"] is not None for row in scout_rows)
         assert all(
             row["raw_summary"]["symmetry_diagnostic"]["plus"]["available"] is True
             and row["raw_summary"]["symmetry_diagnostic"]["minus"]["available"] is True
-            for row in history_row["candidate_gradient_scout"]
+            for row in scout_rows
         )
         assert all(
             row["raw_summary"]["symmetry_diagnostic"]["plus"]["summary"]["sector_weight_mean"] == pytest.approx(1.0)
-            for row in history_row["candidate_gradient_scout"]
+            for row in scout_rows
         )
         assert oracle_instances and getattr(oracle_instances[0], "closed", False) is True
 
@@ -9125,7 +9248,7 @@ class TestGenericPhase3ContinuationParity:
             "phase3_backend_cost_mode": "proxy",
         }
 
-    def test_hubbard_phase3_true_beam_runs_on_generic_surface(self):
+    def test_hubbard_phase3_formula_true_beam_runs_on_generic_surface(self):
         defaults = {
             **self._hubbard_defaults(),
             "phase2_batch_target_size": 8,
@@ -9143,6 +9266,9 @@ class TestGenericPhase3ContinuationParity:
         assert bool(payload["adapt_beam_enabled"]) is True
         continuation = payload["continuation"]
         assert continuation["mode"] == "phase3_v1"
+        assert continuation["phase3_selector_policy"] == "hardware_resolvable_v1"
+        assert continuation["hardware_resolution"]["schema"] == "gradient_resolution_v1"
+        assert continuation["hardware_resolution"]["mode"] == "ideal"
         assert continuation["beam_search"]["beam_enabled"] is True
         assert continuation["beam_search"]["winner_branch_id"] is not None
         assert continuation["selected_scaffold_summary"]["selection_source"] == "beam_winner"
@@ -9151,7 +9277,8 @@ class TestGenericPhase3ContinuationParity:
             continuation["beam_search"]["winner_branch_id"]
         )
         phase2_cfg = continuation["phase2"]
-        assert phase2_cfg["canonical_score_formula"] == "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+        assert phase2_cfg["canonical_score_formula"] == "DeltaE_TR * N3 / (1 + K3)"
+        assert phase2_cfg["hardware_resolution_mode"] == "ideal"
         assert phase2_cfg["primary_selector_score_key"] == "full_v2_score"
         assert phase2_cfg["selector_tie_break_score_key"] == "phase3_tie_break_score"
         assert phase2_cfg["auxiliary_terms_primary_mode"] == "tie_break_only"
@@ -9163,6 +9290,8 @@ class TestGenericPhase3ContinuationParity:
         scored_rows = continuation["phase2_scored_rows"]
         assert scored_rows
         assert scored_rows[0]["phase3_canonical_score_formula"] == phase2_cfg["canonical_score_formula"]
+        assert "g_hw_lcb" in scored_rows[0]
+        assert "epsilon_g_res" in scored_rows[0]
         assert scored_rows[0]["phase3_auxiliary_score_mode"] == "tie_break_only"
         assert "phase3_primary_score" in scored_rows[0]
         assert "phase3_tie_break_score" in scored_rows[0]

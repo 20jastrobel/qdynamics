@@ -188,7 +188,7 @@ class CandidateFeatures:
     phase3_primary_score: float | None = None
     phase3_tie_break_score: float = 0.0
     phase3_auxiliary_score_mode: str = "tie_break_only"
-    phase3_canonical_score_formula: str = "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+    phase3_canonical_score_formula: str = "DeltaE_TR * N3 / (1 + K3)"
     selector_score: float | None = None
     selector_burden: float | None = None
     selector_geometry_mode: str = "reduced"
@@ -217,8 +217,16 @@ class CandidateFeatures:
     optimizer_active_refit_count: int = 0
     compile_proxy_basis: str = "legacy"
     compile_proxy_refit_count: int = 0
-    phase3_selector_policy: str = "legacy_phase3_v1"
-    phase3_score_policy: str = "legacy_phase3_v1"
+    phase3_selector_policy: str = "hardware_resolvable_v1"
+    phase3_score_policy: str = "hardware_resolvable_v1"
+    epsilon_g_shot: float = 0.0
+    b_g_hw: float = 0.0
+    b_g_drift: float = 0.0
+    epsilon_g_res: float = 0.0
+    g_hw_lcb: float = 0.0
+    g_lcb_legacy_shot: float = 0.0
+    hardware_resolution_mode: str = "ideal"
+    hardware_resolution_source: str = "legacy_unset"
 
 
 @dataclass(frozen=True)

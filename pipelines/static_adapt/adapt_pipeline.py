@@ -62,10 +62,6 @@ from docs.reports.report_pages import (
 # Imports from the active repo quantum modules (no pydephasing fallback).
 # ---------------------------------------------------------------------------
 from src.quantum.hubbard_latex_python_pairs import boson_qubits_per_site
-from src.quantum.operator_pools.boson_chains import (
-    boson_chain_illegal_probability,
-    boson_chain_legal_probability,
-)
 from src.quantum.hartree_fock_reference_state import hartree_fock_statevector
 from src.quantum.ansatz_parameterization import (
     AnsatzParameterLayout,
@@ -275,6 +271,7 @@ from pipelines.static_adapt.builders.problem_setup import (
     _validate_adapt_ref_metadata_for_exact_reuse,
     resolve_exact_reference_state_for_problem,
 )
+from pipelines.static_adapt.builders.legal_subspace_filter import legal_subspace_basis_for_problem
 from pipelines.static_adapt.builders.pool_resolution import (
     resolve_pool_plan,
     resolve_requested_pool_filters,
@@ -296,6 +293,7 @@ from pipelines.static_adapt.cli_config import (
     _build_run_hardcoded_adapt_vqe_kwargs,
     _oracle_mitigation_payload_from_fields,
     _parse_oracle_zne_scales,
+    _value_noise_payload_from_fields,
     _resolve_adapt_stop_policy,
     _resolve_beam_capacity_policy,
     _resolve_final_noise_audit_config,
@@ -346,6 +344,12 @@ from pipelines.static_adapt.output_artifacts import (
     build_output_payload,
     persist_output_artifacts,
 )
+from pipelines.static_adapt.route_identity import (
+    ROUTE_ID_A,
+    ROUTE_ID_B_LEGACY_PAIRWISE,
+    normalize_static_route_id,
+    route_identity_payload,
+)
 from pipelines.static_adapt.statevector_runtime import (
     _apply_compiled_pauli,
     _apply_compiled_polynomial,
@@ -368,7 +372,7 @@ EXACT_METHOD = "python_matrix_eigendecomposition"
 _ADAPT_GRADIENT_PARITY_RTOL = 1e-8
 _STDOUT_PIPE_BROKEN = False
 _PHASE3_SELECTOR_GEOMETRY_MODES = {"reduced", "proxy_reduced", "raw_exact"}
-_PHASE3_SELECTOR_POLICIES = {"legacy_phase3_v1", "algebraic_nested_v1"}
+_PHASE3_SELECTOR_POLICIES = {"hardware_resolvable_v1", "legacy_phase3_v1", "algebraic_nested_v1"}
 _PHASE3_NOVELTY_ABLATION_MODES = {"off", "no_phase2", "no_phase3", "all"}
 _PHASE3_WINDOW_RELAXATION_MODES = {"reduced", "no_relaxation"}
 _SHADOW_LEGACY_GEOMETRY_MODES = {"off", "proxy_reduced", "exact_reduced"}
@@ -638,6 +642,59 @@ def _json_ready(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
+def _ansatz_terms_require_logical_shared_parameterization(
+    terms: Sequence[Any] | None,
+) -> bool:
+    """Return True when any selected generator needs grouped logical execution."""
+    if terms is None:
+        return False
+    for term in terms:
+        execution_mode = str(
+            getattr(term, "execution_mode", "termwise_product") or "termwise_product"
+        ).strip().lower()
+        if execution_mode == "grouped_exact":
+            return True
+    return False
+
+
+def _resolve_selected_parameterization_mode(
+    *,
+    problem_key_value: str,
+    pool_key_value: str,
+    candidate_terms: Sequence[Any] | None = None,
+) -> str:
+    if _ansatz_terms_require_logical_shared_parameterization(candidate_terms):
+        return "logical_shared"
+    key = str(problem_key_value).strip().lower()
+    pool_key_norm = str(pool_key_value).strip().lower()
+    if key in {
+        "ionic_hubbard",
+        "extended_hubbard",
+        "ttprime_hubbard",
+        "spinless_tv",
+        "spin_boson",
+        "bose_hubbard",
+        "harmonic_kerr_chain",
+    } and pool_key_norm in {
+        "hva",
+        "hamiltonian_blocks",
+        "hamiltonian_quadratures",
+        "family_max",
+        "full_meta",
+    }:
+        return "logical_shared"
+    if key == "hubbard" and pool_key_norm == "full_meta":
+        return "logical_shared"
+    if key == "molecular_restricted_closed_shell" and pool_key_norm in {
+        "hva",
+        "hamiltonian_blocks",
+        "family_max",
+        "full_meta",
+    }:
+        return "logical_shared"
+    return "per_pauli_term"
+
+
 def _phase3_oracle_runtime_bindings() -> dict[str, Any]:
     from pipelines.exact_bench.noise_oracle_runtime import (
         ExpectationOracle,
@@ -733,6 +790,11 @@ def _final_noise_audit_config_payload(
         "seed_transpiler": config.seed_transpiler,
         "transpile_optimization_level": int(config.transpile_optimization_level),
         "strict": bool(config.strict),
+        "value_noise": _value_noise_payload_from_fields(
+            value_noise_model=str(getattr(config, "value_noise_model", "off")),
+            value_noise_std=float(getattr(config, "value_noise_std", 0.0)),
+            value_noise_seed=getattr(config, "value_noise_seed", None),
+        ),
     }
 
 
@@ -760,6 +822,11 @@ def _phase3_oracle_gradient_config_payload(
         "raw_artifact_path": config.raw_artifact_path,
         "seed_transpiler": config.seed_transpiler,
         "transpile_optimization_level": int(config.transpile_optimization_level),
+        "value_noise": _value_noise_payload_from_fields(
+            value_noise_model=str(getattr(config, "value_noise_model", "off")),
+            value_noise_std=float(getattr(config, "value_noise_std", 0.0)),
+            value_noise_seed=getattr(config, "value_noise_seed", None),
+        ),
     }
 
 
@@ -1168,6 +1235,7 @@ def _run_hardcoded_adapt_vqe(
     adapt_rollback_tolerance: float = 0.0,
     exact_gs_override: float | None = None,
     adapt_continuation_mode: str | None = "phase3_v1",
+    static_route_id: str = "unspecified",
     phase1_lambda_F: float = 1.0,
     phase1_lambda_compile: float = 0.05,
     phase1_lambda_measure: float = 0.02,
@@ -1315,7 +1383,10 @@ def _run_hardcoded_adapt_vqe(
     phase3_runtime_split_mode: str = "off",
     phase3_runtime_split_selection_mode: str = "proxy_child_set_preselection",
     phase3_runtime_split_max_subset_size: int = 3,
-    phase3_selector_policy: str = "legacy_phase3_v1",
+    hardware_resolution_mode: str = "ideal",
+    gradient_hw_floor: float = 0.0,
+    gradient_drift_floor: float = 0.0,
+    phase3_selector_policy: str = "hardware_resolvable_v1",
     phase3_selector_geometry_mode: str = "reduced",
     phase3_novelty_ablation_mode: str = "off",
     phase3_window_relaxation_mode: str = "reduced",
@@ -1864,12 +1935,25 @@ def _run_hardcoded_adapt_vqe(
     phase3_runtime_split_max_subset_size_value = int(phase3_runtime_split_max_subset_size)
     if phase3_runtime_split_max_subset_size_value <= 0:
         raise ValueError("phase3_runtime_split_max_subset_size must be >= 1.")
-    phase3_selector_policy_key = str(phase3_selector_policy or "legacy_phase3_v1").strip().lower()
+    phase3_selector_policy_key = str(phase3_selector_policy or "hardware_resolvable_v1").strip().lower()
     if phase3_selector_policy_key not in _PHASE3_SELECTOR_POLICIES:
         raise ValueError(
             "phase3_selector_policy must be one of "
             f"{set(_PHASE3_SELECTOR_POLICIES)}."
         )
+    hardware_resolution_mode_key = str(hardware_resolution_mode or "ideal").strip().lower()
+    if hardware_resolution_mode_key not in {"ideal", "manual"}:
+        raise ValueError("hardware_resolution_mode must be one of {'ideal','manual'}.")
+    gradient_hw_floor_val = float(gradient_hw_floor)
+    gradient_drift_floor_val = float(gradient_drift_floor)
+    if (not math.isfinite(gradient_hw_floor_val)) or gradient_hw_floor_val < 0.0:
+        raise ValueError("gradient_hw_floor must be finite and nonnegative.")
+    if (not math.isfinite(gradient_drift_floor_val)) or gradient_drift_floor_val < 0.0:
+        raise ValueError("gradient_drift_floor must be finite and nonnegative.")
+    if hardware_resolution_mode_key == "ideal" and (
+        gradient_hw_floor_val != 0.0 or gradient_drift_floor_val != 0.0
+    ):
+        raise ValueError("hardware_resolution_mode='ideal' requires zero gradient hardware/drift floors.")
     phase3_selector_geometry_mode_key = str(phase3_selector_geometry_mode).strip().lower()
     if phase3_selector_geometry_mode_key not in _PHASE3_SELECTOR_GEOMETRY_MODES:
         raise ValueError(
@@ -2192,6 +2276,13 @@ def _run_hardcoded_adapt_vqe(
         hf_bits = "non_basis_spin_boson_reference"
     elif problem_key in {"bose_hubbard", "harmonic_kerr_chain"}:
         hf_bits = "non_basis_boson_vacuum_reference"
+    elif problem_key == "molecular_vibronic_h2":
+        nz = np.flatnonzero(np.abs(np.asarray(psi_ref, dtype=complex).reshape(-1)) > 1e-12)
+        if len(nz) == 1:
+            nq_ref = int(round(math.log2(int(psi_ref.size))))
+            hf_bits = format(int(nz[0]), f"0{nq_ref}b")
+        else:
+            hf_bits = "restricted_hf_times_boson_vacuum"
     elif problem_key != "hh":
         hf_bits = str(
             hartree_fock_bitstring(
@@ -2235,6 +2326,7 @@ def _run_hardcoded_adapt_vqe(
     phase1_depth0_full_meta_override = bool(pool_plan.phase1_depth0_full_meta_override)
     full_meta_class_filter_meta = pool_plan.full_meta_class_filter_meta
     full_meta_label_filter_meta = pool_plan.full_meta_label_filter_meta
+    pool_legal_subspace_filter_meta = pool_plan.pool_legal_subspace_filter_meta
     selected_logical_filter_meta = pool_plan.selected_logical_filter_meta
     pool_symmetry_specs = list(pool_plan.pool_symmetry_specs)
     pool_generator_registry = dict(pool_plan.pool_generator_registry)
@@ -2261,6 +2353,11 @@ def _run_hardcoded_adapt_vqe(
         adapt_selected_logical_filter=(
             dict(selected_logical_filter_meta)
             if isinstance(selected_logical_filter_meta, Mapping)
+            else None
+        ),
+        pool_legal_subspace_filter=(
+            dict(pool_legal_subspace_filter_meta)
+            if isinstance(pool_legal_subspace_filter_meta, Mapping)
             else None
         ),
     )
@@ -2512,7 +2609,7 @@ def _run_hardcoded_adapt_vqe(
         "selector_policy": str(phase3_selector_policy_key),
         "policy_requested": str(phase3_selector_policy_key),
         "policy_effective": (
-            "algebraic_nested_v1" if bool(algebraic_lane_policy_active) else "legacy_phase3_v1"
+            "algebraic_nested_v1" if bool(algebraic_lane_policy_active) else str(phase3_selector_policy_key)
         ),
         "nested_window_application": (
             "single_record_only_requires_batching_off"
@@ -2968,43 +3065,10 @@ def _run_hardcoded_adapt_vqe(
         compile_elapsed_s=compile_cache_elapsed_s,
     )
 
-    def _resolve_selected_parameterization_mode(
-        *,
-        problem_key_value: str,
-        pool_key_value: str,
-    ) -> str:
-        key = str(problem_key_value).strip().lower()
-        pool_key_norm = str(pool_key_value).strip().lower()
-        if key in {
-            "ionic_hubbard",
-            "extended_hubbard",
-            "ttprime_hubbard",
-            "spinless_tv",
-            "spin_boson",
-            "bose_hubbard",
-            "harmonic_kerr_chain",
-        } and pool_key_norm in {
-            "hva",
-            "hamiltonian_blocks",
-            "hamiltonian_quadratures",
-            "family_max",
-            "full_meta",
-        }:
-            return "logical_shared"
-        if key == "hubbard" and pool_key_norm == "full_meta":
-            return "logical_shared"
-        if key == "molecular_restricted_closed_shell" and pool_key_norm in {
-            "hva",
-            "hamiltonian_blocks",
-            "family_max",
-            "full_meta",
-        }:
-            return "logical_shared"
-        return "per_pauli_term"
-
     selected_parameterization_mode = _resolve_selected_parameterization_mode(
         problem_key_value=str(problem),
         pool_key_value=str(pool_key),
+        candidate_terms=pool,
     )
     _ai_log(
         "hardcoded_adapt_parameterization_mode_resolved",
@@ -3290,6 +3354,9 @@ def _run_hardcoded_adapt_vqe(
         measure_reuse_weight=float(phase1_measure_reuse_weight),
         opt_dim_cost_scale=float(phase1_opt_dim_cost_scale),
         family_repeat_cost_scale=float(phase1_family_repeat_cost_scale),
+        hardware_resolution_mode=str(hardware_resolution_mode_key),
+        manual_b_g_hw=float(gradient_hw_floor_val),
+        manual_b_g_drift=float(gradient_drift_floor_val),
         lifetime_cost_mode=(
             str(phase3_lifetime_cost_mode_key)
             if phase3_enabled and str(phase3_lifetime_cost_mode_key) != "off"
@@ -3336,6 +3403,9 @@ def _run_hardcoded_adapt_vqe(
         family_ref=float(phase2_family_ref_val),
         novelty_eps=float(phase2_novelty_eps_val),
         phase2_novelty_mode=str(phase2_novelty_mode_key),
+        hardware_resolution_mode=str(hardware_resolution_mode_key),
+        manual_b_g_hw=float(gradient_hw_floor_val),
+        manual_b_g_drift=float(gradient_drift_floor_val),
         cheap_score_eps=float(phase2_cheap_score_eps_val),
         leakage_cap=float(phase2_leakage_cap_val),
         metric_floor=float(phase2_metric_floor_val),
@@ -4260,6 +4330,42 @@ def _run_hardcoded_adapt_vqe(
 
     phase1_prune_cfg = _build_phase1_prune_cfg()
     phase1_prune_live_mode, phase1_prune_final_mode = _resolve_phase1_prune_modes()
+    static_route_id_key = normalize_static_route_id(static_route_id)
+    route_base_pool_key = str(pool_key)
+    if problem_key == "hh" and continuation_mode in _HH_STAGED_CONTINUATION_MODES:
+        route_base_pool_key = str(pool_key_input if pool_key_input is not None else "full_meta")
+    static_route_identity = route_identity_payload(
+        {
+            "base_pool_key": str(route_base_pool_key),
+            "pool_type": str(pool_key),
+            "adapt_pool_requested": (None if pool_key_input is None else str(pool_key_input)),
+            "continuation_mode": str(continuation_mode),
+            "phase2_novelty_mode": str(phase2_novelty_mode_key),
+            "phase3_selector_policy": str(phase3_selector_policy_key),
+            "phase3_selector_geometry_mode": str(phase3_selector_geometry_mode_key),
+            "algebraic_shortlisting_enabled": bool(phase3_selector_policy_key == "algebraic_nested_v1"),
+            "hardware_resolution_schema": "gradient_resolution_v1",
+            "hardware_resolution_mode": str(hardware_resolution_mode_key),
+            "phase2_raw_score_formula": str(phase2_raw_score_formula),
+            "canonical_score_formula": str(PHASE3_CANONICAL_SCORE_FORMULA),
+            "primary_selector_score_key": str(_phase3_selector_score_key()),
+            "auxiliary_terms_primary_mode": str(getattr(phase2_score_cfg, "auxiliary_score_mode", "tie_break_only")),
+            "phase3_novelty_ablation_mode": str(phase3_novelty_ablation_mode_key),
+            "phase3_window_relaxation_mode": str(phase3_window_relaxation_mode_key),
+            "phase2_enable_batching": bool(phase2_enable_batching),
+            "phase1_prune_enabled": bool(phase1_enabled and phase1_prune_enabled),
+            "phase1_prune_policy": str(phase1_prune_cfg.policy),
+            "phase1_prune_mode": str(phase1_prune_mode),
+            "phase1_prune_amplitude_witness_required": bool(phase1_prune_cfg.amplitude_witness_required),
+        },
+        declared_route_id=static_route_id_key,
+        optimizer_lane=str(adapt_inner_optimizer_key),
+    )
+    if static_route_id_key in {ROUTE_ID_A, ROUTE_ID_B_LEGACY_PAIRWISE} and not bool(static_route_identity.get("valid", False)):
+        raise ValueError(
+            f"Declared static_route_id={static_route_id_key} does not match the active ADAPT route: "
+            + "; ".join(str(x) for x in static_route_identity.get("noncanonical_reasons", ()))
+        )
 
     def _populate_prune_policy_fields(summary: dict[str, Any]) -> dict[str, Any]:
         summary.update(
@@ -5802,6 +5908,9 @@ def _run_hardcoded_adapt_vqe(
                 runtime_profile=str(variant_cfg.runtime_profile_name),
                 runtime_session=str(variant_cfg.runtime_session_policy),
                 execution_surface="expectation_v1",
+                value_noise_model=str(getattr(variant_cfg, "value_noise_model", "off")),
+                value_noise_std=float(getattr(variant_cfg, "value_noise_std", 0.0)),
+                value_noise_seed=getattr(variant_cfg, "value_noise_seed", None),
             )
             validation_report = _validate_oracle_execution_request_via_bindings(bindings, oracle_config)
             normalized_request = (
@@ -5931,6 +6040,9 @@ def _run_hardcoded_adapt_vqe(
                     seed_transpiler=source_cfg.seed_transpiler,
                     transpile_optimization_level=int(source_cfg.transpile_optimization_level),
                     strict=bool(source_cfg.strict),
+                    value_noise_model=str(getattr(source_cfg, "value_noise_model", "off")),
+                    value_noise_std=float(getattr(source_cfg, "value_noise_std", 0.0)),
+                    value_noise_seed=getattr(source_cfg, "value_noise_seed", None),
                 )
             )
 
@@ -6058,6 +6170,9 @@ def _run_hardcoded_adapt_vqe(
             raw_transport=str(phase3_oracle_gradient_config.raw_transport),
             raw_store_memory=bool(phase3_oracle_gradient_config.raw_store_memory),
             raw_artifact_path=phase3_oracle_gradient_config.raw_artifact_path,
+            value_noise_model=str(getattr(phase3_oracle_gradient_config, "value_noise_model", "off")),
+            value_noise_std=float(getattr(phase3_oracle_gradient_config, "value_noise_std", 0.0)),
+            value_noise_seed=getattr(phase3_oracle_gradient_config, "value_noise_seed", None),
         )
         _validate_oracle_execution_request_via_bindings(bindings, oracle_config)
         if (
@@ -7612,6 +7727,38 @@ def _run_hardcoded_adapt_vqe(
                     if _feat_get("g_lcb") is not None
                     else None
                 ),
+                "g_lcb_legacy_shot": (
+                    float(_feat_get("g_lcb_legacy_shot"))
+                    if _feat_get("g_lcb_legacy_shot") is not None
+                    else None
+                ),
+                "g_hw_lcb": (
+                    float(_feat_get("g_hw_lcb"))
+                    if _feat_get("g_hw_lcb") is not None
+                    else None
+                ),
+                "epsilon_g_shot": (
+                    float(_feat_get("epsilon_g_shot"))
+                    if _feat_get("epsilon_g_shot") is not None
+                    else None
+                ),
+                "b_g_hw": (
+                    float(_feat_get("b_g_hw"))
+                    if _feat_get("b_g_hw") is not None
+                    else None
+                ),
+                "b_g_drift": (
+                    float(_feat_get("b_g_drift"))
+                    if _feat_get("b_g_drift") is not None
+                    else None
+                ),
+                "epsilon_g_res": (
+                    float(_feat_get("epsilon_g_res"))
+                    if _feat_get("epsilon_g_res") is not None
+                    else None
+                ),
+                "hardware_resolution_mode": str(_feat_get("hardware_resolution_mode", "ideal")),
+                "hardware_resolution_source": str(_feat_get("hardware_resolution_source", "legacy_unset")),
                 "metric_proxy": (
                     float(_feat_get("metric_proxy"))
                     if _feat_get("metric_proxy") is not None
@@ -8918,11 +9065,11 @@ def _run_hardcoded_adapt_vqe(
                         )
                         if int(pos) == int(append_position_local) and score_val > append_best_score_inner:
                             append_best_score_inner = float(score_val)
-                            append_best_g_lcb_inner = float(feat_obj.g_lcb)
+                            append_best_g_lcb_inner = float(feat_obj.g_hw_lcb)
                             append_best_family_inner = str(feat_obj.candidate_family)
                         if int(pos) != int(append_position_local) and score_val > best_non_append_score_inner:
                             best_non_append_score_inner = float(score_val)
-                            best_non_append_g_lcb_inner = float(feat_obj.g_lcb)
+                            best_non_append_g_lcb_inner = float(feat_obj.g_hw_lcb)
                         if score_val > best_score_local:
                             best_score_local = float(score_val)
                             best_idx_inner = int(idx)
@@ -9902,6 +10049,17 @@ def _run_hardcoded_adapt_vqe(
                     }
                 )
 
+            def _scratch_frontier_diagnostic_kwargs_local() -> dict[str, int]:
+                return {
+                    "phase1_raw_record_count": int(len(score_eval_local.get("records", []))),
+                    "phase2_raw_record_count": int(len(phase2_last_shortlist_eval_records_local)),
+                    "phase1_shortlist_size": int(len(phase1_last_retained_records_local)),
+                    "phase2_shortlist_size": int(len(phase2_last_geometric_shortlist_records_local)),
+                    "phase3_shortlist_size": int(len(phase2_last_retained_shortlist_records_local))
+                    if bool(phase3_live_now_local)
+                    else 0,
+                }
+
             if max_grad_local < float(eps_grad):
                 if bool(finite_angle_fallback) and available_indices_local:
                     fallback_scan_size_local = int(len(available_indices_local))
@@ -10040,6 +10198,7 @@ def _run_hardcoded_adapt_vqe(
                                 fallback_scan_size=int(fallback_scan_size_local),
                                 fallback_best_probe_delta_e=fallback_best_probe_delta_e_local,
                                 fallback_best_probe_theta=fallback_best_probe_theta_local,
+                                **_scratch_frontier_diagnostic_kwargs_local(),
                             )
                 else:
                     if not bool(eps_grad_termination_enabled):
@@ -10108,6 +10267,7 @@ def _run_hardcoded_adapt_vqe(
                             fallback_scan_size=0,
                             fallback_best_probe_delta_e=None,
                             fallback_best_probe_theta=None,
+                            **_scratch_frontier_diagnostic_kwargs_local(),
                         )
 
             if _selector_debug_enabled_for_depth(int(depth + 1)):
@@ -10179,6 +10339,7 @@ def _run_hardcoded_adapt_vqe(
                 fallback_scan_size=int(fallback_scan_size_local),
                 fallback_best_probe_delta_e=fallback_best_probe_delta_e_local,
                 fallback_best_probe_theta=fallback_best_probe_theta_local,
+                **_scratch_frontier_diagnostic_kwargs_local(),
             )
 
         def _materialize_beam_child(
@@ -10715,6 +10876,54 @@ def _run_hardcoded_adapt_vqe(
                     and phase1_feature_selected_local.get("g_lcb") is not None
                     else None
                 ),
+                "g_lcb_legacy_shot": (
+                    float(phase1_feature_selected_local.get("g_lcb_legacy_shot"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("g_lcb_legacy_shot") is not None
+                    else None
+                ),
+                "g_hw_lcb": (
+                    float(phase1_feature_selected_local.get("g_hw_lcb"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("g_hw_lcb") is not None
+                    else None
+                ),
+                "epsilon_g_shot": (
+                    float(phase1_feature_selected_local.get("epsilon_g_shot"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("epsilon_g_shot") is not None
+                    else None
+                ),
+                "b_g_hw": (
+                    float(phase1_feature_selected_local.get("b_g_hw"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("b_g_hw") is not None
+                    else None
+                ),
+                "b_g_drift": (
+                    float(phase1_feature_selected_local.get("b_g_drift"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("b_g_drift") is not None
+                    else None
+                ),
+                "epsilon_g_res": (
+                    float(phase1_feature_selected_local.get("epsilon_g_res"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("epsilon_g_res") is not None
+                    else None
+                ),
+                "hardware_resolution_mode": (
+                    str(phase1_feature_selected_local.get("hardware_resolution_mode"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("hardware_resolution_mode") is not None
+                    else None
+                ),
+                "hardware_resolution_source": (
+                    str(phase1_feature_selected_local.get("hardware_resolution_source"))
+                    if isinstance(phase1_feature_selected_local, dict)
+                    and phase1_feature_selected_local.get("hardware_resolution_source") is not None
+                    else None
+                ),
                 "F_raw": (
                     float(phase1_feature_selected_local.get("F_raw"))
                     if isinstance(phase1_feature_selected_local, dict)
@@ -11086,6 +11295,90 @@ def _run_hardcoded_adapt_vqe(
                 proposal_family_count = 0
                 stop_children_count = 0
                 frontier_input_count = int(len(frontier))
+                round_frontier_diagnostic: dict[str, Any] = {
+                    "raw_candidate_record_count": 0,
+                    "phase2_raw_candidate_record_count": 0,
+                    "phase1_shortlist_size": 0,
+                    "phase2_shortlist_size": 0,
+                    "phase3_shortlist_size": 0,
+                    "best_available_gradient": None,
+                    "best_available_simple_score": None,
+                    "best_available_phase2_raw_score": None,
+                    "best_available_full_v2_score": None,
+                    "best_available_gain": None,
+                    "parent_stop_reason_counts": {},
+                }
+
+                def _round_update_best(field: str, value: Any) -> None:
+                    try:
+                        numeric_value = float(value)
+                    except (TypeError, ValueError):
+                        return
+                    if not math.isfinite(numeric_value):
+                        return
+                    current_value = round_frontier_diagnostic.get(field)
+                    if current_value is None or numeric_value > float(current_value):
+                        round_frontier_diagnostic[field] = float(numeric_value)
+
+                def _round_best_record_value(records: Sequence[Mapping[str, Any]], key: str) -> float | None:
+                    best_value: float | None = None
+                    for rec in records:
+                        if not isinstance(rec, Mapping):
+                            continue
+                        try:
+                            numeric_value = float(rec.get(key, float("nan")))
+                        except (TypeError, ValueError):
+                            continue
+                        if not math.isfinite(numeric_value):
+                            continue
+                        if best_value is None or numeric_value > best_value:
+                            best_value = float(numeric_value)
+                    return best_value
+
+                def _accumulate_round_frontier_diagnostic(scratch: _BranchStepScratch) -> None:
+                    def _scratch_count(field: str, fallback: int) -> int:
+                        value = getattr(scratch, field, None)
+                        return int(fallback if value is None else value)
+
+                    round_frontier_diagnostic["raw_candidate_record_count"] = int(
+                        round_frontier_diagnostic["raw_candidate_record_count"]
+                    ) + _scratch_count("phase1_raw_record_count", 0)
+                    round_frontier_diagnostic["phase2_raw_candidate_record_count"] = int(
+                        round_frontier_diagnostic["phase2_raw_candidate_record_count"]
+                    ) + _scratch_count("phase2_raw_record_count", len(scratch.phase2_last_shortlist_eval_records))
+                    round_frontier_diagnostic["phase1_shortlist_size"] = int(
+                        round_frontier_diagnostic["phase1_shortlist_size"]
+                    ) + _scratch_count("phase1_shortlist_size", len(scratch.phase1_last_retained_records))
+                    round_frontier_diagnostic["phase2_shortlist_size"] = int(
+                        round_frontier_diagnostic["phase2_shortlist_size"]
+                    ) + _scratch_count("phase2_shortlist_size", len(scratch.phase2_last_geometric_shortlist_records))
+                    round_frontier_diagnostic["phase3_shortlist_size"] = int(
+                        round_frontier_diagnostic["phase3_shortlist_size"]
+                    ) + _scratch_count("phase3_shortlist_size", len(scratch.phase2_last_retained_shortlist_records))
+                    _round_update_best("best_available_gradient", scratch.max_grad)
+                    records_for_best: list[Mapping[str, Any]] = [
+                        *[dict(row) for row in scratch.phase1_last_retained_records],
+                        *[dict(row) for row in scratch.phase2_last_shortlist_eval_records],
+                        *[dict(row) for row in scratch.phase2_last_geometric_shortlist_records],
+                        *[dict(row) for row in scratch.phase2_last_retained_shortlist_records],
+                        *[dict(row) for row in scratch.phase2_last_admitted_records],
+                    ]
+                    for key, field in (
+                        ("simple_score", "best_available_simple_score"),
+                        ("phase2_raw_score", "best_available_phase2_raw_score"),
+                        ("full_v2_score", "best_available_full_v2_score"),
+                        ("phase2_raw_trust_gain", "best_available_gain"),
+                    ):
+                        _round_update_best(field, _round_best_record_value(records_for_best, key))
+                    parent_reason = (
+                        str(scratch.stop_reason)
+                        if scratch.stop_reason is not None
+                        else ("expanded" if scratch.proposals else "empty")
+                    )
+                    reason_counts = dict(round_frontier_diagnostic.get("parent_stop_reason_counts", {}))
+                    reason_counts[parent_reason] = int(reason_counts.get(parent_reason, 0)) + 1
+                    round_frontier_diagnostic["parent_stop_reason_counts"] = reason_counts
+
                 round_live_cap = int(beam_policy.live_branches_effective)
                 _ai_log(
                     "hardcoded_adapt_beam_round_start",
@@ -11102,6 +11395,7 @@ def _run_hardcoded_adapt_vqe(
                         depth=int(depth),
                         children_cap=int(beam_policy.children_per_parent_effective),
                     )
+                    _accumulate_round_frontier_diagnostic(scratch)
                     base_branch = _beam_clone_branch(
                         parent,
                         branch_id=int(parent.branch_id),
@@ -11218,6 +11512,17 @@ def _run_hardcoded_adapt_vqe(
                 for audit in round_prune_audits:
                     reason_key = str(audit.get("permission_reason", "unknown"))
                     round_prune_reason_counts[reason_key] = int(round_prune_reason_counts.get(reason_key, 0)) + 1
+                parent_stop_reason_counts = dict(
+                    round_frontier_diagnostic.get("parent_stop_reason_counts", {})
+                )
+                round_stop_reason = None
+                if int(frontier_input_count) > 0 and int(len(frontier)) == 0 and int(proposal_family_count) == 0:
+                    if len(parent_stop_reason_counts) == 1:
+                        round_stop_reason = next(iter(parent_stop_reason_counts))
+                    elif parent_stop_reason_counts:
+                        round_stop_reason = "mixed"
+                    else:
+                        round_stop_reason = "empty"
                 beam_search_diagnostics["rounds"].append(
                     {
                         "depth": int(depth + 1),
@@ -11235,6 +11540,8 @@ def _run_hardcoded_adapt_vqe(
                         "terminal_pool_candidate_count": int(len(terminal_candidates)),
                         "terminal_pool_unique_count": int(len(terminal_unique)),
                         "terminal_kept_count": int(len(terminals)),
+                        "stop_reason": round_stop_reason,
+                        **dict(round_frontier_diagnostic),
                         "prune_child_count": int(len(round_admission_children)),
                         "prune_permission_open_count": int(sum(1 for audit in round_prune_audits if bool(audit.get("permission_open", False)))),
                         "prune_executed_count": int(sum(1 for audit in round_prune_audits if bool(audit.get("executed", False)))),
@@ -11254,6 +11561,8 @@ def _run_hardcoded_adapt_vqe(
                     frontier_kept_count=int(len(frontier)),
                     frontier_cap_effective=int(max(1, int(round_live_cap))),
                     terminal_kept_count=int(len(terminals)),
+                    stop_reason=round_stop_reason,
+                    **dict(round_frontier_diagnostic),
                 )
                 if benchmark_target_abs_delta_e_val is not None:
                     benchmark_target_hits = [
@@ -11789,11 +12098,11 @@ def _run_hardcoded_adapt_vqe(
                             )
                             if int(pos) == int(append_position) and score_val > append_best_score_local:
                                 append_best_score_local = float(score_val)
-                                append_best_g_lcb_local = float(feat.get("g_lcb", 0.0))
+                                append_best_g_lcb_local = float(feat.get("g_hw_lcb", feat.get("g_lcb", 0.0)))
                                 append_best_family_local = str(feat.get("candidate_family", ""))
                             if int(pos) != int(append_position) and score_val > best_non_append_score_local:
                                 best_non_append_score_local = float(score_val)
-                                best_non_append_g_lcb_local = float(feat.get("g_lcb", 0.0))
+                                best_non_append_g_lcb_local = float(feat.get("g_hw_lcb", feat.get("g_lcb", 0.0)))
                             if score_val > best_score_local:
                                 best_score_local = float(score_val)
                                 best_idx_local = int(idx)
@@ -13574,7 +13883,7 @@ def _run_hardcoded_adapt_vqe(
             if not selected_optimizer_active_refit_count and selected_nested_active_post_indices:
                 selected_optimizer_active_refit_count = int(len(selected_nested_active_post_indices))
             selected_phase3_score_policy = (
-                "reduced_window_geometry_v1" if bool(algebraic_lane_policy_active) else "legacy_phase3_v1"
+                "reduced_window_geometry_v1" if bool(algebraic_lane_policy_active) else str(phase3_selector_policy_key)
             )
             selected_nested_update = {
                 "phase3_selector_policy": str(phase3_selector_policy_key),
@@ -14090,6 +14399,54 @@ def _run_hardcoded_adapt_vqe(
                             float(phase1_feature_selected.get("g_lcb"))
                             if isinstance(phase1_feature_selected, dict)
                             and phase1_feature_selected.get("g_lcb") is not None
+                            else None
+                        ),
+                        "g_lcb_legacy_shot": (
+                            float(phase1_feature_selected.get("g_lcb_legacy_shot"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("g_lcb_legacy_shot") is not None
+                            else None
+                        ),
+                        "g_hw_lcb": (
+                            float(phase1_feature_selected.get("g_hw_lcb"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("g_hw_lcb") is not None
+                            else None
+                        ),
+                        "epsilon_g_shot": (
+                            float(phase1_feature_selected.get("epsilon_g_shot"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("epsilon_g_shot") is not None
+                            else None
+                        ),
+                        "b_g_hw": (
+                            float(phase1_feature_selected.get("b_g_hw"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("b_g_hw") is not None
+                            else None
+                        ),
+                        "b_g_drift": (
+                            float(phase1_feature_selected.get("b_g_drift"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("b_g_drift") is not None
+                            else None
+                        ),
+                        "epsilon_g_res": (
+                            float(phase1_feature_selected.get("epsilon_g_res"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("epsilon_g_res") is not None
+                            else None
+                        ),
+                        "hardware_resolution_mode": (
+                            str(phase1_feature_selected.get("hardware_resolution_mode"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("hardware_resolution_mode") is not None
+                            else None
+                        ),
+                        "hardware_resolution_source": (
+                            str(phase1_feature_selected.get("hardware_resolution_source"))
+                            if isinstance(phase1_feature_selected, dict)
+                            and phase1_feature_selected.get("hardware_resolution_source") is not None
                             else None
                         ),
                         "sigma_hat": (
@@ -16052,6 +16409,10 @@ def _run_hardcoded_adapt_vqe(
                     getattr(phase2_score_cfg, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
                 ),
                 "phase2_novelty_eps": float(getattr(phase2_score_cfg, "novelty_eps", 0.0)),
+                "hardware_resolution_schema": "gradient_resolution_v1",
+                "hardware_resolution_mode": str(hardware_resolution_mode_key),
+                "gradient_hw_floor": float(gradient_hw_floor_val),
+                "gradient_drift_floor": float(gradient_drift_floor_val),
                 "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
                 "primary_selector_score_key": str(_phase3_selector_score_key()),
                 "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
@@ -16069,6 +16430,10 @@ def _run_hardcoded_adapt_vqe(
                         getattr(phase2_score_cfg, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
                     ),
                     "phase2_novelty_eps": float(getattr(phase2_score_cfg, "novelty_eps", 0.0)),
+                    "hardware_resolution_schema": "gradient_resolution_v1",
+                    "hardware_resolution_mode": str(hardware_resolution_mode_key),
+                    "gradient_hw_floor": float(gradient_hw_floor_val),
+                    "gradient_drift_floor": float(gradient_drift_floor_val),
                     "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
                     "primary_selector_score_key": str(_phase3_selector_score_key()),
                     "selector_tie_break_score_key": str(_phase3_selector_tie_break_score_key()),
@@ -16202,12 +16567,24 @@ def _run_hardcoded_adapt_vqe(
 
         continuation_payload: dict[str, Any] = {
             "mode": str(continuation_mode),
+            "static_route_identity": dict(static_route_identity),
             "score_version": (
                 str(phase2_score_cfg.score_version)
                 if phase2_enabled
                 else str(phase1_score_cfg.score_version)
             ),
             "gradient_uncertainty_source": str(phase3_gradient_uncertainty_source),
+            "hardware_resolution": {
+                "schema": "gradient_resolution_v1",
+                "mode": str(hardware_resolution_mode_key),
+                "gradient_hw_floor": float(gradient_hw_floor_val),
+                "gradient_drift_floor": float(gradient_drift_floor_val),
+                "default_floor_source": (
+                    "ideal_zero_floors"
+                    if str(hardware_resolution_mode_key) == "ideal"
+                    else "manual_scalar_floors"
+                ),
+            },
             "selected_logical_pool_filter": (
                 dict(selected_logical_filter_meta)
                 if isinstance(selected_logical_filter_meta, Mapping)
@@ -16257,6 +16634,8 @@ def _run_hardcoded_adapt_vqe(
                 else str(phase3_oracle_raw_artifact_path)
             ),
             "oracle_gradient_calls_total": int(phase3_oracle_gradient_calls_total),
+            "last_candidate_gradient_scout": [dict(row) for row in phase3_last_candidate_gradient_scout],
+            "last_max_gradient_stderr": float(phase3_last_max_gradient_stderr),
             "oracle_inner_objective_mode": str(phase3_oracle_inner_objective_mode_key),
             "oracle_inner_objective_mode_requested": str(
                 phase3_oracle_inner_objective_mode_requested_key
@@ -16337,6 +16716,9 @@ def _run_hardcoded_adapt_vqe(
                         "lambda_measure": float(phase1_score_cfg.lambda_measure),
                         "lambda_leak": float(phase1_score_cfg.lambda_leak),
                         "score_z_alpha": float(phase1_score_cfg.z_alpha),
+                        "hardware_resolution_mode": str(phase1_score_cfg.hardware_resolution_mode),
+                        "gradient_hw_floor": float(phase1_score_cfg.manual_b_g_hw),
+                        "gradient_drift_floor": float(phase1_score_cfg.manual_b_g_drift),
                         "depth_ref": float(phase1_score_cfg.depth_ref),
                         "group_ref": float(phase1_score_cfg.group_ref),
                         "shot_ref": float(phase1_score_cfg.shot_ref),
@@ -16366,6 +16748,9 @@ def _run_hardcoded_adapt_vqe(
                             getattr(phase2_score_cfg, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1)
                         ),
                         "phase2_raw_score_formula": phase2_raw_score_formula,
+                        "hardware_resolution_mode": str(phase2_score_cfg.hardware_resolution_mode),
+                        "gradient_hw_floor": float(phase2_score_cfg.manual_b_g_hw),
+                        "gradient_drift_floor": float(phase2_score_cfg.manual_b_g_drift),
                         "cheap_score_eps": float(phase2_score_cfg.cheap_score_eps),
                         "metric_floor": float(phase2_score_cfg.metric_floor),
                         "reduced_metric_collapse_rel_tol": float(
@@ -16536,6 +16921,7 @@ def _run_hardcoded_adapt_vqe(
         payload = {
             "success": True,
             "method": method_name,
+            "static_route_identity": dict(static_route_identity),
             "energy": float(energy_current),
             "energy_source": str(phase3_oracle_inner_backend_name),
             "analytic_noise_applied": bool(
@@ -16576,6 +16962,11 @@ def _run_hardcoded_adapt_vqe(
             "operators": [str(op.label) for op in selected_ops],
             "pool_size": int(len(pool)),
             "pool_type": str(pool_key),
+            "adapt_pool_legal_subspace_filter": (
+                dict(pool_legal_subspace_filter_meta)
+                if isinstance(pool_legal_subspace_filter_meta, Mapping)
+                else None
+            ),
             "adapt_pool_class_filter_json": (
                 str(adapt_pool_class_filter_json) if adapt_pool_class_filter_json is not None else None
             ),
@@ -16876,6 +17267,41 @@ def _run_hardcoded_adapt_vqe(
             _close_phase3_oracle_resource(phase3_oracle)
 
 
+_BOSON_SUBSPACE_DIAGNOSTIC_PROBLEMS = frozenset(
+    {"bose_hubbard", "harmonic_kerr_chain", "hh", "spin_boson"}
+)
+
+
+def _state_boson_codeword_legal_probability(
+    statevector: np.ndarray,
+    *,
+    problem_key: str,
+    num_sites: int,
+    n_ph_max: int,
+    boson_encoding: str,
+) -> tuple[float, dict[str, Any]]:
+    """Return prepared-state probability in the problem's legal boson codeword subspace."""
+
+    psi = np.asarray(statevector, dtype=complex).reshape(-1)
+    dim = int(psi.shape[0])
+    if dim <= 0 or dim & (dim - 1):
+        raise ValueError(f"statevector dimension must be a power of two, got {dim}")
+    total_register_width = int(dim.bit_length() - 1)
+    layout = legal_subspace_basis_for_problem(
+        problem_key=str(problem_key),
+        num_sites=int(num_sites),
+        n_ph_max=int(n_ph_max),
+        boson_encoding=str(boson_encoding),
+        total_register_width=int(total_register_width),
+    )
+    legal_indices = np.asarray(layout["legal_indices"], dtype=np.int64)
+    legal_probability = float(np.sum(np.abs(psi[legal_indices]) ** 2).real)
+    legal_probability = float(min(max(legal_probability, 0.0), 1.0))
+    layout_metadata = {str(k): v for k, v in layout.items() if str(k) != "legal_indices"}
+    layout_metadata["statevector_dim"] = int(dim)
+    return legal_probability, layout_metadata
+
+
 def _attach_boson_chain_subspace_diagnostics(
     adapt_payload: dict[str, Any],
     *,
@@ -16886,49 +17312,46 @@ def _attach_boson_chain_subspace_diagnostics(
     n_ph_max: int,
     boson_encoding: str,
 ) -> None:
-    """Attach legal-codeword diagnostics for boson-only binary/unary chains."""
+    """Attach prepared-state legal-codeword diagnostics for bosonic static families."""
 
-    if str(problem_key).strip().lower() not in {"bose_hubbard", "harmonic_kerr_chain"}:
+    problem = str(problem_key).strip().lower()
+    if problem not in _BOSON_SUBSPACE_DIAGNOSTIC_PROBLEMS:
         return
     try:
-        final_legal = boson_chain_legal_probability(
+        final_legal, layout_metadata = _state_boson_codeword_legal_probability(
             np.asarray(psi_adapt, dtype=complex).reshape(-1),
+            problem_key=problem,
             num_sites=int(num_sites),
             n_ph_max=int(n_ph_max),
             boson_encoding=str(boson_encoding),
         )
-        reference_legal = boson_chain_legal_probability(
+        reference_legal, reference_layout_metadata = _state_boson_codeword_legal_probability(
             np.asarray(psi_reference, dtype=complex).reshape(-1),
+            problem_key=problem,
             num_sites=int(num_sites),
             n_ph_max=int(n_ph_max),
             boson_encoding=str(boson_encoding),
         )
-        final_illegal = boson_chain_illegal_probability(
-            np.asarray(psi_adapt, dtype=complex).reshape(-1),
-            num_sites=int(num_sites),
-            n_ph_max=int(n_ph_max),
-            boson_encoding=str(boson_encoding),
-        )
-        reference_illegal = boson_chain_illegal_probability(
-            np.asarray(psi_reference, dtype=complex).reshape(-1),
-            num_sites=int(num_sites),
-            n_ph_max=int(n_ph_max),
-            boson_encoding=str(boson_encoding),
-        )
+        if dict(reference_layout_metadata) != dict(layout_metadata):
+            layout_metadata = dict(layout_metadata)
+            layout_metadata["reference_layout_metadata"] = dict(reference_layout_metadata)
+        final_illegal = float(max(0.0, 1.0 - float(final_legal)))
+        reference_illegal = float(max(0.0, 1.0 - float(reference_legal)))
     except Exception as exc:
         adapt_payload["boson_subspace_diagnostics"] = {
-            "diagnostic_version": "boson_chain_legal_subspace_v1",
+            "diagnostic_version": "boson_codeword_legal_subspace_v2",
             "available": False,
             "error": str(exc),
         }
         return
     adapt_payload["boson_subspace_diagnostics"] = {
-        "diagnostic_version": "boson_chain_legal_subspace_v1",
+        "diagnostic_version": "boson_codeword_legal_subspace_v2",
         "available": True,
-        "problem": str(problem_key),
+        "problem": problem,
         "num_sites": int(num_sites),
         "n_ph_max": int(n_ph_max),
         "boson_encoding": str(boson_encoding),
+        **dict(layout_metadata),
         "reference_legal_probability": float(reference_legal),
         "reference_illegal_probability": float(reference_illegal),
         "final_legal_probability": float(final_legal),

@@ -34,6 +34,11 @@ class SimpleScoreConfig:
     lambda_measure: float = 0.02
     lambda_leak: float = 0.0
     z_alpha: float = 0.0
+    rho: float = 0.25
+    metric_floor: float = 1e-12
+    hardware_resolution_mode: str = "ideal"
+    manual_b_g_hw: float = 0.0
+    manual_b_g_drift: float = 0.0
     wD: float = 0.0
     wG: float = 0.0
     wC: float = 0.0
@@ -120,13 +125,16 @@ class FullScoreConfig:
     burden_floor: float = 0.25
     score_version: str = "full_v2"
     phase2_novelty_mode: str = "collective_span_v1"
+    hardware_resolution_mode: str = "ideal"
+    manual_b_g_hw: float = 0.0
+    manual_b_g_drift: float = 0.0
 
 
 PHASE2_NOVELTY_COLLECTIVE_SPAN_V1 = "collective_span_v1"
 PHASE2_NOVELTY_LEGACY_PAIRWISE_V1 = "legacy_pairwise_v1"
 PHASE2_CANONICAL_RAW_SCORE_FORMULA = "DeltaE_TR_raw * N2 / (1 + K2)"
-PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA = "DeltaE_TR_raw * confidence_factor * N2_pairwise / (1 + K2)"
-PHASE3_CANONICAL_SCORE_FORMULA = "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA = "DeltaE_TR_raw * N2_pairwise / (1 + K2)"
+PHASE3_CANONICAL_SCORE_FORMULA = "DeltaE_TR * N3 / (1 + K3)"
 PHASE3_AUXILIARY_SCORE_TIE_BREAK_ONLY = "tie_break_only"
 PHASE3_AUXILIARY_SCORE_ABLATION_ADDITIVE = "ablation_additive"
 
@@ -551,7 +559,23 @@ def simple_v1_score(
         + float(cfg.lambda_leak) * leakage_penalty
     )
     denom = max(float(cfg.burden_floor), float(1.0 + burden_total))
-    return float(float(feat.g_abs) / float(denom))
+    F_raw = float(
+        max(
+            float(max(0.0, getattr(cfg, "metric_floor", 0.0))),
+            float(max(0.0, feat.metric_proxy)),
+            float(max(0.0, feat.F_metric)),
+        )
+    )
+    g_hw_lcb = float(_selector_gradient_lcb(feat, cfg))
+    delta_e_tr_hw = float(
+        trust_region_drop(
+            g_hw_lcb,
+            float(cfg.lambda_F) * float(F_raw),
+            float(F_raw),
+            float(getattr(cfg, "rho", 0.25)),
+        )
+    )
+    return float(float(delta_e_tr_hw) / float(denom))
 
 
 def normalize_signed(value: float, ref: float) -> float:
@@ -748,6 +772,115 @@ def _phase_confidence_factor(
     return _clip01(1.0 - float(z_alpha) * float(max(0.0, sigma_hat)) / denom)
 
 
+def _gradient_resolution_components(
+    *,
+    g_abs: float,
+    sigma_hat: float,
+    z_alpha: float,
+    hardware_resolution_mode: str,
+    manual_b_g_hw: float,
+    manual_b_g_drift: float,
+) -> dict[str, float | str]:
+    """Return Unit-1A hardware-resolution gradient telemetry.
+
+    ``g_lcb`` remains legacy shot-only telemetry. Selector math uses
+    ``g_hw_lcb = max(|g| - (z*sigma + b_hw + b_drift), 0)``.
+    """
+    mode = str(hardware_resolution_mode or "ideal").strip().lower()
+    if mode not in {"ideal", "manual"}:
+        raise ValueError("hardware_resolution_mode must be one of {'ideal','manual'}.")
+    b_hw = float(manual_b_g_hw)
+    b_drift = float(manual_b_g_drift)
+    if not math.isfinite(b_hw) or b_hw < 0.0:
+        raise ValueError("gradient hardware floor must be finite and nonnegative.")
+    if not math.isfinite(b_drift) or b_drift < 0.0:
+        raise ValueError("gradient drift floor must be finite and nonnegative.")
+    if mode == "ideal":
+        if b_hw != 0.0 or b_drift != 0.0:
+            raise ValueError("ideal hardware_resolution_mode requires zero gradient hardware/drift floors.")
+        source = "ideal_zero_floors"
+        b_hw = 0.0
+        b_drift = 0.0
+    else:
+        source = "manual_scalar_floors"
+    epsilon_g_shot = float(max(0.0, float(z_alpha)) * float(max(0.0, sigma_hat)))
+    epsilon_g_res = float(epsilon_g_shot + b_hw + b_drift)
+    g_hw_lcb = float(max(float(g_abs) - float(epsilon_g_res), 0.0))
+    g_lcb_legacy_shot = float(max(float(g_abs) - float(epsilon_g_shot), 0.0))
+    return {
+        "epsilon_g_shot": float(epsilon_g_shot),
+        "b_g_hw": float(b_hw),
+        "b_g_drift": float(b_drift),
+        "epsilon_g_res": float(epsilon_g_res),
+        "g_hw_lcb": float(g_hw_lcb),
+        "g_lcb_legacy_shot": float(g_lcb_legacy_shot),
+        "hardware_resolution_mode": str(mode),
+        "hardware_resolution_source": str(source),
+    }
+
+
+def _feature_has_unit1a_resolution(feat: CandidateFeatures) -> bool:
+    return bool(
+        float(getattr(feat, "epsilon_g_shot", 0.0) or 0.0) > 0.0
+        or float(getattr(feat, "epsilon_g_res", 0.0) or 0.0) > 0.0
+        or float(getattr(feat, "b_g_hw", 0.0) or 0.0) > 0.0
+        or float(getattr(feat, "b_g_drift", 0.0) or 0.0) > 0.0
+        or float(getattr(feat, "g_lcb_legacy_shot", 0.0) or 0.0) > 0.0
+        or str(getattr(feat, "hardware_resolution_source", "legacy_unset")) not in {"", "legacy_unset"}
+    )
+
+
+def _selector_gradient_resolution(
+    feat: CandidateFeatures,
+    cfg: SimpleScoreConfig | FullScoreConfig | None = None,
+) -> dict[str, float | str]:
+    """Selector-facing Unit-1A resolution with config-aware legacy fallback."""
+    if cfg is not None:
+        return _gradient_resolution_components(
+            g_abs=float(feat.g_abs),
+            sigma_hat=float(max(0.0, feat.sigma_hat)),
+            z_alpha=float(getattr(cfg, "z_alpha", 0.0)),
+            hardware_resolution_mode=str(getattr(cfg, "hardware_resolution_mode", "ideal")),
+            manual_b_g_hw=float(getattr(cfg, "manual_b_g_hw", 0.0)),
+            manual_b_g_drift=float(getattr(cfg, "manual_b_g_drift", 0.0)),
+        )
+    if _feature_has_unit1a_resolution(feat):
+        return {
+            "epsilon_g_shot": float(max(0.0, float(getattr(feat, "epsilon_g_shot", 0.0) or 0.0))),
+            "b_g_hw": float(max(0.0, float(getattr(feat, "b_g_hw", 0.0) or 0.0))),
+            "b_g_drift": float(max(0.0, float(getattr(feat, "b_g_drift", 0.0) or 0.0))),
+            "epsilon_g_res": float(max(0.0, float(getattr(feat, "epsilon_g_res", 0.0) or 0.0))),
+            "g_hw_lcb": float(max(0.0, float(getattr(feat, "g_hw_lcb", 0.0) or 0.0))),
+            "g_lcb_legacy_shot": float(max(0.0, float(getattr(feat, "g_lcb_legacy_shot", getattr(feat, "g_lcb", 0.0)) or 0.0))),
+            "hardware_resolution_mode": str(getattr(feat, "hardware_resolution_mode", "ideal") or "ideal"),
+            "hardware_resolution_source": str(getattr(feat, "hardware_resolution_source", "legacy_unset") or "legacy_unset"),
+        }
+    legacy_lcb = float(max(0.0, float(getattr(feat, "g_lcb", 0.0) or 0.0)))
+    return {
+        "epsilon_g_shot": 0.0,
+        "b_g_hw": 0.0,
+        "b_g_drift": 0.0,
+        "epsilon_g_res": 0.0,
+        "g_hw_lcb": float(legacy_lcb),
+        "g_lcb_legacy_shot": float(legacy_lcb),
+        "hardware_resolution_mode": "legacy",
+        "hardware_resolution_source": "legacy_feature_fallback",
+    }
+
+
+def _selector_gradient_lcb(
+    feat: CandidateFeatures,
+    cfg: SimpleScoreConfig | FullScoreConfig | None = None,
+) -> float:
+    """Selector-facing lower-confidence gradient with config-aware legacy fallback.
+
+    When a scoring config is provided, direct/full scoring APIs apply its
+    current hardware-resolution mode and floors even to old/directly
+    constructed feature snapshots.
+    """
+    return float(_selector_gradient_resolution(feat, cfg).get("g_hw_lcb", 0.0))
+
+
 def _novelty_disabled(cfg: FullScoreConfig, phase: str) -> bool:
     mode = str(getattr(cfg, "novelty_ablation_mode", "off")).strip().lower()
     phase_key = str(phase).strip().lower()
@@ -822,14 +955,15 @@ def phase2_raw_geometry_score(
     formula = PHASE2_CANONICAL_RAW_SCORE_FORMULA
     novelty_source = PHASE2_NOVELTY_COLLECTIVE_SPAN_V1
 
+    g_hw_lcb = float(_selector_gradient_lcb(feat, cfg))
     if mode == PHASE2_NOVELTY_LEGACY_PAIRWISE_V1:
         raw_novelty = pairwise_novelty
-        trust_gain = float(trust_region_drop(float(feat.g_lcb), float(max(0.0, h_raw)), F_safe_legacy, float(cfg.rho)))
-        confidence_applied = True
+        trust_gain = float(trust_region_drop(g_hw_lcb, float(max(0.0, h_raw)), F_safe_legacy, float(cfg.rho)))
+        confidence_applied = False
         formula = PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA
         novelty_source = PHASE2_NOVELTY_LEGACY_PAIRWISE_V1
     else:
-        trust_gain = float(trust_region_drop(float(feat.g_lcb), float(max(0.0, h_raw)), F_eff, float(cfg.rho)))
+        trust_gain = float(trust_region_drop(g_hw_lcb, float(max(0.0, h_raw)), F_eff, float(cfg.rho)))
         raw_novelty = 1.0
         if malformed_input_reason is not None:
             fallback_reason = str(malformed_input_reason)
@@ -870,10 +1004,8 @@ def phase2_raw_geometry_score(
 
     if _novelty_disabled(cfg, "phase2"):
         raw_novelty = 1.0
-    score_multiplier = float(confidence) if bool(confidence_applied) else 1.0
     score = float(
         trust_gain
-        * score_multiplier
         * float(raw_novelty)
         / max(burden_total, float(cfg.cheap_score_eps))
     )
@@ -891,6 +1023,7 @@ def phase2_raw_geometry_score(
         "phase2_confidence_applied": bool(confidence_applied),
         "phase2_raw_score_formula": str(formula),
         "phase2_raw_trust_gain": float(trust_gain),
+        "phase2_g_hw_lcb": float(g_hw_lcb),
         "phase2_burden_total": float(burden_total),
         "phase2_raw_score": float(score),
     }
@@ -977,13 +1110,13 @@ def phase3_cheap_ratio_v1(
     if not bool(feat.compile_gate_open):
         return {**base_payload, "cheap_score": float("-inf")}
 
-    g_lcb = float(max(0.0, feat.g_lcb))
-    if g_lcb <= 0.0 or cheap_metric_proxy <= 0.0:
+    g_hw_lcb = float(_selector_gradient_lcb(feat, cfg))
+    if g_hw_lcb <= 0.0 or cheap_metric_proxy <= 0.0:
         return {**base_payload, "cheap_score": 0.0}
 
     lambda_F_eff = float(max(float(cfg.lambda_F), float(cfg.cheap_score_eps)))
     cheap_benefit_proxy = float(
-        float(g_lcb) * float(g_lcb) / (2.0 * float(lambda_F_eff) * float(cheap_metric_proxy))
+        float(g_hw_lcb) * float(g_hw_lcb) / (2.0 * float(lambda_F_eff) * float(cheap_metric_proxy))
     )
     cheap_score = float(
         float(cheap_benefit_proxy)
@@ -1019,7 +1152,7 @@ def phase3_canonical_score_components(
 
     Canonical static Phase3 scoring is physics-first:
 
-        S3_primary = DeltaE_TR * confidence_factor * N3 / (1 + K3)
+        S3_primary = DeltaE_TR * N3 / (1 + K3)
 
     In this repo ``_cheap_burden_total()`` already returns the full
     ``1 + K3`` denominator, so this helper never adds another leading one.
@@ -1036,6 +1169,8 @@ def phase3_canonical_score_components(
         float(feat.sigma_hat),
         z_alpha=float(cfg.z_alpha),
     )
+    gradient_resolution = _selector_gradient_resolution(feat, cfg)
+    g_hw_lcb = float(gradient_resolution.get("g_hw_lcb", 0.0))
     base: dict[str, Any] = {
         "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
         "phase3_canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
@@ -1045,6 +1180,14 @@ def phase3_canonical_score_components(
         "phase3_confidence_factor": float(confidence),
         "delta_e_tr": 0.0,
         "DeltaE_TR": 0.0,
+        "epsilon_g_shot": float(gradient_resolution.get("epsilon_g_shot", 0.0)),
+        "b_g_hw": float(gradient_resolution.get("b_g_hw", 0.0)),
+        "b_g_drift": float(gradient_resolution.get("b_g_drift", 0.0)),
+        "epsilon_g_res": float(gradient_resolution.get("epsilon_g_res", 0.0)),
+        "g_hw_lcb": float(g_hw_lcb),
+        "g_lcb_legacy_shot": float(gradient_resolution.get("g_lcb_legacy_shot", 0.0)),
+        "hardware_resolution_mode": str(gradient_resolution.get("hardware_resolution_mode", "ideal")),
+        "hardware_resolution_source": str(gradient_resolution.get("hardware_resolution_source", "legacy_unset")),
         "N3": 0.0,
         "n3": 0.0,
         "K3": float(denominator - 1.0),
@@ -1088,8 +1231,7 @@ def phase3_canonical_score_components(
             "block_reason": "leakage_cap",
         }
 
-    g_lcb = max(float(feat.g_abs) - float(cfg.z_alpha) * float(max(0.0, feat.sigma_hat)), 0.0)
-    if g_lcb <= 0.0:
+    if g_hw_lcb <= 0.0:
         return {
             **base,
             "fallback_mode": "nonpositive_gradient",
@@ -1154,7 +1296,7 @@ def phase3_canonical_score_components(
                 )
             )
 
-    delta_e = float(trust_region_drop(g_lcb, float(max(0.0, h_eff)), F_red, float(cfg.rho)))
+    delta_e = float(trust_region_drop(g_hw_lcb, float(max(0.0, h_eff)), F_red, float(cfg.rho)))
     if delta_e <= 0.0:
         return {
             **base,
@@ -1168,7 +1310,6 @@ def phase3_canonical_score_components(
     leakage_factor = float(math.exp(-float(cfg.eta_L) * float(feat.leakage_penalty)))
     primary_score = float(
         float(delta_e)
-        * float(confidence)
         * float(novelty_factor)
         / max(float(denominator), float(cfg.cheap_score_eps))
     )
@@ -1176,6 +1317,7 @@ def phase3_canonical_score_components(
         **base,
         "delta_e_tr": float(delta_e),
         "DeltaE_TR": float(delta_e),
+        "g_hw_lcb": float(g_hw_lcb),
         "N3": float(novelty_factor),
         "n3": float(novelty_factor),
         "leakage_factor": float(leakage_factor),
@@ -1258,18 +1400,56 @@ def rescore_candidate_feature(
         if feat.phase2_raw_score is not None
         else None
     )
-    if raw_score_value is None and feat.phase2_raw_trust_gain is not None and feat.phase2_raw_novelty is not None:
-        phase2_formula = str(
-            getattr(feat, "phase2_raw_score_formula", PHASE2_CANONICAL_RAW_SCORE_FORMULA)
+    raw_trust_gain_for_cfg: float | None = None
+    stored_phase2_formula = str(getattr(feat, "phase2_raw_score_formula", "") or "").strip()
+    stored_formula_is_stale = bool(
+        stored_phase2_formula == ""
+        or "confidence_factor" in stored_phase2_formula
+        or stored_phase2_formula
+        not in {PHASE2_CANONICAL_RAW_SCORE_FORMULA, PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA}
+    )
+    feature_lacks_unit1a_resolution = not _feature_has_unit1a_resolution(feat)
+    selector_policy_indicates_hw = bool(
+        str(getattr(feat, "phase3_selector_policy", "")).strip().lower() == "hardware_resolvable_v1"
+        or str(getattr(feat, "phase3_score_policy", "")).strip().lower() == "hardware_resolvable_v1"
+    )
+    raw_resolution_cfg_forces_recompute = bool(
+        str(getattr(cfg, "hardware_resolution_mode", "ideal")).strip().lower() != "ideal"
+        or float(getattr(cfg, "manual_b_g_hw", 0.0)) != 0.0
+        or float(getattr(cfg, "manual_b_g_drift", 0.0)) != 0.0
+        or stored_formula_is_stale
+        or feature_lacks_unit1a_resolution
+        or selector_policy_indicates_hw
+    )
+    if raw_resolution_cfg_forces_recompute:
+        raw_score_value = None
+        raw_score_available = False
+    if raw_resolution_cfg_forces_recompute and feat.phase2_raw_F_effective is not None:
+        F_raw_eff = float(max(float(feat.phase2_raw_F_effective), float(cfg.metric_floor), 0.0))
+        h_raw_eff = float(
+            feat.h_hat
+            if feat.h_hat is not None
+            else float(cfg.lambda_F) * float(F_raw_eff)
         )
-        phase2_mode = str(getattr(feat, "phase2_novelty_mode", PHASE2_NOVELTY_COLLECTIVE_SPAN_V1))
-        apply_phase2_confidence = bool(getattr(feat, "phase2_confidence_applied", False)) or (
-            phase2_mode == PHASE2_NOVELTY_LEGACY_PAIRWISE_V1
-            or phase2_formula == PHASE2_LEGACY_PAIRWISE_SCORE_FORMULA
+        raw_trust_gain_for_cfg = float(
+            trust_region_drop(
+                float(_selector_gradient_lcb(feat, cfg)),
+                float(max(0.0, h_raw_eff)),
+                float(F_raw_eff),
+                float(cfg.rho),
+            )
         )
+    if raw_trust_gain_for_cfg is not None and feat.phase2_raw_novelty is not None:
+        raw_score_value = float(
+            float(raw_trust_gain_for_cfg)
+            * float(max(0.0, feat.phase2_raw_novelty))
+            / max(raw_burden_total, float(cfg.cheap_score_eps))
+        )
+        raw_score_available = True
+        raw_score_recomputed = True
+    elif raw_score_value is None and feat.phase2_raw_trust_gain is not None and feat.phase2_raw_novelty is not None:
         raw_score_value = float(
             float(feat.phase2_raw_trust_gain)
-            * (float(confidence) if bool(apply_phase2_confidence) else 1.0)
             * float(max(0.0, feat.phase2_raw_novelty))
             / max(raw_burden_total, float(cfg.cheap_score_eps))
         )
@@ -1293,6 +1473,10 @@ def rescore_candidate_feature(
         ),
         "phase3_canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
         "phase2_raw_score": (None if raw_score_value is None else float(raw_score_value)),
+        "phase2_raw_trust_gain": (
+            None if raw_trust_gain_for_cfg is None else float(raw_trust_gain_for_cfg)
+        ),
+        "phase2_g_hw_lcb": float(_selector_gradient_lcb(feat, cfg)),
         "phase2_raw_available": bool(raw_score_available),
         "phase2_raw_recomputed": bool(raw_score_recomputed),
         "phase2_burden_total": float(raw_burden_total),
@@ -2054,6 +2238,7 @@ def build_full_candidate_features(
         **dict(feat.phase_score_components),
         "phase2_raw_score": float(feat.phase2_raw_score or 0.0),
         "phase2_raw_trust_gain": float(feat.phase2_raw_trust_gain or 0.0),
+        "phase2_g_hw_lcb": float(raw_geometry.get("phase2_g_hw_lcb", _selector_gradient_lcb(feat, cfg))),
         "phase2_raw_novelty": float(feat.phase2_raw_novelty or 0.0),
         "phase2_span_projection_z": float(feat.phase2_span_projection_z or 0.0),
         "phase2_raw_F_effective": float(feat.phase2_raw_F_effective or 0.0),
@@ -2063,6 +2248,7 @@ def build_full_candidate_features(
         "phase3_reduced_novelty": float(feat.novelty if feat.novelty is not None else 1.0),
         "phase3_delta_e_tr": float(canonical_components.get("delta_e_tr", 0.0)),
         "DeltaE_TR": float(canonical_components.get("DeltaE_TR", 0.0)),
+        "phase3_g_hw_lcb": float(canonical_components.get("g_hw_lcb", _selector_gradient_lcb(feat, cfg))),
         "phase3_confidence_factor": float(canonical_components.get("confidence_factor", 1.0)),
         "confidence_factor": float(canonical_components.get("confidence_factor", 1.0)),
         "phase3_N3": float(canonical_components.get("N3", 0.0)),
@@ -2448,12 +2634,7 @@ def _batch_geometry_summary(
                     "candidate_tangent": np.asarray(novelty_info.get("candidate_tangent"), dtype=complex).reshape(-1),
                     "q_vec": np.asarray(novelty_info.get("q_window", []), dtype=float).reshape(-1),
                     "h_eff": float(curvature_info.get("h_eff", 0.0)),
-                    "g_lcb": float(
-                        max(
-                            float(feat.g_abs) - float(cfg.z_alpha) * float(max(0.0, feat.sigma_hat)),
-                            0.0,
-                        )
-                    ),
+                    "g_hw_lcb": float(_selector_gradient_lcb(feat, cfg)),
                 },
             )
         )
@@ -2490,7 +2671,7 @@ def _batch_geometry_summary(
             "rank_floor": float(rank_floor),
             "common_window_indices": [int(x) for x in common_window],
         }
-    g_vec = np.asarray([float(item[2]["g_lcb"]) for item in prepared], dtype=float)
+    g_vec = np.asarray([float(item[2]["g_hw_lcb"]) for item in prepared], dtype=float)
     joint_gain, alpha = _solve_joint_trust_region_gain(
         g_vec=g_vec,
         G_mat=G,
@@ -3216,10 +3397,20 @@ def build_candidate_features(
     controller_snapshot: Mapping[str, Any] | None = None,
 ) -> CandidateFeatures:
     """Built-in math expression:
-    g_lcb = max(|g| - z_alpha * sigma_hat, 0)
+    g_hw_lcb = max(|g| - (z_alpha * sigma_hat + b_g_hw + b_g_drift), 0)
     """
     g_abs = float(abs(float(gradient_signed)))
-    g_lcb = max(g_abs - float(cfg.z_alpha) * float(max(0.0, sigma_hat)), 0.0)
+    sigma_hat_nonnegative = float(max(0.0, sigma_hat))
+    resolution = _gradient_resolution_components(
+        g_abs=float(g_abs),
+        sigma_hat=float(sigma_hat_nonnegative),
+        z_alpha=float(cfg.z_alpha),
+        hardware_resolution_mode=str(getattr(cfg, "hardware_resolution_mode", "ideal")),
+        manual_b_g_hw=float(getattr(cfg, "manual_b_g_hw", 0.0)),
+        manual_b_g_drift=float(getattr(cfg, "manual_b_g_drift", 0.0)),
+    )
+    g_lcb = float(resolution["g_lcb_legacy_shot"])
+    g_hw_lcb = float(resolution["g_hw_lcb"])
     remaining_eval_proxy = remaining_evaluations_proxy(
         current_depth=current_depth,
         max_depth=max_depth,
@@ -3273,7 +3464,15 @@ def build_candidate_features(
         g_signed=float(gradient_signed),
         g_abs=float(g_abs),
         g_lcb=float(g_lcb),
-        sigma_hat=float(max(0.0, sigma_hat)),
+        sigma_hat=float(sigma_hat_nonnegative),
+        epsilon_g_shot=float(resolution["epsilon_g_shot"]),
+        b_g_hw=float(resolution["b_g_hw"]),
+        b_g_drift=float(resolution["b_g_drift"]),
+        epsilon_g_res=float(resolution["epsilon_g_res"]),
+        g_hw_lcb=float(g_hw_lcb),
+        g_lcb_legacy_shot=float(resolution["g_lcb_legacy_shot"]),
+        hardware_resolution_mode=str(resolution["hardware_resolution_mode"]),
+        hardware_resolution_source=str(resolution["hardware_resolution_source"]),
         F_metric=float(max(0.0, metric_proxy)),
         metric_proxy=float(max(0.0, metric_proxy)),
         novelty=None,
@@ -3432,8 +3631,29 @@ def build_candidate_features(
             + float(cfg.lambda_leak) * float(max(0.0, leakage_penalty))
         ),
     }
+    phase1_F_raw = float(
+        max(
+            float(max(0.0, getattr(cfg, "metric_floor", 0.0))),
+            float(max(0.0, float(metric_proxy))),
+        )
+    )
+    phase1_delta_e_tr_hw = float(
+        trust_region_drop(
+            float(g_hw_lcb),
+            float(cfg.lambda_F) * float(phase1_F_raw),
+            float(phase1_F_raw),
+            float(getattr(cfg, "rho", 0.25)),
+        )
+    )
     phase_score_components = {
         "phase1_gradient_abs": float(g_abs),
+        "epsilon_g_shot": float(resolution["epsilon_g_shot"]),
+        "b_g_hw": float(resolution["b_g_hw"]),
+        "b_g_drift": float(resolution["b_g_drift"]),
+        "epsilon_g_res": float(resolution["epsilon_g_res"]),
+        "g_hw_lcb": float(g_hw_lcb),
+        "g_lcb_legacy_shot": float(resolution["g_lcb_legacy_shot"]),
+        "phase1_DeltaE1_TR_hw": float(phase1_delta_e_tr_hw),
         "phase1_score": float(score),
     }
     feat = _replace_feature(
@@ -3442,7 +3662,7 @@ def build_candidate_features(
         cheap_score=float(score),
         cheap_score_version=str(cfg.score_version),
         cheap_metric_proxy=float(max(0.0, metric_proxy)),
-        cheap_benefit_proxy=float(g_abs),
+        cheap_benefit_proxy=float(phase1_delta_e_tr_hw),
         cheap_burden_total=float(1.0 + float(phase_cost_components["burden_total"])),
         phase_score_components=dict(phase_score_components),
         phase_cost_components=dict(phase_cost_components),

@@ -264,7 +264,7 @@ def test_backend_compile_gate_closed_blocks_simple_and_full_scores() -> None:
     assert fallback == "compile_gate_closed"
 
 
-def test_simple_v1_uses_g_abs_not_g_lcb_for_ranking() -> None:
+def test_simple_v1_uses_g_hw_lcb_for_ranking() -> None:
     cfg = SimpleScoreConfig(lambda_F=0.0, lambda_compile=0.0, lambda_measure=0.0, lambda_leak=0.0, z_alpha=10.0)
     oracle = Phase1CompileCostOracle()
     meas = MeasurementCacheAudit()
@@ -279,7 +279,7 @@ def test_simple_v1_uses_g_abs_not_g_lcb_for_ranking() -> None:
         append_position=0,
         positions_considered=[0],
         gradient_signed=0.4,
-        metric_proxy=0.0,
+        metric_proxy=1.0,
         sigma_hat=0.03,
         refit_window_indices=[0],
         compile_cost=cost,
@@ -292,7 +292,96 @@ def test_simple_v1_uses_g_abs_not_g_lcb_for_ranking() -> None:
         cfg=cfg,
     )
     assert float(feat.g_lcb) == pytest.approx(0.1)
-    assert float(feat.simple_score or 0.0) == pytest.approx(0.4)
+    assert float(feat.g_lcb_legacy_shot) == pytest.approx(0.1)
+    assert float(feat.g_hw_lcb) == pytest.approx(0.1)
+    assert float(feat.epsilon_g_shot) == pytest.approx(0.3)
+    assert float(feat.epsilon_g_res) == pytest.approx(0.3)
+    assert str(feat.hardware_resolution_mode) == "ideal"
+    assert float(feat.simple_score or 0.0) == pytest.approx(0.025)
+
+
+def test_simple_v1_metric_floor_scores_zero_metric_records() -> None:
+    cfg = SimpleScoreConfig(
+        lambda_F=1.0,
+        lambda_compile=0.0,
+        lambda_measure=0.0,
+        lambda_leak=0.0,
+        z_alpha=0.0,
+        metric_floor=1.0,
+    )
+    oracle = Phase1CompileCostOracle()
+    meas = MeasurementCacheAudit()
+    cost = oracle.estimate(candidate_term_count=1, position_id=0, append_position=0, refit_active_count=1)
+    feat = build_candidate_features(
+        stage_name="core",
+        candidate_label="zero_metric",
+        candidate_family="core",
+        candidate_pool_index=0,
+        position_id=0,
+        append_position=0,
+        positions_considered=[0],
+        gradient_signed=0.4,
+        metric_proxy=0.0,
+        sigma_hat=0.0,
+        refit_window_indices=[0],
+        compile_cost=cost,
+        measurement_stats=meas.estimate(["x"]),
+        leakage_penalty=0.0,
+        stage_gate_open=True,
+        leakage_gate_open=True,
+        trough_probe_triggered=False,
+        trough_detected=False,
+        cfg=cfg,
+    )
+    expected_delta = trust_region_drop(float(feat.g_hw_lcb), 1.0, 1.0, 0.25)
+    assert expected_delta > 0.0
+    assert float(feat.simple_score or 0.0) == pytest.approx(expected_delta)
+    assert float(feat.phase_score_components["phase1_DeltaE1_TR_hw"]) == pytest.approx(expected_delta)
+    assert float(feat.cheap_benefit_proxy or 0.0) == pytest.approx(expected_delta)
+
+
+def test_manual_gradient_floor_reduces_hw_lcb_but_preserves_legacy_shot_lcb() -> None:
+    cfg = SimpleScoreConfig(
+        lambda_F=0.0,
+        lambda_compile=0.0,
+        lambda_measure=0.0,
+        lambda_leak=0.0,
+        z_alpha=10.0,
+        hardware_resolution_mode="manual",
+        manual_b_g_hw=0.2,
+        manual_b_g_drift=0.0,
+    )
+    oracle = Phase1CompileCostOracle()
+    meas = MeasurementCacheAudit()
+    cost = oracle.estimate(candidate_term_count=1, position_id=0, append_position=0, refit_active_count=1)
+    feat = build_candidate_features(
+        stage_name="core",
+        candidate_label="a",
+        candidate_family="core",
+        candidate_pool_index=0,
+        position_id=0,
+        append_position=0,
+        positions_considered=[0],
+        gradient_signed=0.4,
+        metric_proxy=1.0,
+        sigma_hat=0.03,
+        refit_window_indices=[0],
+        compile_cost=cost,
+        measurement_stats=meas.estimate(["x"]),
+        leakage_penalty=0.0,
+        stage_gate_open=True,
+        leakage_gate_open=True,
+        trough_probe_triggered=False,
+        trough_detected=False,
+        cfg=cfg,
+    )
+    assert float(feat.g_lcb) == pytest.approx(0.1)
+    assert float(feat.g_lcb_legacy_shot) == pytest.approx(0.1)
+    assert float(feat.b_g_hw) == pytest.approx(0.2)
+    assert float(feat.epsilon_g_res) == pytest.approx(0.5)
+    assert float(feat.g_hw_lcb) == pytest.approx(0.0)
+    assert float(feat.simple_score or 0.0) == pytest.approx(0.0)
+    assert str(feat.hardware_resolution_source) == "manual_scalar_floors"
 
 
 def test_measurement_cache_reuse_accounting() -> None:
@@ -458,10 +547,99 @@ def test_phase2_legacy_pairwise_mode_remains_explicit_archival_route() -> None:
 
     assert raw["phase2_novelty_mode"] == "legacy_pairwise_v1"
     assert raw["phase2_novelty_source"] == "legacy_pairwise_v1"
-    assert raw["phase2_confidence_applied"] is True
-    assert raw["phase2_raw_score_formula"] == "DeltaE_TR_raw * confidence_factor * N2_pairwise / (1 + K2)"
+    assert raw["phase2_confidence_applied"] is False
+    assert raw["phase2_raw_score_formula"] == "DeltaE_TR_raw * N2_pairwise / (1 + K2)"
     assert raw["phase2_raw_novelty"] == pytest.approx(1.0 - 1.0 / np.sqrt(2.0))
     assert raw["confidence_factor"] == pytest.approx(0.75)
+    expected = (
+        float(raw["phase2_raw_trust_gain"])
+        * float(raw["phase2_raw_novelty"])
+        / float(raw["phase2_burden_total"])
+    )
+    assert float(raw["phase2_raw_score"]) == pytest.approx(expected)
+
+
+def test_full_scoring_manual_floors_apply_to_legacy_direct_features() -> None:
+    feat = replace(
+        _phase2_raw_base_feature(),
+        g_lcb=2.0,
+        epsilon_g_shot=0.0,
+        b_g_hw=0.0,
+        b_g_drift=0.0,
+        epsilon_g_res=0.0,
+        g_hw_lcb=0.0,
+        g_lcb_legacy_shot=0.0,
+        hardware_resolution_mode="ideal",
+        hardware_resolution_source="legacy_unset",
+        F_metric=2.0,
+        metric_proxy=2.0,
+        F_raw=2.0,
+        F_red=2.0,
+        h_eff=0.0,
+        h_hat=0.0,
+        novelty=1.0,
+        phase2_raw_F_effective=2.0,
+        phase2_raw_trust_gain=99.0,
+        phase2_raw_novelty=1.0,
+        phase2_raw_score=99.0,
+        phase2_burden_total=1.0,
+    )
+    cfg = FullScoreConfig(
+        hardware_resolution_mode="manual",
+        manual_b_g_hw=3.0,
+        manual_b_g_drift=0.0,
+        z_alpha=0.0,
+        wD=0.0,
+        wG=0.0,
+        wC=0.0,
+        wP=0.0,
+        wc=0.0,
+    )
+
+    raw = scoring_mod.phase2_raw_geometry_score(
+        feat,
+        F_raw=2.0,
+        h_raw=0.0,
+        q_window=[],
+        Q_window=np.zeros((0, 0)),
+        cfg=cfg,
+    )
+    comps = phase3_canonical_score_components(feat, cfg)
+    rescored = scoring_mod.rescore_candidate_feature(feat, cfg, selector_geometry_mode="raw_exact")
+
+    assert raw["phase2_g_hw_lcb"] == pytest.approx(0.0)
+    assert raw["phase2_raw_score"] == pytest.approx(0.0)
+    assert comps["fallback_mode"] == "nonpositive_gradient"
+    assert comps["g_hw_lcb"] == pytest.approx(0.0)
+    assert comps["epsilon_g_res"] == pytest.approx(3.0)
+    assert comps["hardware_resolution_source"] == "manual_scalar_floors"
+    assert rescored["phase2_raw_recomputed"] is True
+    assert rescored["phase2_raw_trust_gain"] == pytest.approx(0.0)
+    assert rescored["phase2_raw_score"] == pytest.approx(0.0)
+    assert rescored["selector_score"] == pytest.approx(0.0)
+
+
+def test_hardware_resolution_config_validation_rejects_bad_floors() -> None:
+    feat = _phase2_raw_base_feature()
+    with pytest.raises(ValueError, match="ideal hardware_resolution_mode requires zero"):
+        scoring_mod.phase2_raw_geometry_score(
+            feat,
+            F_raw=2.0,
+            h_raw=0.0,
+            q_window=[],
+            Q_window=np.zeros((0, 0)),
+            cfg=FullScoreConfig(hardware_resolution_mode="ideal", manual_b_g_hw=0.1),
+        )
+    with pytest.raises(ValueError, match="nonnegative"):
+        phase3_canonical_score_components(
+            feat,
+            FullScoreConfig(hardware_resolution_mode="manual", manual_b_g_hw=-0.1),
+        )
+    with pytest.raises(ValueError, match="finite"):
+        phase3_canonical_score_components(
+            feat,
+            FullScoreConfig(hardware_resolution_mode="manual", manual_b_g_drift=float("inf")),
+        )
 
 
 def test_phase2_collective_span_empty_window_is_canonical_not_fallback() -> None:
@@ -543,6 +721,8 @@ def test_rescore_candidate_feature_does_not_apply_phase2_confidence_to_canonical
         phase2_novelty_mode="collective_span_v1",
         phase2_confidence_applied=False,
         phase2_raw_score_formula="DeltaE_TR_raw * N2 / (1 + K2)",
+        phase3_selector_policy="legacy_phase3_v1",
+        phase3_score_policy="legacy_phase3_v1",
     )
 
     rescored = scoring_mod.rescore_candidate_feature(feat, cfg, selector_geometry_mode="raw_exact")
@@ -563,6 +743,9 @@ def test_rescore_candidate_feature_preserves_existing_phase2_raw_score() -> None
         phase2_burden_total=2.0,
         phase2_novelty_mode="collective_span_v1",
         phase2_confidence_applied=False,
+        phase2_raw_score_formula="DeltaE_TR_raw * N2 / (1 + K2)",
+        phase3_selector_policy="legacy_phase3_v1",
+        phase3_score_policy="legacy_phase3_v1",
     )
 
     rescored = scoring_mod.rescore_candidate_feature(feat, cfg, selector_geometry_mode="raw_exact")
@@ -570,6 +753,45 @@ def test_rescore_candidate_feature_preserves_existing_phase2_raw_score() -> None
     assert rescored["phase2_raw_recomputed"] is False
     assert rescored["phase2_raw_score"] == pytest.approx(123.0)
     assert rescored["selector_score"] == pytest.approx(123.0)
+
+
+def test_rescore_candidate_feature_invalidates_stale_confidence_raw_score_when_hw_lcb_zero() -> None:
+    cfg = FullScoreConfig(phase2_novelty_mode="collective_span_v1", z_alpha=1.0)
+    feat = replace(
+        _phase2_raw_base_feature(sigma_hat=1.0),
+        g_signed=0.2,
+        g_abs=0.2,
+        g_lcb=0.2,
+        g_hw_lcb=0.0,
+        epsilon_g_shot=1.0,
+        epsilon_g_res=1.0,
+        g_lcb_legacy_shot=0.0,
+        hardware_resolution_mode="ideal",
+        hardware_resolution_source="ideal_zero_floors",
+        F_metric=1.0,
+        metric_proxy=1.0,
+        F_raw=1.0,
+        F_red=1.0,
+        h_eff=0.0,
+        h_hat=0.0,
+        novelty=1.0,
+        phase2_raw_score=123.0,
+        phase2_raw_trust_gain=123.0,
+        phase2_raw_novelty=1.0,
+        phase2_raw_F_effective=1.0,
+        phase2_burden_total=1.0,
+        phase2_raw_score_formula="DeltaE_TR_raw * confidence_factor * N2 / (1 + K2)",
+        phase3_selector_policy="hardware_resolvable_v1",
+        phase3_score_policy="hardware_resolvable_v1",
+    )
+
+    rescored = scoring_mod.rescore_candidate_feature(feat, cfg, selector_geometry_mode="raw_exact")
+
+    assert rescored["phase2_raw_recomputed"] is True
+    assert rescored["phase2_g_hw_lcb"] == pytest.approx(0.0)
+    assert rescored["phase2_raw_trust_gain"] == pytest.approx(0.0)
+    assert rescored["phase2_raw_score"] == pytest.approx(0.0)
+    assert rescored["selector_score"] == pytest.approx(0.0)
 
 
 def test_raw_f_metric_from_state_matches_centered_generator_variance() -> None:
@@ -709,11 +931,12 @@ def test_live_cheap_score_remains_simple_alias_when_phase3_config_is_present() -
             lifetime_weight=0.0,
         ),
     )
-    assert float(feat.simple_score or 0.0) == pytest.approx(0.4)
-    assert float(feat.cheap_score or 0.0) == pytest.approx(0.4)
+    expected_delta = trust_region_drop(float(feat.g_hw_lcb), 1.0 * 0.2, 0.2, 0.25)
+    assert float(feat.simple_score or 0.0) == pytest.approx(expected_delta)
+    assert float(feat.cheap_score or 0.0) == pytest.approx(expected_delta)
     assert feat.cheap_score_version == "simple_v1"
     assert float(feat.cheap_metric_proxy) == pytest.approx(0.2)
-    assert float(feat.cheap_benefit_proxy or 0.0) == pytest.approx(0.4)
+    assert float(feat.cheap_benefit_proxy or 0.0) == pytest.approx(expected_delta)
     assert float(feat.cheap_burden_total or 0.0) == pytest.approx(1.0)
 
 
@@ -1060,17 +1283,17 @@ def test_full_v2_canonical_component_product_equals_score() -> None:
     comps = feat.phase_score_components
     expected = (
         float(comps["DeltaE_TR"])
-        * float(comps["confidence_factor"])
         * float(comps["N3"])
         / float(comps["denominator_1_plus_K3"])
     )
-    assert feat.phase3_canonical_score_formula == "DeltaE_TR * confidence_factor * N3 / (1 + K3)"
+    assert "confidence_factor" in comps
+    assert feat.phase3_canonical_score_formula == "DeltaE_TR * N3 / (1 + K3)"
     assert float(feat.phase3_primary_score or 0.0) == pytest.approx(expected)
     assert float(feat.full_v2_score or 0.0) == pytest.approx(expected)
     assert float(feat.full_v2_score or 0.0) == pytest.approx(full_v2_score(feat, full_cfg)[0])
 
 
-def test_full_v2_confidence_factor_is_multiplied_once() -> None:
+def test_full_v2_confidence_factor_is_telemetry_only() -> None:
     cfg = FullScoreConfig(
         z_alpha=0.5,
         lambda_F=1.0,
@@ -1095,15 +1318,14 @@ def test_full_v2_confidence_factor_is_multiplied_once() -> None:
     score, _ = full_v2_score(feat, cfg)
     confidence = float(components["confidence_factor"])
     assert 0.0 < confidence < 1.0
-    expected_once = (
+    expected_without_confidence = (
         float(components["DeltaE_TR"])
-        * confidence
         * float(components["N3"])
         / float(components["denominator_1_plus_K3"])
     )
-    expected_squared = expected_once * confidence
-    assert score == pytest.approx(expected_once)
-    assert score != pytest.approx(expected_squared)
+    expected_with_confidence = expected_without_confidence * confidence
+    assert score == pytest.approx(expected_without_confidence)
+    assert score != pytest.approx(expected_with_confidence)
 
 
 def test_full_v2_leakage_penalty_is_gate_telemetry_not_primary_multiplier() -> None:
@@ -2259,7 +2481,8 @@ def test_signed_backend_compile_cost_rewards_cancellation_in_simple_score() -> N
         cfg=cfg,
     )
     assert feat.compile_cost_total == pytest.approx(-0.5)
-    assert float(feat.simple_score or 0.0) == pytest.approx(2.0)
+    expected_delta = trust_region_drop(float(feat.g_hw_lcb), 1.0, 1.0, 0.25)
+    assert float(feat.simple_score or 0.0) == pytest.approx(expected_delta / 0.5)
 
 
 def test_signed_backend_compile_cost_is_floored_not_singular_in_full_score() -> None:

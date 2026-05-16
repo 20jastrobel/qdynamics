@@ -40,6 +40,9 @@ class Phase3OracleGradientConfig:
     raw_artifact_path: str | None = None
     seed_transpiler: int | None = None
     transpile_optimization_level: int = 1
+    value_noise_model: str = "off"
+    value_noise_std: float = 0.0
+    value_noise_seed: int | None = None
 
 _FINAL_NOISE_AUDIT_RUNTIME_PROFILE_NAMES = {
     "legacy_runtime_v0",
@@ -75,6 +78,13 @@ class FinalNoiseAuditConfig:
     seed_transpiler: int | None = None
     transpile_optimization_level: int = 1
     strict: bool = False
+    value_noise_model: str = "off"
+    value_noise_std: float = 0.0
+    value_noise_seed: int | None = None
+
+_VALUE_NOISE_MODE_CHOICES = ("off", "gaussian_iid_v1")
+_VALUE_NOISE_SEMANTIC = "post_expectation_value_noise_not_physical_shots"
+
 
 def _parse_oracle_zne_scales(
     raw: Any,
@@ -96,6 +106,63 @@ def _parse_oracle_zne_scales(
             raise ValueError(f"{field_name} entries must be finite and > 0.")
         out.append(float(value))
     return tuple(out)
+
+def _resolve_value_noise_model(raw: Any) -> str:
+    model = str(raw if raw is not None else "off").strip().lower() or "off"
+    if model not in _VALUE_NOISE_MODE_CHOICES:
+        raise ValueError(
+            f"value_noise_model must be one of {set(_VALUE_NOISE_MODE_CHOICES)}."
+        )
+    return str(model)
+
+
+def _resolve_value_noise_seed(raw: Any) -> int | None:
+    if raw in {None, ""}:
+        return None
+    return int(raw)
+
+
+def _validate_value_noise_config(
+    *,
+    label: str,
+    value_noise_model: str,
+    value_noise_std: float,
+    execution_surface: str = "expectation_v1",
+) -> None:
+    model = _resolve_value_noise_model(value_noise_model)
+    std = float(value_noise_std)
+    if model == "off":
+        if std != 0.0:
+            raise ValueError(f"{label}_value_noise_model='off' requires {label}_value_noise_std == 0.")
+        return
+    if model == "gaussian_iid_v1":
+        if (not math.isfinite(std)) or std <= 0.0:
+            raise ValueError(
+                f"{label}_value_noise_model='gaussian_iid_v1' requires finite {label}_value_noise_std > 0."
+            )
+        if str(execution_surface).strip().lower() != "expectation_v1":
+            raise ValueError(
+                f"{label} value noise requires execution_surface='expectation_v1'; raw_measurement_v1 is unsupported."
+            )
+        return
+    raise ValueError(f"Unsupported {label}_value_noise_model {model!r}.")
+
+
+def _value_noise_payload_from_fields(
+    *,
+    value_noise_model: str,
+    value_noise_std: float,
+    value_noise_seed: int | None,
+) -> dict[str, Any]:
+    model = _resolve_value_noise_model(value_noise_model)
+    return {
+        "enabled": bool(model != "off"),
+        "model": str(model),
+        "std": float(value_noise_std),
+        "seed": (None if value_noise_seed is None else int(value_noise_seed)),
+        "semantic": _VALUE_NOISE_SEMANTIC,
+    }
+
 
 def _validate_backend_scheduled_local_zne_scales(
     zne_scales: Sequence[float],
@@ -184,6 +251,9 @@ def _resolve_phase3_oracle_gradient_config(
             else int(getattr(config, "seed_transpiler"))
         ),
         transpile_optimization_level=int(getattr(config, "transpile_optimization_level", 1)),
+        value_noise_model=_resolve_value_noise_model(getattr(config, "value_noise_model", "off")),
+        value_noise_std=float(getattr(config, "value_noise_std", 0.0)),
+        value_noise_seed=_resolve_value_noise_seed(getattr(config, "value_noise_seed", None)),
     )
 
 def _resolve_final_noise_audit_config(
@@ -229,6 +299,9 @@ def _resolve_final_noise_audit_config(
         ),
         transpile_optimization_level=int(config.transpile_optimization_level),
         strict=bool(config.strict),
+        value_noise_model=_resolve_value_noise_model(getattr(config, "value_noise_model", "off")),
+        value_noise_std=float(getattr(config, "value_noise_std", 0.0)),
+        value_noise_seed=_resolve_value_noise_seed(getattr(config, "value_noise_seed", None)),
     )
 
 def _validate_phase3_oracle_gradient_config(
@@ -247,9 +320,9 @@ def _validate_phase3_oracle_gradient_config(
             "phase3 oracle gradient mode is only valid for adapt_continuation_mode='phase3_v1'."
         )
     noise_mode = str(config.noise_mode).strip().lower()
-    if noise_mode not in {"ideal", "shots", "aer_noise", "backend_scheduled", "runtime"}:
+    if noise_mode not in {"ideal", "shots", "aer_noise", "aer_density_matrix", "backend_scheduled", "runtime"}:
         raise ValueError(
-            "phase3_oracle_gradient_mode must be one of {'off','ideal','shots','aer_noise','backend_scheduled','runtime'}."
+            "phase3_oracle_gradient_mode must be one of {'off','ideal','shots','aer_noise','aer_density_matrix','backend_scheduled','runtime'}."
         )
     if int(config.shots) < 1:
         raise ValueError("phase3_oracle_shots must be >= 1.")
@@ -281,6 +354,10 @@ def _validate_phase3_oracle_gradient_config(
         if config.local_readout_strategy in {None, ""}
         else str(config.local_readout_strategy).strip().lower()
     )
+    if noise_mode == "aer_density_matrix" and mitigation_mode != "none":
+        raise ValueError(
+            "phase3 oracle aer_density_matrix mode requires phase3_oracle_mitigation='none'."
+        )
     if mitigation_mode == "readout" and local_readout_strategy not in {None, "mthree"}:
         raise ValueError(
             "phase3_oracle_local_readout_strategy must be 'mthree' when readout mitigation is enabled."
@@ -305,6 +382,12 @@ def _validate_phase3_oracle_gradient_config(
     if str(config.scope).strip().lower() != "selection_only":
         raise ValueError("phase3 oracle gradient scope is fixed to 'selection_only' in v1.")
     execution_surface = str(config.execution_surface).strip().lower()
+    _validate_value_noise_config(
+        label="phase3_oracle",
+        value_noise_model=str(getattr(config, "value_noise_model", "off")),
+        value_noise_std=float(getattr(config, "value_noise_std", 0.0)),
+        execution_surface=str(execution_surface),
+    )
     if execution_surface == "expectation_v1":
         return
     if execution_surface != "raw_measurement_v1":
@@ -391,9 +474,10 @@ def _validate_final_noise_audit_config(
     problem_key = str(problem).strip().lower()
     if problem_key != "hh":
         raise ValueError("final noise audit is currently only valid for problem='hh'.")
-    if str(config.noise_mode) not in {"ideal", "shots", "aer_noise", "backend_scheduled", "runtime"}:
+    noise_mode = str(config.noise_mode).strip().lower()
+    if noise_mode not in {"ideal", "shots", "aer_noise", "aer_density_matrix", "backend_scheduled", "runtime"}:
         raise ValueError(
-            "final_noise_audit_mode must be one of {'off','ideal','shots','aer_noise','backend_scheduled','runtime'}."
+            "final_noise_audit_mode must be one of {'off','ideal','shots','aer_noise','aer_density_matrix','backend_scheduled','runtime'}."
         )
     if int(config.shots) < 1:
         raise ValueError("final_noise_audit_shots must be >= 1.")
@@ -405,6 +489,12 @@ def _validate_final_noise_audit_config(
         raise ValueError(
             "final_noise_audit_transpile_optimization_level must be one of {0,1,2,3}."
         )
+    _validate_value_noise_config(
+        label="final_noise_audit",
+        value_noise_model=str(getattr(config, "value_noise_model", "off")),
+        value_noise_std=float(getattr(config, "value_noise_std", 0.0)),
+        execution_surface="expectation_v1",
+    )
     mitigation_mode = str(config.mitigation_mode).strip().lower()
     if mitigation_mode not in {"none", "readout"}:
         raise ValueError("final_noise_audit_mitigation must be one of {'none','readout'}.")
@@ -432,7 +522,10 @@ def _validate_final_noise_audit_config(
         if config.local_readout_strategy in {None, ""}
         else str(config.local_readout_strategy)
     )
-    noise_mode = str(config.noise_mode)
+    if noise_mode == "aer_density_matrix" and mitigation_mode != "none":
+        raise ValueError(
+            "final noise audit aer_density_matrix mode requires final_noise_audit_mitigation='none'."
+        )
     if mitigation_mode == "readout":
         if noise_mode == "backend_scheduled":
             if local_readout_strategy not in {None, "mthree"}:
@@ -799,6 +892,16 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         help=(
             "Continuation mode for ADAPT. If omitted, the runtime resolves the problem-aware default from the "
             "registry. phase3_v1 is the staged current path; legacy remains the explicit compatibility path."
+        ),
+    )
+    p.add_argument(
+        "--static-route-id",
+        choices=["unspecified", "route_a", "route_b_legacy_pairwise"],
+        default="unspecified",
+        help=(
+            "Static SNAKE route identity claim for ADAPT artifacts. route_a means "
+            "current full_meta + algebraic shortlisting/pruning + collective-span "
+            "Phase-2 novelty; optimizer choice remains separate."
         ),
     )
     p.add_argument("--adapt-max-depth", type=int, default=20)
@@ -1381,12 +1484,34 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         ),
     )
     p.add_argument(
-        "--phase3-selector-policy",
-        choices=["legacy_phase3_v1", "algebraic_nested_v1"],
-        default="legacy_phase3_v1",
+        "--hardware-resolution-mode",
+        choices=["ideal", "manual"],
+        default="ideal",
         help=(
-            "Explicit Phase-3 selector policy/version. legacy_phase3_v1 preserves calibrated historical "
-            "phase3_v1 behavior; algebraic_nested_v1 opts into Slice-B algebraic lanes and nested post-admission refit."
+            "Gradient hardware-resolution mode for ADAPT selector scoring. "
+            "'ideal' uses zero hardware/drift floors; 'manual' uses the scalar floors below."
+        ),
+    )
+    p.add_argument(
+        "--gradient-hw-floor",
+        type=float,
+        default=0.0,
+        help="Manual nonnegative hardware gradient floor used only with --hardware-resolution-mode manual.",
+    )
+    p.add_argument(
+        "--gradient-drift-floor",
+        type=float,
+        default=0.0,
+        help="Manual nonnegative drift gradient floor used only with --hardware-resolution-mode manual.",
+    )
+    p.add_argument(
+        "--phase3-selector-policy",
+        choices=["hardware_resolvable_v1", "legacy_phase3_v1", "algebraic_nested_v1"],
+        default="hardware_resolvable_v1",
+        help=(
+            "Explicit Phase-3 selector policy/version. hardware_resolvable_v1 is the default "
+            "gradient-resolution selector; legacy_phase3_v1 preserves historical controls; "
+            "algebraic_nested_v1 opts into Slice-B algebraic lanes and nested post-admission refit."
         ),
     )
     p.add_argument(
@@ -1492,7 +1617,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     )
     p.add_argument(
         "--phase3-oracle-gradient-mode",
-        choices=["off", "ideal", "shots", "aer_noise", "backend_scheduled", "runtime"],
+        choices=["off", "ideal", "shots", "aer_noise", "aer_density_matrix", "backend_scheduled", "runtime"],
         default="off",
         help=(
             "Opt-in direct HH phase3_v1 local oracle-gradient mode. Candidate gradient scouting uses expectation or raw-shot oracle finite-difference energies; inner re-optimization stays exact unless --phase3-oracle-inner-objective-mode noisy_v1 is selected."
@@ -1520,7 +1645,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         "--phase3-oracle-backend-name",
         type=str,
         default=None,
-        help="Backend name for aer_noise/backend_scheduled oracle modes (for example FakeNighthawk).",
+        help="Backend name for aer_noise/aer_density_matrix/backend_scheduled oracle modes (for example FakeNighthawk)."
     )
     p.add_argument(
         "--phase3-oracle-use-fake-backend",
@@ -1532,6 +1657,24 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         type=int,
         default=7,
         help="Seed for local oracle-gradient execution when enabled.",
+    )
+    p.add_argument(
+        "--phase3-oracle-value-noise-model",
+        choices=list(_VALUE_NOISE_MODE_CHOICES),
+        default="off",
+        help="Opt-in post-expectation value noise for phase3 oracle gradients; not physical shots.",
+    )
+    p.add_argument(
+        "--phase3-oracle-value-noise-std",
+        type=float,
+        default=0.0,
+        help="Gaussian iid post-expectation value-noise std in observable-value units.",
+    )
+    p.add_argument(
+        "--phase3-oracle-value-noise-seed",
+        type=int,
+        default=None,
+        help="Optional seed for phase3 oracle post-expectation value noise; defaults to oracle seed when omitted.",
     )
     p.add_argument(
         "--phase3-oracle-gradient-step",
@@ -1615,11 +1758,11 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     )
     p.add_argument(
         "--final-noise-audit-mode",
-        choices=["off", "ideal", "shots", "aer_noise", "backend_scheduled", "runtime"],
+        choices=["off", "ideal", "shots", "aer_noise", "aer_density_matrix", "backend_scheduled", "runtime"],
         default="off",
         help=(
             "Opt-in post-run final noise audit for the canonical direct HH ADAPT path. "
-            "Current support is expectation-only, including runtime expectation audit; raw audit remains deferred."
+            "Current support is expectation-only, including runtime and shotless Aer density-matrix audits; raw audit remains deferred."
         ),
     )
     p.add_argument(
@@ -1644,7 +1787,7 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         "--final-noise-audit-backend-name",
         type=str,
         default=None,
-        help="Backend name for final noise audit in backend_scheduled or runtime mode.",
+        help="Backend name for final noise audit in aer_density_matrix, backend_scheduled, or runtime mode."
     )
     p.add_argument(
         "--final-noise-audit-use-fake-backend",
@@ -1656,6 +1799,24 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         type=int,
         default=7,
         help="Seed for final noise audit execution.",
+    )
+    p.add_argument(
+        "--final-noise-audit-value-noise-model",
+        choices=list(_VALUE_NOISE_MODE_CHOICES),
+        default="off",
+        help="Opt-in post-expectation value noise for the final noise audit; not physical shots.",
+    )
+    p.add_argument(
+        "--final-noise-audit-value-noise-std",
+        type=float,
+        default=0.0,
+        help="Gaussian iid post-expectation value-noise std in observable-value units.",
+    )
+    p.add_argument(
+        "--final-noise-audit-value-noise-seed",
+        type=int,
+        default=None,
+        help="Optional seed for final-audit post-expectation value noise; defaults to audit seed when omitted.",
     )
     p.add_argument(
         "--final-noise-audit-mitigation",
@@ -1979,6 +2140,21 @@ def _resolve_main_cli_configs(
     phase3_oracle_gradient_config: Phase3OracleGradientConfig | None = None
     final_noise_audit_config: FinalNoiseAuditConfig | None = None
     phase3_oracle_gradient_mode_key = str(args.phase3_oracle_gradient_mode).strip().lower()
+    _validate_value_noise_config(
+        label="phase3_oracle",
+        value_noise_model=str(getattr(args, "phase3_oracle_value_noise_model", "off")),
+        value_noise_std=float(getattr(args, "phase3_oracle_value_noise_std", 0.0)),
+        execution_surface=(
+            str(getattr(args, "phase3_oracle_execution_surface", "auto"))
+            if str(getattr(args, "phase3_oracle_execution_surface", "auto")) != "auto"
+            else "expectation_v1"
+        ),
+    )
+    if (
+        phase3_oracle_gradient_mode_key == "off"
+        and str(getattr(args, "phase3_oracle_value_noise_model", "off")).strip().lower() != "off"
+    ):
+        raise ValueError("--phase3-oracle-value-noise-model requires --phase3-oracle-gradient-mode.")
     if phase3_oracle_gradient_mode_key != "off":
         phase3_oracle_gradient_config = phase3_resolver(
             phase3_config_cls(
@@ -2029,6 +2205,13 @@ def _resolve_main_cli_configs(
                     else int(args.phase3_oracle_seed_transpiler)
                 ),
                 transpile_optimization_level=int(args.phase3_oracle_transpile_optimization_level),
+                value_noise_model=str(args.phase3_oracle_value_noise_model),
+                value_noise_std=float(args.phase3_oracle_value_noise_std),
+                value_noise_seed=(
+                    None
+                    if args.phase3_oracle_value_noise_seed is None
+                    else int(args.phase3_oracle_value_noise_seed)
+                ),
             )
         )
         phase3_validator(
@@ -2037,6 +2220,17 @@ def _resolve_main_cli_configs(
             continuation_mode=str(continuation_mode),
         )
     final_noise_audit_mode_key = str(args.final_noise_audit_mode).strip().lower()
+    _validate_value_noise_config(
+        label="final_noise_audit",
+        value_noise_model=str(getattr(args, "final_noise_audit_value_noise_model", "off")),
+        value_noise_std=float(getattr(args, "final_noise_audit_value_noise_std", 0.0)),
+        execution_surface="expectation_v1",
+    )
+    if (
+        final_noise_audit_mode_key == "off"
+        and str(getattr(args, "final_noise_audit_value_noise_model", "off")).strip().lower() != "off"
+    ):
+        raise ValueError("--final-noise-audit-value-noise-model requires --final-noise-audit-mode.")
     if final_noise_audit_mode_key != "off":
         final_noise_audit_config = final_audit_resolver(
             final_audit_config_cls(
@@ -2082,6 +2276,13 @@ def _resolve_main_cli_configs(
                     args.final_noise_audit_transpile_optimization_level
                 ),
                 strict=bool(args.final_noise_audit_strict),
+                value_noise_model=str(args.final_noise_audit_value_noise_model),
+                value_noise_std=float(args.final_noise_audit_value_noise_std),
+                value_noise_seed=(
+                    None
+                    if args.final_noise_audit_value_noise_seed is None
+                    else int(args.final_noise_audit_value_noise_seed)
+                ),
             )
         )
         final_audit_validator(
@@ -2118,6 +2319,7 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
             else str(Path(args.molecular_problem_json))
         ),
         "adapt_pool": str(args.adapt_pool) if args.adapt_pool is not None else None,
+        "static_route_id": str(getattr(args, "static_route_id", "unspecified")),
         "t": float(args.t),
         "u": float(args.u),
         "dv": float(args.dv),
@@ -2390,6 +2592,9 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase3_runtime_split_mode": str(args.phase3_runtime_split_mode),
         "phase3_runtime_split_selection_mode": str(args.phase3_runtime_split_selection_mode),
         "phase3_runtime_split_max_subset_size": int(args.phase3_runtime_split_max_subset_size),
+        "hardware_resolution_mode": str(args.hardware_resolution_mode),
+        "gradient_hw_floor": float(args.gradient_hw_floor),
+        "gradient_drift_floor": float(args.gradient_drift_floor),
         "phase3_selector_policy": str(args.phase3_selector_policy),
         "phase3_selector_geometry_mode": str(args.phase3_selector_geometry_mode),
         "phase3_novelty_ablation_mode": str(args.phase3_novelty_ablation_mode),
