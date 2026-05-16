@@ -1518,11 +1518,12 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
     )
     p.add_argument(
         "--hardware-resolution-mode",
-        choices=["ideal", "manual"],
+        choices=["ideal", "manual", "profile"],
         default="ideal",
         help=(
             "Gradient hardware-resolution mode for ADAPT selector scoring. "
-            "'ideal' uses zero hardware/drift floors; 'manual' uses the scalar floors below."
+            "'ideal' uses zero hardware/drift floors; 'manual' uses the scalar floors below; "
+            "'profile' resolves a named JSON calibration profile into effective manual floors."
         ),
     )
     p.add_argument(
@@ -1536,6 +1537,24 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         type=float,
         default=0.0,
         help="Manual nonnegative drift gradient floor used only with --hardware-resolution-mode manual.",
+    )
+    p.add_argument(
+        "--hardware-resolution-profile-json",
+        type=Path,
+        default=None,
+        help=(
+            "Explicit hardware-resolution profile manifest JSON. Required only with "
+            "--hardware-resolution-mode profile."
+        ),
+    )
+    p.add_argument(
+        "--hardware-resolution-profile-name",
+        type=str,
+        default=None,
+        help=(
+            "Named gradient hardware-resolution profile within --hardware-resolution-profile-json. "
+            "Required only with --hardware-resolution-mode profile."
+        ),
     )
     p.add_argument(
         "--phase3-selector-policy",
@@ -2634,6 +2653,16 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "hardware_resolution_mode": str(args.hardware_resolution_mode),
         "gradient_hw_floor": float(args.gradient_hw_floor),
         "gradient_drift_floor": float(args.gradient_drift_floor),
+        "hardware_resolution_profile_json": (
+            Path(args.hardware_resolution_profile_json)
+            if getattr(args, "hardware_resolution_profile_json", None) is not None
+            else None
+        ),
+        "hardware_resolution_profile_name": (
+            None
+            if getattr(args, "hardware_resolution_profile_name", None) in {None, ""}
+            else str(args.hardware_resolution_profile_name)
+        ),
         "phase3_selector_policy": str(args.phase3_selector_policy),
         "phase3_selector_geometry_mode": str(args.phase3_selector_geometry_mode),
         "phase3_novelty_ablation_mode": str(args.phase3_novelty_ablation_mode),

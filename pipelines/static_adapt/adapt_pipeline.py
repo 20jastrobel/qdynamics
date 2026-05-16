@@ -220,6 +220,7 @@ from pipelines.static_adapt.resume_scaffold import (
     run_resume_compile_smoke,
     validate_static_hh_resume_source,
 )
+from pipelines.static_adapt.hardware_resolution_profiles import resolve_hardware_resolution_config
 from pipelines.static_adapt.selector_measurement_proxy import (
     ControllerMeasurementWorkAccumulator,
     controller_proxy_from_history_rows,
@@ -1396,6 +1397,8 @@ def _run_hardcoded_adapt_vqe(
     hardware_resolution_mode: str = "ideal",
     gradient_hw_floor: float = 0.0,
     gradient_drift_floor: float = 0.0,
+    hardware_resolution_profile_json: str | Path | None = None,
+    hardware_resolution_profile_name: str | None = None,
     phase3_selector_policy: str = "hardware_resolvable_v1",
     phase3_selector_geometry_mode: str = "reduced",
     phase3_novelty_ablation_mode: str = "off",
@@ -1969,19 +1972,17 @@ def _run_hardcoded_adapt_vqe(
             "phase3_selector_policy must be one of "
             f"{set(_PHASE3_SELECTOR_POLICIES)}."
         )
-    hardware_resolution_mode_key = str(hardware_resolution_mode or "ideal").strip().lower()
-    if hardware_resolution_mode_key not in {"ideal", "manual"}:
-        raise ValueError("hardware_resolution_mode must be one of {'ideal','manual'}.")
-    gradient_hw_floor_val = float(gradient_hw_floor)
-    gradient_drift_floor_val = float(gradient_drift_floor)
-    if (not math.isfinite(gradient_hw_floor_val)) or gradient_hw_floor_val < 0.0:
-        raise ValueError("gradient_hw_floor must be finite and nonnegative.")
-    if (not math.isfinite(gradient_drift_floor_val)) or gradient_drift_floor_val < 0.0:
-        raise ValueError("gradient_drift_floor must be finite and nonnegative.")
-    if hardware_resolution_mode_key == "ideal" and (
-        gradient_hw_floor_val != 0.0 or gradient_drift_floor_val != 0.0
-    ):
-        raise ValueError("hardware_resolution_mode='ideal' requires zero gradient hardware/drift floors.")
+    hardware_resolution_config = resolve_hardware_resolution_config(
+        mode=hardware_resolution_mode,
+        gradient_hw_floor=gradient_hw_floor,
+        gradient_drift_floor=gradient_drift_floor,
+        profile_json=hardware_resolution_profile_json,
+        profile_name=hardware_resolution_profile_name,
+    )
+    hardware_resolution_requested_mode_key = str(hardware_resolution_config.requested_mode)
+    hardware_resolution_mode_key = str(hardware_resolution_config.effective_mode)
+    gradient_hw_floor_val = float(hardware_resolution_config.gradient_hw_floor)
+    gradient_drift_floor_val = float(hardware_resolution_config.gradient_drift_floor)
     phase3_selector_geometry_mode_key = str(phase3_selector_geometry_mode).strip().lower()
     if phase3_selector_geometry_mode_key not in _PHASE3_SELECTOR_GEOMETRY_MODES:
         raise ValueError(
@@ -16763,6 +16764,11 @@ def _run_hardcoded_adapt_vqe(
                 "phase2_novelty_eps": float(getattr(phase2_score_cfg, "novelty_eps", 0.0)),
                 "hardware_resolution_schema": "gradient_resolution_v1",
                 "hardware_resolution_mode": str(hardware_resolution_mode_key),
+                "hardware_resolution_mode_requested": str(hardware_resolution_requested_mode_key),
+                "hardware_resolution_mode_effective": str(hardware_resolution_mode_key),
+                "hardware_resolution_floor_source": str(hardware_resolution_config.floor_source),
+                "hardware_resolution_profile_name": hardware_resolution_config.profile_name,
+                "hardware_resolution_profile_digest": hardware_resolution_config.profile_digest,
                 "gradient_hw_floor": float(gradient_hw_floor_val),
                 "gradient_drift_floor": float(gradient_drift_floor_val),
                 "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
@@ -16784,6 +16790,11 @@ def _run_hardcoded_adapt_vqe(
                     "phase2_novelty_eps": float(getattr(phase2_score_cfg, "novelty_eps", 0.0)),
                     "hardware_resolution_schema": "gradient_resolution_v1",
                     "hardware_resolution_mode": str(hardware_resolution_mode_key),
+                    "hardware_resolution_mode_requested": str(hardware_resolution_requested_mode_key),
+                    "hardware_resolution_mode_effective": str(hardware_resolution_mode_key),
+                    "hardware_resolution_floor_source": str(hardware_resolution_config.floor_source),
+                    "hardware_resolution_profile_name": hardware_resolution_config.profile_name,
+                    "hardware_resolution_profile_digest": hardware_resolution_config.profile_digest,
                     "gradient_hw_floor": float(gradient_hw_floor_val),
                     "gradient_drift_floor": float(gradient_drift_floor_val),
                     "canonical_score_formula": PHASE3_CANONICAL_SCORE_FORMULA,
@@ -16926,17 +16937,7 @@ def _run_hardcoded_adapt_vqe(
                 else str(phase1_score_cfg.score_version)
             ),
             "gradient_uncertainty_source": str(phase3_gradient_uncertainty_source),
-            "hardware_resolution": {
-                "schema": "gradient_resolution_v1",
-                "mode": str(hardware_resolution_mode_key),
-                "gradient_hw_floor": float(gradient_hw_floor_val),
-                "gradient_drift_floor": float(gradient_drift_floor_val),
-                "default_floor_source": (
-                    "ideal_zero_floors"
-                    if str(hardware_resolution_mode_key) == "ideal"
-                    else "manual_scalar_floors"
-                ),
-            },
+            "hardware_resolution": hardware_resolution_config.to_telemetry(),
             "phase0_pilot": dict(phase0_pilot_summary),
             "phase0_last_pilot_rows": [dict(row) for row in phase0_last_pilot_rows[-200:]],
             "selected_logical_pool_filter": (

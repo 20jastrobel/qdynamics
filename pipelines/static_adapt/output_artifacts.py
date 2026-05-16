@@ -383,6 +383,14 @@ def build_output_payload(
     else:
         num_qubits = 0
 
+    continuation_block = adapt_payload.get("continuation", {})
+    hardware_resolution_resolved = (
+        dict(continuation_block.get("hardware_resolution", {}))
+        if isinstance(continuation_block, Mapping)
+        and isinstance(continuation_block.get("hardware_resolution", None), Mapping)
+        else None
+    )
+
     payload: dict[str, Any] = {
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "pipeline": "hardcoded_adapt",
@@ -477,6 +485,20 @@ def build_output_payload(
             "adapt_drop_min_depth_source": adapt_payload.get("adapt_drop_min_depth_source"),
             "adapt_grad_floor_source": adapt_payload.get("adapt_grad_floor_source"),
             "adapt_drop_policy_source": adapt_payload.get("adapt_drop_policy_source"),
+            "hardware_resolution_mode": str(getattr(args, "hardware_resolution_mode", "ideal")),
+            "gradient_hw_floor": float(getattr(args, "gradient_hw_floor", 0.0)),
+            "gradient_drift_floor": float(getattr(args, "gradient_drift_floor", 0.0)),
+            "hardware_resolution_profile_json": (
+                None
+                if getattr(args, "hardware_resolution_profile_json", None) is None
+                else str(getattr(args, "hardware_resolution_profile_json"))
+            ),
+            "hardware_resolution_profile_name": (
+                None
+                if getattr(args, "hardware_resolution_profile_name", None) in {None, ""}
+                else str(getattr(args, "hardware_resolution_profile_name"))
+            ),
+            "hardware_resolution_resolved": hardware_resolution_resolved,
             "adapt_eps_energy_min_extra_depth": int(args.adapt_eps_energy_min_extra_depth),
             "adapt_eps_energy_patience": int(args.adapt_eps_energy_patience),
             "adapt_ref_base_depth": int(adapt_ref_base_depth),

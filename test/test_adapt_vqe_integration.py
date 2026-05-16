@@ -59,6 +59,11 @@ from pipelines.static_adapt.builders.pool_resolution import (
     resolve_pool_plan,
     resolve_requested_pool_filters,
 )
+from pipelines.static_adapt.hardware_resolution_profiles import (
+    HARDWARE_RESOLUTION_GRADIENT_PROFILE_SCHEMA,
+    HARDWARE_RESOLUTION_PROFILE_MANIFEST_SCHEMA,
+    HARDWARE_RESOLUTION_PROFILE_UNITS,
+)
 
 _spec = importlib.util.spec_from_file_location(
     "hardcoded_adapt_pipeline",
@@ -89,6 +94,34 @@ _make_reduced_objective = _adapt_mod._make_reduced_objective
 _VALID_REOPT_POLICIES = _adapt_mod._VALID_REOPT_POLICIES
 _Phase3OracleGradientConfig = _adapt_mod.Phase3OracleGradientConfig
 _FinalNoiseAuditConfig = _adapt_mod.FinalNoiseAuditConfig
+
+
+def _write_hardware_resolution_profile_json(
+    tmp_path: Path,
+    *,
+    name: str = "calib_a",
+    hw_floor: float = 0.02,
+    drift_floor: float = 0.03,
+) -> Path:
+    payload: dict[str, Any] = {
+        "schema": HARDWARE_RESOLUTION_PROFILE_MANIFEST_SCHEMA,
+        "profiles": {
+            name: {
+                "schema": HARDWARE_RESOLUTION_GRADIENT_PROFILE_SCHEMA,
+                "name": name,
+                "gradient_hw_floor": float(hw_floor),
+                "gradient_drift_floor": float(drift_floor),
+                "units": HARDWARE_RESOLUTION_PROFILE_UNITS,
+                "provenance": {
+                    "source": "test_adapt_vqe_integration",
+                    "generated_utc": "2026-05-16T00:00:00Z",
+                },
+            }
+        },
+    }
+    path = tmp_path / "hardware_resolution_profiles.json"
+    path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    return path
 
 
 def _write_molecular_problem_json(tmp_path: Path) -> Path:
@@ -1502,6 +1535,8 @@ class TestAdaptCLIParsing:
         assert str(args.hardware_resolution_mode) == "ideal"
         assert float(args.gradient_hw_floor) == pytest.approx(0.0)
         assert float(args.gradient_drift_floor) == pytest.approx(0.0)
+        assert args.hardware_resolution_profile_json is None
+        assert args.hardware_resolution_profile_name is None
         assert bool(args.phase0_pilot_enabled) is True
         assert float(args.phase0_pilot_threshold) == pytest.approx(0.0)
         assert int(args.phase0_pilot_max_records) == 0
@@ -1534,6 +1569,32 @@ class TestAdaptCLIParsing:
         assert str(args.hardware_resolution_mode) == "manual"
         assert float(args.gradient_hw_floor) == pytest.approx(0.02)
         assert float(args.gradient_drift_floor) == pytest.approx(0.03)
+
+    def test_parse_accepts_hardware_resolution_profile_args(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ):
+        profile_json = _write_hardware_resolution_profile_json(tmp_path)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--hardware-resolution-mode",
+                "profile",
+                "--hardware-resolution-profile-json",
+                str(profile_json),
+                "--hardware-resolution-profile-name",
+                "calib_a",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert str(args.hardware_resolution_mode) == "profile"
+        assert args.hardware_resolution_profile_json == profile_json
+        assert str(args.hardware_resolution_profile_name) == "calib_a"
+        assert float(args.gradient_hw_floor) == pytest.approx(0.0)
+        assert float(args.gradient_drift_floor) == pytest.approx(0.0)
 
     def test_parse_accepts_phase0_pilot_controls(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -4089,6 +4150,95 @@ class TestHHPhase1Continuation:
         assert row["nested_refit_window_status"] == "policy_inactive"
         assert not row["active_post_refit_indices"]
         assert not row["optimizer_active_refit_indices"]
+
+    def test_hardware_resolution_profile_runtime_telemetry_and_effective_floors(
+        self,
+        tmp_path: Path,
+    ):
+        profile_json = _write_hardware_resolution_profile_json(
+            tmp_path,
+            hw_floor=0.2,
+            drift_floor=0.05,
+        )
+        payload, _ = _run_hardcoded_adapt_vqe(
+            h_poly=self._hh_h(),
+            num_sites=2,
+            ordering="blocked",
+            problem="hh",
+            adapt_pool="paop_lf_std",
+            t=1.0,
+            u=2.0,
+            dv=0.0,
+            boundary="periodic",
+            omega0=1.0,
+            g_ep=0.5,
+            n_ph_max=1,
+            boson_encoding="binary",
+            max_depth=1,
+            eps_grad=1e-3,
+            eps_energy=1e-8,
+            maxiter=20,
+            seed=7,
+            allow_repeats=True,
+            finite_angle_fallback=False,
+            finite_angle=0.1,
+            finite_angle_min_improvement=1e-12,
+            adapt_reopt_policy="windowed",
+            adapt_window_size=2,
+            adapt_window_topk=0,
+            adapt_continuation_mode="phase3_v1",
+            phase1_score_z_alpha=0.0,
+            phase2_score_z_alpha=0.0,
+            phase2_enable_batching=False,
+            phase3_enable_rescue=False,
+            phase3_lifetime_cost_mode="phase3_v1",
+            phase3_backend_cost_mode="proxy",
+            hardware_resolution_mode="profile",
+            hardware_resolution_profile_json=profile_json,
+            hardware_resolution_profile_name="calib_a",
+        )
+
+        continuation = payload["continuation"]
+        hardware = continuation["hardware_resolution"]
+        assert hardware["schema"] == "gradient_resolution_v1"
+        assert hardware["mode"] == "manual"
+        assert hardware["mode_requested"] == "profile"
+        assert hardware["mode_effective"] == "manual"
+        assert hardware["floor_source"] == "profile_manifest"
+        assert hardware["gradient_hw_floor"] == pytest.approx(0.2)
+        assert hardware["gradient_drift_floor"] == pytest.approx(0.05)
+        assert hardware["profile_name"] == "calib_a"
+        assert hardware["profile_json"] == str(profile_json)
+        assert hardware["profile_json_sha256"]
+        assert hardware["profile_manifest_digest"]
+        assert hardware["profile_digest"]
+        assert hardware["profile_schema"] == HARDWARE_RESOLUTION_GRADIENT_PROFILE_SCHEMA
+        assert hardware["profile_units"] == HARDWARE_RESOLUTION_PROFILE_UNITS
+        assert hardware["profile_provenance"]["source"] == "test_adapt_vqe_integration"
+
+        assert continuation["phase1"]["hardware_resolution_mode"] == "manual"
+        assert continuation["phase1"]["gradient_hw_floor"] == pytest.approx(0.2)
+        assert continuation["phase1"]["gradient_drift_floor"] == pytest.approx(0.05)
+        assert continuation["phase2"]["hardware_resolution_mode"] == "manual"
+        assert continuation["phase2"]["gradient_hw_floor"] == pytest.approx(0.2)
+        assert continuation["phase2"]["gradient_drift_floor"] == pytest.approx(0.05)
+
+        pilot_rows = continuation["phase0_last_pilot_rows"]
+        assert pilot_rows
+        assert pilot_rows[0]["phase0_hardware_resolution_mode"] == "manual"
+        assert pilot_rows[0]["phase0_hardware_resolution_source"] == "manual_scalar_floors"
+        assert pilot_rows[0]["phase0_epsilon_g_res"] == pytest.approx(0.25)
+        assert pilot_rows[0]["phase0_g_upper_hw"] == pytest.approx(
+            float(pilot_rows[0]["phase0_raw_gradient_abs"]) + 0.25
+        )
+
+        scored_rows = continuation["phase2_scored_rows"]
+        assert scored_rows
+        assert scored_rows[0]["hardware_resolution_mode"] == "manual"
+        assert scored_rows[0]["hardware_resolution_source"] == "manual_scalar_floors"
+        assert scored_rows[0]["b_g_hw"] == pytest.approx(0.2)
+        assert scored_rows[0]["b_g_drift"] == pytest.approx(0.05)
+        assert float(scored_rows[0]["epsilon_g_res"]) >= 0.25 - 1e-12
 
     def test_pipeline_nested_window_reserves_topk_age_slot(self):
         window = _adapt_mod._predict_nested_refit_window_for_position(
