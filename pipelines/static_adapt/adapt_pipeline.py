@@ -146,6 +146,7 @@ from pipelines.scaffold.hh_continuation_scoring import (
     Phase2NoveltyOracle,
     SimpleScoreConfig,
     build_candidate_features,
+    phase0_raw_gradient_pilot_components,
     build_full_candidate_features,
     family_repeat_cost_from_history,
     greedy_batch_select,
@@ -185,6 +186,9 @@ from pipelines.static_adapt.algebraic_metadata import (
     LANE_MIX,
     algebraic_lane_quota_pressure_budgets,
     build_exact_expansion_index,
+    build_phase0_weak_algebraic_index,
+    phase0_lane_shortlist_records,
+    phase0_weak_lane_payload,
     phase1_lane_shortlist_records,
     phase2_lane_health_shortlist_records,
 )
@@ -1256,6 +1260,12 @@ def _run_hardcoded_adapt_vqe(
     phase1_opt_dim_cost_scale: float = 1.0,
     phase1_family_repeat_cost_scale: float = 1.0,
     phase1_shortlist_size: int = 64,
+    phase0_pilot_enabled: bool = True,
+    phase0_pilot_alpha: float = 0.1,
+    phase0_pilot_threshold: float = 0.0,
+    phase0_pilot_max_records: int = 0,
+    phase0_lane_quota_pressure: float = 1.0,
+    phase0_algebraic_lane_mode: str = "weak",
     phase1_probe_max_positions: int = 6,
     phase1_plateau_patience: int = 2,
     phase1_trough_margin_ratio: float = 1.0,
@@ -1521,6 +1531,24 @@ def _run_hardcoded_adapt_vqe(
         if (not math.isfinite(out)) or out < 0.0 or out > 1.0:
             raise ValueError(f"{name} must be finite and in [0, 1].")
         return float(out)
+
+    phase0_pilot_enabled_val = bool(phase0_pilot_enabled)
+    phase0_pilot_alpha_val = float(phase0_pilot_alpha)
+    if (not math.isfinite(phase0_pilot_alpha_val)) or phase0_pilot_alpha_val <= 0.0:
+        raise ValueError("phase0_pilot_alpha must be finite and > 0.")
+    phase0_pilot_threshold_val = float(phase0_pilot_threshold)
+    if (not math.isfinite(phase0_pilot_threshold_val)) or phase0_pilot_threshold_val < 0.0:
+        raise ValueError("phase0_pilot_threshold must be finite and >= 0.")
+    phase0_pilot_max_records_val = int(phase0_pilot_max_records)
+    if phase0_pilot_max_records_val < 0:
+        raise ValueError("phase0_pilot_max_records must be >= 0; 0 means uncapped.")
+    phase0_lane_quota_pressure_val = _unit_interval_control(
+        phase0_lane_quota_pressure,
+        name="phase0_lane_quota_pressure",
+    )
+    phase0_algebraic_lane_mode_key = str(phase0_algebraic_lane_mode).strip().lower()
+    if phase0_algebraic_lane_mode_key not in {"weak", "off"}:
+        raise ValueError("phase0_algebraic_lane_mode must be one of {'weak','off'}.")
 
     algebraic_phase2_lane_rel_threshold_val = _unit_interval_control(
         algebraic_phase2_lane_rel_threshold,
@@ -2662,6 +2690,62 @@ def _run_hardcoded_adapt_vqe(
             **dict(algebraic_metadata_summary),
         )
 
+    phase0_pilot_active = bool(phase1_enabled and phase0_pilot_enabled_val)
+    phase0_algebraic_index: AlgebraicMetadataIndex | None = None
+    phase0_algebraic_summary: dict[str, Any] = {
+        "schema": "phase0_weak_algebraic_lanes_v1",
+        "enabled": bool(phase0_pilot_active and phase0_algebraic_lane_mode_key == "weak"),
+        "status": "inactive",
+        "strict_exact": False,
+        "selector_policy": str(phase3_selector_policy_key),
+        "does_not_activate_algebraic_nested_v1": True,
+    }
+    if bool(phase0_pilot_active) and phase0_algebraic_lane_mode_key == "weak":
+        if algebraic_metadata_index is not None:
+            phase0_algebraic_index = algebraic_metadata_index
+            phase0_algebraic_summary.update(
+                {
+                    "status": "ready_reused_strict_index",
+                    "expansion_count": int(len(algebraic_metadata_index.expansions_by_key)),
+                    "label_count": int(len(algebraic_metadata_index.label_to_keys)),
+                }
+            )
+        else:
+            try:
+                phase0_algebraic_index, weak_summary = build_phase0_weak_algebraic_index(
+                    pool=pool,
+                    registry_by_label=pool_generator_registry,
+                    allow_polynomial_source=True,
+                )
+                phase0_algebraic_summary.update(dict(weak_summary))
+            except Exception as exc:  # fail-open: weak Phase 0 must not block ADAPT
+                phase0_algebraic_index = None
+                phase0_algebraic_summary.update(
+                    {
+                        "status": "error_degraded_to_mix",
+                        "error": str(exc),
+                    }
+                )
+    elif bool(phase0_pilot_active):
+        phase0_algebraic_summary.update({"status": "lane_mode_off"})
+    phase0_pilot_summary: dict[str, Any] = {
+        "schema": "phase0_raw_gradient_pilot_v1",
+        "enabled": bool(phase0_pilot_active),
+        "required_route_component": False,
+        "satisfies_strict_route_a": False,
+        "threshold": float(phase0_pilot_threshold_val),
+        "max_records": int(phase0_pilot_max_records_val),
+        "max_records_semantics": "0_uncapped",
+        "alpha0": float(phase0_pilot_alpha_val),
+        "lane_quota_pressure": float(phase0_lane_quota_pressure_val),
+        "algebraic_lane_mode": str(phase0_algebraic_lane_mode_key),
+        "algebraic_lanes": dict(phase0_algebraic_summary),
+        "last_runtime": {},
+    }
+    phase0_last_pilot_rows: list[dict[str, Any]] = []
+    phase0_branch_pilot_rows: dict[int, list[dict[str, Any]]] = {}
+    phase0_branch_pilot_summaries: dict[int, dict[str, Any]] = {}
+
     def _candidate_feature_with_updates(
         feat: Any,
         updates: Mapping[str, Any],
@@ -3752,6 +3836,231 @@ def _run_hardcoded_adapt_vqe(
             tie_break_score_key=tie_break_score_key,
             shortlist_flag=shortlist_flag,
         )
+
+    def _phase0_screen_candidate_position_records(
+        *,
+        available_indices_ordered: Sequence[int],
+        positions_considered: Sequence[int],
+        gradients_now: Sequence[float] | np.ndarray,
+        sigma_by_label: Mapping[str, float] | None,
+        selected_ops_now: Sequence[AnsatzTerm],
+        stage_name: str,
+        scope_label: str,
+    ) -> dict[str, Any]:
+        nonlocal phase0_last_pilot_rows
+        ordered_indices = [int(idx) for idx in available_indices_ordered]
+        ordered_positions = [int(pos) for pos in positions_considered]
+        if not bool(phase0_pilot_active):
+            return {
+                "selected_pairs": [(idx, pos) for idx in ordered_indices for pos in ordered_positions],
+                "updates_by_pair": {},
+                "pilot_rows": [],
+                "summary": {"enabled": False, "scope_label": str(scope_label)},
+            }
+        base_context_labels = [
+            str(getattr(term, "label", ""))
+            for term in list(selected_ops_now)[-max(1, int(adapt_window_size_val)) :]
+            if str(getattr(term, "label", ""))
+        ]
+
+        def _phase0_context_labels_for_candidate(
+            *,
+            candidate_label: str,
+            candidate_idx: int,
+        ) -> list[str]:
+            labels: list[str] = []
+            seen: set[str] = set()
+
+            def _append(label_raw: Any) -> bool:
+                label_val = str(label_raw)
+                if not label_val or label_val == str(candidate_label) or label_val in seen:
+                    return False
+                labels.append(label_val)
+                seen.add(label_val)
+                return True
+
+            for label in base_context_labels:
+                _append(label)
+            if phase0_algebraic_index is None:
+                return labels
+            try:
+                candidate_key = phase0_algebraic_index.resolve_key(str(candidate_label))
+                candidate_expansion = phase0_algebraic_index.expansions_by_key[str(candidate_key)]
+            except AlgebraicMetadataError:
+                return labels
+            candidate_support = {
+                int(q) for q in tuple(getattr(candidate_expansion, "support_qubits", ()) or ())
+            }
+            if not candidate_support:
+                return labels
+            added_from_pool = 0
+            for other_idx in ordered_indices:
+                if int(other_idx) == int(candidate_idx):
+                    continue
+                other_label = str(pool[int(other_idx)].label)
+                if not other_label or other_label == str(candidate_label) or other_label in seen:
+                    continue
+                try:
+                    other_key = phase0_algebraic_index.resolve_key(str(other_label))
+                    other_expansion = phase0_algebraic_index.expansions_by_key[str(other_key)]
+                except AlgebraicMetadataError:
+                    continue
+                other_support = {
+                    int(q) for q in tuple(getattr(other_expansion, "support_qubits", ()) or ())
+                }
+                if not other_support or candidate_support.isdisjoint(other_support):
+                    continue
+                if _append(other_label):
+                    added_from_pool += 1
+                if added_from_pool >= 8:
+                    break
+            return labels
+
+        raw_records: list[dict[str, Any]] = []
+        sigma_lookup = dict(sigma_by_label or {})
+        for idx in ordered_indices:
+            candidate_label = str(pool[int(idx)].label)
+            sigma_raw = sigma_lookup.get(candidate_label)
+            sigma_source = str(phase3_gradient_uncertainty_source)
+            sigma_for_math: float | None
+            if sigma_raw is None:
+                sigma_for_math = None
+                sigma_source = (
+                    "oracle_sigma_unavailable_zero_default"
+                    if bool(phase3_oracle_gradient_enabled)
+                    else "sigma_unavailable_zero_default"
+                )
+            else:
+                try:
+                    sigma_value = float(sigma_raw)
+                except (TypeError, ValueError):
+                    sigma_for_math = None
+                    sigma_source = "malformed_sigma_zero_default"
+                else:
+                    if math.isfinite(sigma_value) and sigma_value >= 0.0:
+                        sigma_for_math = float(sigma_value)
+                    else:
+                        sigma_for_math = None
+                        sigma_source = "malformed_sigma_zero_default"
+            components = phase0_raw_gradient_pilot_components(
+                gradient_signed=float(gradients_now[int(idx)]),
+                sigma_hat=sigma_for_math,
+                alpha0=float(phase0_pilot_alpha_val),
+                z_alpha=float(phase1_score_cfg.z_alpha),
+                hardware_resolution_mode=str(hardware_resolution_mode_key),
+                manual_b_g_hw=float(gradient_hw_floor_val),
+                manual_b_g_drift=float(gradient_drift_floor_val),
+            )
+            context_labels = _phase0_context_labels_for_candidate(
+                candidate_label=str(candidate_label),
+                candidate_idx=int(idx),
+            )
+            lane_payload = phase0_weak_lane_payload(
+                phase0_algebraic_index,
+                candidate_label=str(candidate_label),
+                context_labels=list(context_labels),
+                enabled=bool(phase0_algebraic_lane_mode_key == "weak"),
+            )
+            for pos in ordered_positions:
+                raw_records.append(
+                    {
+                        "candidate_pool_index": int(idx),
+                        "position_id": int(pos),
+                        "candidate_label": str(candidate_label),
+                        "stage_name": str(stage_name),
+                        "phase0_scope_label": str(scope_label),
+                        "phase0_pilot_enabled": True,
+                        "phase0_threshold": float(phase0_pilot_threshold_val),
+                        "phase0_sigma_source": str(sigma_source),
+                        **dict(components),
+                        **dict(lane_payload),
+                    }
+                )
+        selected = phase0_lane_shortlist_records(
+            raw_records,
+            score_key="phase0_delta_e_upper_hw",
+            threshold=float(phase0_pilot_threshold_val),
+            cap=int(phase0_pilot_max_records_val),
+            pressure=float(phase0_lane_quota_pressure_val),
+            lane_key="phase0_algebraic_lane",
+            tie_break_score_key="phase0_raw_gradient_abs",
+            shortlist_flag="phase0_pilot_retained",
+        )
+        selected_by_pair = {
+            (int(row.get("candidate_pool_index", -1)), int(row.get("position_id", -1))): dict(row)
+            for row in selected
+        }
+        selected_pairs = [
+            (int(row.get("candidate_pool_index", -1)), int(row.get("position_id", -1)))
+            for row in selected
+        ]
+        updates_by_pair: dict[tuple[int, int], dict[str, Any]] = {}
+        pilot_rows: list[dict[str, Any]] = []
+        for raw in raw_records:
+            key = (int(raw.get("candidate_pool_index", -1)), int(raw.get("position_id", -1)))
+            retained = key in selected_by_pair
+            merged = dict(raw)
+            if retained:
+                merged.update(selected_by_pair[key])
+            else:
+                merged.update(
+                    {
+                        "phase0_pilot_retained": False,
+                        "phase0_filter_reason": "below_threshold_or_cap",
+                        "phase0_pilot_rank": None,
+                        "phase0_pilot_size": int(len(selected)),
+                    }
+                )
+            phase0_fields = {
+                str(k): v
+                for k, v in merged.items()
+                if str(k).startswith("phase0_")
+            }
+            updates_by_pair[key] = dict(phase0_fields)
+            pilot_rows.append(dict(merged))
+        lane_counts = {lane: 0 for lane in LANES_PHASE1}
+        retained_lane_counts = {lane: 0 for lane in LANES_PHASE1}
+        for row in pilot_rows:
+            lane = str(row.get("phase0_algebraic_lane", LANE_MIX))
+            lane = lane if lane in LANES_PHASE1 else LANE_MIX
+            lane_counts[lane] += 1
+            if bool(row.get("phase0_pilot_retained", False)):
+                retained_lane_counts[lane] += 1
+        summary = {
+            "enabled": True,
+            "scope_label": str(scope_label),
+            "stage_name": str(stage_name),
+            "input_record_count": int(len(raw_records)),
+            "retained_record_count": int(len(selected)),
+            "filtered_record_count": int(max(0, len(raw_records) - len(selected))),
+            "threshold": float(phase0_pilot_threshold_val),
+            "max_records": int(phase0_pilot_max_records_val),
+            "max_records_semantics": "0_uncapped",
+            "alpha0": float(phase0_pilot_alpha_val),
+            "lane_counts": {str(k): int(v) for k, v in lane_counts.items()},
+            "retained_lane_counts": {str(k): int(v) for k, v in retained_lane_counts.items()},
+            "sigma_source": str(phase3_gradient_uncertainty_source),
+            "sigma_unavailable_count": int(
+                sum(1 for row in pilot_rows if not bool(row.get("phase0_sigma_hat_available", False)))
+            ),
+        }
+        phase0_last_pilot_rows = [dict(row) for row in pilot_rows]
+        phase0_pilot_summary["last_runtime"] = dict(summary)
+        scope_text = str(scope_label)
+        if scope_text.startswith("beam_branch_"):
+            try:
+                branch_id_key = int(scope_text.removeprefix("beam_branch_"))
+            except ValueError:
+                branch_id_key = None
+            if branch_id_key is not None:
+                phase0_branch_pilot_rows[int(branch_id_key)] = [dict(row) for row in pilot_rows]
+                phase0_branch_pilot_summaries[int(branch_id_key)] = dict(summary)
+        return {
+            "selected_pairs": list(selected_pairs),
+            "updates_by_pair": dict(updates_by_pair),
+            "pilot_rows": [dict(row) for row in pilot_rows],
+            "summary": dict(summary),
+        }
 
     def _record_algebraic_shortlist_runtime(
         phase: str,
@@ -8937,8 +9246,17 @@ def _run_hardcoded_adapt_vqe(
                 best_non_append_score_inner = float("-inf")
                 best_non_append_g_lcb_inner = 0.0
                 records_inner: list[dict[str, Any]] = []
-                for idx in shortlist_local:
-                    for pos in positions_considered_local:
+                phase0_screen_inner = _phase0_screen_candidate_position_records(
+                    available_indices_ordered=list(shortlist_local),
+                    positions_considered=[int(x) for x in positions_considered_local],
+                    gradients_now=np.asarray(gradients_local, dtype=float),
+                    sigma_by_label={},
+                    selected_ops_now=list(branch.selected_ops),
+                    stage_name=str(stage_name_local),
+                    scope_label=f"beam_branch_{int(branch.branch_id)}",
+                )
+                phase0_updates_inner = dict(phase0_screen_inner.get("updates_by_pair", {}))
+                for idx, pos in list(phase0_screen_inner.get("selected_pairs", [])):
                         nested_window_guess = _predict_nested_refit_window_for_position(
                             theta=np.asarray(theta_logical_branch, dtype=float),
                             position_id=int(pos),
@@ -9050,6 +9368,9 @@ def _run_hardcoded_adapt_vqe(
                             window_terms=list(window_terms),
                             nested_window=nested_window_guess,
                         )
+                        phase0_updates = dict(phase0_updates_inner.get((int(idx), int(pos)), {}))
+                        if phase0_updates:
+                            feat_obj = _candidate_feature_with_updates(feat_obj, phase0_updates)
                         score_val = float(feat_obj.simple_score or float("-inf"))
                         records_inner.append(
                             {
@@ -10357,6 +10678,16 @@ def _run_hardcoded_adapt_vqe(
                 branch_id=int(branch_id),
                 parent_branch_id=int(base_branch.branch_id),
             )
+            parent_phase0_rows = phase0_branch_pilot_rows.get(int(base_branch.branch_id))
+            if parent_phase0_rows is not None:
+                phase0_branch_pilot_rows[int(branch_id)] = [dict(row) for row in parent_phase0_rows]
+            else:
+                phase0_branch_pilot_rows.pop(int(branch_id), None)
+            parent_phase0_summary = phase0_branch_pilot_summaries.get(int(base_branch.branch_id))
+            if parent_phase0_summary is not None:
+                phase0_branch_pilot_summaries[int(branch_id)] = dict(parent_phase0_summary)
+            else:
+                phase0_branch_pilot_summaries.pop(int(branch_id), None)
             child.controller_measurement_work = scratch.controller_measurement_work_after_eval.clone()
             best_idx_local = int(plan.candidate_pool_index)
             selected_position_local = int(plan.position_id)
@@ -11650,6 +11981,15 @@ def _run_hardcoded_adapt_vqe(
             phase1_measure_cache = winner_branch.phase1_measure_cache.clone()
             controller_measurement_work = winner_branch.controller_measurement_work.clone()
             phase1_last_retained_records = [dict(x) for x in winner_branch.phase1_last_retained_records]
+            winner_phase0_rows = phase0_branch_pilot_rows.get(int(winner_branch.branch_id))
+            if winner_phase0_rows is not None:
+                phase0_last_pilot_rows = [dict(row) for row in winner_phase0_rows]
+                winner_phase0_summary = phase0_branch_pilot_summaries.get(int(winner_branch.branch_id))
+                if winner_phase0_summary is not None:
+                    phase0_pilot_summary["last_runtime"] = dict(winner_phase0_summary)
+            elif bool(phase0_pilot_active):
+                phase0_last_pilot_rows = []
+                phase0_pilot_summary["last_runtime"] = {}
             phase2_optimizer_memory = copy.deepcopy(winner_branch.phase2_optimizer_memory)
             phase2_last_shortlist_records = [
                 dict(x) for x in winner_branch.phase2_last_shortlist_records
@@ -11942,7 +12282,17 @@ def _run_hardcoded_adapt_vqe(
                     best_non_append_score_local = float("-inf")
                     best_non_append_g_lcb_local = 0.0
                     records_local: list[dict[str, Any]] = []
-                    for idx in shortlist:
+                    phase0_screen_local = _phase0_screen_candidate_position_records(
+                        available_indices_ordered=list(shortlist),
+                        positions_considered=[int(x) for x in positions_considered_local],
+                        gradients_now=np.asarray(gradients, dtype=float),
+                        sigma_by_label=phase3_sigma_by_label,
+                        selected_ops_now=list(selected_ops),
+                        stage_name=str(stage_name),
+                        scope_label="main",
+                    )
+                    phase0_updates_local = dict(phase0_screen_local.get("updates_by_pair", {}))
+                    for idx, pos in list(phase0_screen_local.get("selected_pairs", [])):
                         candidate_label_local = str(pool[int(idx)].label)
                         candidate_metric_proxy = _base_metric_for_candidate(
                             candidate_label=str(candidate_label_local),
@@ -11955,159 +12305,161 @@ def _run_hardcoded_adapt_vqe(
                             sigma_by_label=phase3_sigma_by_label,
                             phase3_enabled=phase3_enabled,
                         )
-                        for pos in positions_considered_local:
-                            nested_window_guess = _predict_nested_refit_window_for_position(
-                                theta=np.asarray(theta_logical_current, dtype=float),
-                                position_id=int(pos),
-                                policy=str(adapt_reopt_policy_key),
-                                window_size=int(adapt_window_size_val),
-                                window_topk=int(adapt_window_topk_val),
-                                periodic_full_refit_triggered=False,
-                            )
-                            nested_accounting_guess = build_nested_window_accounting(
-                                nested_window_guess,
-                                compile_proxy_basis=COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
-                            )
-                            inherited_window_guess = [int(i) for i in nested_window_guess.old_pre_indices]
-                            active_post_refit_guess = [int(i) for i in nested_window_guess.active_post_indices]
-                            proxy_compile_est = phase1_compile_oracle.estimate(
-                                candidate_term_count=int(len(pool_compiled[int(idx)].terms)),
-                                position_id=int(pos),
-                                append_position=int(append_position),
-                                refit_active_count=int(nested_accounting_guess.compile_proxy_refit_count),
+                        nested_window_guess = _predict_nested_refit_window_for_position(
+                            theta=np.asarray(theta_logical_current, dtype=float),
+                            position_id=int(pos),
+                            policy=str(adapt_reopt_policy_key),
+                            window_size=int(adapt_window_size_val),
+                            window_topk=int(adapt_window_topk_val),
+                            periodic_full_refit_triggered=False,
+                        )
+                        nested_accounting_guess = build_nested_window_accounting(
+                            nested_window_guess,
+                            compile_proxy_basis=COMPILE_PROXY_BASIS_OLD_PRE_INHERITED,
+                        )
+                        inherited_window_guess = [int(i) for i in nested_window_guess.old_pre_indices]
+                        active_post_refit_guess = [int(i) for i in nested_window_guess.active_post_indices]
+                        proxy_compile_est = phase1_compile_oracle.estimate(
+                            candidate_term_count=int(len(pool_compiled[int(idx)].terms)),
+                            position_id=int(pos),
+                            append_position=int(append_position),
+                            refit_active_count=int(nested_accounting_guess.compile_proxy_refit_count),
+                            candidate_term=pool[int(idx)],
+                        )
+                        compile_est = (
+                            backend_compile_oracle.estimate_insertion(
+                                backend_compile_snapshot,
                                 candidate_term=pool[int(idx)],
+                                position_id=int(pos),
+                                proxy_baseline=proxy_compile_est,
                             )
-                            compile_est = (
-                                backend_compile_oracle.estimate_insertion(
-                                    backend_compile_snapshot,
-                                    candidate_term=pool[int(idx)],
-                                    position_id=int(pos),
-                                    proxy_baseline=proxy_compile_est,
+                            if backend_compile_oracle is not None and backend_compile_snapshot is not None
+                            else proxy_compile_est
+                        )
+                        meas_stats = phase1_measure_cache.estimate(
+                            measurement_group_keys_for_term(pool[int(idx)])
+                        )
+                        is_residual_candidate = bool(int(idx) in phase1_residual_indices)
+                        stage_gate_open = (
+                            (stage_name == "residual")
+                            or (not is_residual_candidate)
+                        )
+                        generator_meta = (
+                            pool_generator_registry.get(str(pool[int(idx)].label))
+                            if phase3_enabled
+                            else None
+                        )
+                        symmetry_spec = (
+                            pool_symmetry_specs[int(idx)]
+                            if phase3_enabled and int(idx) < len(pool_symmetry_specs)
+                            else None
+                        )
+                        metric_raw = candidate_metric_cache.get(int(idx))
+                        if metric_raw is None:
+                            apsi_metric = _apply_compiled_polynomial(
+                                np.asarray(psi_current, dtype=complex),
+                                pool_compiled[int(idx)],
+                            )
+                            mean_metric = complex(np.vdot(np.asarray(psi_current, dtype=complex), apsi_metric))
+                            centered_metric = np.asarray(
+                                apsi_metric - mean_metric * np.asarray(psi_current, dtype=complex),
+                                dtype=complex,
+                            )
+                            metric_raw = float(max(0.0, np.real(np.vdot(centered_metric, centered_metric))))
+                            candidate_metric_cache[int(idx)] = float(metric_raw)
+                        family_id = str(pool_family_ids[int(idx)])
+                        family_repeat_cost = family_repeat_cache.get(family_id)
+                        if family_repeat_cost is None:
+                            family_repeat_cost = float(
+                                family_repeat_cost_from_history(
+                                    history_rows=list(history),
+                                    candidate_family=str(family_id),
                                 )
-                                if backend_compile_oracle is not None and backend_compile_snapshot is not None
-                                else proxy_compile_est
                             )
-                            meas_stats = phase1_measure_cache.estimate(
-                                measurement_group_keys_for_term(pool[int(idx)])
-                            )
-                            is_residual_candidate = bool(int(idx) in phase1_residual_indices)
-                            stage_gate_open = (
-                                (stage_name == "residual")
-                                or (not is_residual_candidate)
-                            )
-                            generator_meta = (
-                                pool_generator_registry.get(str(pool[int(idx)].label))
+                            family_repeat_cache[family_id] = float(family_repeat_cost)
+                        feat_obj = build_candidate_features(
+                            stage_name=str(stage_name),
+                            candidate_label=str(pool[int(idx)].label),
+                            candidate_family=str(family_id),
+                            candidate_pool_index=int(idx),
+                            position_id=int(pos),
+                            append_position=int(append_position),
+                            positions_considered=[int(x) for x in positions_considered_local],
+                            gradient_signed=float(gradients[int(idx)]),
+                            metric_proxy=float(candidate_metric_proxy),
+                            sigma_hat=float(candidate_sigma_hat),
+                            refit_window_indices=[int(i) for i in inherited_window_guess],
+                            compile_cost=compile_est,
+                            measurement_stats=meas_stats,
+                            leakage_penalty=0.0,
+                            stage_gate_open=bool(stage_gate_open),
+                            leakage_gate_open=True,
+                            trough_probe_triggered=bool(trough_probe_triggered_local),
+                            trough_detected=False,
+                            cfg=phase1_score_cfg,
+                            cheap_score_cfg=(phase2_score_cfg if phase3_enabled else None),
+                            generator_metadata=(dict(generator_meta) if isinstance(generator_meta, Mapping) else None),
+                            symmetry_spec=(dict(symmetry_spec) if isinstance(symmetry_spec, Mapping) else None),
+                            symmetry_mode=("shared_phase3_spec" if phase3_enabled else "none"),
+                            symmetry_mitigation_mode=str(phase3_symmetry_mitigation_mode_key if phase3_enabled else "off"),
+                            current_depth=int(depth),
+                            max_depth=int(max_depth),
+                            lifetime_cost_mode=(
+                                str(phase3_lifetime_cost_mode_key)
                                 if phase3_enabled
-                                else None
-                            )
-                            symmetry_spec = (
-                                pool_symmetry_specs[int(idx)]
-                                if phase3_enabled and int(idx) < len(pool_symmetry_specs)
-                                else None
-                            )
-                            metric_raw = candidate_metric_cache.get(int(idx))
-                            if metric_raw is None:
-                                apsi_metric = _apply_compiled_polynomial(
-                                    np.asarray(psi_current, dtype=complex),
-                                    pool_compiled[int(idx)],
-                                )
-                                mean_metric = complex(np.vdot(np.asarray(psi_current, dtype=complex), apsi_metric))
-                                centered_metric = np.asarray(
-                                    apsi_metric - mean_metric * np.asarray(psi_current, dtype=complex),
-                                    dtype=complex,
-                                )
-                                metric_raw = float(max(0.0, np.real(np.vdot(centered_metric, centered_metric))))
-                                candidate_metric_cache[int(idx)] = float(metric_raw)
-                            family_id = str(pool_family_ids[int(idx)])
-                            family_repeat_cost = family_repeat_cache.get(family_id)
-                            if family_repeat_cost is None:
-                                family_repeat_cost = float(
-                                    family_repeat_cost_from_history(
-                                        history_rows=list(history),
-                                        candidate_family=str(family_id),
-                                    )
-                                )
-                                family_repeat_cache[family_id] = float(family_repeat_cost)
-                            feat_obj = build_candidate_features(
-                                stage_name=str(stage_name),
-                                candidate_label=str(pool[int(idx)].label),
-                                candidate_family=str(family_id),
-                                candidate_pool_index=int(idx),
-                                position_id=int(pos),
-                                append_position=int(append_position),
-                                positions_considered=[int(x) for x in positions_considered_local],
-                                gradient_signed=float(gradients[int(idx)]),
-                                metric_proxy=float(candidate_metric_proxy),
-                                sigma_hat=float(candidate_sigma_hat),
-                                refit_window_indices=[int(i) for i in inherited_window_guess],
-                                compile_cost=compile_est,
-                                measurement_stats=meas_stats,
-                                leakage_penalty=0.0,
-                                stage_gate_open=bool(stage_gate_open),
-                                leakage_gate_open=True,
-                                trough_probe_triggered=bool(trough_probe_triggered_local),
-                                trough_detected=False,
-                                cfg=phase1_score_cfg,
-                                cheap_score_cfg=(phase2_score_cfg if phase3_enabled else None),
-                                generator_metadata=(dict(generator_meta) if isinstance(generator_meta, Mapping) else None),
-                                symmetry_spec=(dict(symmetry_spec) if isinstance(symmetry_spec, Mapping) else None),
-                                symmetry_mode=("shared_phase3_spec" if phase3_enabled else "none"),
-                                symmetry_mitigation_mode=str(phase3_symmetry_mitigation_mode_key if phase3_enabled else "off"),
-                                current_depth=int(depth),
-                                max_depth=int(max_depth),
-                                lifetime_cost_mode=(
-                                    str(phase3_lifetime_cost_mode_key)
-                                    if phase3_enabled
-                                    else "off"
+                                else "off"
+                            ),
+                            remaining_evaluations_proxy_mode=(
+                                "remaining_depth"
+                                if phase3_enabled and str(phase3_lifetime_cost_mode_key) != "off"
+                                else "none"
+                            ),
+                            controller_snapshot=controller_pre_snapshot_dict,
+                            family_repeat_cost=float(family_repeat_cost),
+                        )
+                        window_terms, window_labels = _window_terms_for_pre_indices(
+                            selected_ops=list(selected_ops),
+                            old_pre_indices=[int(i) for i in inherited_window_guess],
+                        )
+                        feat_obj, selector_meta = _attach_phase1_selector_metadata(
+                            feat_obj=feat_obj,
+                            candidate_term=pool[int(idx)],
+                            selected_ops_now=list(selected_ops),
+                            window_terms=list(window_terms),
+                            nested_window=nested_window_guess,
+                        )
+                        phase0_updates = dict(phase0_updates_local.get((int(idx), int(pos)), {}))
+                        if phase0_updates:
+                            feat_obj = _candidate_feature_with_updates(feat_obj, phase0_updates)
+                        feat = dict(feat_obj.__dict__)
+                        score_val = float(feat.get("simple_score", float("-inf")))
+                        records_local.append(
+                            {
+                                "feature": feat_obj,
+                                "cheap_score": float(
+                                    feat.get("cheap_score", feat.get("simple_score", float("-inf")))
                                 ),
-                                remaining_evaluations_proxy_mode=(
-                                    "remaining_depth"
-                                    if phase3_enabled and str(phase3_lifetime_cost_mode_key) != "off"
-                                    else "none"
-                                ),
-                                controller_snapshot=controller_pre_snapshot_dict,
-                                family_repeat_cost=float(family_repeat_cost),
-                            )
-                            window_terms, window_labels = _window_terms_for_pre_indices(
-                                selected_ops=list(selected_ops),
-                                old_pre_indices=[int(i) for i in inherited_window_guess],
-                            )
-                            feat_obj, selector_meta = _attach_phase1_selector_metadata(
-                                feat_obj=feat_obj,
-                                candidate_term=pool[int(idx)],
-                                selected_ops_now=list(selected_ops),
-                                window_terms=list(window_terms),
-                                nested_window=nested_window_guess,
-                            )
-                            feat = dict(feat_obj.__dict__)
-                            score_val = float(feat.get("simple_score", float("-inf")))
-                            records_local.append(
-                                {
-                                    "feature": feat_obj,
-                                    "cheap_score": float(
-                                        feat.get("cheap_score", feat.get("simple_score", float("-inf")))
-                                    ),
-                                    "simple_score": float(feat.get("simple_score", float("-inf"))),
-                                    "candidate_pool_index": int(idx),
-                                    "position_id": int(pos),
-                                    "candidate_term": pool[int(idx)],
-                                    "window_terms": list(window_terms),
-                                    "window_labels": list(window_labels),
-                                    **dict(selector_meta),
-                                }
-                            )
-                            if int(pos) == int(append_position) and score_val > append_best_score_local:
-                                append_best_score_local = float(score_val)
-                                append_best_g_lcb_local = float(feat.get("g_hw_lcb", feat.get("g_lcb", 0.0)))
-                                append_best_family_local = str(feat.get("candidate_family", ""))
-                            if int(pos) != int(append_position) and score_val > best_non_append_score_local:
-                                best_non_append_score_local = float(score_val)
-                                best_non_append_g_lcb_local = float(feat.get("g_hw_lcb", feat.get("g_lcb", 0.0)))
-                            if score_val > best_score_local:
-                                best_score_local = float(score_val)
-                                best_idx_local = int(idx)
-                                best_position_local = int(pos)
-                                best_feat_local = dict(feat)
+                                "simple_score": float(feat.get("simple_score", float("-inf"))),
+                                "candidate_pool_index": int(idx),
+                                "position_id": int(pos),
+                                "candidate_term": pool[int(idx)],
+                                "window_terms": list(window_terms),
+                                "window_labels": list(window_labels),
+                                **dict(selector_meta),
+                            }
+                        )
+                        if int(pos) == int(append_position) and score_val > append_best_score_local:
+                            append_best_score_local = float(score_val)
+                            append_best_g_lcb_local = float(feat.get("g_hw_lcb", feat.get("g_lcb", 0.0)))
+                            append_best_family_local = str(feat.get("candidate_family", ""))
+                        if int(pos) != int(append_position) and score_val > best_non_append_score_local:
+                            best_non_append_score_local = float(score_val)
+                            best_non_append_g_lcb_local = float(feat.get("g_hw_lcb", feat.get("g_lcb", 0.0)))
+                        if score_val > best_score_local:
+                            best_score_local = float(score_val)
+                            best_idx_local = int(idx)
+                            best_position_local = int(pos)
+                            best_feat_local = dict(feat)
                     return {
                         "best_score": float(best_score_local),
                         "best_idx": int(best_idx_local),
@@ -16585,6 +16937,8 @@ def _run_hardcoded_adapt_vqe(
                     else "manual_scalar_floors"
                 ),
             },
+            "phase0_pilot": dict(phase0_pilot_summary),
+            "phase0_last_pilot_rows": [dict(row) for row in phase0_last_pilot_rows[-200:]],
             "selected_logical_pool_filter": (
                 dict(selected_logical_filter_meta)
                 if isinstance(selected_logical_filter_meta, Mapping)

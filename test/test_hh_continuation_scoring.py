@@ -27,6 +27,7 @@ from pipelines.hardcoded.hh_continuation_scoring import (
     full_v2_score,
     lifetime_weight_components,
     overlap_orthogonal_batch_select,
+    phase0_raw_gradient_pilot_components,
     phase3_canonical_score_components,
     phase_shortlist_records,
     reduced_plane_batch_select,
@@ -382,6 +383,53 @@ def test_manual_gradient_floor_reduces_hw_lcb_but_preserves_legacy_shot_lcb() ->
     assert float(feat.g_hw_lcb) == pytest.approx(0.0)
     assert float(feat.simple_score or 0.0) == pytest.approx(0.0)
     assert str(feat.hardware_resolution_source) == "manual_scalar_floors"
+
+
+def test_phase0_raw_gradient_pilot_uses_upper_confidence_manual_floors() -> None:
+    comps = phase0_raw_gradient_pilot_components(
+        gradient_signed=-0.4,
+        sigma_hat=0.03,
+        alpha0=0.1,
+        z_alpha=10.0,
+        hardware_resolution_mode="manual",
+        manual_b_g_hw=0.2,
+        manual_b_g_drift=0.05,
+    )
+
+    assert comps["phase0_raw_gradient_abs"] == pytest.approx(0.4)
+    assert comps["phase0_epsilon_g_res"] == pytest.approx(0.55)
+    assert comps["phase0_g_upper_hw"] == pytest.approx(0.95)
+    assert comps["phase0_delta_e_upper_hw"] == pytest.approx(0.095)
+    assert comps["phase0_hardware_resolution_source"] == "manual_scalar_floors"
+    assert comps["phase0_sigma_hat_available"] is True
+
+
+def test_phase0_ideal_zero_floors_and_sigma_unavailable_telemetry() -> None:
+    comps = phase0_raw_gradient_pilot_components(
+        gradient_signed=0.25,
+        sigma_hat=None,
+        alpha0=0.2,
+        z_alpha=2.0,
+        hardware_resolution_mode="ideal",
+        manual_b_g_hw=0.0,
+        manual_b_g_drift=0.0,
+    )
+
+    assert comps["phase0_sigma_hat"] == pytest.approx(0.0)
+    assert comps["phase0_sigma_hat_available"] is False
+    assert comps["phase0_epsilon_g_res"] == pytest.approx(0.0)
+    assert comps["phase0_g_upper_hw"] == pytest.approx(0.25)
+    assert comps["phase0_hardware_resolution_source"] == "ideal_zero_floors"
+    with pytest.raises(ValueError, match="ideal hardware_resolution_mode requires zero"):
+        phase0_raw_gradient_pilot_components(
+            gradient_signed=0.25,
+            sigma_hat=0.0,
+            alpha0=0.2,
+            z_alpha=2.0,
+            hardware_resolution_mode="ideal",
+            manual_b_g_hw=0.01,
+            manual_b_g_drift=0.0,
+        )
 
 
 def test_measurement_cache_reuse_accounting() -> None:

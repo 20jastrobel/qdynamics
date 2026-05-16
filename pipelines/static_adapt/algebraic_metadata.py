@@ -889,6 +889,411 @@ def phase1_lane_shortlist_records(
     )
 
 
+def _phase0_weak_counts_payload(
+    *,
+    lane: str,
+    quality: str,
+    n_flat: int = 0,
+    n_curv: int = 0,
+    n_disj: int = 0,
+    n_approx: int = 0,
+    context_labels: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "phase0_algebraic_lane": str(lane if lane in LANES_PHASE1 else LANE_MIX),
+        "phase0_algebraic_quality": str(quality),
+        "phase0_algebraic_context_counts": {
+            "n_flat": int(n_flat),
+            "n_curv": int(n_curv),
+            "n_disj": int(n_disj),
+            "n_approx": int(n_approx),
+        },
+        "phase0_algebraic_context_labels": [str(x) for x in (context_labels or [])],
+    }
+
+
+PHASE0_WEAK_ALGEBRAIC_SCHEMA = "phase0_weak_algebraic_lanes_v1"
+
+
+def _phase0_approx_expansion(
+    *,
+    key: str,
+    label: str,
+    generator_id: str | None,
+    support_qubits: Sequence[int] | None,
+    source: str,
+) -> GeneratorAlgebraicExpansion:
+    support: tuple[int, ...]
+    try:
+        support = tuple(sorted({int(q) for q in (support_qubits or [])}))
+    except (TypeError, ValueError):
+        support = ()
+    return GeneratorAlgebraicExpansion(
+        key=str(key),
+        label=str(label),
+        generator_id=(None if generator_id is None else str(generator_id)),
+        terms=(),
+        support_qubits=tuple(support),
+        exactness=EXACTNESS_APPROX,
+        source=str(source),
+    )
+
+
+def _phase0_meta_support(meta: Any) -> tuple[int, ...]:
+    raw_support = _meta_get(meta, "support_qubits", ())
+    if _is_nonstring_sequence(raw_support):
+        try:
+            return tuple(sorted({int(q) for q in raw_support}))
+        except (TypeError, ValueError):
+            return ()
+    return ()
+
+
+def _phase0_weak_expansion_for_term(
+    term: Any | None,
+    meta: Any | None,
+    *,
+    label: str,
+    allow_polynomial_source: bool,
+) -> tuple[GeneratorAlgebraicExpansion, str | None]:
+    candidate_label = str(label or _meta_get(meta, "candidate_label", getattr(term, "label", "")))
+    generator_id_raw = _meta_get(meta, "generator_id", None)
+    generator_id = str(generator_id_raw) if generator_id_raw is not None else None
+    expansion_key = str(generator_id or candidate_label)
+    malformed_reason: str | None = None
+    serialized_available = False
+    if meta is not None:
+        try:
+            serialized_available = bool(_serialized_terms_available(meta))
+        except AlgebraicMetadataError as exc:
+            malformed_reason = str(exc)
+            serialized_available = False
+        if malformed_reason is not None and not serialized_available:
+            return _phase0_approx_expansion(
+                key=expansion_key,
+                label=candidate_label,
+                generator_id=generator_id,
+                support_qubits=_phase0_meta_support(meta),
+                source="phase0_malformed_serialized_terms_approx",
+            ), malformed_reason
+        if serialized_available:
+            try:
+                return expansion_from_generator_metadata(
+                    meta,
+                    key=expansion_key,
+                    label=candidate_label,
+                    require_exact=True,
+                ), None
+            except AlgebraicMetadataError as exc:
+                malformed_reason = str(exc)
+                return _phase0_approx_expansion(
+                    key=expansion_key,
+                    label=candidate_label,
+                    generator_id=generator_id,
+                    support_qubits=_phase0_meta_support(meta),
+                    source="phase0_malformed_serialized_terms_approx",
+                ), malformed_reason
+    if bool(allow_polynomial_source) and term is not None and hasattr(term, "polynomial"):
+        try:
+            return expansion_from_ansatz_term(term, key=candidate_label), None
+        except AlgebraicMetadataError as exc:
+            malformed_reason = str(exc)
+    if meta is not None:
+        try:
+            approx = expansion_from_generator_metadata(
+                meta,
+                key=expansion_key,
+                label=candidate_label,
+                require_exact=False,
+            )
+            return approx, malformed_reason
+        except AlgebraicMetadataError as exc:
+            malformed_reason = str(exc)
+    return _phase0_approx_expansion(
+        key=expansion_key,
+        label=candidate_label,
+        generator_id=generator_id,
+        support_qubits=_phase0_meta_support(meta),
+        source="phase0_missing_metadata_approx",
+    ), malformed_reason
+
+
+def build_phase0_weak_algebraic_index(
+    *,
+    pool: Sequence[Any] | None = None,
+    registry_by_label: Mapping[str, Any] | None = None,
+    allow_polynomial_source: bool = True,
+) -> tuple[AlgebraicMetadataIndex, dict[str, Any]]:
+    """Build a permissive weak Phase-0 algebraic index.
+
+    Unlike ``build_exact_expansion_index()``, this helper never raises for
+    missing/malformed generator metadata.  Bad or absent metadata is represented
+    as approximate metadata, which forces downstream lane assignment to ``mix``.
+    """
+
+    registry = dict(registry_by_label or {})
+    expansions: dict[str, GeneratorAlgebraicExpansion] = {}
+    label_to_keys: dict[str, list[str]] = {}
+    errors: list[str] = []
+    degraded_keys: set[str] = set()
+
+    def _add(expansion: GeneratorAlgebraicExpansion) -> None:
+        key = str(expansion.key)
+        if key in expansions and expansions[key] != expansion:
+            suffix = 2
+            base = key
+            while f"{base}#{suffix}" in expansions:
+                suffix += 1
+            key = f"{base}#{suffix}"
+            expansion = GeneratorAlgebraicExpansion(
+                key=key,
+                label=expansion.label,
+                generator_id=expansion.generator_id,
+                terms=expansion.terms,
+                support_qubits=expansion.support_qubits,
+                exactness=expansion.exactness,
+                source=expansion.source,
+            )
+        expansions[key] = expansion
+        label_to_keys.setdefault(str(expansion.label), []).append(key)
+
+    if pool is not None:
+        for term in pool:
+            label = str(getattr(term, "label", ""))
+            meta = registry.get(label)
+            expansion, error = _phase0_weak_expansion_for_term(
+                term,
+                meta,
+                label=label,
+                allow_polynomial_source=bool(allow_polynomial_source),
+            )
+            if error is not None:
+                errors.append(f"{label}: {error}")
+            if error is not None or expansion.exactness != EXACTNESS_EXACT:
+                degraded_keys.add(str(expansion.key))
+            _add(expansion)
+    else:
+        for label, meta in registry.items():
+            expansion, error = _phase0_weak_expansion_for_term(
+                None,
+                meta,
+                label=str(label),
+                allow_polynomial_source=False,
+            )
+            if error is not None:
+                errors.append(f"{label}: {error}")
+            if error is not None or expansion.exactness != EXACTNESS_EXACT:
+                degraded_keys.add(str(expansion.key))
+            _add(expansion)
+
+    index = AlgebraicMetadataIndex(
+        expansions_by_key=expansions,
+        label_to_keys={label: tuple(keys) for label, keys in label_to_keys.items()},
+    )
+    exact_count = sum(1 for exp in index.expansions_by_key.values() if exp.exactness == EXACTNESS_EXACT)
+    approx_count = sum(1 for exp in index.expansions_by_key.values() if exp.exactness != EXACTNESS_EXACT)
+    summary = {
+        "schema": PHASE0_WEAK_ALGEBRAIC_SCHEMA,
+        "status": "ready",
+        "strict_exact": False,
+        "expansion_count": int(len(index.expansions_by_key)),
+        "exact_count": int(exact_count),
+        "approx_count": int(approx_count),
+        "error_count": int(len(errors)),
+        "degraded_count": int(len(degraded_keys)),
+        "errors": [str(x) for x in errors[:20]],
+    }
+    return index, summary
+
+
+def phase0_weak_lane_payload(
+    index: AlgebraicMetadataIndex | None,
+    *,
+    candidate_label: str,
+    context_labels: Sequence[str] | None = None,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Return weak Phase-0 lane telemetry; missing metadata degrades to ``mix``."""
+
+    labels = [str(x) for x in (context_labels or []) if str(x)]
+    if not bool(enabled):
+        return _phase0_weak_counts_payload(
+            lane=LANE_MIX,
+            quality="inactive",
+            context_labels=labels,
+        )
+    if index is None:
+        return _phase0_weak_counts_payload(
+            lane=LANE_MIX,
+            quality="index_unavailable",
+            n_approx=max(1, len(labels)) if labels else 0,
+            context_labels=labels,
+        )
+    try:
+        index.resolve_key(str(candidate_label))
+    except AlgebraicMetadataError:
+        return _phase0_weak_counts_payload(
+            lane=LANE_MIX,
+            quality="missing_candidate_metadata",
+            n_approx=max(1, len(labels)) if labels else 1,
+            context_labels=labels,
+        )
+    resolvable: list[str] = []
+    missing_count = 0
+    for label in labels:
+        try:
+            index.resolve_key(str(label))
+        except AlgebraicMetadataError:
+            missing_count += 1
+            continue
+        resolvable.append(str(label))
+    if not resolvable:
+        return _phase0_weak_counts_payload(
+            lane=LANE_MIX,
+            quality=("empty_context" if missing_count == 0 else "missing_context_metadata"),
+            n_approx=int(missing_count),
+            context_labels=labels,
+        )
+    try:
+        summary = index.summarize_local_context(str(candidate_label), resolvable)
+    except AlgebraicMetadataError:
+        return _phase0_weak_counts_payload(
+            lane=LANE_MIX,
+            quality="malformed_context_metadata",
+            n_approx=max(1, len(labels)),
+            context_labels=labels,
+        )
+    n_approx_total = int(summary.n_approx) + int(missing_count)
+    lane = assign_lane(
+        n_flat=int(summary.n_flat),
+        n_curv=int(summary.n_curv),
+        n_disj=int(summary.n_disj),
+        n_approx=int(n_approx_total),
+    )
+    quality = EXACTNESS_EXACT if n_approx_total == 0 else EXACTNESS_APPROX
+    return _phase0_weak_counts_payload(
+        lane=str(lane),
+        quality=str(quality),
+        n_flat=int(summary.n_flat),
+        n_curv=int(summary.n_curv),
+        n_disj=int(summary.n_disj),
+        n_approx=int(n_approx_total),
+        context_labels=labels,
+    )
+
+
+def phase0_lane_shortlist_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    score_key: str = "phase0_delta_e_upper_hw",
+    threshold: float = 0.0,
+    cap: int = 0,
+    pressure: float = 1.0,
+    lane_key: str = "phase0_algebraic_lane",
+    tie_break_score_key: str | None = "phase0_raw_gradient_abs",
+    shortlist_flag: str | None = "phase0_pilot_retained",
+) -> list[dict[str, Any]]:
+    """Weak Phase-0 lane shortlist; ``cap=0`` means uncapped/no forced pruning."""
+
+    records_list = [dict(rec) for rec in records]
+    if not records_list:
+        return []
+    threshold_val = float(threshold)
+    eligible = [
+        dict(record)
+        for record in records_list
+        if _finite_record_score(record, score_key) >= threshold_val
+    ]
+    fallback_reason: str | None = None
+    if not eligible:
+        fallback_reason = "fallback_strongest_after_threshold"
+        eligible = [
+            sorted(
+                records_list,
+                key=lambda record: _record_rank_key(
+                    record,
+                    score_key=score_key,
+                    tie_break_score_key=tie_break_score_key,
+                ),
+            )[0]
+        ]
+    cap_eff = int(max(0, cap))
+    if cap_eff <= 0:
+        selected = sorted(
+            [dict(row) for row in eligible],
+            key=lambda record: _record_rank_key(
+                record,
+                score_key=score_key,
+                tie_break_score_key=tie_break_score_key,
+            ),
+        )
+        budgets = {
+            lane: sum(1 for row in selected if _record_lane(row, lane_key) == lane)
+            for lane in LANES_PHASE1
+        }
+    else:
+        budgets = algebraic_lane_quota_pressure_budgets(
+            eligible,
+            cap=cap_eff,
+            score_key=score_key,
+            threshold=threshold_val,
+            pressure=float(pressure),
+            lane_key=lane_key,
+            tie_break_score_key=tie_break_score_key,
+        )
+        grouped: dict[str, list[dict[str, Any]]] = {lane: [] for lane in LANES_PHASE1}
+        for record in eligible:
+            grouped[_record_lane(record, lane_key)].append(dict(record))
+        for lane in LANES_PHASE1:
+            grouped[lane] = sorted(
+                grouped[lane],
+                key=lambda record: _record_rank_key(
+                    record,
+                    score_key=score_key,
+                    tie_break_score_key=tie_break_score_key,
+                ),
+            )
+        selected = []
+        for lane in LANES_PHASE1:
+            selected.extend(grouped[lane][: int(max(0, budgets.get(lane, 0)))])
+        selected = _global_refill_shortlist(
+            selected,
+            eligible,
+            score_key=score_key,
+            cap=cap_eff,
+            tie_break_score_key=tie_break_score_key,
+        )
+        selected = sorted(
+            selected,
+            key=lambda record: _record_rank_key(
+                record,
+                score_key=score_key,
+                tie_break_score_key=tie_break_score_key,
+            ),
+        )[:cap_eff]
+    lane_sizes = {
+        lane: sum(1 for row in eligible if _record_lane(row, lane_key) == lane)
+        for lane in LANES_PHASE1
+    }
+    lane_ranks: dict[str, int] = {lane: 0 for lane in LANES_PHASE1}
+    marked: list[dict[str, Any]] = []
+    for rank, row in enumerate(selected, start=1):
+        lane = _record_lane(row, lane_key)
+        lane_ranks[lane] = int(lane_ranks.get(lane, 0) + 1)
+        updated = dict(row)
+        updated["phase0_pilot_rank"] = int(rank)
+        updated["phase0_pilot_size"] = int(len(selected))
+        updated["phase0_lane_rank"] = int(lane_ranks[lane])
+        updated["phase0_lane_size"] = int(lane_sizes.get(lane, 0))
+        updated["phase0_lane_budget"] = int(budgets.get(lane, 0))
+        updated["phase0_filter_reason"] = str(fallback_reason or "retained")
+        if shortlist_flag is not None:
+            updated[str(shortlist_flag)] = True
+        marked.append(updated)
+    return marked
+
+
+
 def phase2_lane_health_shortlist_records(
     records: Sequence[Mapping[str, Any]],
     *,

@@ -819,6 +819,78 @@ def _gradient_resolution_components(
     }
 
 
+def phase0_raw_gradient_pilot_components(
+    *,
+    gradient_signed: float,
+    sigma_hat: float | None,
+    alpha0: float,
+    z_alpha: float,
+    hardware_resolution_mode: str,
+    manual_b_g_hw: float,
+    manual_b_g_drift: float,
+) -> dict[str, float | str | bool | None]:
+    """Return weak Phase-0 raw-gradient upper-confidence pilot telemetry.
+
+    Unit 1A selector math uses the lower-confidence ``g_hw_lcb``.  The Phase 0
+    pilot is intentionally permissive and uses the upper confidence value
+    ``|g0_hat| + (z_alpha*sigma0 + b_g_hw + b_g_drift)`` as a one-sided keep
+    screen before expensive Phase 1 feature construction.
+    """
+
+    gradient_value = float(gradient_signed)
+    if not math.isfinite(gradient_value):
+        raise ValueError("phase0 gradient_signed must be finite.")
+    alpha_value = float(alpha0)
+    if (not math.isfinite(alpha_value)) or alpha_value <= 0.0:
+        raise ValueError("phase0 alpha0 must be finite and > 0.")
+    z_value = float(z_alpha)
+    if (not math.isfinite(z_value)) or z_value < 0.0:
+        raise ValueError("phase0 z_alpha must be finite and nonnegative.")
+
+    sigma_available = sigma_hat is not None
+    if sigma_available:
+        try:
+            sigma_value = float(sigma_hat)
+        except (TypeError, ValueError):
+            sigma_available = False
+            sigma_value = 0.0
+        else:
+            if (not math.isfinite(sigma_value)) or sigma_value < 0.0:
+                sigma_available = False
+                sigma_value = 0.0
+    else:
+        sigma_value = 0.0
+
+    g_abs = float(abs(gradient_value))
+    resolution = _gradient_resolution_components(
+        g_abs=float(g_abs),
+        sigma_hat=float(sigma_value),
+        z_alpha=float(z_value),
+        hardware_resolution_mode=str(hardware_resolution_mode),
+        manual_b_g_hw=float(manual_b_g_hw),
+        manual_b_g_drift=float(manual_b_g_drift),
+    )
+    epsilon_g_res = float(resolution["epsilon_g_res"])
+    g_upper_hw = float(g_abs + epsilon_g_res)
+    return {
+        "phase0_pilot_schema": "phase0_raw_gradient_upper_v1",
+        "phase0_raw_gradient_signed": float(gradient_value),
+        "phase0_raw_gradient_abs": float(g_abs),
+        "phase0_sigma_hat": float(sigma_value),
+        "phase0_sigma_hat_available": bool(sigma_available),
+        "phase0_epsilon_g_shot": float(resolution["epsilon_g_shot"]),
+        "phase0_b_g_hw": float(resolution["b_g_hw"]),
+        "phase0_b_g_drift": float(resolution["b_g_drift"]),
+        "phase0_epsilon_g_res": float(epsilon_g_res),
+        "phase0_g_upper_hw": float(g_upper_hw),
+        "phase0_delta_e_upper_hw": float(alpha_value * g_upper_hw),
+        "phase0_alpha": float(alpha_value),
+        "phase0_hardware_resolution_mode": str(resolution["hardware_resolution_mode"]),
+        "phase0_hardware_resolution_source": str(resolution["hardware_resolution_source"]),
+    }
+
+
+
 def _feature_has_unit1a_resolution(feat: CandidateFeatures) -> bool:
     return bool(
         float(getattr(feat, "epsilon_g_shot", 0.0) or 0.0) > 0.0

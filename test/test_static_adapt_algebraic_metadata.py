@@ -18,15 +18,19 @@ from pipelines.static_adapt.algebraic_metadata import (
     LANE_FLAT,
     LANE_MIX,
     AlgebraicMetadataError,
+    AlgebraicMetadataIndex,
     GeneratorAlgebraicExpansion,
     SerializedPauliExpansionTerm,
     algebraic_lane_quota_pressure_budgets,
     assign_lane,
     build_exact_expansion_index,
+    build_phase0_weak_algebraic_index,
     build_pair_metadata,
     exact_expansions_commute,
     expansion_from_generator_metadata,
     pauli_words_commute,
+    phase0_lane_shortlist_records,
+    phase0_weak_lane_payload,
     phase1_lane_shortlist_records,
     phase2_lane_health_shortlist_records,
     support_qubits_from_pauli_word,
@@ -171,6 +175,72 @@ def test_registry_and_polynomial_sources_build_exact_expansion_index() -> None:
     exp = idx2.expansions_by_key["poly_op"]
     assert exp.source == "ansatz_term_polynomial"
     assert exp.support_qubits == (1,)
+
+
+def test_phase0_weak_algebraic_index_degrades_malformed_metadata_to_mix() -> None:
+    poly = PauliPolynomial("JW", [PauliTerm(1, ps="x", pc=1.0)])
+    term = SimpleNamespace(label="bad_coeff", polynomial=poly)
+
+    idx, summary = build_phase0_weak_algebraic_index(
+        pool=[term],
+        registry_by_label={
+            "bad_coeff": {
+                "candidate_label": "bad_coeff",
+                "generator_id": "gen:bad-coeff",
+                "support_qubits": [0],
+                "compile_metadata": {
+                    "serialized_terms_exyz": [{"pauli_exyz": "x", "coeff_re": 1.0, "nq": 1}]
+                },
+            }
+        },
+    )
+
+    assert summary["strict_exact"] is False
+    assert summary["approx_count"] == 1
+    exp = idx.expansions_by_key[idx.resolve_key("bad_coeff")]
+    assert exp.exactness == EXACTNESS_APPROX
+    assert exp.source == "phase0_malformed_serialized_terms_approx"
+    payload = phase0_weak_lane_payload(idx, candidate_label="bad_coeff", context_labels=["bad_coeff"])
+    assert payload["phase0_algebraic_lane"] == LANE_MIX
+    assert payload["phase0_algebraic_quality"] == EXACTNESS_APPROX
+    assert payload["phase0_algebraic_context_counts"]["n_approx"] == 1
+
+
+def test_phase0_weak_lane_payload_uses_existing_lane_values_without_strict_policy() -> None:
+    idx = AlgebraicMetadataIndex(
+        expansions_by_key={
+            "flat": _exp("flat", "Flat", ["xe"]),
+            "curv": _exp("curv", "Curv", ["ye"]),
+            "disj": _exp("disj", "Disj", ["ex"]),
+        }
+    )
+
+    flat = phase0_weak_lane_payload(idx, candidate_label="Flat", context_labels=["Flat"])
+    curv = phase0_weak_lane_payload(idx, candidate_label="Flat", context_labels=["Curv"])
+    disj = phase0_weak_lane_payload(idx, candidate_label="Flat", context_labels=["Disj"])
+    missing = phase0_weak_lane_payload(idx, candidate_label="Missing", context_labels=["Flat"])
+
+    assert flat["phase0_algebraic_lane"] == LANE_FLAT
+    assert curv["phase0_algebraic_lane"] == LANE_CURV
+    assert disj["phase0_algebraic_lane"] == LANE_DISJ
+    assert missing["phase0_algebraic_lane"] == LANE_MIX
+    assert missing["phase0_algebraic_quality"] == "missing_candidate_metadata"
+
+
+def test_phase0_lane_shortlist_uncapped_ranks_by_score_and_cap_preserves_lanes() -> None:
+    records = [
+        {"candidate_pool_index": 0, "position_id": 0, "phase0_algebraic_lane": LANE_CURV, "phase0_delta_e_upper_hw": 1.0, "phase0_raw_gradient_abs": 1.0},
+        {"candidate_pool_index": 2, "position_id": 0, "phase0_algebraic_lane": LANE_FLAT, "phase0_delta_e_upper_hw": 2.0, "phase0_raw_gradient_abs": 2.0},
+        {"candidate_pool_index": 1, "position_id": 0, "phase0_algebraic_lane": LANE_DISJ, "phase0_delta_e_upper_hw": 0.5, "phase0_raw_gradient_abs": 0.5},
+    ]
+
+    uncapped = phase0_lane_shortlist_records(records, threshold=0.0, cap=0, pressure=1.0)
+    assert [row["candidate_pool_index"] for row in uncapped] == [2, 0, 1]
+    assert all(row["phase0_pilot_retained"] is True for row in uncapped)
+
+    capped = phase0_lane_shortlist_records(records, threshold=0.0, cap=3, pressure=1.0)
+    assert {row["phase0_algebraic_lane"] for row in capped} == {LANE_FLAT, LANE_CURV, LANE_DISJ}
+    assert [row["phase0_pilot_rank"] for row in capped] == [1, 2, 3]
 
 
 def test_lane_assignment_allows_disjoint_coexistence_and_approx_forces_mix() -> None:

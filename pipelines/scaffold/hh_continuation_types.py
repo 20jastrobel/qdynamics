@@ -227,6 +227,35 @@ class CandidateFeatures:
     g_lcb_legacy_shot: float = 0.0
     hardware_resolution_mode: str = "ideal"
     hardware_resolution_source: str = "legacy_unset"
+    phase0_pilot_schema: str = "inactive"
+    phase0_pilot_enabled: bool = False
+    phase0_pilot_retained: bool | None = None
+    phase0_filter_reason: str = "not_evaluated"
+    phase0_scope_label: str | None = None
+    phase0_pilot_rank: int | None = None
+    phase0_pilot_size: int | None = None
+    phase0_lane_rank: int | None = None
+    phase0_lane_size: int | None = None
+    phase0_lane_budget: int | None = None
+    phase0_raw_gradient_signed: float | None = None
+    phase0_raw_gradient_abs: float | None = None
+    phase0_sigma_hat: float = 0.0
+    phase0_sigma_hat_available: bool = False
+    phase0_sigma_source: str = "unavailable"
+    phase0_epsilon_g_shot: float = 0.0
+    phase0_b_g_hw: float = 0.0
+    phase0_b_g_drift: float = 0.0
+    phase0_epsilon_g_res: float = 0.0
+    phase0_g_upper_hw: float | None = None
+    phase0_delta_e_upper_hw: float | None = None
+    phase0_alpha: float | None = None
+    phase0_threshold: float | None = None
+    phase0_hardware_resolution_mode: str = "ideal"
+    phase0_hardware_resolution_source: str = "legacy_unset"
+    phase0_algebraic_lane: str | None = None
+    phase0_algebraic_quality: str | None = None
+    phase0_algebraic_context_counts: dict[str, int] = field(default_factory=dict)
+    phase0_algebraic_context_labels: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

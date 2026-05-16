@@ -1502,6 +1502,10 @@ class TestAdaptCLIParsing:
         assert str(args.hardware_resolution_mode) == "ideal"
         assert float(args.gradient_hw_floor) == pytest.approx(0.0)
         assert float(args.gradient_drift_floor) == pytest.approx(0.0)
+        assert bool(args.phase0_pilot_enabled) is True
+        assert float(args.phase0_pilot_threshold) == pytest.approx(0.0)
+        assert int(args.phase0_pilot_max_records) == 0
+        assert str(args.phase0_algebraic_lane_mode) == "weak"
 
     def test_parse_accepts_phase3_selector_policy(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -1530,6 +1534,33 @@ class TestAdaptCLIParsing:
         assert str(args.hardware_resolution_mode) == "manual"
         assert float(args.gradient_hw_floor) == pytest.approx(0.02)
         assert float(args.gradient_drift_floor) == pytest.approx(0.03)
+
+    def test_parse_accepts_phase0_pilot_controls(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "adapt_pipeline.py",
+                "--phase0-no-pilot",
+                "--phase0-pilot-alpha",
+                "0.2",
+                "--phase0-pilot-threshold",
+                "0.01",
+                "--phase0-pilot-max-records",
+                "5",
+                "--phase0-lane-quota-pressure",
+                "0.5",
+                "--phase0-algebraic-lane-mode",
+                "off",
+            ],
+        )
+        args = _adapt_mod.parse_args()
+        assert bool(args.phase0_pilot_enabled) is False
+        assert float(args.phase0_pilot_alpha) == pytest.approx(0.2)
+        assert float(args.phase0_pilot_threshold) == pytest.approx(0.01)
+        assert int(args.phase0_pilot_max_records) == 5
+        assert float(args.phase0_lane_quota_pressure) == pytest.approx(0.5)
+        assert str(args.phase0_algebraic_lane_mode) == "off"
 
     def test_parse_accepts_algebraic_lane_shortlist_controls(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
@@ -4034,10 +4065,24 @@ class TestHHPhase1Continuation:
             phase3_enable_rescue=False,
             phase3_lifetime_cost_mode="phase3_v1",
         )
-        policy = payload["continuation"]["algebraic_lane_policy"]
+        continuation = payload["continuation"]
+        policy = continuation["algebraic_lane_policy"]
         assert policy["selector_policy"] == "hardware_resolvable_v1"
         assert policy["enabled"] is False
         assert policy["status"] == "inactive"
+        phase0 = continuation["phase0_pilot"]
+        assert phase0["enabled"] is True
+        assert phase0["required_route_component"] is False
+        assert phase0["satisfies_strict_route_a"] is False
+        assert phase0["threshold"] == pytest.approx(0.0)
+        assert phase0["max_records"] == 0
+        assert phase0["algebraic_lane_mode"] == "weak"
+        assert phase0["algebraic_lanes"]["does_not_activate_algebraic_nested_v1"] is True
+        pilot_rows = continuation["phase0_last_pilot_rows"]
+        assert pilot_rows
+        assert all(row["phase0_pilot_retained"] is True for row in pilot_rows)
+        assert {row["phase0_algebraic_lane"] for row in pilot_rows}.issubset({"flat", "curv", "disj", "mix"})
+        assert any(row["phase0_sigma_source"].endswith("zero_default") for row in pilot_rows)
         row = payload["history"][0]
         assert row["phase3_selector_policy"] == "hardware_resolvable_v1"
         assert row["nested_refit_window_applied"] is False
@@ -9271,6 +9316,9 @@ class TestGenericPhase3ContinuationParity:
         assert continuation["hardware_resolution"]["mode"] == "ideal"
         assert continuation["beam_search"]["beam_enabled"] is True
         assert continuation["beam_search"]["winner_branch_id"] is not None
+        assert continuation["phase0_pilot"]["enabled"] is True
+        assert continuation["phase0_pilot"]["max_records"] == 0
+        assert continuation["phase0_last_pilot_rows"]
         assert continuation["selected_scaffold_summary"]["selection_source"] == "beam_winner"
         assert continuation["selected_scaffold_final_choice"]["beam_enabled"] is True
         assert continuation["selected_scaffold_branch_state"]["branch_id"] == int(

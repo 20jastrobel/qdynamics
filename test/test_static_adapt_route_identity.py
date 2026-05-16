@@ -61,6 +61,25 @@ def test_route_a_identity_requires_current_snake_components() -> None:
     assert payload["evaluation_convention_is_route_identity"] is False
 
 
+def test_phase0_pilot_telemetry_does_not_satisfy_route_a() -> None:
+    payload = route_identity_payload(
+        _current_route_a_components(
+            phase3_selector_policy="hardware_resolvable_v1",
+            algebraic_shortlisting_enabled=False,
+            phase0_pilot_enabled=True,
+            phase0_algebraic_lane_mode="weak",
+            phase0_required_route_component=False,
+        ),
+        declared_route_id=ROUTE_ID_A,
+    )
+
+    assert payload["valid"] is False
+    assert payload["canonical_snake_eligible"] is False
+    assert "mismatch:phase3_selector_policy:'hardware_resolvable_v1'!='algebraic_nested_v1'" in payload[
+        "noncanonical_reasons"
+    ]
+
+
 def test_route_a_rejects_stale_hardware_resolvable_contract_flags() -> None:
     payload = route_identity_payload(
         _current_route_a_components(

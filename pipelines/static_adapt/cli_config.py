@@ -1034,6 +1034,39 @@ def _build_adapt_arg_parser(*, adapt_gradient_parity_rtol: float) -> argparse.Ar
         default=64,
         help="Maximum candidate count admitted into phase-1 probing before phase-2 full scoring.",
     )
+    p.set_defaults(phase0_pilot_enabled=True)
+    p.add_argument("--phase0-pilot-enabled", dest="phase0_pilot_enabled", action="store_true")
+    p.add_argument("--phase0-no-pilot", dest="phase0_pilot_enabled", action="store_false")
+    p.add_argument(
+        "--phase0-pilot-alpha",
+        type=float,
+        default=0.1,
+        help="Weak Phase-0 raw-gradient pilot alpha for DeltaE0 upper telemetry.",
+    )
+    p.add_argument(
+        "--phase0-pilot-threshold",
+        type=float,
+        default=0.0,
+        help="Weak Phase-0 upper-confidence DeltaE threshold; default 0 keeps all finite candidates.",
+    )
+    p.add_argument(
+        "--phase0-pilot-max-records",
+        type=int,
+        default=0,
+        help="Optional Phase-0 candidate-position cap; 0 means uncapped/no forced pruning.",
+    )
+    p.add_argument(
+        "--phase0-lane-quota-pressure",
+        type=float,
+        default=1.0,
+        help="Weak Phase-0 lane exposure pressure; 1 preserves live lanes when a user cap allows.",
+    )
+    p.add_argument(
+        "--phase0-algebraic-lane-mode",
+        choices=["weak", "off"],
+        default="weak",
+        help="Weak Phase-0 algebraic lane exposure mode; does not activate strict algebraic_nested_v1.",
+    )
     p.add_argument("--phase1-probe-max-positions", type=int, default=6)
     p.add_argument("--phase1-plateau-patience", type=int, default=2)
     p.add_argument("--phase1-trough-margin-ratio", type=float, default=1.0)
@@ -2443,6 +2476,12 @@ def _build_run_hardcoded_adapt_vqe_kwargs(
         "phase1_opt_dim_cost_scale": float(args.phase1_opt_dim_cost_scale),
         "phase1_family_repeat_cost_scale": float(args.phase1_family_repeat_cost_scale),
         "phase1_shortlist_size": int(args.phase1_shortlist_size),
+        "phase0_pilot_enabled": bool(args.phase0_pilot_enabled),
+        "phase0_pilot_alpha": float(args.phase0_pilot_alpha),
+        "phase0_pilot_threshold": float(args.phase0_pilot_threshold),
+        "phase0_pilot_max_records": int(args.phase0_pilot_max_records),
+        "phase0_lane_quota_pressure": float(args.phase0_lane_quota_pressure),
+        "phase0_algebraic_lane_mode": str(args.phase0_algebraic_lane_mode),
         "phase1_probe_max_positions": int(args.phase1_probe_max_positions),
         "phase1_plateau_patience": int(args.phase1_plateau_patience),
         "phase1_trough_margin_ratio": float(args.phase1_trough_margin_ratio),
