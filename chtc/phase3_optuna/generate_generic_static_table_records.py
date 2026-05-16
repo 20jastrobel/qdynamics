@@ -117,7 +117,6 @@ def _smoke_record_ids_for_profile(profile: str) -> tuple[str, ...]:
             "static_table__hh__hh_L2_nph2__static_full_meta_append_adapt_vqe",
             "static_table__spinless_tv__spinless_tv_L2__static_full_meta_append_adapt_vqe",
             "static_table__spin_boson__spin_boson_L1_nph2__static_full_meta_append_adapt_vqe",
-            "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2__static_full_meta_append_adapt_vqe",
             "static_table__spinless_tv__spinless_tv_L2__static_qubit_qeb_adapt_vqe",
             "static_table__hh__hh_L2_nph2__static_qubit_qeb_adapt_vqe",
             "static_table__spin_boson__spin_boson_L1_nph2__static_tetris_qubit_adapt_vqe",

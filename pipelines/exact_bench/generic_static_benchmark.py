@@ -36,7 +36,12 @@ from pipelines.exact_bench.benchmark_decision_noise import (
     copy_decision_noise_metadata,
     unsupported_metadata as benchmark_decision_noise_unsupported_metadata,
 )
-from pipelines.exact_bench.table_i_canonical_cases import table_i_canonical_specs, table_i_suite_profile
+from pipelines.exact_bench.table_i_canonical_cases import (
+    table_i_deferred_case_ids,
+    table_i_deferred_case_reason,
+    table_i_executable_specs,
+    table_i_suite_profile,
+)
 from pipelines.reporting.benchmark_manifest import BenchmarkJob, write_manifest_bundle
 from pipelines.static_adapt.builders.problem_registry import available_problem_keys
 
@@ -1244,7 +1249,7 @@ def _static_algorithms_from_args(values: Sequence[str] | None):
 
 @lru_cache(maxsize=None)
 def _phase3_specs_for_family_profile(family_key: str, profile_key: str) -> tuple[object, ...]:
-    return tuple(spec for spec in table_i_canonical_specs(profile_key) if spec.family == family_key)
+    return tuple(spec for spec in table_i_executable_specs(profile_key) if spec.family == family_key)
 
 
 def _phase3_specs_for_family(family: str, profile: str | None = None) -> tuple[object, ...]:
@@ -1313,6 +1318,9 @@ def _case_ids_for_family(family: str, algorithm_id: str) -> tuple[str, ...]:
         ids = tuple(str(getattr(spec, "benchmark_id")) for spec in _phase3_specs_for_family(family))
         if ids:
             return ids
+    deferred_ids = table_i_deferred_case_ids(family)
+    if deferred_ids:
+        return deferred_ids
     return (f"{family}_L2_default",)
 
 
@@ -1412,11 +1420,16 @@ def build_static_jobs(
                 status = app.status
                 reason = app.reason
                 command: tuple[str, ...] = ()
+                deferred_reason = table_i_deferred_case_reason(family, case_id)
                 dispatch = _dispatch_kind(family=family, case_id=case_id, algorithm_id=alg.algorithm_id) if status == "runnable" else None
                 job_output = output_root / "static" / family / case_id / alg.algorithm_id
                 if status == "runnable" and dispatch is None:
-                    status = "skipped_no_runner"
-                    reason = "no concrete static dispatch mapping for this family/algorithm/case"
+                    if deferred_reason is not None:
+                        status = "skipped_not_implemented"
+                        reason = deferred_reason
+                    else:
+                        status = "skipped_no_runner"
+                        reason = "no concrete static dispatch mapping for this family/algorithm/case"
                 if status == "runnable":
                     command = _command_for_job(
                         family=family,
@@ -1466,7 +1479,10 @@ def build_static_jobs(
                             "generic_static_adapt_variants",
                         }
                     ),
+                    "table_i_deferred_case": bool(deferred_reason is not None),
                 }
+                if deferred_reason is not None:
+                    metadata["table_i_deferred_reason"] = deferred_reason
                 metadata.update(
                     external_algorithm_manifest_metadata(
                         alg.algorithm_id,
@@ -1645,19 +1661,28 @@ def run_single(*, family: str, case_id: str, algorithm_id: str, output_dir: Path
             f"record dispatch={dispatch!r}, family={family!r}, case_id={case_id!r}, algorithm_id={algorithm_id!r}."
         )
     if app.status != "runnable" or dispatch is None:
+        deferred_reason = table_i_deferred_case_reason(family, case_id)
         status = app.status if app.status != "runnable" else "skipped_no_runner"
+        reason = app.reason if app.status != "runnable" else "no concrete static dispatch mapping for this family/algorithm/case"
+        if deferred_reason is not None:
+            status = "skipped_not_implemented"
+            reason = deferred_reason
+        metadata = external_algorithm_manifest_metadata(
+            algorithm_id,
+            status=status,
+            dispatch=dispatch,
+        )
+        metadata["table_i_deferred_case"] = bool(deferred_reason is not None)
+        if deferred_reason is not None:
+            metadata["table_i_deferred_reason"] = deferred_reason
         payload = {
             "schema": "generic_static_benchmark_single_v1",
             "family": family,
             "case_id": case_id,
             "algorithm_id": algorithm_id,
             "status": status,
-            "reason": app.reason if app.status != "runnable" else "no concrete static dispatch mapping for this family/algorithm/case",
-            "metadata": external_algorithm_manifest_metadata(
-                algorithm_id,
-                status=status,
-                dispatch=dispatch,
-            ),
+            "reason": reason,
+            "metadata": metadata,
         }
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "skip.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")

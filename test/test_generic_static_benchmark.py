@@ -16,7 +16,15 @@ from pipelines.exact_bench.generic_static_benchmark import (
     build_static_jobs,
     run_single,
 )
-from pipelines.exact_bench.table_i_canonical_cases import TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY
+from pipelines.exact_bench.table_i_canonical_cases import (
+    TABLE_I_DEFERRED_CASE_IDS_BY_FAMILY,
+    TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY,
+    table_i_canonical_spec_by_case_id,
+    table_i_declared_case_ids,
+    table_i_deferred_case_reason,
+    table_i_executable_case_ids,
+    table_i_executable_case_ids_by_family,
+)
 from pipelines.exact_bench.table_i_static_benchmark import (
     TABLE_I_STATIC_ALGORITHM_IDS,
     build_table_i_static_jobs,
@@ -27,15 +35,32 @@ from pipelines.time_dynamics.generic_dynamics_benchmark import build_dynamics_jo
 
 
 _NON_HH_STATIC_ED_REFERENCE_FAMILIES = tuple(
-    family for family in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY if family != "hh"
+    family for family in TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY if family != "hh"
 )
-_GENERIC_STATIC_FIRST_SLICE_FAMILIES = tuple(TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY)
+_GENERIC_STATIC_FIRST_SLICE_FAMILIES = tuple(TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY)
 
 _STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS = {
     family: len(case_ids)
-    for family, case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.items()
+    for family, case_ids in TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY.items()
     if family != "hh"
 }
+
+
+def _table_i_executable_case_count(profile: str | None = None) -> int:
+    return sum(len(case_ids) for case_ids in table_i_executable_case_ids_by_family(profile).values())
+
+
+def test_table_i_molecular_vibronic_h2_is_declared_but_deferred_at_head() -> None:
+    assert table_i_declared_case_ids("molecular_vibronic_h2") == ("molecular_vibronic_h2_L2",)
+    assert table_i_executable_case_ids("molecular_vibronic_h2") == ()
+    assert TABLE_I_DEFERRED_CASE_IDS_BY_FAMILY["molecular_vibronic_h2"] == ("molecular_vibronic_h2_L2",)
+    reason = table_i_deferred_case_reason("molecular_vibronic_h2", "molecular_vibronic_h2_L2")
+    assert reason is not None
+    assert "deferred" in reason
+    assert "not executable at HEAD" in reason
+    assert "molecular_restricted_closed_shell_L2" in reason
+    with pytest.raises(ValueError, match="deferred.*not executable at HEAD|not executable at HEAD.*deferred"):
+        table_i_canonical_spec_by_case_id("molecular_vibronic_h2", "molecular_vibronic_h2_L2")
 
 
 def test_static_manifest_emits_runnable_hh_and_skipped_non_hh(tmp_path: Path) -> None:
@@ -109,11 +134,11 @@ def test_static_qiskit_adapt_vqe_manifest_emits_canonical_table_i_cases(tmp_path
         include_skipped=True,
     )
 
-    expected_count = sum(len(case_ids) for case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.values())
+    expected_count = sum(len(case_ids) for case_ids in TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY.values())
     assert len(jobs) == expected_count
     assert {job.status for job in jobs} == {"runnable"}
     assert {job.family for job in jobs} == set(_GENERIC_STATIC_FIRST_SLICE_FAMILIES)
-    expected_cases = {family: set(case_ids) for family, case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.items()}
+    expected_cases = {family: set(case_ids) for family, case_ids in TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY.items()}
     seen_cases = {family: set() for family in expected_cases}
     for job in jobs:
         assert job.case_id in expected_cases[job.family]
@@ -129,8 +154,8 @@ def test_static_qiskit_adapt_vqe_manifest_emits_canonical_table_i_cases(tmp_path
 
 
 def test_generic_static_adapt_variant_manifest_emits_canonical_table_i_cases(tmp_path: Path) -> None:
-    expected_cases = {family: set(case_ids) for family, case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.items()}
-    expected_count = sum(len(case_ids) for case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.values())
+    expected_cases = {family: set(case_ids) for family, case_ids in TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY.items()}
+    expected_count = sum(len(case_ids) for case_ids in TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY.values())
     for algorithm_id in (
         "static_full_meta_append_adapt_vqe",
         "static_qubit_qeb_adapt_vqe",
@@ -175,7 +200,7 @@ def test_static_ed_reference_manifest_emits_all_non_hh_train_cases(tmp_path: Pat
         include_skipped=False,
     )
 
-    assert len(jobs) == sum(len(TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY[family]) for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES)
+    assert len(jobs) == sum(len(TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY[family]) for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES)
     assert {job.status for job in jobs} == {"runnable"}
     assert {job.family for job in jobs} == set(_NON_HH_STATIC_ED_REFERENCE_FAMILIES)
     counts = {family: 0 for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES}
@@ -189,10 +214,10 @@ def test_static_ed_reference_manifest_emits_all_non_hh_train_cases(tmp_path: Pat
         assert job.metadata.get("uses_existing_exact_target") is True
         assert job.metadata.get("resource_guarded_execution") is True
         assert job.resources == {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
-    assert counts["spin_boson"] == 2
-    assert counts["molecular_vibronic_h2"] == 1
-    for family in set(_NON_HH_STATIC_ED_REFERENCE_FAMILIES) - {"molecular_vibronic_h2"}:
-        assert counts[family] == 2
+    assert counts == {
+        family: len(TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY[family])
+        for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES
+    }
 
 
 def test_static_manifest_emits_project_controller_append_only_and_external_adapt_jobs(tmp_path: Path) -> None:
@@ -339,15 +364,16 @@ def test_table_i_static_manifest_promotes_all_current_manuscript_methods(tmp_pat
     assert all(job.command for job in jobs if job.status == "runnable")
 
     summary = summarize_table_i_jobs(jobs)
+    expected_case_count = _table_i_executable_case_count()
     assert summary["table_label"] == "main_condensed Table I / tab:static_claims"
-    assert summary["status_by_method"]["SNAKE"] == {"runnable": 18}
-    assert summary["status_by_method"]["append-only ADAPT"] == {"runnable": 18}
-    assert summary["status_by_method"]["HEA VQE"] == {"runnable": 18}
-    assert summary["status_by_method"]["family-informed VQE"] == {"runnable": 18}
-    assert summary["status_by_method"]["Qubit/QEB-ADAPT-VQE"] == {"runnable": 18}
-    assert summary["status_by_method"]["TETRIS-ADAPT-VQE"] == {"runnable": 18}
+    assert summary["status_by_method"]["SNAKE"] == {"runnable": expected_case_count}
+    assert summary["status_by_method"]["append-only ADAPT"] == {"runnable": expected_case_count}
+    assert summary["status_by_method"]["HEA VQE"] == {"runnable": expected_case_count}
+    assert summary["status_by_method"]["family-informed VQE"] == {"runnable": expected_case_count}
+    assert summary["status_by_method"]["Qubit/QEB-ADAPT-VQE"] == {"runnable": expected_case_count}
+    assert summary["status_by_method"]["TETRIS-ADAPT-VQE"] == {"runnable": expected_case_count}
     assert "full-meta metric ADAPT (Geo-style)" not in summary["status_by_method"]
-    assert summary["status_by_method"]["Pos-Geo-ADAPT-VQE"] == {"runnable": 18}
+    assert summary["status_by_method"]["Pos-Geo-ADAPT-VQE"] == {"runnable": expected_case_count}
     assert "TETRIS/CEO-style ADAPT" not in summary["status_by_method"]
 
 
@@ -568,7 +594,6 @@ def test_run_single_static_ed_reference_uses_generic_exact_target_runner_not_pha
         ("spin_boson", "spin_boson_L1"),
         ("bose_hubbard", "bose_hubbard_L2"),
         ("harmonic_kerr_chain", "harmonic_kerr_chain_L2"),
-        ("molecular_vibronic_h2", "molecular_vibronic_h2_L2"),
     ),
 )
 def test_run_single_fixed_count_hea_uses_generic_qiskit_runner(
@@ -615,6 +640,29 @@ def test_run_single_fixed_count_hea_uses_generic_qiskit_runner(
         "case_id": case_id,
         "output_dir": output_dir,
     }
+
+
+def test_run_single_molecular_vibronic_h2_is_deferred_not_dispatched(monkeypatch, tmp_path: Path) -> None:
+    import pipelines.exact_bench.generic_static_hea_qiskit_vqe as hea
+
+    def _forbidden_runner(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("deferred molecular_vibronic_h2_L2 must not dispatch to HEA")
+
+    monkeypatch.setattr(hea, "run_static_hea_qiskit_vqe_single", _forbidden_runner)
+
+    payload = run_single(
+        family="molecular_vibronic_h2",
+        case_id="molecular_vibronic_h2_L2",
+        algorithm_id="static_hea_qiskit_vqe",
+        output_dir=tmp_path / "deferred_molecular",
+    )
+
+    assert payload["schema"] == "generic_static_benchmark_single_v1"
+    assert payload["status"] == "skipped_not_implemented"
+    assert "deferred" in payload["reason"]
+    assert "not executable at HEAD" in payload["reason"]
+    assert payload["metadata"]["table_i_deferred_case"] is True
+    assert "molecular_restricted_closed_shell_L2" in payload["metadata"]["table_i_deferred_reason"]
 
 
 def test_dynamics_manifest_promotes_generic_comparator_slice_but_keeps_other_non_hh_rows_skipped(tmp_path: Path) -> None:
@@ -675,13 +723,14 @@ def test_generic_static_table_record_generator_includes_new_benchmark_rows_witho
     assert "static_tetris_qubit_adapt_vqe" in summary["algorithm_ids"]
     assert "static_geo_qubit_adapt_vqe" not in summary["algorithm_ids"]
     assert "static_pos_geo_adapt_vqe" in summary["algorithm_ids"]
-    assert summary["status_by_algorithm"]["static_full_meta_append_adapt_vqe"] == {"runnable": 18}
-    assert summary["status_by_algorithm"]["static_qubit_qeb_adapt_vqe"] == {"runnable": 18}
-    assert summary["status_by_algorithm"]["static_tetris_qubit_adapt_vqe"] == {"runnable": 18}
+    expected_case_count = _table_i_executable_case_count()
+    assert summary["status_by_algorithm"]["static_full_meta_append_adapt_vqe"] == {"runnable": expected_case_count}
+    assert summary["status_by_algorithm"]["static_qubit_qeb_adapt_vqe"] == {"runnable": expected_case_count}
+    assert summary["status_by_algorithm"]["static_tetris_qubit_adapt_vqe"] == {"runnable": expected_case_count}
     assert "static_geo_qubit_adapt_vqe" not in summary["status_by_algorithm"]
-    assert summary["status_by_algorithm"]["static_pos_geo_adapt_vqe"] == {"runnable": 18}
-    assert summary["status_by_algorithm"]["static_family_informed_vqe"] == {"runnable": 18}
-    assert summary["runnable_record_count"] == 108
+    assert summary["status_by_algorithm"]["static_pos_geo_adapt_vqe"] == {"runnable": expected_case_count}
+    assert summary["status_by_algorithm"]["static_family_informed_vqe"] == {"runnable": expected_case_count}
+    assert summary["runnable_record_count"] == expected_case_count * len(summary["algorithm_ids"])
     assert summary["smoke_record_count"] == 14
 
     records_path = Path(summary["paths"]["records_tsv"])
@@ -728,7 +777,9 @@ def test_generic_static_table_record_generator_includes_new_benchmark_rows_witho
     assert "static_table__hh__hh_L2__static_qubit_qeb_adapt_vqe" in records_text
     assert "static_table__spinless_tv__spinless_tv_L2_v1p5__static_qubit_qeb_adapt_vqe" in records_text
     assert "static_table__spin_boson__spin_boson_L1_g0p7__static_tetris_qubit_adapt_vqe" in records_text
-    assert "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2__static_hea_qiskit_vqe" in records_text
+    assert "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2" not in records_text
+    assert "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2" not in smoke_text
+    assert table_i_deferred_case_reason("molecular_vibronic_h2", "molecular_vibronic_h2_L2") is not None
     assert "static_geo_qubit_adapt_vqe" not in records_text
     assert "static_geo_qubit_adapt_vqe" not in smoke_text
     assert "static_table__hubbard__hubbard_L2__static_pos_geo_adapt_vqe" in records_text
@@ -749,14 +800,16 @@ def test_generic_static_table_nph2_ref3_record_generator_uses_cutoff2_cases(tmp_
     assert summary["suite_profile"] == "nph2_ref3_v1"
     assert summary["energy_stop_target"] == 1e-8
     assert summary["first_hit_thresholds"] == [1e-6, 1e-8]
-    assert summary["runnable_record_count"] == 108
-    assert summary["smoke_record_count"] == 15
+    expected_case_count = _table_i_executable_case_count("nph2_ref3_v1")
+    assert summary["runnable_record_count"] == expected_case_count * len(summary["algorithm_ids"])
+    assert summary["smoke_record_count"] == 14
     records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
     assert "static_table__bose_hubbard__bose_hubbard_L2_nph2__static_pos_geo_adapt_vqe" in records_text
     assert "static_table__harmonic_kerr_chain__harmonic_kerr_chain_L2_nph2_w0p75__static_pos_geo_adapt_vqe" in records_text
     assert "static_table__spin_boson__spin_boson_L1_nph2_g0p7__static_tetris_qubit_adapt_vqe" in records_text
     assert "static_table__hh__hh_L2_nph2__static_full_meta_append_adapt_vqe" in records_text
-    assert "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2__static_full_meta_append_adapt_vqe" in records_text
+    assert "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2" not in records_text
+    assert table_i_deferred_case_reason("molecular_vibronic_h2", "molecular_vibronic_h2_L2", "nph2_ref3_v1") is not None
     assert "static_qiskit_adapt_vqe" not in records_text
     assert "\tnph2_ref3_v1\t1e-08\t1e-06,1e-08" in records_text
 
@@ -777,7 +830,7 @@ def test_generic_static_table_snake_only_generator_uses_matched_profile(tmp_path
     assert summary["suite_profile"] == "nph2_ref3_v1"
     assert summary["energy_stop_target"] == 1e-8
     assert summary["first_hit_thresholds"] == [1e-6, 1e-8]
-    assert summary["runnable_record_count"] == 18
+    assert summary["runnable_record_count"] == _table_i_executable_case_count("nph2_ref3_v1")
     assert summary["smoke_record_count"] == 1
     records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
     smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
@@ -927,7 +980,7 @@ def test_generic_static_table_phase3_oracle_value_noise_generator_applies_only_t
 
     assert summary["phase3_oracle_overlay"]["requested"] is True
     assert summary["phase3_oracle_overlay"]["applied_record_count"] > 0
-    assert summary["smoke_record_count"] == 16
+    assert summary["smoke_record_count"] == 15
     records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
     smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
     rows = list(csv.DictReader(records_text.splitlines(), delimiter="\t"))
@@ -1054,7 +1107,7 @@ def test_generic_static_table_phase3_budget_generator_weak_local_profile_is_smok
     assert summary["phase3_budget_overlay"]["applied_record_count"] == 1
     assert summary["phase3_budget_overlay"]["profile"] == "weak_local_v1"
     assert summary["phase3_budget_overlay"]["fields"] == expected_budget
-    assert summary["smoke_record_count"] == 16
+    assert summary["smoke_record_count"] == 15
 
     records_rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
     smoke_rows = list(csv.DictReader(Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
