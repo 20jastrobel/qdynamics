@@ -694,6 +694,19 @@ def test_generic_static_table_record_generator_includes_new_benchmark_rows_witho
     assert all(row["benchmark_value_noise_model"] == "" for row in rows)
     assert all(row["phase3_adapt_max_depth"] == "" for row in rows)
     assert all(row["phase3_adapt_maxiter"] == "" for row in rows)
+    assert all(row["hardware_resolution_mode"] == "" for row in rows)
+    assert all(row["hardware_resolution_profile_json"] == "" for row in rows)
+    assert all(row["hardware_resolution_profile_name"] == "" for row in rows)
+    assert summary["hardware_resolution_profile_overlay"] == {
+        "requested": False,
+        "applied": False,
+        "applied_record_count": 0,
+        "fields": {
+            "hardware_resolution_mode": "",
+            "hardware_resolution_profile_json": "",
+            "hardware_resolution_profile_name": "",
+        },
+    }
     assert summary["phase3_budget_overlay"] == {
         "requested": False,
         "applied": False,
@@ -772,6 +785,122 @@ def test_generic_static_table_snake_only_generator_uses_matched_profile(tmp_path
     assert "static_table__hh__hh_L2_nph2__static_family_native_adapt_phase3" in smoke_text
     assert "static_pos_geo_adapt_vqe" not in records_text
     assert "\tnph2_ref3_v1\t1e-08\t1e-06,1e-08" in records_text
+
+
+def test_generic_static_table_hardware_resolution_profile_generator_applies_only_to_phase3_static_records(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import chtc.phase3_optuna.generate_generic_static_table_records as records_mod
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+    from pipelines.reporting.benchmark_manifest import BenchmarkJob
+
+    def fake_table_i_jobs(*, output_root, algorithm_ids, include_skipped):
+        return (
+            BenchmarkJob(
+                job_id="phase3",
+                domain="static",
+                family="hh",
+                case_id="hh_L2_nph2",
+                algorithm_id="static_family_native_adapt_phase3",
+                status="runnable",
+                reason="",
+                command=("python", "phase3"),
+                output_dir=str(Path(output_root) / "phase3"),
+                metadata={"dispatch": "phase3_static_adapt"},
+            ),
+            BenchmarkJob(
+                job_id="hea",
+                domain="static",
+                family="hubbard",
+                case_id="hubbard_L2",
+                algorithm_id="static_hea_qiskit_vqe",
+                status="runnable",
+                reason="",
+                command=("python", "hea"),
+                output_dir=str(Path(output_root) / "hea"),
+                metadata={"dispatch": "generic_static_hea_qiskit_vqe"},
+            ),
+        )
+
+    monkeypatch.setattr(records_mod, "build_table_i_static_jobs", fake_table_i_jobs)
+    monkeypatch.setattr(records_mod, "summarize_table_i_jobs", lambda jobs: {"job_count": len(tuple(jobs))})
+    monkeypatch.setattr(records_mod, "_select_smoke_records", lambda records, **kwargs: (list(records), 0))
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        include_snake=True,
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        hardware_resolution_mode="profile",
+        hardware_resolution_profile_json="calibrations/small_noise.json",
+        hardware_resolution_profile_name="small_noise_v1",
+    )
+
+    rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    phase3_rows = [row for row in rows if row["algorithm_id"] == "static_family_native_adapt_phase3"]
+    non_phase3_rows = [row for row in rows if row["algorithm_id"] != "static_family_native_adapt_phase3"]
+
+    assert phase3_rows
+    assert summary["hardware_resolution_profile_overlay"] == {
+        "requested": True,
+        "applied": True,
+        "applied_record_count": len(phase3_rows),
+        "fields": {
+            "hardware_resolution_mode": "profile",
+            "hardware_resolution_profile_json": "calibrations/small_noise.json",
+            "hardware_resolution_profile_name": "small_noise_v1",
+        },
+    }
+    assert all(row["hardware_resolution_mode"] == "profile" for row in phase3_rows)
+    assert all(row["hardware_resolution_profile_json"] == "calibrations/small_noise.json" for row in phase3_rows)
+    assert all(row["hardware_resolution_profile_name"] == "small_noise_v1" for row in phase3_rows)
+    assert all(row["hardware_resolution_mode"] == "" for row in non_phase3_rows)
+    assert all(row["hardware_resolution_profile_json"] == "" for row in non_phase3_rows)
+    assert all(row["hardware_resolution_profile_name"] == "" for row in non_phase3_rows)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    (
+        {"hardware_resolution_profile_json": "calibrations/small_noise.json"},
+        {"hardware_resolution_profile_name": "small_noise_v1"},
+        {"hardware_resolution_mode": "profile"},
+        {
+            "hardware_resolution_mode": "ideal",
+            "hardware_resolution_profile_json": "calibrations/small_noise.json",
+            "hardware_resolution_profile_name": "small_noise_v1",
+        },
+    ),
+)
+def test_generic_static_table_hardware_resolution_profile_generator_partial_overlays_fail_closed(
+    tmp_path: Path,
+    kwargs: dict[str, object],
+) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="hardware_resolution"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            include_snake=True,
+            queue_output_root=tmp_path / "queue",
+            suite_profile="nph2_ref3_v1",
+            **kwargs,
+        )
+
+
+def test_generate_records_hardware_resolution_profile_requires_phase3_static_rows(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="Hardware-resolution profile overlay requested.*include-snake"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            queue_output_root=tmp_path / "queue",
+            suite_profile="nph2_ref3_v1",
+            hardware_resolution_mode="profile",
+            hardware_resolution_profile_json="calibrations/small_noise.json",
+            hardware_resolution_profile_name="small_noise_v1",
+        )
 
 
 def test_generic_static_table_phase3_oracle_value_noise_generator_applies_only_to_phase3_static_records(tmp_path: Path) -> None:
@@ -1498,6 +1627,114 @@ def test_run_single_phase3_oracle_value_noise_env_applies_to_phase3_policy(monke
     assert static.phase3_oracle_inner_objective_mode == "noisy_v1"
     assert static.phase3_oracle_value_noise_std == pytest.approx(1e-6)
     assert static.phase3_oracle_value_noise_seed == 20260514
+
+
+def test_run_single_hardware_resolution_profile_env_applies_to_phase3_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.exact_bench.generic_static_benchmark as gsb
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    spec = p3opt.HamiltonianBenchmarkSpec(
+        benchmark_id="hh_L2",
+        family="hh",
+        features=p3opt.ProblemFeatureVector(
+            problem="hh",
+            size_label="L2",
+            L=2,
+            n_qubits=4,
+            pool_size_hint=100,
+            spinful=True,
+        ),
+        base_pipeline_args=("--problem", "hh", "--L", "2", "--adapt-max-depth", "12"),
+        baseline_abs_delta_e=1e-3,
+        baseline_count_2q=100,
+        baseline_depth_2q=300,
+        baseline_parameter_count=20,
+    )
+    monkeypatch.setattr(gsb, "_phase3_static_spec_for_case", lambda **kwargs: spec)
+
+    captured = {}
+
+    def fake_run_static_benchmark(spec, policy, *, output_dir, **kwargs):
+        captured["policy"] = policy
+        return p3opt.BenchmarkResult(
+            benchmark_id=spec.benchmark_id,
+            family=spec.family,
+            success=True,
+            abs_delta_e=1e-6,
+        )
+
+    monkeypatch.setattr(p3opt, "run_static_benchmark", fake_run_static_benchmark)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_MODE", "profile")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_JSON", "calibrations/small_noise.json")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_NAME", "small_noise_v1")
+
+    payload = run_single(
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_family_native_adapt_phase3",
+        output_dir=tmp_path / "controller",
+    )
+
+    static = captured["policy"].static
+    assert payload["hardware_resolution_profile_env_overlay"] == {
+        "hardware_resolution_mode": "profile",
+        "hardware_resolution_profile_json": "calibrations/small_noise.json",
+        "hardware_resolution_profile_name": "small_noise_v1",
+    }
+    assert static.hardware_resolution_mode == "profile"
+    assert static.hardware_resolution_profile_json == "calibrations/small_noise.json"
+    assert static.hardware_resolution_profile_name == "small_noise_v1"
+
+
+def test_run_single_hardware_resolution_profile_env_rejects_non_phase3_static_record(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_MODE", "profile")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_JSON", "calibrations/small_noise.json")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_NAME", "small_noise_v1")
+
+    with pytest.raises(ValueError, match="hardware-resolution profile CHTC env overlay is only valid"):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_hea_qiskit_vqe",
+            output_dir=tmp_path / "hea",
+        )
+
+
+@pytest.mark.parametrize(
+    "env_updates",
+    (
+        {"GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_MODE": "profile"},
+        {
+            "GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_MODE": "profile",
+            "GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_JSON": "calibrations/small_noise.json",
+        },
+        {
+            "GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_JSON": "calibrations/small_noise.json",
+            "GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_NAME": "small_noise_v1",
+        },
+    ),
+)
+def test_run_single_hardware_resolution_profile_env_partial_overlays_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    env_updates: dict[str, str],
+) -> None:
+    for name, value in env_updates.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match="hardware_resolution|hardware-resolution"):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_family_native_adapt_phase3",
+            output_dir=tmp_path / "controller",
+        )
 
 
 def test_run_single_phase3_budget_env_applies_to_phase3_policy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -477,6 +477,9 @@ class StaticScaffoldPolicy:
     phase3_novelty_ablation_mode: str = "off"
     phase3_window_relaxation_mode: str = "reduced"
     phase3_backend_cost_mode: str = "auto"
+    hardware_resolution_mode: str = "ideal"
+    hardware_resolution_profile_json: str | None = None
+    hardware_resolution_profile_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -906,6 +909,35 @@ def _ordered_phase_hysteresis_thresholds(
     )
 
 
+def _static_hardware_resolution_mode(value: Any) -> str:
+    return str("ideal" if value in {None, ""} else value).strip().lower() or "ideal"
+
+
+def _static_hardware_profile_value(value: Any) -> str | None:
+    if value in {None, ""}:
+        return None
+    text = str(value).strip()
+    return text if text else None
+
+
+def _validate_static_hardware_resolution_policy(static: StaticScaffoldPolicy) -> tuple[str, str | None, str | None]:
+    mode = _static_hardware_resolution_mode(static.hardware_resolution_mode)
+    profile_json = _static_hardware_profile_value(static.hardware_resolution_profile_json)
+    profile_name = _static_hardware_profile_value(static.hardware_resolution_profile_name)
+    if mode not in {"ideal", "profile"}:
+        raise ValueError("hardware_resolution_mode policy overlay must be one of {'ideal','profile'}.")
+    if mode == "ideal":
+        if profile_json is not None or profile_name is not None:
+            raise ValueError("hardware_resolution profile JSON/name requires hardware_resolution_mode='profile'.")
+        return mode, None, None
+    if profile_json is None or profile_name is None:
+        raise ValueError(
+            "hardware_resolution_mode='profile' requires both "
+            "hardware_resolution_profile_json and hardware_resolution_profile_name."
+        )
+    return mode, profile_json, profile_name
+
+
 def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) -> list[str]:
     """Return CLI override tokens for canonical ``static_adapt.adapt_pipeline``."""
 
@@ -1109,6 +1141,11 @@ def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) 
     args = _set_option(args, "--phase3-novelty-ablation-mode", static.phase3_novelty_ablation_mode)
     args = _set_option(args, "--phase3-window-relaxation-mode", static.phase3_window_relaxation_mode)
     args = _set_option(args, "--phase3-backend-cost-mode", static.phase3_backend_cost_mode)
+    hardware_resolution_mode, hardware_profile_json, hardware_profile_name = _validate_static_hardware_resolution_policy(static)
+    if hardware_resolution_mode == "profile":
+        args = _set_option(args, "--hardware-resolution-mode", "profile")
+        args = _set_option(args, "--hardware-resolution-profile-json", hardware_profile_json)
+        args = _set_option(args, "--hardware-resolution-profile-name", hardware_profile_name)
     args = _set_option(args, "--phase3-lifetime-cost-mode", "off")
     args = _set_option(args, "--phase3-runtime-split-mode", "off")
     args = _set_toggle_pair(args, "--phase3-enable-rescue", "--phase3-no-rescue", True)

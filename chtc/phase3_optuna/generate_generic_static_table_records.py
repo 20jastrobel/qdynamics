@@ -69,6 +69,11 @@ PHASE3_BUDGET_TSV_FIELDS = (
     "phase3_adapt_spsa_eval_repeats",
     "phase3_adapt_spsa_avg_last",
 )
+HARDWARE_RESOLUTION_PROFILE_TSV_FIELDS = (
+    "hardware_resolution_mode",
+    "hardware_resolution_profile_json",
+    "hardware_resolution_profile_name",
+)
 BENCHMARK_VALUE_NOISE_TSV_FIELDS = (
     "benchmark_value_noise_model",
     "benchmark_value_noise_std",
@@ -157,6 +162,10 @@ def _blank_phase3_budget_fields() -> dict[str, str]:
     return {field: "" for field in PHASE3_BUDGET_TSV_FIELDS}
 
 
+def _blank_hardware_resolution_profile_fields() -> dict[str, str]:
+    return {field: "" for field in HARDWARE_RESOLUTION_PROFILE_TSV_FIELDS}
+
+
 def _blank_benchmark_value_noise_fields() -> dict[str, str]:
     return {field: "" for field in BENCHMARK_VALUE_NOISE_TSV_FIELDS}
 
@@ -167,6 +176,10 @@ def _blank_benchmark_decision_noise_fields() -> dict[str, str]:
 
 def _phase3_budget_overlay_requested(fields: Mapping[str, str] | dict[str, str]) -> bool:
     return any(str(fields.get(field) or "").strip() != "" for field in PHASE3_BUDGET_TSV_FIELDS)
+
+
+def _hardware_resolution_profile_overlay_requested(fields: Mapping[str, str] | dict[str, str]) -> bool:
+    return any(str(fields.get(field) or "").strip() != "" for field in HARDWARE_RESOLUTION_PROFILE_TSV_FIELDS)
 
 
 def _benchmark_value_noise_overlay_requested(fields: Mapping[str, str] | dict[str, str]) -> bool:
@@ -256,6 +269,31 @@ def _normalize_phase3_smoke_budget_overlay(profile: str | None) -> tuple[str, di
         min_value = 0 if field == "phase3_adapt_spsa_avg_last" else 1
         fields[field] = _phase3_budget_int_string(value, field=field, min_value=min_value)
     return profile_key, fields
+
+
+def _normalize_hardware_resolution_profile_overlay(
+    *,
+    hardware_resolution_mode: str | None = None,
+    hardware_resolution_profile_json: str | None = None,
+    hardware_resolution_profile_name: str | None = None,
+) -> dict[str, str]:
+    fields = _blank_hardware_resolution_profile_fields()
+    mode = str(hardware_resolution_mode or "").strip().lower()
+    profile_json = str(hardware_resolution_profile_json or "").strip()
+    profile_name = str(hardware_resolution_profile_name or "").strip()
+    if mode == "" and profile_json == "" and profile_name == "":
+        return fields
+    if mode not in {"", "profile"}:
+        raise ValueError("hardware_resolution_mode overlay must be 'profile' when provided.")
+    if not profile_json or not profile_name:
+        raise ValueError(
+            "hardware_resolution profile overlay requires hardware_resolution_profile_json "
+            "and hardware_resolution_profile_name together."
+        )
+    fields["hardware_resolution_mode"] = "profile"
+    fields["hardware_resolution_profile_json"] = profile_json
+    fields["hardware_resolution_profile_name"] = profile_name
+    return fields
 
 
 def _normalize_phase3_oracle_overlay(
@@ -421,6 +459,7 @@ def _records_from_jobs(
     energy_stop_target: float,
     first_hit_thresholds: Sequence[float],
     phase3_oracle_overlay: Mapping[str, str] | None = None,
+    hardware_resolution_profile_overlay: Mapping[str, str] | None = None,
     benchmark_value_noise_overlay: Mapping[str, str] | None = None,
     benchmark_decision_noise_overlay: Mapping[str, str] | None = None,
 ) -> list[dict[str, str]]:
@@ -428,6 +467,8 @@ def _records_from_jobs(
     thresholds = ",".join(str(float(x)) for x in first_hit_thresholds)
     overlay = dict(phase3_oracle_overlay or _blank_phase3_oracle_fields())
     overlay_requested = _phase3_oracle_overlay_requested(overlay)
+    hardware_overlay = dict(hardware_resolution_profile_overlay or _blank_hardware_resolution_profile_fields())
+    hardware_overlay_requested = _hardware_resolution_profile_overlay_requested(hardware_overlay)
     benchmark_overlay = dict(benchmark_value_noise_overlay or _blank_benchmark_value_noise_fields())
     benchmark_overlay_requested = _benchmark_value_noise_overlay_requested(benchmark_overlay)
     benchmark_decision_overlay = dict(benchmark_decision_noise_overlay or _blank_benchmark_decision_noise_fields())
@@ -445,11 +486,14 @@ def _records_from_jobs(
             "first_hit_thresholds": thresholds,
             **_blank_phase3_oracle_fields(),
             **_blank_phase3_budget_fields(),
+            **_blank_hardware_resolution_profile_fields(),
             **_blank_benchmark_value_noise_fields(),
             **_blank_benchmark_decision_noise_fields(),
         }
         if overlay_requested and str(job.metadata.get("dispatch") or "") == "phase3_static_adapt":
             row.update(overlay)
+        if hardware_overlay_requested and str(job.metadata.get("dispatch") or "") == "phase3_static_adapt":
+            row.update(hardware_overlay)
         if benchmark_overlay_requested:
             row.update(benchmark_overlay)
         if benchmark_decision_overlay_requested and str(job.algorithm_id) not in _PHASE3_STATIC_ADAPT_ALGORITHM_IDS:
@@ -474,6 +518,7 @@ def _write_records(path: Path, records: Sequence[dict[str, str]]) -> None:
                 "first_hit_thresholds",
                 *PHASE3_ORACLE_TSV_FIELDS,
                 *PHASE3_BUDGET_TSV_FIELDS,
+                *HARDWARE_RESOLUTION_PROFILE_TSV_FIELDS,
                 *BENCHMARK_VALUE_NOISE_TSV_FIELDS,
                 *BENCHMARK_DECISION_NOISE_TSV_FIELDS,
             ),
@@ -562,6 +607,9 @@ def generate_records(
     phase3_oracle_value_noise_model: str | None = None,
     phase3_oracle_value_noise_std: float | None = None,
     phase3_oracle_value_noise_seed: int | None = None,
+    hardware_resolution_mode: str | None = None,
+    hardware_resolution_profile_json: str | None = None,
+    hardware_resolution_profile_name: str | None = None,
     benchmark_value_noise_model: str | None = None,
     benchmark_value_noise_std: float | None = None,
     benchmark_value_noise_seed: int | None = None,
@@ -588,6 +636,12 @@ def generate_records(
         phase3_oracle_value_noise_seed=phase3_oracle_value_noise_seed,
     )
     phase3_oracle_requested = _phase3_oracle_overlay_requested(phase3_oracle_overlay)
+    hardware_resolution_profile_overlay = _normalize_hardware_resolution_profile_overlay(
+        hardware_resolution_mode=hardware_resolution_mode,
+        hardware_resolution_profile_json=hardware_resolution_profile_json,
+        hardware_resolution_profile_name=hardware_resolution_profile_name,
+    )
+    hardware_resolution_profile_requested = _hardware_resolution_profile_overlay_requested(hardware_resolution_profile_overlay)
     benchmark_value_noise_overlay = _normalize_benchmark_value_noise_overlay(
         benchmark_value_noise_model=benchmark_value_noise_model,
         benchmark_value_noise_std=benchmark_value_noise_std,
@@ -630,6 +684,7 @@ def generate_records(
         energy_stop_target=float(energy_stop_target),
         first_hit_thresholds=first_hit_thresholds,
         phase3_oracle_overlay=phase3_oracle_overlay,
+        hardware_resolution_profile_overlay=hardware_resolution_profile_overlay,
         benchmark_value_noise_overlay=benchmark_value_noise_overlay,
         benchmark_decision_noise_overlay=benchmark_decision_noise_overlay,
     )
@@ -640,6 +695,16 @@ def generate_records(
     )
     if phase3_oracle_requested and phase3_oracle_applied_count == 0:
         raise ValueError("Phase3 oracle/value-noise overlay requested, but no phase3_static_adapt records were generated; use --include-snake for this smoke slice.")
+    hardware_resolution_profile_applied_count = sum(
+        1
+        for record in records
+        if any(str(record.get(field) or "").strip() != "" for field in HARDWARE_RESOLUTION_PROFILE_TSV_FIELDS)
+    )
+    if hardware_resolution_profile_requested and hardware_resolution_profile_applied_count == 0:
+        raise ValueError(
+            "Hardware-resolution profile overlay requested, but no phase3_static_adapt records were generated; "
+            "use --include-snake or --snake-only."
+        )
     benchmark_value_noise_applied_count = sum(
         1
         for record in records
@@ -675,7 +740,7 @@ def generate_records(
         smoke_records, phase3_budget_applied_count = _select_smoke_records(
             records,
             suite_profile=suite_profile_key,
-            include_phase3_static=phase3_oracle_requested or phase3_budget_requested,
+            include_phase3_static=phase3_oracle_requested or phase3_budget_requested or hardware_resolution_profile_requested,
             phase3_budget_overlay=phase3_budget_overlay,
         )
     if phase3_budget_requested and phase3_budget_applied_count == 0:
@@ -719,6 +784,16 @@ def generate_records(
             "applied_record_count": int(phase3_budget_applied_count),
             "profile": phase3_budget_profile_key,
             "fields": dict(phase3_budget_overlay) if phase3_budget_requested else _blank_phase3_budget_fields(),
+        },
+        "hardware_resolution_profile_overlay": {
+            "requested": bool(hardware_resolution_profile_requested),
+            "applied": bool(hardware_resolution_profile_applied_count),
+            "applied_record_count": int(hardware_resolution_profile_applied_count),
+            "fields": (
+                dict(hardware_resolution_profile_overlay)
+                if hardware_resolution_profile_requested
+                else _blank_hardware_resolution_profile_fields()
+            ),
         },
         "benchmark_value_noise_overlay": {
             "requested": bool(benchmark_value_noise_requested),
@@ -768,6 +843,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--phase3-oracle-value-noise-model", default=None)
     parser.add_argument("--phase3-oracle-value-noise-std", type=float, default=None)
     parser.add_argument("--phase3-oracle-value-noise-seed", type=int, default=None)
+    parser.add_argument("--hardware-resolution-mode", default=None)
+    parser.add_argument("--hardware-resolution-profile-json", default=None)
+    parser.add_argument("--hardware-resolution-profile-name", default=None)
     parser.add_argument("--benchmark-value-noise-model", default=None)
     parser.add_argument("--benchmark-value-noise-std", type=float, default=None)
     parser.add_argument("--benchmark-value-noise-seed", type=int, default=None)
@@ -800,6 +878,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         phase3_oracle_value_noise_model=args.phase3_oracle_value_noise_model,
         phase3_oracle_value_noise_std=args.phase3_oracle_value_noise_std,
         phase3_oracle_value_noise_seed=args.phase3_oracle_value_noise_seed,
+        hardware_resolution_mode=args.hardware_resolution_mode,
+        hardware_resolution_profile_json=args.hardware_resolution_profile_json,
+        hardware_resolution_profile_name=args.hardware_resolution_profile_name,
         benchmark_value_noise_model=args.benchmark_value_noise_model,
         benchmark_value_noise_std=args.benchmark_value_noise_std,
         benchmark_value_noise_seed=args.benchmark_value_noise_seed,

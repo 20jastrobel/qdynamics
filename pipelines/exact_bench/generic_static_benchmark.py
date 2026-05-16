@@ -112,6 +112,11 @@ _PHASE3_BUDGET_TSV_FIELDS = (
     "phase3_adapt_spsa_eval_repeats",
     "phase3_adapt_spsa_avg_last",
 )
+_HARDWARE_RESOLUTION_PROFILE_TSV_FIELDS = (
+    "hardware_resolution_mode",
+    "hardware_resolution_profile_json",
+    "hardware_resolution_profile_name",
+)
 _PHASE3_BUDGET_POLICY_FIELDS = {
     "phase3_adapt_max_depth": "adapt_max_depth",
     "phase3_adapt_maxiter": "adapt_maxiter",
@@ -201,6 +206,10 @@ def _phase3_budget_env_name(field: str) -> str:
     return "GENERIC_STATIC_TABLE_" + str(field).upper()
 
 
+def _hardware_resolution_profile_env_name(field: str) -> str:
+    return "GENERIC_STATIC_TABLE_" + str(field).upper()
+
+
 def _benchmark_value_noise_env_name(field: str) -> str:
     return "GENERIC_STATIC_TABLE_" + str(field).upper()
 
@@ -248,6 +257,14 @@ def _phase3_budget_env_value(field: str) -> str | None:
     return None
 
 
+def _hardware_resolution_profile_env_value(field: str) -> str | None:
+    for name in (_hardware_resolution_profile_env_name(field), str(field).upper()):
+        raw = os.environ.get(name)
+        if raw not in {None, ""}:
+            return str(raw).strip()
+    return None
+
+
 def _parse_phase3_budget_int(raw: str, *, field: str, min_value: int = 1) -> int:
     try:
         value = int(str(raw).strip())
@@ -281,6 +298,31 @@ def _phase3_budget_policy_overrides_from_env() -> dict[str, int]:
 
 
 def _phase3_budget_policy_overrides_requested(overrides: dict[str, int]) -> bool:
+    return bool(overrides)
+
+
+def _hardware_resolution_profile_policy_overrides_from_env() -> dict[str, object]:
+    raw = {field: _hardware_resolution_profile_env_value(field) for field in _HARDWARE_RESOLUTION_PROFILE_TSV_FIELDS}
+    if not any(value not in {None, ""} for value in raw.values()):
+        return {}
+    mode = str(raw.get("hardware_resolution_mode") or "").strip().lower()
+    profile_json = str(raw.get("hardware_resolution_profile_json") or "").strip()
+    profile_name = str(raw.get("hardware_resolution_profile_name") or "").strip()
+    if mode != "profile":
+        raise ValueError("hardware_resolution_mode must be 'profile' for hardware-resolution profile env overlay.")
+    if not profile_json or not profile_name:
+        raise ValueError(
+            "hardware-resolution profile env overlay requires hardware_resolution_profile_json "
+            "and hardware_resolution_profile_name together."
+        )
+    return {
+        "hardware_resolution_mode": "profile",
+        "hardware_resolution_profile_json": profile_json,
+        "hardware_resolution_profile_name": profile_name,
+    }
+
+
+def _hardware_resolution_profile_policy_overrides_requested(overrides: dict[str, object]) -> bool:
     return bool(overrides)
 
 
@@ -1461,6 +1503,7 @@ def _phase3_policy_for_algorithm(
     pool_key: str,
     phase3_oracle_overrides: dict[str, object] | None = None,
     phase3_budget_overrides: dict[str, int] | None = None,
+    hardware_resolution_overrides: dict[str, object] | None = None,
 ):
     from pipelines.static_adapt.optimization.phase3_policy_optuna import (
         AlgorithmPolicy,
@@ -1471,6 +1514,7 @@ def _phase3_policy_for_algorithm(
 
     pool = PoolPolicy(pool_key=str(pool_key))
     oracle_kwargs = dict(phase3_oracle_overrides or {})
+    hardware_kwargs = dict(hardware_resolution_overrides or {})
     budget_overrides = dict(phase3_budget_overrides or {})
     static_budget_kwargs = {
         field: value
@@ -1482,7 +1526,7 @@ def _phase3_policy_for_algorithm(
         for field, value in budget_overrides.items()
         if field in _PHASE3_BUDGET_INNER_POLICY_FIELDS
     }
-    static_kwargs = {**oracle_kwargs, **static_budget_kwargs}
+    static_kwargs = {**oracle_kwargs, **hardware_kwargs, **static_budget_kwargs}
     inner = InnerOptimizerPolicy(**inner_budget_kwargs)
     if algorithm_id == "static_append_only_adapt_phase3":
         return AlgorithmPolicy(
@@ -1518,6 +1562,7 @@ def _run_phase3_static_single(
     resolved_pool_key: str | None,
     phase3_oracle_overrides: dict[str, object] | None = None,
     phase3_budget_overrides: dict[str, int] | None = None,
+    hardware_resolution_overrides: dict[str, object] | None = None,
 ) -> dict:
     from pipelines.static_adapt.optimization.phase3_policy_optuna import run_static_benchmark
 
@@ -1533,6 +1578,7 @@ def _run_phase3_static_single(
         pool_key=pool_key,
         phase3_oracle_overrides=phase3_oracle_overrides,
         phase3_budget_overrides=budget_overrides,
+        hardware_resolution_overrides=hardware_resolution_overrides,
     )
     result = run_static_benchmark(
         spec,
@@ -1553,6 +1599,7 @@ def _run_phase3_static_single(
         "resolved_pool_key": pool_key,
         "phase3_oracle_env_overlay": dict(phase3_oracle_overrides or {}),
         "phase3_budget_env_overlay": dict(budget_overrides),
+        "hardware_resolution_profile_env_overlay": dict(hardware_resolution_overrides or {}),
         "result": result_payload,
     }
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1562,6 +1609,8 @@ def _run_phase3_static_single(
 
 def run_single(*, family: str, case_id: str, algorithm_id: str, output_dir: Path) -> dict:
     app = evaluate_algorithm_for_family(algorithm_id, family)
+    hardware_resolution_overrides = _hardware_resolution_profile_policy_overrides_from_env()
+    hardware_resolution_requested = _hardware_resolution_profile_policy_overrides_requested(hardware_resolution_overrides)
     dispatch = _dispatch_kind(family=family, case_id=case_id, algorithm_id=algorithm_id) if app.status == "runnable" else None
     phase3_oracle_overrides = _phase3_oracle_policy_overrides_from_env()
     phase3_oracle_requested = _phase3_oracle_policy_overrides_requested(phase3_oracle_overrides)
@@ -1588,9 +1637,11 @@ def run_single(*, family: str, case_id: str, algorithm_id: str, output_dir: Path
             algorithm_id=algorithm_id,
         )
 
-    if (phase3_oracle_requested or phase3_budget_requested) and dispatch != "phase3_static_adapt":
+    if (phase3_oracle_requested or phase3_budget_requested or hardware_resolution_requested) and dispatch != "phase3_static_adapt":
         raise ValueError(
-            "Phase3 oracle/value-noise or budget CHTC env overlay is only valid for phase3_static_adapt records; "
+            "Phase3 oracle/value-noise or budget CHTC env overlay is only valid for phase3_static_adapt "
+            "records; hardware-resolution profile CHTC env overlay is only valid for phase3_static_adapt "
+            "records; "
             f"record dispatch={dispatch!r}, family={family!r}, case_id={case_id!r}, algorithm_id={algorithm_id!r}."
         )
     if app.status != "runnable" or dispatch is None:
@@ -1641,6 +1692,7 @@ def run_single(*, family: str, case_id: str, algorithm_id: str, output_dir: Path
             resolved_pool_key=app.resolved_pool_key,
             phase3_oracle_overrides=phase3_oracle_overrides if phase3_oracle_requested else None,
             phase3_budget_overrides=phase3_budget_overrides if phase3_budget_requested else None,
+            hardware_resolution_overrides=hardware_resolution_overrides if hardware_resolution_requested else None,
         )
         return _finalize(payload)
     if dispatch == "generic_static_hea_qiskit_vqe":

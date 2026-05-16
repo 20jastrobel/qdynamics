@@ -117,6 +117,58 @@ def test_policy_cli_args_normalize_pool_key_for_plain_hubbard() -> None:
     assert float(args[args.index("--phase2-shortlist-fraction") + 1]) < 1.0
 
 
+def test_policy_to_cli_args_hardware_resolution_default_omits_profile_flags() -> None:
+    args = policy_to_cli_args(AlgorithmPolicy.default(), _spec("hh"))
+
+    assert "--hardware-resolution-mode" not in args
+    assert "--hardware-resolution-profile-json" not in args
+    assert "--hardware-resolution-profile-name" not in args
+    assert "--gradient-hw-floor" not in args
+    assert "--gradient-drift-floor" not in args
+
+
+def test_policy_to_cli_args_hardware_resolution_profile_forwards_only_profile_flags() -> None:
+    policy = replace(
+        AlgorithmPolicy.default(),
+        static=replace(
+            AlgorithmPolicy.default().static,
+            hardware_resolution_mode="profile",
+            hardware_resolution_profile_json="  profiles/calibration.json  ",
+            hardware_resolution_profile_name="  small_noise_v1  ",
+        ),
+    )
+
+    args = policy_to_cli_args(policy, _spec("hh"))
+
+    assert args[args.index("--hardware-resolution-mode") + 1] == "profile"
+    assert args[args.index("--hardware-resolution-profile-json") + 1] == "profiles/calibration.json"
+    assert args[args.index("--hardware-resolution-profile-name") + 1] == "small_noise_v1"
+    assert "--gradient-hw-floor" not in args
+    assert "--gradient-drift-floor" not in args
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    (
+        ({"hardware_resolution_mode": "profile", "hardware_resolution_profile_json": "profiles/calibration.json"}, "requires both"),
+        ({"hardware_resolution_mode": "profile", "hardware_resolution_profile_name": "small_noise_v1"}, "requires both"),
+        ({"hardware_resolution_profile_json": "profiles/calibration.json", "hardware_resolution_profile_name": "small_noise_v1"}, "requires hardware_resolution_mode='profile'"),
+        ({"hardware_resolution_mode": "manual"}, "one of"),
+    ),
+)
+def test_policy_to_cli_args_hardware_resolution_profile_validation_fails_closed(
+    kwargs: dict[str, object],
+    match: str,
+) -> None:
+    policy = replace(
+        AlgorithmPolicy.default(),
+        static=replace(AlgorithmPolicy.default().static, **kwargs),
+    )
+
+    with pytest.raises(ValueError, match=match):
+        policy_to_cli_args(policy, _spec("hh"))
+
+
 def test_policy_cli_args_clamp_prune_candidate_bounds() -> None:
     spec = _spec("hubbard")
     policy = replace(
