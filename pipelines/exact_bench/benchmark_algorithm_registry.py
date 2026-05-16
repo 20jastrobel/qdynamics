@@ -75,9 +75,9 @@ _GENERIC_STATIC_ED_REFERENCE_FAMILIES = (
     "spin_boson",
     "bose_hubbard",
     "harmonic_kerr_chain",
-    "molecular_restricted_closed_shell",
+    "molecular_vibronic_h2",
 )
-_STATIC_HEA_QISKIT_FIRST_SLICE_FAMILIES = (
+_STATIC_HEA_QISKIT_TABLE_I_FAMILIES = (
     "hh",
     "hubbard",
     "ionic_hubbard",
@@ -87,10 +87,10 @@ _STATIC_HEA_QISKIT_FIRST_SLICE_FAMILIES = (
     "spin_boson",
     "bose_hubbard",
     "harmonic_kerr_chain",
-    "molecular_restricted_closed_shell",
+    "molecular_vibronic_h2",
 )
-_STATIC_FAMILY_INFORMED_VQE_FAMILIES = _STATIC_HEA_QISKIT_FIRST_SLICE_FAMILIES
-_GENERIC_QISKIT_ADAPTVQE_FIRST_SLICE_FAMILIES = (
+_STATIC_FAMILY_INFORMED_VQE_FAMILIES = _STATIC_HEA_QISKIT_TABLE_I_FAMILIES
+_GENERIC_QISKIT_ADAPTVQE_TABLE_I_FAMILIES = (
     "hh",
     "hubbard",
     "ionic_hubbard",
@@ -100,9 +100,9 @@ _GENERIC_QISKIT_ADAPTVQE_FIRST_SLICE_FAMILIES = (
     "spin_boson",
     "bose_hubbard",
     "harmonic_kerr_chain",
-    "molecular_restricted_closed_shell",
+    "molecular_vibronic_h2",
 )
-_GENERIC_STATIC_ADAPT_VARIANT_FIRST_SLICE_FAMILIES = _GENERIC_QISKIT_ADAPTVQE_FIRST_SLICE_FAMILIES
+_GENERIC_STATIC_ADAPT_VARIANT_TABLE_I_FAMILIES = _GENERIC_QISKIT_ADAPTVQE_TABLE_I_FAMILIES
 _GENERIC_DYNAMICS_FIRST_SLICE_FAMILIES = (
     "hh",
     "hubbard",
@@ -113,10 +113,9 @@ _GENERIC_DYNAMICS_FIRST_SLICE_FAMILIES = (
     "spin_boson",
     "bose_hubbard",
     "harmonic_kerr_chain",
+    "molecular_vibronic_h2",
 )
-_GENERIC_DYNAMICS_CONTROLLER_ABLATION_FAMILIES = tuple(
-    family for family in _GENERIC_DYNAMICS_FIRST_SLICE_FAMILIES if family != "hh"
-)
+_GENERIC_DYNAMICS_CONTROLLER_ABLATION_FAMILIES = _GENERIC_DYNAMICS_FIRST_SLICE_FAMILIES
 _GENERIC_DYNAMICS_AVQDS_T_FIXTURE_FAMILIES = (
     *_GENERIC_DYNAMICS_FIRST_SLICE_FAMILIES,
 )
@@ -186,12 +185,12 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
         display_name="Qiskit hardware-efficient ansatz VQE",
         method_family="fixed_ansatz_vqe",
         supported_families=None,
-        implemented_families=_STATIC_HEA_QISKIT_FIRST_SLICE_FAMILIES,
+        implemented_families=_STATIC_HEA_QISKIT_TABLE_I_FAMILIES,
         runner_module=_STATIC_HH_RUNNER,
         hamiltonian_generic=True,
         notes=(
-            "HH uses the existing HH static matrix; non-HH generic families use "
-            "the exact-bench Qiskit HEA VQE train-suite cases. Fixed-count "
+            "Exact-bench Qiskit HEA VQE row over the canonical Paper-I Table-I "
+            "Hamiltonian cases. Fixed-count "
             "and truncated-boson leakage diagnostics are reporting-only after optimization."
         ),
     ),
@@ -221,18 +220,40 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
         method_family="library_adapt_reference",
         supported_families=None,
         required_pool_key="full_meta",
-        implemented_families=_GENERIC_QISKIT_ADAPTVQE_FIRST_SLICE_FAMILIES,
+        implemented_families=_GENERIC_QISKIT_ADAPTVQE_TABLE_I_FAMILIES,
         runner_module=_STATIC_HH_RUNNER,
         exact_assisted=False,
         diagnostic=False,
         hamiltonian_generic=True,
         notes=(
-            "Exact-bench-only Qiskit Algorithms AdaptVQE row over one first-slice "
-            "generic static case per supported family. The operator pool is the "
+            "Exact-bench-only Qiskit Algorithms AdaptVQE row over the canonical "
+            "Paper-I Table-I Hamiltonian cases. The operator pool is the "
             "problem-local full_meta pool converted into Qiskit SparsePauliOps; exact "
             "references are reporting-only after optimization. This row does not "
             "call Phase3/SNAKE/static_adapt controller code and must not be used "
             "as a CEO/TETRIS/QEB/Geo emulation."
+        ),
+    ),
+    BenchmarkAlgorithm(
+        algorithm_id="static_full_meta_append_adapt_vqe",
+        domain="static",
+        display_name="Append-only ADAPT-VQE (local full_meta)",
+        method_family="full_meta_append_only_adapt",
+        supported_families=None,
+        required_pool_key="full_meta",
+        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_TABLE_I_FAMILIES,
+        runner_module=_STATIC_HH_RUNNER,
+        exact_assisted=False,
+        diagnostic=False,
+        hamiltonian_generic=True,
+        notes=(
+            "Exact-bench-local append-only ADAPT-VQE comparator over the problem-local "
+            "full_meta pool. Each iteration selects the single largest absolute raw "
+            "ADAPT commutator gradient, excludes previously selected labels, appends "
+            "the candidate, and refits with BFGS. Exact references are reporting-only "
+            "after optimization; decision-noise support is provided through local "
+            "selector/refit surfaces. This row does not call Phase3/SNAKE/static_adapt "
+            "controller code."
         ),
     ),
     BenchmarkAlgorithm(
@@ -241,14 +262,14 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
         display_name="Qubit/QEB-ADAPT-VQE",
         method_family="qubit_excitation_adapt",
         supported_families=None,
-        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_FIRST_SLICE_FAMILIES,
+        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_TABLE_I_FAMILIES,
         runner_module=_STATIC_HH_RUNNER,
         exact_assisted=False,
         diagnostic=False,
         hamiltonian_generic=True,
         notes=(
-            "Benchmark-local generic statevector ADAPT row over one first-slice "
-            "case per supported family. Uses QEB singles and doubles expanded "
+            "Benchmark-local generic statevector ADAPT row over the canonical "
+            "Paper-I Table-I Hamiltonian cases. Uses QEB singles and doubles expanded "
             "into repo exyz Pauli words and resolves exact references only after "
             "optimization. This is an operator-class comparator, not a full_meta "
             "same-pool controller comparison. Does not call Phase3/SNAKE/static_adapt "
@@ -262,7 +283,7 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
         method_family="tetris_full_meta_adapt",
         supported_families=None,
         required_pool_key="full_meta",
-        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_FIRST_SLICE_FAMILIES,
+        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_TABLE_I_FAMILIES,
         runner_module=_STATIC_HH_RUNNER,
         exact_assisted=False,
         diagnostic=False,
@@ -278,11 +299,11 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
     BenchmarkAlgorithm(
         algorithm_id="static_geo_qubit_adapt_vqe",
         domain="static",
-        display_name="full-meta metric ADAPT (Geo-style)",
+        display_name="legacy geometry diagnostic (removed from Table I)",
         method_family="metric_aware_full_meta_adapt",
         supported_families=None,
         required_pool_key="full_meta",
-        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_FIRST_SLICE_FAMILIES,
+        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_TABLE_I_FAMILIES,
         runner_module=_STATIC_HH_RUNNER,
         exact_assisted=False,
         diagnostic=False,
@@ -303,7 +324,7 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
         display_name="Geo-ADAPT-VQE (QEB reference)",
         method_family="geo_adapt_qeb_excitation",
         supported_families=None,
-        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_FIRST_SLICE_FAMILIES,
+        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_TABLE_I_FAMILIES,
         runner_module=_STATIC_HH_RUNNER,
         exact_assisted=False,
         diagnostic=False,
@@ -312,8 +333,9 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
             "Exact-bench-local Geo-ADAPT-VQE QEB reference row. Uses the benchmark-local "
             "QEB singles/doubles excitation pool, projected Fubini-Study natural-gradient "
             "selection and stopping, with-replacement selection except immediate repeats, "
-            "and a local QNGD-style inner optimizer. This is retained for operator-class "
-            "diagnostics and is not the Table-I same-pool Pos-Geo row."
+            "and a local QNGD-style inner optimizer with seeded energy-only SPSA fallback; "
+            "no BFGS polish is used. This is retained for operator-class diagnostics and "
+            "is not the Table-I same-pool Pos-Geo row."
         ),
     ),
     BenchmarkAlgorithm(
@@ -323,7 +345,7 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
         method_family="pos_geo_adapt_full_meta",
         supported_families=None,
         required_pool_key="full_meta",
-        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_FIRST_SLICE_FAMILIES,
+        implemented_families=_GENERIC_STATIC_ADAPT_VARIANT_TABLE_I_FAMILIES,
         runner_module=_STATIC_HH_RUNNER,
         exact_assisted=False,
         diagnostic=False,
@@ -332,7 +354,8 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
             "Exact-bench-local Pos-Geo-ADAPT-VQE comparator row. Uses the problem-local "
             "full_meta pool where available, projected Fubini-Study natural-gradient "
             "selection and stopping, with-replacement selection except immediate repeats, "
-            "and tests all insertion positions by local QNGD refit. Exact references are "
+            "and tests all insertion positions by local QNGD refit with seeded energy-only "
+            "SPSA fallback if QNGD stalls. No BFGS polish is used. Exact references are "
             "reporting-only after optimization and Phase3/SNAKE/static_adapt controller code "
             "is not called."
         ),
@@ -348,7 +371,7 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
             "ionic_hubbard",
             "extended_hubbard",
             "ttprime_hubbard",
-            "molecular_restricted_closed_shell",
+            "molecular_vibronic_h2",
         ),
         implemented_families=("hh",),
         runner_module=_STATIC_HH_RUNNER,
@@ -366,7 +389,7 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
             "ionic_hubbard",
             "extended_hubbard",
             "ttprime_hubbard",
-            "molecular_restricted_closed_shell",
+            "molecular_vibronic_h2",
         ),
         implemented_families=("hh",),
         runner_module=_STATIC_HH_RUNNER,
@@ -582,6 +605,24 @@ _DEFAULT_ALGORITHMS: tuple[BenchmarkAlgorithm, ...] = (
         diagnostic=True,
         hamiltonian_generic=True,
         notes="HH uses the legacy wrapper; non-HH static fixture cases use a repo-native exact-assisted AVQDS(T) target-tangent diagnostic comparator.",
+    ),
+    BenchmarkAlgorithm(
+        algorithm_id="dyn_controller_full",
+        domain="dynamics",
+        display_name="Full strict checkpoint McLachlan controller",
+        method_family="checkpoint_controller",
+        supported_families=None,
+        required_capabilities=("supports_driven_realtime",),
+        implemented_families=_GENERIC_DYNAMICS_CONTROLLER_ABLATION_FAMILIES,
+        runner_module=_DYNAMICS_HH_RUNNER,
+        qpu_faithful=True,
+        exact_assisted=False,
+        diagnostic=True,
+        hamiltonian_generic=True,
+        notes=(
+            "Table-I isolated row for the full strict ideal-observable checkpoint controller. "
+            "Uses the controller-ablation runner with only the full-controller variant."
+        ),
     ),
     BenchmarkAlgorithm(
         algorithm_id="dyn_controller_ablation_matrix",

@@ -7,8 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from pipelines.exact_bench import generic_static_qiskit_adapt_vqe as qadapt
+from pipelines.exact_bench.table_i_canonical_cases import TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY
 from pipelines.exact_bench import qiskit_adaptvqe_adapter as adapter
 
 
@@ -182,19 +184,10 @@ def _fake_full_meta_pool(context, *, max_terms=qadapt._POOL_TERM_CAP):  # noqa: 
     )
 
 
-def test_default_static_qiskit_adapt_vqe_case_ids_cover_first_slices() -> None:
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("hubbard") == ("hubbard_L2",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("ionic_hubbard") == ("ionic_hubbard_L2",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("extended_hubbard") == ("extended_hubbard_L2",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("ttprime_hubbard") == ("ttprime_hubbard_L2",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("spinless_tv") == ("spinless_tv_L2",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("spin_boson") == ("spin_boson_L1",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("bose_hubbard") == ("bose_hubbard_L2",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("harmonic_kerr_chain") == ("harmonic_kerr_chain_L2",)
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("molecular_restricted_closed_shell") == (
-        "molecular_restricted_closed_shell_L2",
-    )
-    assert qadapt.default_static_qiskit_adapt_vqe_case_ids("hh") == ("hh_L2",)
+def test_default_static_qiskit_adapt_vqe_case_ids_cover_table_i_canonical_suite() -> None:
+    for family, case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.items():
+        assert qadapt.default_static_qiskit_adapt_vqe_case_ids(family) == tuple(case_ids)
+
 
 
 def test_adapter_builds_unit_coefficient_nonidentity_pool_and_preserves_labels() -> None:
@@ -444,6 +437,40 @@ def test_initial_gradient_convergence_is_normalized_as_completed(monkeypatch, tm
     assert row["gradient_operator_probe_count_proxy"] == 2
     assert row["compiled_depth_total"] == 1
     assert row["compiled_count_2q_total"] == 0
+
+
+def test_local_full_meta_append_matches_qiskit_adaptvqe_one_iteration_noiseless_when_available(tmp_path: Path) -> None:
+    pytest.importorskip("qiskit")
+    pytest.importorskip("qiskit_algorithms")
+
+    from pipelines.exact_bench.generic_static_adapt_variants import run_generic_static_adapt_variant_single
+
+    qiskit_payload = qadapt.run_static_qiskit_adapt_vqe_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        output_dir=tmp_path / "qiskit",
+        max_adapt_iterations=1,
+        optimizer_maxiter=200,
+        seed=123,
+    )
+    local_payload = run_generic_static_adapt_variant_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_full_meta_append_adapt_vqe",
+        output_dir=tmp_path / "local",
+        max_adapt_iterations=1,
+        optimizer_maxiter=200,
+    )
+
+    assert qiskit_payload["status"] == "completed"
+    assert local_payload["status"] == "completed"
+    qiskit_row = qiskit_payload["rows"][0]
+    local_row = local_payload["rows"][0]
+    assert qiskit_row["selected_operator_count"] == local_row["selected_operator_count"] == 1
+    assert abs(float(qiskit_row["energy"]) - float(local_row["energy"])) < 1e-6
+    assert qiskit_row["pool_name"] == local_row["pool_name"] == "full_meta"
+    assert qiskit_row["pool_source"] == local_row["pool_source"] == "problem_local_full_meta_pool"
+
 
 
 def test_runner_failure_path_emits_normalized_artifacts(monkeypatch, tmp_path: Path) -> None:

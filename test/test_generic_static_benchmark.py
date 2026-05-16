@@ -3,12 +3,20 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
 import pytest
 
-from pipelines.exact_bench.generic_static_benchmark import build_static_jobs, run_single
+from pipelines.exact_bench.generic_static_benchmark import (
+    _apply_benchmark_value_noise_to_row,
+    _phase3_static_algorithmic_work_fields_from_result,
+    _phase3_static_table_contract_fields_from_result,
+    build_static_jobs,
+    run_single,
+)
+from pipelines.exact_bench.table_i_canonical_cases import TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY
 from pipelines.exact_bench.table_i_static_benchmark import (
     TABLE_I_STATIC_ALGORITHM_IDS,
     build_table_i_static_jobs,
@@ -18,29 +26,15 @@ from pipelines.reporting.benchmark_manifest import write_manifest_bundle
 from pipelines.time_dynamics.generic_dynamics_benchmark import build_dynamics_jobs
 
 
-_NON_HH_STATIC_ED_REFERENCE_FAMILIES = (
-    "hubbard",
-    "ionic_hubbard",
-    "extended_hubbard",
-    "ttprime_hubbard",
-    "spinless_tv",
-    "spin_boson",
-    "bose_hubbard",
-    "harmonic_kerr_chain",
-    "molecular_restricted_closed_shell",
+_NON_HH_STATIC_ED_REFERENCE_FAMILIES = tuple(
+    family for family in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY if family != "hh"
 )
-_GENERIC_STATIC_FIRST_SLICE_FAMILIES = ("hh",) + _NON_HH_STATIC_ED_REFERENCE_FAMILIES
+_GENERIC_STATIC_FIRST_SLICE_FAMILIES = tuple(TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY)
 
 _STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS = {
-    "hubbard": 2,
-    "ionic_hubbard": 2,
-    "extended_hubbard": 2,
-    "ttprime_hubbard": 2,
-    "spinless_tv": 2,
-    "spin_boson": 1,
-    "bose_hubbard": 2,
-    "harmonic_kerr_chain": 2,
-    "molecular_restricted_closed_shell": 3,
+    family: len(case_ids)
+    for family, case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.items()
+    if family != "hh"
 }
 
 
@@ -52,19 +46,21 @@ def test_static_manifest_emits_runnable_hh_and_skipped_non_hh(tmp_path: Path) ->
         include_skipped=True,
     )
 
-    # HH has four canonical static cases; Hubbard now has two generic Qiskit
-    # HEA train-suite cases plus one explicit Lang-Firsov skip row.
-    assert len(jobs) == 4 * 2 + 2 + 1
+    # HEA now uses the Paper-I Table-I canonical case contract for HH and
+    # Hubbard; Lang-Firsov remains an HH-specific legacy row plus a Hubbard skip.
+    assert len(jobs) == 1 + 4 + 2 + 1
     hh_hea = [job for job in jobs if job.family == "hh" and job.algorithm_id == "static_hea_qiskit_vqe"]
-    assert len(hh_hea) == 4
+    assert len(hh_hea) == 1
+    assert {job.case_id for job in hh_hea} == {"hh_L2"}
     assert all(job.status == "runnable" for job in hh_hea)
     assert all(job.command for job in hh_hea)
+    assert all(job.metadata.get("dispatch") == "generic_static_hea_qiskit_vqe" for job in hh_hea)
 
     hubbard_hea = [
         job for job in jobs if job.family == "hubbard" and job.algorithm_id == "static_hea_qiskit_vqe"
     ]
     assert len(hubbard_hea) == 2
-    assert {job.case_id for job in hubbard_hea} == {"hubbard_L2", "hubbard_L3"}
+    assert {job.case_id for job in hubbard_hea} == {"hubbard_L2", "hubbard_L2_u6"}
     assert all(job.status == "runnable" for job in hubbard_hea)
     assert all(job.metadata.get("dispatch") == "generic_static_hea_qiskit_vqe" for job in hubbard_hea)
     assert all(job.metadata.get("external_algorithm") is True for job in hubbard_hea)
@@ -86,9 +82,10 @@ def test_static_hea_qiskit_manifest_promotes_all_feasible_train_cases(tmp_path: 
         include_skipped=True,
     )
 
-    assert len(jobs) == 18
+    expected_count = sum(_STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS.values())
+    assert len(jobs) == expected_count
     promoted = [job for job in jobs if job.family in _STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS]
-    assert len(promoted) == 18
+    assert len(promoted) == expected_count
     assert {job.family for job in jobs} == set(_NON_HH_STATIC_ED_REFERENCE_FAMILIES)
     counts = {family: 0 for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES}
 
@@ -104,7 +101,7 @@ def test_static_hea_qiskit_manifest_promotes_all_feasible_train_cases(tmp_path: 
     assert counts == _STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS
 
 
-def test_static_qiskit_adapt_vqe_manifest_emits_first_slices_only(tmp_path: Path) -> None:
+def test_static_qiskit_adapt_vqe_manifest_emits_canonical_table_i_cases(tmp_path: Path) -> None:
     jobs = build_static_jobs(
         output_root=tmp_path,
         families=_GENERIC_STATIC_FIRST_SLICE_FAMILIES,
@@ -112,23 +109,15 @@ def test_static_qiskit_adapt_vqe_manifest_emits_first_slices_only(tmp_path: Path
         include_skipped=True,
     )
 
-    assert len(jobs) == 10
+    expected_count = sum(len(case_ids) for case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.values())
+    assert len(jobs) == expected_count
     assert {job.status for job in jobs} == {"runnable"}
     assert {job.family for job in jobs} == set(_GENERIC_STATIC_FIRST_SLICE_FAMILIES)
-    expected_cases = {
-        "hh": "hh_L2",
-        "hubbard": "hubbard_L2",
-        "ionic_hubbard": "ionic_hubbard_L2",
-        "extended_hubbard": "extended_hubbard_L2",
-        "ttprime_hubbard": "ttprime_hubbard_L2",
-        "spinless_tv": "spinless_tv_L2",
-        "spin_boson": "spin_boson_L1",
-        "bose_hubbard": "bose_hubbard_L2",
-        "harmonic_kerr_chain": "harmonic_kerr_chain_L2",
-        "molecular_restricted_closed_shell": "molecular_restricted_closed_shell_L2",
-    }
+    expected_cases = {family: set(case_ids) for family, case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.items()}
+    seen_cases = {family: set() for family in expected_cases}
     for job in jobs:
-        assert job.case_id == expected_cases[job.family]
+        assert job.case_id in expected_cases[job.family]
+        seen_cases[job.family].add(job.case_id)
         assert job.command
         assert job.metadata.get("dispatch") == "generic_static_qiskit_adapt_vqe"
         assert job.metadata.get("external_algorithm") is True
@@ -136,25 +125,18 @@ def test_static_qiskit_adapt_vqe_manifest_emits_first_slices_only(tmp_path: Path
         assert job.metadata.get("phase3_controller_called") is False
         assert job.metadata.get("resource_guarded_execution") is True
         assert job.resources == {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
+    assert seen_cases == expected_cases
 
 
-def test_generic_static_adapt_variant_manifest_emits_first_slices_only(tmp_path: Path) -> None:
-    expected_cases = {
-        "hh": "hh_L2",
-        "hubbard": "hubbard_L2",
-        "ionic_hubbard": "ionic_hubbard_L2",
-        "extended_hubbard": "extended_hubbard_L2",
-        "ttprime_hubbard": "ttprime_hubbard_L2",
-        "spinless_tv": "spinless_tv_L2",
-        "spin_boson": "spin_boson_L1",
-        "bose_hubbard": "bose_hubbard_L2",
-        "harmonic_kerr_chain": "harmonic_kerr_chain_L2",
-        "molecular_restricted_closed_shell": "molecular_restricted_closed_shell_L2",
-    }
+def test_generic_static_adapt_variant_manifest_emits_canonical_table_i_cases(tmp_path: Path) -> None:
+    expected_cases = {family: set(case_ids) for family, case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.items()}
+    expected_count = sum(len(case_ids) for case_ids in TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY.values())
     for algorithm_id in (
+        "static_full_meta_append_adapt_vqe",
         "static_qubit_qeb_adapt_vqe",
         "static_tetris_qubit_adapt_vqe",
         "static_geo_qubit_adapt_vqe",
+        "static_geo_qeb_adapt_vqe",
         "static_pos_geo_adapt_vqe",
     ):
         jobs = build_static_jobs(
@@ -164,20 +146,25 @@ def test_generic_static_adapt_variant_manifest_emits_first_slices_only(tmp_path:
             include_skipped=True,
         )
 
-        assert len(jobs) == 10
+        assert len(jobs) == expected_count
         assert {job.status for job in jobs} == {"runnable"}
         assert {job.family for job in jobs} == set(_GENERIC_STATIC_FIRST_SLICE_FAMILIES)
+        seen_cases = {family: set() for family in expected_cases}
         for job in jobs:
-            assert job.case_id == expected_cases[job.family]
+            assert job.case_id in expected_cases[job.family]
+            seen_cases[job.family].add(job.case_id)
             assert job.command
             assert job.metadata.get("dispatch") == "generic_static_adapt_variants"
             assert job.metadata.get("external_algorithm") is False
             assert job.metadata.get("benchmark_local_competitor") is True
-            expected_optional_dependencies = [] if algorithm_id == "static_geo_qeb_adapt_vqe" else ["scipy"]
+            expected_optional_dependencies = (
+                [] if algorithm_id in {"static_geo_qeb_adapt_vqe", "static_pos_geo_adapt_vqe"} else ["scipy"]
+            )
             assert job.metadata.get("optional_dependencies") == expected_optional_dependencies
             assert job.metadata.get("phase3_controller_called") is False
             assert job.metadata.get("resource_guarded_execution") is True
             assert job.resources == {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
+        assert seen_cases == expected_cases
 
 
 def test_static_ed_reference_manifest_emits_all_non_hh_train_cases(tmp_path: Path) -> None:
@@ -188,7 +175,7 @@ def test_static_ed_reference_manifest_emits_all_non_hh_train_cases(tmp_path: Pat
         include_skipped=False,
     )
 
-    assert len(jobs) == 18
+    assert len(jobs) == sum(len(TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY[family]) for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES)
     assert {job.status for job in jobs} == {"runnable"}
     assert {job.family for job in jobs} == set(_NON_HH_STATIC_ED_REFERENCE_FAMILIES)
     counts = {family: 0 for family in _NON_HH_STATIC_ED_REFERENCE_FAMILIES}
@@ -202,9 +189,9 @@ def test_static_ed_reference_manifest_emits_all_non_hh_train_cases(tmp_path: Pat
         assert job.metadata.get("uses_existing_exact_target") is True
         assert job.metadata.get("resource_guarded_execution") is True
         assert job.resources == {"request_cpus": 1, "request_memory": "16GB", "request_disk": "20GB"}
-    assert counts["spin_boson"] == 1
-    assert counts["molecular_restricted_closed_shell"] == 3
-    for family in set(_NON_HH_STATIC_ED_REFERENCE_FAMILIES) - {"spin_boson", "molecular_restricted_closed_shell"}:
+    assert counts["spin_boson"] == 2
+    assert counts["molecular_vibronic_h2"] == 1
+    for family in set(_NON_HH_STATIC_ED_REFERENCE_FAMILIES) - {"molecular_vibronic_h2"}:
         assert counts[family] == 2
 
 
@@ -339,9 +326,11 @@ def test_table_i_static_manifest_promotes_all_current_manuscript_methods(tmp_pat
 
     assert jobs
     assert {job.algorithm_id for job in jobs} == set(TABLE_I_STATIC_ALGORITHM_IDS)
+    assert "static_full_meta_append_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_qiskit_adapt_vqe" not in TABLE_I_STATIC_ALGORITHM_IDS
     assert "static_qubit_qeb_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
     assert "static_tetris_qubit_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
-    assert "static_geo_qubit_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
+    assert "static_geo_qubit_adapt_vqe" not in TABLE_I_STATIC_ALGORITHM_IDS
     assert "static_pos_geo_adapt_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
     assert "static_family_informed_vqe" in TABLE_I_STATIC_ALGORITHM_IDS
     assert "static_qubit_qeb_adapt_phase3" not in TABLE_I_STATIC_ALGORITHM_IDS
@@ -351,14 +340,14 @@ def test_table_i_static_manifest_promotes_all_current_manuscript_methods(tmp_pat
 
     summary = summarize_table_i_jobs(jobs)
     assert summary["table_label"] == "main_condensed Table I / tab:static_claims"
-    assert summary["status_by_method"]["SNAKE"] == {"runnable": 20}
-    assert summary["status_by_method"]["append-only ADAPT"] == {"runnable": 10}
-    assert summary["status_by_method"]["HEA VQE"] == {"runnable": 22}
-    assert summary["status_by_method"]["family-informed VQE"] == {"runnable": 10}
-    assert summary["status_by_method"]["Qubit/QEB-ADAPT-VQE"] == {"runnable": 10}
-    assert summary["status_by_method"]["TETRIS-ADAPT-VQE"] == {"runnable": 10}
-    assert summary["status_by_method"]["full-meta metric ADAPT (Geo-style)"] == {"runnable": 10}
-    assert summary["status_by_method"]["Pos-Geo-ADAPT-VQE"] == {"runnable": 10}
+    assert summary["status_by_method"]["SNAKE"] == {"runnable": 18}
+    assert summary["status_by_method"]["append-only ADAPT"] == {"runnable": 18}
+    assert summary["status_by_method"]["HEA VQE"] == {"runnable": 18}
+    assert summary["status_by_method"]["family-informed VQE"] == {"runnable": 18}
+    assert summary["status_by_method"]["Qubit/QEB-ADAPT-VQE"] == {"runnable": 18}
+    assert summary["status_by_method"]["TETRIS-ADAPT-VQE"] == {"runnable": 18}
+    assert "full-meta metric ADAPT (Geo-style)" not in summary["status_by_method"]
+    assert summary["status_by_method"]["Pos-Geo-ADAPT-VQE"] == {"runnable": 18}
     assert "TETRIS/CEO-style ADAPT" not in summary["status_by_method"]
 
 
@@ -504,9 +493,11 @@ def test_run_single_generic_static_adapt_variants_use_benchmark_local_runner_not
     monkeypatch.setattr(variants, "run_generic_static_adapt_variant_single", _fake_runner)
 
     for algorithm_id in (
+        "static_full_meta_append_adapt_vqe",
         "static_qubit_qeb_adapt_vqe",
         "static_tetris_qubit_adapt_vqe",
         "static_geo_qubit_adapt_vqe",
+        "static_geo_qeb_adapt_vqe",
         "static_pos_geo_adapt_vqe",
     ):
         output_dir = tmp_path / algorithm_id
@@ -577,7 +568,7 @@ def test_run_single_static_ed_reference_uses_generic_exact_target_runner_not_pha
         ("spin_boson", "spin_boson_L1"),
         ("bose_hubbard", "bose_hubbard_L2"),
         ("harmonic_kerr_chain", "harmonic_kerr_chain_L2"),
-        ("molecular_restricted_closed_shell", "molecular_restricted_closed_shell_L2"),
+        ("molecular_vibronic_h2", "molecular_vibronic_h2_L2"),
     ),
 )
 def test_run_single_fixed_count_hea_uses_generic_qiskit_runner(
@@ -678,30 +669,950 @@ def test_generic_static_table_record_generator_includes_new_benchmark_rows_witho
     assert "static_family_native_adapt_phase3" not in summary["table_i"]["algorithm_ids"]
     assert "static_family_native_adapt_phase3" in summary["table_i"]["catalog_algorithm_ids"]
     assert "static_family_informed_vqe" in summary["algorithm_ids"]
+    assert "static_full_meta_append_adapt_vqe" in summary["algorithm_ids"]
+    assert "static_qiskit_adapt_vqe" not in summary["algorithm_ids"]
     assert "static_qubit_qeb_adapt_vqe" in summary["algorithm_ids"]
     assert "static_tetris_qubit_adapt_vqe" in summary["algorithm_ids"]
-    assert "static_geo_qubit_adapt_vqe" in summary["algorithm_ids"]
+    assert "static_geo_qubit_adapt_vqe" not in summary["algorithm_ids"]
     assert "static_pos_geo_adapt_vqe" in summary["algorithm_ids"]
-    assert summary["status_by_algorithm"]["static_qubit_qeb_adapt_vqe"] == {"runnable": 10}
-    assert summary["status_by_algorithm"]["static_tetris_qubit_adapt_vqe"] == {"runnable": 10}
-    assert summary["status_by_algorithm"]["static_geo_qubit_adapt_vqe"] == {"runnable": 10}
-    assert summary["status_by_algorithm"]["static_pos_geo_adapt_vqe"] == {"runnable": 10}
-    assert summary["status_by_algorithm"]["static_family_informed_vqe"] == {"runnable": 10}
-    assert summary["runnable_record_count"] == 82
-    assert summary["smoke_record_count"] == 16
+    assert summary["status_by_algorithm"]["static_full_meta_append_adapt_vqe"] == {"runnable": 18}
+    assert summary["status_by_algorithm"]["static_qubit_qeb_adapt_vqe"] == {"runnable": 18}
+    assert summary["status_by_algorithm"]["static_tetris_qubit_adapt_vqe"] == {"runnable": 18}
+    assert "static_geo_qubit_adapt_vqe" not in summary["status_by_algorithm"]
+    assert summary["status_by_algorithm"]["static_pos_geo_adapt_vqe"] == {"runnable": 18}
+    assert summary["status_by_algorithm"]["static_family_informed_vqe"] == {"runnable": 18}
+    assert summary["runnable_record_count"] == 108
+    assert summary["smoke_record_count"] == 14
 
     records_path = Path(summary["paths"]["records_tsv"])
     records_text = records_path.read_text(encoding="utf-8")
     smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    rows = list(csv.DictReader(records_text.splitlines(), delimiter="\t"))
+    assert rows
+    assert all(row["phase3_oracle_gradient_mode"] == "" for row in rows)
+    assert all(row["phase3_oracle_value_noise_model"] == "" for row in rows)
+    assert all(row["benchmark_value_noise_model"] == "" for row in rows)
+    assert all(row["phase3_adapt_max_depth"] == "" for row in rows)
+    assert all(row["phase3_adapt_maxiter"] == "" for row in rows)
+    assert summary["phase3_budget_overlay"] == {
+        "requested": False,
+        "applied": False,
+        "applied_record_count": 0,
+        "profile": "off",
+        "fields": {
+            "phase3_adapt_max_depth": "",
+            "phase3_adapt_maxiter": "",
+            "phase3_refit_maxiter": "",
+            "phase3_final_maxiter": "",
+            "phase3_adapt_spsa_eval_repeats": "",
+            "phase3_adapt_spsa_avg_last": "",
+        },
+    }
     assert "static_table__hubbard__hubbard_L2__static_family_informed_vqe" in smoke_text
     assert "static_table__bose_hubbard__bose_hubbard_L2__static_family_informed_vqe" in smoke_text
+    assert "static_table__hh__hh_L2__static_full_meta_append_adapt_vqe" in smoke_text
+    assert "static_qiskit_adapt_vqe" not in records_text
     assert "static_table__hh__hh_L2__static_qubit_qeb_adapt_vqe" in records_text
-    assert "static_table__spinless_tv__spinless_tv_L2__static_qubit_qeb_adapt_vqe" in records_text
-    assert "static_table__spin_boson__spin_boson_L1__static_tetris_qubit_adapt_vqe" in records_text
-    assert "static_table__hubbard__hubbard_L2__static_geo_qubit_adapt_vqe" in records_text
+    assert "static_table__spinless_tv__spinless_tv_L2_v1p5__static_qubit_qeb_adapt_vqe" in records_text
+    assert "static_table__spin_boson__spin_boson_L1_g0p7__static_tetris_qubit_adapt_vqe" in records_text
+    assert "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2__static_hea_qiskit_vqe" in records_text
+    assert "static_geo_qubit_adapt_vqe" not in records_text
+    assert "static_geo_qubit_adapt_vqe" not in smoke_text
     assert "static_table__hubbard__hubbard_L2__static_pos_geo_adapt_vqe" in records_text
     assert "static_table__bose_hubbard__bose_hubbard_L2__static_pos_geo_adapt_vqe" in smoke_text
     assert "static_family_native_adapt_phase3" not in records_text
+
+
+
+def test_generic_static_table_nph2_ref3_record_generator_uses_cutoff2_cases(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+    )
+
+    assert summary["suite_profile"] == "nph2_ref3_v1"
+    assert summary["energy_stop_target"] == 1e-8
+    assert summary["first_hit_thresholds"] == [1e-6, 1e-8]
+    assert summary["runnable_record_count"] == 108
+    assert summary["smoke_record_count"] == 15
+    records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
+    assert "static_table__bose_hubbard__bose_hubbard_L2_nph2__static_pos_geo_adapt_vqe" in records_text
+    assert "static_table__harmonic_kerr_chain__harmonic_kerr_chain_L2_nph2_w0p75__static_pos_geo_adapt_vqe" in records_text
+    assert "static_table__spin_boson__spin_boson_L1_nph2_g0p7__static_tetris_qubit_adapt_vqe" in records_text
+    assert "static_table__hh__hh_L2_nph2__static_full_meta_append_adapt_vqe" in records_text
+    assert "static_table__molecular_vibronic_h2__molecular_vibronic_h2_L2__static_full_meta_append_adapt_vqe" in records_text
+    assert "static_qiskit_adapt_vqe" not in records_text
+    assert "\tnph2_ref3_v1\t1e-08\t1e-06,1e-08" in records_text
+
+
+def test_generic_static_table_snake_only_generator_uses_matched_profile(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        snake_only=True,
+    )
+
+    assert summary["snake_only"] is True
+    assert summary["include_snake"] is False
+    assert summary["algorithm_ids"] == ["static_family_native_adapt_phase3"]
+    assert summary["suite_profile"] == "nph2_ref3_v1"
+    assert summary["energy_stop_target"] == 1e-8
+    assert summary["first_hit_thresholds"] == [1e-6, 1e-8]
+    assert summary["runnable_record_count"] == 18
+    assert summary["smoke_record_count"] == 1
+    records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
+    smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    assert "static_table__hh__hh_L2_nph2__static_family_native_adapt_phase3" in records_text
+    assert "static_table__hh__hh_L2_nph2__static_family_native_adapt_phase3" in smoke_text
+    assert "static_pos_geo_adapt_vqe" not in records_text
+    assert "\tnph2_ref3_v1\t1e-08\t1e-06,1e-08" in records_text
+
+
+def test_generic_static_table_phase3_oracle_value_noise_generator_applies_only_to_phase3_static_records(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        include_snake=True,
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        phase3_oracle_gradient_mode="aer_density_matrix",
+        phase3_oracle_backend_name="FakeGuadalupeV2",
+        phase3_oracle_use_fake_backend=True,
+        phase3_oracle_shots=64,
+        phase3_oracle_repeats=1,
+        phase3_oracle_aggregate="mean",
+        phase3_oracle_seed=7,
+        phase3_oracle_execution_surface="expectation_v1",
+        phase3_oracle_inner_objective_mode="noisy_v1",
+        phase3_oracle_value_noise_model="gaussian_iid_v1",
+        phase3_oracle_value_noise_std=1e-6,
+        phase3_oracle_value_noise_seed=20260514,
+    )
+
+    assert summary["phase3_oracle_overlay"]["requested"] is True
+    assert summary["phase3_oracle_overlay"]["applied_record_count"] > 0
+    assert summary["smoke_record_count"] == 16
+    records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
+    smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    rows = list(csv.DictReader(records_text.splitlines(), delimiter="\t"))
+    phase3_rows = [row for row in rows if row["algorithm_id"] == "static_family_native_adapt_phase3"]
+    non_phase3_rows = [row for row in rows if row["algorithm_id"] != "static_family_native_adapt_phase3"]
+
+    assert phase3_rows
+    assert all(row["phase3_oracle_value_noise_model"] == "gaussian_iid_v1" for row in phase3_rows)
+    assert all(row["phase3_oracle_value_noise_std"] == "1e-06" for row in phase3_rows)
+    assert all(row["phase3_oracle_value_noise_seed"] == "20260514" for row in phase3_rows)
+    assert all(row["phase3_oracle_value_noise_model"] == "" for row in non_phase3_rows)
+    assert "static_table__hh__hh_L2_nph2__static_family_native_adapt_phase3" in smoke_text
+
+
+def test_generic_static_table_benchmark_value_noise_generator_populates_all_runnable_rows(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        benchmark_value_noise_model="gaussian_iid_v1",
+        benchmark_value_noise_std=2e-6,
+        benchmark_value_noise_seed=20260514,
+    )
+
+    assert summary["benchmark_value_noise_overlay"] == {
+        "requested": True,
+        "applied": True,
+        "applied_record_count": summary["runnable_record_count"],
+        "semantic": "post_static_result_value_noise_not_physical_shots",
+        "fields": {
+            "benchmark_value_noise_model": "gaussian_iid_v1",
+            "benchmark_value_noise_std": "2e-06",
+            "benchmark_value_noise_seed": "20260514",
+        },
+    }
+    rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    smoke_rows = list(csv.DictReader(Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    assert rows
+    assert all(row["benchmark_value_noise_model"] == "gaussian_iid_v1" for row in rows)
+    assert all(row["benchmark_value_noise_std"] == "2e-06" for row in rows)
+    assert all(row["benchmark_value_noise_seed"] == "20260514" for row in rows)
+    assert all(row["benchmark_decision_noise_model"] == "" for row in rows)
+    assert all(row["phase3_oracle_value_noise_model"] == "" for row in rows)
+    assert smoke_rows
+    assert all(row["benchmark_value_noise_model"] == "gaussian_iid_v1" for row in smoke_rows)
+    assert any(row["algorithm_id"] == "static_hea_qiskit_vqe" for row in rows)
+    assert any(row["algorithm_id"] == "static_pos_geo_adapt_vqe" for row in rows)
+
+
+def test_generic_static_table_benchmark_decision_noise_generator_populates_only_non_phase3_rows(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        include_snake=True,
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        benchmark_decision_noise_model="gaussian_iid_v1",
+        benchmark_decision_noise_std=3e-6,
+        benchmark_decision_noise_seed=20260515,
+    )
+
+    rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    phase3_rows = [row for row in rows if row["algorithm_id"] == "static_family_native_adapt_phase3"]
+    benchmark_rows = [row for row in rows if row["algorithm_id"] != "static_family_native_adapt_phase3"]
+    assert phase3_rows
+    assert benchmark_rows
+    assert summary["benchmark_decision_noise_overlay"] == {
+        "requested": True,
+        "applied": True,
+        "applied_record_count": len(benchmark_rows),
+        "semantic": "benchmark_decision_value_noise_not_physical_shots_v1",
+        "fields": {
+            "benchmark_decision_noise_model": "gaussian_iid_v1",
+            "benchmark_decision_noise_std": "3e-06",
+            "benchmark_decision_noise_seed": "20260515",
+        },
+    }
+    assert all(row["benchmark_decision_noise_model"] == "gaussian_iid_v1" for row in benchmark_rows)
+    assert all(row["benchmark_decision_noise_std"] == "3e-06" for row in benchmark_rows)
+    assert all(row["benchmark_decision_noise_seed"] == "20260515" for row in benchmark_rows)
+    assert all(row["benchmark_decision_noise_model"] == "" for row in phase3_rows)
+    assert all(row["phase3_oracle_value_noise_model"] == "" for row in rows)
+    assert all(row["benchmark_value_noise_model"] == "" for row in rows)
+
+
+def test_generate_records_benchmark_decision_noise_requires_non_phase3_rows(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="use phase3_oracle_value_noise"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            snake_only=True,
+            queue_output_root=tmp_path / "queue",
+            suite_profile="nph2_ref3_v1",
+            benchmark_decision_noise_model="gaussian_iid_v1",
+            benchmark_decision_noise_std=3e-6,
+        )
+
+
+def test_generic_static_table_phase3_budget_generator_weak_local_profile_is_smoke_scoped(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        include_snake=True,
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        phase3_smoke_budget_profile="weak_local_v1",
+    )
+
+    expected_budget = {
+        "phase3_adapt_max_depth": "1",
+        "phase3_adapt_maxiter": "1",
+        "phase3_refit_maxiter": "1",
+        "phase3_final_maxiter": "1",
+        "phase3_adapt_spsa_eval_repeats": "1",
+        "phase3_adapt_spsa_avg_last": "0",
+    }
+    assert summary["phase3_budget_overlay"]["requested"] is True
+    assert summary["phase3_budget_overlay"]["applied"] is True
+    assert summary["phase3_budget_overlay"]["applied_record_count"] == 1
+    assert summary["phase3_budget_overlay"]["profile"] == "weak_local_v1"
+    assert summary["phase3_budget_overlay"]["fields"] == expected_budget
+    assert summary["smoke_record_count"] == 16
+
+    records_rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    smoke_rows = list(csv.DictReader(Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    target_id = "static_table__hh__hh_L2_nph2__static_family_native_adapt_phase3"
+    full_target = [row for row in records_rows if row["record_id"] == target_id]
+    smoke_target = [row for row in smoke_rows if row["record_id"] == target_id]
+
+    assert full_target
+    assert smoke_target
+    assert all(row[field] == "" for row in full_target for field in expected_budget)
+    assert {field: smoke_target[0][field] for field in expected_budget} == expected_budget
+    assert all(
+        row[field] == ""
+        for row in smoke_rows
+        if row["record_id"] != target_id
+        for field in expected_budget
+    )
+
+
+def test_generate_records_phase3_budget_requires_phase3_static_records(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="Phase3 smoke budget overlay requested.*use --include-snake"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            include_snake=False,
+            queue_output_root=tmp_path / "queue",
+            suite_profile="nph2_ref3_v1",
+            phase3_smoke_budget_profile="weak_local_v1",
+        )
+
+
+def test_generate_records_phase3_oracle_value_noise_seed_requires_enabled_model(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="value_noise_seed requires"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            include_snake=True,
+            queue_output_root=tmp_path / "queue",
+            suite_profile="nph2_ref3_v1",
+            phase3_oracle_value_noise_seed=20260514,
+        )
+
+
+def test_generate_records_benchmark_value_noise_seed_requires_enabled_model(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="benchmark_value_noise_seed requires"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            queue_output_root=tmp_path / "queue",
+            suite_profile="nph2_ref3_v1",
+            benchmark_value_noise_seed=20260514,
+        )
+
+
+def test_generate_records_benchmark_decision_noise_seed_requires_enabled_model(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="benchmark_decision_noise_seed requires"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            queue_output_root=tmp_path / "queue",
+            suite_profile="nph2_ref3_v1",
+            benchmark_decision_noise_seed=20260515,
+        )
+
+
+def test_run_single_benchmark_decision_noise_env_writes_unsupported_for_hidden_qiskit_adapt_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.exact_bench.generic_static_qiskit_adapt_vqe as qadapt
+
+    def forbidden_runner(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("decision-noise support must fail closed before Qiskit AdaptVQE runner")
+
+    monkeypatch.setattr(qadapt, "run_static_qiskit_adapt_vqe_single", forbidden_runner)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_STD", "1e-3")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_SEED", "20260515")
+
+    payload = run_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_qiskit_adapt_vqe",
+        output_dir=tmp_path / "decision_noise",
+    )
+
+    row = payload["result"]
+    assert payload["status"] == "skipped_unsupported_decision_noise"
+    assert payload["benchmark_decision_noise_status"] == "unsupported"
+    assert payload["benchmark_decision_noise"]["semantic"] == "benchmark_decision_value_noise_not_physical_shots_v1"
+    assert payload["benchmark_decision_noise"]["model"] == "gaussian_iid_v1"
+    assert payload["benchmark_decision_noise"]["std"] == pytest.approx(1e-3)
+    assert payload["benchmark_decision_noise"]["seed"] == 20260515
+    assert payload["benchmark_decision_noise"]["supported"] is False
+    assert payload["benchmark_decision_noise"]["applied"] is False
+    assert row["status"] == "skipped_unsupported_decision_noise"
+    assert row["quality_gate_reason"] == "benchmark_decision_noise_unsupported"
+    assert row["phase3_controller_called"] is False
+    assert row["shots_total"] == 0
+    assert row["compiled_depth_total"] == 0
+    assert row["compiled_count_2q_total"] == 0
+    assert row["benchmark_decision_noise_status"] == "unsupported"
+    assert row["benchmark_decision_noise"]["reason"]
+    for name in ("generic_static_single.json", "result.json", "manifest.json", "rows.json"):
+        assert (tmp_path / "decision_noise" / name).exists()
+
+
+def test_run_single_benchmark_decision_noise_env_threads_to_supported_hea_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.exact_bench.generic_static_hea_qiskit_vqe as hea
+
+    captured: dict[str, object] = {}
+
+    def fake_runner(*, family: str, case_id: str, output_dir: Path, benchmark_decision_noise_config=None, **kwargs):  # noqa: ANN003
+        captured["family"] = family
+        captured["case_id"] = case_id
+        captured["output_dir"] = output_dir
+        captured["config"] = benchmark_decision_noise_config
+        return {"schema": "fake_hea", "status": "completed", "rows": [{"status": "ok"}]}
+
+    monkeypatch.setattr(hea, "run_static_hea_qiskit_vqe_single", fake_runner)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_STD", "1e-3")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_SEED", "20260515")
+
+    payload = run_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_hea_qiskit_vqe",
+        output_dir=tmp_path / "hea_decision_noise",
+    )
+
+    assert payload["status"] == "completed"
+    cfg = captured["config"]
+    assert cfg.enabled is True
+    assert cfg.seed == 20260515
+
+
+def test_run_single_benchmark_decision_noise_env_threads_to_supported_family_vqe_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.exact_bench.generic_static_family_informed_vqe as family_vqe
+
+    captured: dict[str, object] = {}
+
+    def fake_runner(*, family: str, case_id: str, output_dir: Path, benchmark_decision_noise_config=None, **kwargs):  # noqa: ANN003
+        captured["family"] = family
+        captured["case_id"] = case_id
+        captured["output_dir"] = output_dir
+        captured["config"] = benchmark_decision_noise_config
+        return {"schema": "fake_family_vqe", "status": "completed", "rows": [{"status": "ok"}]}
+
+    monkeypatch.setattr(family_vqe, "run_static_family_informed_vqe_single", fake_runner)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_STD", "1e-3")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_SEED", "20260515")
+
+    payload = run_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_family_informed_vqe",
+        output_dir=tmp_path / "family_decision_noise",
+    )
+
+    assert payload["status"] == "completed"
+    cfg = captured["config"]
+    assert cfg.enabled is True
+    assert cfg.seed == 20260515
+
+
+def test_run_single_benchmark_decision_noise_env_threads_to_supported_adapt_variant_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.exact_bench.generic_static_adapt_variants as variants
+
+    captured: dict[str, object] = {}
+
+    def fake_runner(
+        *,
+        family: str,
+        case_id: str,
+        algorithm_id: str,
+        output_dir: Path,
+        benchmark_decision_noise_config=None,
+        **kwargs,
+    ):  # noqa: ANN003, ANN201
+        captured[algorithm_id] = {
+            "family": family,
+            "case_id": case_id,
+            "output_dir": output_dir,
+            "config": benchmark_decision_noise_config,
+        }
+        return {"schema": "fake_adapt_variant", "status": "completed", "rows": [{"status": "ok"}]}
+
+    monkeypatch.setattr(variants, "run_generic_static_adapt_variant_single", fake_runner)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_STD", "1e-3")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_SEED", "20260515")
+
+    for algorithm_id in variants.GENERIC_STATIC_ADAPT_VARIANT_ALGORITHM_IDS:
+        output_dir = tmp_path / algorithm_id
+        payload = run_single(
+            family="hubbard",
+            case_id="hubbard_L2",
+            algorithm_id=algorithm_id,
+            output_dir=output_dir,
+        )
+
+        assert payload["status"] == "completed"
+        cfg = captured[algorithm_id]["config"]
+        assert cfg.enabled is True
+        assert cfg.seed == 20260515
+        assert captured[algorithm_id]["output_dir"] == output_dir
+
+
+def test_run_single_benchmark_decision_noise_env_threads_to_supported_hh_vqe_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from pipelines.exact_bench import hh_static_ground_state_benchmark as hhbench
+
+    captured: dict[str, object] = {}
+
+    def fake_hh_runner(*, output_dir, cases, algorithms, benchmark_decision_noise_config=None, **kwargs):  # noqa: ANN003
+        captured["output_dir"] = output_dir
+        captured["case_ids"] = [case.case_id for case in cases]
+        captured["algorithm_ids"] = [algorithm.algorithm_id for algorithm in algorithms]
+        captured["config"] = benchmark_decision_noise_config
+        return {"schema": "fake_hh", "status": "completed", "rows": [{"status": "ok"}]}
+
+    monkeypatch.setattr(hhbench, "run_hh_static_ground_state_benchmark", fake_hh_runner)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_STD", "1e-3")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_SEED", "20260515")
+
+    payload = run_single(
+        family="hh",
+        case_id="hh_L2_strong_canonical",
+        algorithm_id="static_uccsd_vqe",
+        output_dir=tmp_path / "hh_decision_noise",
+    )
+
+    assert payload["status"] == "completed"
+    assert captured["case_ids"] == ["hh_L2_strong_canonical"]
+    assert captured["algorithm_ids"] == ["hh_uccsd_lifted_vqe"]
+    cfg = captured["config"]
+    assert cfg.enabled is True
+    assert cfg.seed == 20260515
+
+
+def test_run_single_benchmark_decision_noise_env_rejects_phase3_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_DECISION_NOISE_STD", "1e-3")
+
+    with pytest.raises(ValueError, match="use phase3_oracle_value_noise"):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_family_native_adapt_phase3",
+            output_dir=tmp_path / "controller",
+        )
+
+
+def test_phase3_static_table_contract_fields_use_phase3_compile_and_measurement_proxies() -> None:
+    fields = _phase3_static_table_contract_fields_from_result(
+        {
+            "circuit_depth": 166,
+            "count_2q": 65,
+            "measurement_shots_proxy": 107.0,
+            "shot_cost_proxy": 999.0,
+        }
+    )
+
+    assert fields["phase3_controller_called"] is True
+    assert fields["compiled_depth_total"] == 166
+    assert fields["compiled_count_2q_total"] == 65
+    assert fields["compiled_circuit_stats_status"] == "phase3_compile_json_metrics_v1"
+    assert fields["shots_total"] == 107
+    assert fields["static_shot_estimate_status"] == "controller_measurement_work_proxy_not_physical_shots"
+
+
+def test_phase3_static_algorithmic_work_fields_use_native_controller_records(tmp_path: Path) -> None:
+    result_json = tmp_path / "result.json"
+    result_json.write_text(
+        json.dumps(
+            {
+                "adapt_vqe": {
+                    "controller_measurement_work_summary": {
+                        "source_kind": "native_controller_work",
+                        "by_scope": {
+                            "phase=phase1|event=append_probe": {"records_evaluated": 79, "shots_total": 10_000},
+                            "phase=phase2|event=rerank_records": {"records_evaluated": 13},
+                            "phase=phase3|event=reduced_geometry_rerank": {"records_evaluated": 13},
+                        },
+                    },
+                    "continuation": {
+                        "oracle_gradient_config": {
+                            "value_noise": {
+                                "enabled": True,
+                                "model": "gaussian_iid_v1",
+                                "std": 1.0,
+                                "seed": 123,
+                            }
+                        }
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    fields = _phase3_static_algorithmic_work_fields_from_result(
+        {"result_json": str(result_json), "measurement_shots_proxy": 999_999.0, "shots_total": 888_888}
+    )
+
+    assert fields["algorithmic_measurement_work_source"] == "native_phase3_controller_records_evaluated_v1"
+    assert fields["S_alg"] == 105.0
+    assert fields["S_alg_N_grad_probe"] == 92.0
+    assert fields["S_alg_N_metric_probe"] == 13.0
+    assert fields["S_alg_N_H_outer_eval"] == 0.0
+    assert fields["S_alg_N_H_refit_eval"] == 0.0
+    assert fields["S_alg_N_other_quantum"] == 0.0
+    ledger = fields["table_i_measurement_event_ledger"]
+    assert ledger["schema"] == "table_i_measurement_event_ledger_v1"
+    assert ledger["component_totals"]["N_grad_probe"] == 92.0
+    assert ledger["component_totals"]["N_metric_probe"] == 13.0
+    assert len(ledger["events"]) == 3
+
+
+def test_run_single_benchmark_value_noise_env_applies_to_non_phase3_result_and_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.exact_bench.generic_static_hea_qiskit_vqe as hea
+
+    def fake_run_static_hea_qiskit_vqe_single(*, family, case_id, output_dir):
+        row = {
+            "schema": "fake_static_hea_v1",
+            "family": family,
+            "case_id": case_id,
+            "algorithm_id": "static_hea_qiskit_vqe",
+            "method_id": "static_hea_qiskit_vqe",
+            "status": "ok",
+            "energy": -1.0,
+            "energy_ideal": -999.0,
+            "exact_energy": -1.25,
+            "exact_gs_energy": -1.25,
+            "delta_E_abs": 0.25,
+            "abs_delta_e": 0.25,
+            "shots_total": 123,
+            "phase3_controller_called": False,
+            "compiled_depth_total": 2,
+            "compiled_count_2q_total": 1,
+        }
+        payload = {
+            "schema": "fake_static_hea_payload_v1",
+            "family": family,
+            "case_id": case_id,
+            "algorithm_id": "static_hea_qiskit_vqe",
+            "status": "completed",
+            "result": row,
+            "rows": [dict(row)],
+        }
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        for name, content in {
+            "generic_static_single.json": payload,
+            "result.json": payload,
+            "manifest.json": {"schema": "fake_manifest_v1", **payload},
+            "rows.json": {"schema": "fake_rows_v1", "rows": [dict(row)]},
+        }.items():
+            (output / name).write_text(json.dumps(content, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return payload
+
+    monkeypatch.setattr(hea, "run_static_hea_qiskit_vqe_single", fake_run_static_hea_qiskit_vqe_single)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_VALUE_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_VALUE_NOISE_STD", "1e-3")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_VALUE_NOISE_SEED", "20260514")
+
+    payload_a = run_single(
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_hea_qiskit_vqe",
+        output_dir=tmp_path / "a",
+    )
+    payload_b = run_single(
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_hea_qiskit_vqe",
+        output_dir=tmp_path / "b",
+    )
+
+    row_a = payload_a["result"]
+    row_b = payload_b["result"]
+    assert row_a["benchmark_value_noise_status"] == "ok"
+    assert row_a["energy_ideal"] == -999.0
+    assert row_a["energy_pre_benchmark_value_noise"] == -1.0
+    assert row_a["benchmark_value_noise_energy_ideal"] == -1.0
+    assert row_a["benchmark_value_noise"]["energy_pre_benchmark_value_noise"] == -1.0
+    assert row_a["delta_E_abs_ideal"] == 0.25
+    assert row_a["abs_delta_e_ideal"] == 0.25
+    assert row_a["benchmark_value_noise"]["semantic"] == "post_static_result_value_noise_not_physical_shots"
+    assert row_a["benchmark_value_noise"]["physical_shots_unchanged"] is True
+    assert row_a["benchmark_value_noise"]["scope"]["algorithm_id"] == "static_hea_qiskit_vqe"
+    assert row_a["benchmark_value_noise"]["noise_draw"] == pytest.approx(row_b["benchmark_value_noise"]["noise_draw"])
+    assert row_a["energy"] == pytest.approx(row_b["energy"])
+    assert row_a["energy"] == pytest.approx(-1.0 + row_a["benchmark_value_noise"]["noise_draw"])
+    assert row_a["abs_delta_e"] == pytest.approx(abs(row_a["energy"] - (-1.25)))
+    assert row_a["delta_E_abs"] == pytest.approx(row_a["abs_delta_e"])
+    assert row_a["shots_total"] == 123
+    assert payload_a["benchmark_value_noise"]["status"] == "ok"
+
+    generic_payload = json.loads((tmp_path / "a" / "generic_static_single.json").read_text(encoding="utf-8"))
+    result_payload = json.loads((tmp_path / "a" / "result.json").read_text(encoding="utf-8"))
+    manifest_payload = json.loads((tmp_path / "a" / "manifest.json").read_text(encoding="utf-8"))
+    rows_payload = json.loads((tmp_path / "a" / "rows.json").read_text(encoding="utf-8"))
+    assert generic_payload["result"]["benchmark_value_noise_status"] == "ok"
+    assert result_payload["result"]["energy"] == pytest.approx(row_a["energy"])
+    assert manifest_payload["result"]["energy_ideal"] == -999.0
+    assert manifest_payload["result"]["benchmark_value_noise_energy_ideal"] == -1.0
+    assert rows_payload["rows"][0]["benchmark_value_noise"]["noise_draw"] == pytest.approx(
+        row_a["benchmark_value_noise"]["noise_draw"]
+    )
+
+
+def test_benchmark_value_noise_reapplication_with_changed_config_rebases_to_pre_noise_energy() -> None:
+    row = {
+        "family": "hh",
+        "case_id": "hh_L2",
+        "algorithm_id": "static_hea_qiskit_vqe",
+        "status": "ok",
+        "energy": -1.0,
+        "exact_energy": -1.25,
+        "delta_E_abs": 0.25,
+        "abs_delta_e": 0.25,
+    }
+    config_a = {
+        "enabled": True,
+        "model": "gaussian_iid_v1",
+        "std": 1e-3,
+        "seed": 111,
+        "seed_source": "test",
+    }
+    config_b = {
+        "enabled": True,
+        "model": "gaussian_iid_v1",
+        "std": 1e-3,
+        "seed": 222,
+        "seed_source": "test",
+    }
+
+    assert _apply_benchmark_value_noise_to_row(
+        row,
+        config_a,
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_hea_qiskit_vqe",
+    ) == "ok"
+    first_energy = row["energy"]
+    first_draw = row["benchmark_value_noise"]["noise_draw"]
+    assert first_energy == pytest.approx(-1.0 + first_draw)
+    assert row["energy_pre_benchmark_value_noise"] == -1.0
+
+    assert _apply_benchmark_value_noise_to_row(
+        row,
+        config_b,
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_hea_qiskit_vqe",
+    ) == "ok"
+    second_draw = row["benchmark_value_noise"]["noise_draw"]
+    assert row["benchmark_value_noise"]["seed"] == 222
+    assert row["energy_pre_benchmark_value_noise"] == -1.0
+    assert row["energy"] == pytest.approx(-1.0 + second_draw)
+    assert row["energy"] != pytest.approx(first_energy + second_draw)
+
+
+
+def test_run_single_benchmark_value_noise_env_requires_finite_energy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.exact_bench.generic_static_hea_qiskit_vqe as hea
+
+    def fake_run_static_hea_qiskit_vqe_single(*, family, case_id, output_dir):
+        row = {
+            "family": family,
+            "case_id": case_id,
+            "algorithm_id": "static_hea_qiskit_vqe",
+            "status": "failed",
+            "energy": None,
+            "exact_energy": -1.25,
+            "phase3_controller_called": False,
+        }
+        payload = {"schema": "fake_static_hea_payload_v1", "status": "failed", "result": row, "rows": [dict(row)]}
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "generic_static_single.json").write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        return payload
+
+    monkeypatch.setattr(hea, "run_static_hea_qiskit_vqe_single", fake_run_static_hea_qiskit_vqe_single)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_VALUE_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_BENCHMARK_VALUE_NOISE_STD", "1e-3")
+
+    payload = run_single(
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_hea_qiskit_vqe",
+        output_dir=tmp_path / "missing_energy",
+    )
+
+    assert payload["result"]["benchmark_value_noise_status"] == "missing_energy"
+    assert payload["result"]["benchmark_value_noise"]["applied"] is False
+    assert payload["benchmark_value_noise"]["status"] == "missing_energy"
+
+
+def test_run_single_phase3_oracle_value_noise_env_applies_to_phase3_policy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    captured = {}
+
+    def fake_run_static_benchmark(spec, policy, *, output_dir, **kwargs):
+        captured["spec"] = spec
+        captured["policy"] = policy
+        return p3opt.BenchmarkResult(
+            benchmark_id=spec.benchmark_id,
+            family=spec.family,
+            success=True,
+            abs_delta_e=1e-6,
+        )
+
+    monkeypatch.setattr(p3opt, "run_static_benchmark", fake_run_static_benchmark)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_GRADIENT_MODE", "aer_density_matrix")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_BACKEND_NAME", "FakeGuadalupeV2")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_USE_FAKE_BACKEND", "true")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_SHOTS", "64")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_REPEATS", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_AGGREGATE", "mean")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_SEED", "7")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_EXECUTION_SURFACE", "expectation_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_INNER_OBJECTIVE_MODE", "noisy_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_VALUE_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_VALUE_NOISE_STD", "1e-6")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_VALUE_NOISE_SEED", "20260514")
+
+    payload = run_single(
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_family_native_adapt_phase3",
+        output_dir=tmp_path / "controller",
+    )
+
+    static = captured["policy"].static
+    assert payload["phase3_oracle_env_overlay"]["phase3_oracle_value_noise_model"] == "gaussian_iid_v1"
+    assert static.phase3_oracle_gradient_mode == "aer_density_matrix"
+    assert static.phase3_oracle_backend_name == "FakeGuadalupeV2"
+    assert static.phase3_oracle_use_fake_backend is True
+    assert static.phase3_oracle_shots == 64
+    assert static.phase3_oracle_inner_objective_mode == "noisy_v1"
+    assert static.phase3_oracle_value_noise_std == pytest.approx(1e-6)
+    assert static.phase3_oracle_value_noise_seed == 20260514
+
+
+def test_run_single_phase3_budget_env_applies_to_phase3_policy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    captured = {}
+
+    def fake_run_static_benchmark(spec, policy, *, output_dir, **kwargs):
+        captured["spec"] = spec
+        captured["policy"] = policy
+        return p3opt.BenchmarkResult(
+            benchmark_id=spec.benchmark_id,
+            family=spec.family,
+            success=True,
+            abs_delta_e=1e-6,
+        )
+
+    monkeypatch.setattr(p3opt, "run_static_benchmark", fake_run_static_benchmark)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAX_DEPTH", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAXITER", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_REFIT_MAXITER", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_FINAL_MAXITER", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_EVAL_REPEATS", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_AVG_LAST", "0")
+
+    payload = run_single(
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_family_native_adapt_phase3",
+        output_dir=tmp_path / "controller",
+    )
+
+    static = captured["policy"].static
+    inner = captured["policy"].inner_optimizer
+    args = tuple(captured["spec"].base_pipeline_args)
+    assert payload["phase3_budget_env_overlay"] == {
+        "adapt_max_depth": 1,
+        "adapt_maxiter": 1,
+        "refit_maxiter": 1,
+        "final_maxiter": 1,
+        "adapt_spsa_eval_repeats": 1,
+        "adapt_spsa_avg_last": 0,
+    }
+    assert static.adapt_max_depth == 1
+    assert static.adapt_maxiter == 1
+    assert inner.refit_maxiter == 1
+    assert inner.final_maxiter == 1
+    assert args[args.index("--adapt-spsa-eval-repeats") + 1] == "1"
+    assert args[args.index("--adapt-spsa-avg-last") + 1] == "0"
+
+
+def test_run_single_phase3_budget_env_rejects_non_phase3_static_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAX_DEPTH", "1")
+
+    with pytest.raises(ValueError, match="budget CHTC env overlay is only valid for phase3_static_adapt"):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_hea_qiskit_vqe",
+            output_dir=tmp_path / "hea",
+        )
+
+
+@pytest.mark.parametrize(
+    ("env_name", "value", "match"),
+    (
+        ("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAXITER", "0", ">= 1"),
+        ("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_AVG_LAST", "-1", ">= 0"),
+    ),
+)
+def test_run_single_phase3_budget_env_validates_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    env_name: str,
+    value: str,
+    match: str,
+) -> None:
+    monkeypatch.setenv(env_name, value)
+
+    with pytest.raises(ValueError, match=match):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_family_native_adapt_phase3",
+            output_dir=tmp_path / "controller",
+        )
+
+
+def test_run_single_value_noise_env_rejects_non_phase3_static_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_GRADIENT_MODE", "aer_density_matrix")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_VALUE_NOISE_MODEL", "gaussian_iid_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_VALUE_NOISE_STD", "1e-6")
+
+    with pytest.raises(ValueError, match="only valid for phase3_static_adapt"):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_hea_qiskit_vqe",
+            output_dir=tmp_path / "hea",
+        )
+
+
+def test_run_single_phase3_oracle_value_noise_seed_env_requires_enabled_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ORACLE_VALUE_NOISE_SEED", "20260514")
+
+    with pytest.raises(ValueError, match="value_noise_seed requires"):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_family_native_adapt_phase3",
+            output_dir=tmp_path / "controller",
+        )
 
 
 def test_manifest_bundle_writes_jsonl_csv_and_summary(tmp_path: Path) -> None:
@@ -713,11 +1624,11 @@ def test_manifest_bundle_writes_jsonl_csv_and_summary(tmp_path: Path) -> None:
     )
     summary = write_manifest_bundle(output_dir=tmp_path / "manifest", jobs=jobs, label="test")
 
-    assert summary["runnable_count"] == 4
+    assert summary["runnable_count"] == 1
     assert Path(summary["paths"]["jobs_jsonl"]).exists()
     assert Path(summary["paths"]["jobs_csv"]).exists()
     loaded = [json.loads(line) for line in Path(summary["paths"]["jobs_jsonl"]).read_text().splitlines()]
-    assert len(loaded) == 4
+    assert len(loaded) == 1
     assert all(row["command_shell"] for row in loaded)
 
 

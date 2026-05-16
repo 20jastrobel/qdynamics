@@ -19,7 +19,7 @@ _NON_HH_STATIC_ED_REFERENCE_FAMILIES = (
     "spin_boson",
     "bose_hubbard",
     "harmonic_kerr_chain",
-    "molecular_restricted_closed_shell",
+    "molecular_vibronic_h2",
 )
 
 _STATIC_HEA_QISKIT_RUNNABLE_FAMILIES = (
@@ -32,7 +32,7 @@ _STATIC_HEA_QISKIT_RUNNABLE_FAMILIES = (
     "spin_boson",
     "bose_hubbard",
     "harmonic_kerr_chain",
-    "molecular_restricted_closed_shell",
+    "molecular_vibronic_h2",
 )
 
 _STATIC_QISKIT_ADAPTVQE_RUNNABLE_FAMILIES = ("hh",) + _NON_HH_STATIC_ED_REFERENCE_FAMILIES
@@ -49,6 +49,7 @@ def test_registry_contains_static_and_dynamics_algorithms() -> None:
     assert "static_family_native_adapt_phase3" in static_ids
     assert "static_append_only_adapt_phase3" in static_ids
     assert "static_qiskit_adapt_vqe" in static_ids
+    assert "static_full_meta_append_adapt_vqe" in static_ids
     assert "static_qubit_qeb_adapt_vqe" in static_ids
     assert "static_tetris_qubit_adapt_vqe" in static_ids
     assert "static_geo_qubit_adapt_vqe" in static_ids
@@ -57,6 +58,7 @@ def test_registry_contains_static_and_dynamics_algorithms() -> None:
     assert "static_tetris_ceo_style_adapt_phase3" not in static_ids
     assert "dyn_product_formula_envelope" in dynamics_ids
     assert "dyn_vff_like" in dynamics_ids
+    assert "dyn_controller_full" in dynamics_ids
     assert "dyn_controller_ablation_matrix" in dynamics_ids
 
 
@@ -124,6 +126,7 @@ def test_static_qiskit_adapt_vqe_is_runnable_for_non_hh_first_slices() -> None:
 
 def test_generic_static_adapt_variants_are_runnable_for_non_hh_first_slices() -> None:
     expected_pool = {
+        "static_full_meta_append_adapt_vqe": "full_meta",
         "static_qubit_qeb_adapt_vqe": None,
         "static_tetris_qubit_adapt_vqe": "full_meta",
         "static_geo_qubit_adapt_vqe": "full_meta",
@@ -139,12 +142,14 @@ def test_generic_static_adapt_variants_are_runnable_for_non_hh_first_slices() ->
             assert app.exact_assisted is False
             assert app.diagnostic is False
             assert app.hamiltonian_generic is True
+            if algorithm_id == "static_full_meta_append_adapt_vqe":
+                assert app.required_pool_key == app.resolved_pool_key == "full_meta"
 
     old_geo = next(alg for alg in default_benchmark_algorithms(domain="static") if alg.algorithm_id == "static_geo_qubit_adapt_vqe")
     new_geo = next(alg for alg in default_benchmark_algorithms(domain="static") if alg.algorithm_id == "static_geo_qeb_adapt_vqe")
-    assert old_geo.display_name == "full-meta metric ADAPT (Geo-style)"
+    assert old_geo.display_name == "legacy geometry diagnostic (removed from Table I)"
     assert old_geo.required_pool_key == "full_meta"
-    assert new_geo.display_name == "Geo-ADAPT-VQE"
+    assert new_geo.display_name == "Geo-ADAPT-VQE (QEB reference)"
     assert new_geo.required_pool_key is None
 
 
@@ -168,6 +173,8 @@ def test_generic_dynamics_rows_are_runnable_for_supported_non_hh_families() -> N
     avqds_spin_boson = evaluate_algorithm_for_family("dyn_avqds", "spin_boson")
     avqds_t_hubbard = evaluate_algorithm_for_family("dyn_avqds_t", "hubbard")
     avqds_t_extended = evaluate_algorithm_for_family("dyn_avqds_t", "extended_hubbard")
+    controller_full_hubbard = evaluate_algorithm_for_family("dyn_controller_full", "hubbard")
+    controller_full_hh = evaluate_algorithm_for_family("dyn_controller_full", "hh")
     controller_ablation_hubbard = evaluate_algorithm_for_family(
         "dyn_controller_ablation_matrix", "hubbard"
     )
@@ -178,39 +185,50 @@ def test_generic_dynamics_rows_are_runnable_for_supported_non_hh_families() -> N
     assert exact_hubbard.diagnostic is True
     assert exact_hubbard.qpu_faithful is False
     assert fixed_spin_boson.status == "runnable"
-    assert fixed_spin_boson.exact_assisted is True
+    assert fixed_spin_boson.exact_assisted is False
     assert fixed_spin_boson.diagnostic is True
-    assert fixed_spin_boson.qpu_faithful is False
+    assert fixed_spin_boson.qpu_faithful is True
     assert pf_hubbard.status == "runnable"
-    assert pf_hubbard.exact_assisted is True
+    assert pf_hubbard.exact_assisted is False
     assert pf_hubbard.diagnostic is True
-    assert pf_hubbard.qpu_faithful is False
+    assert pf_hubbard.qpu_faithful is True
     assert qdrift_spin_boson.status == "runnable"
-    assert qdrift_spin_boson.exact_assisted is True
+    assert qdrift_spin_boson.exact_assisted is False
     assert qdrift_spin_boson.diagnostic is True
-    assert qdrift_spin_boson.qpu_faithful is False
+    assert qdrift_spin_boson.qpu_faithful is True
     assert fixed_pvqd_hubbard.status == "runnable"
-    assert fixed_pvqd_hubbard.exact_assisted is True
+    assert fixed_pvqd_hubbard.exact_assisted is False
     assert fixed_pvqd_hubbard.diagnostic is True
-    assert fixed_pvqd_hubbard.qpu_faithful is False
+    assert fixed_pvqd_hubbard.qpu_faithful is True
     assert adaptive_pvqd_hubbard.status == "runnable"
-    assert adaptive_pvqd_hubbard.exact_assisted is True
+    assert adaptive_pvqd_hubbard.exact_assisted is False
     assert adaptive_pvqd_hubbard.diagnostic is True
-    assert adaptive_pvqd_hubbard.qpu_faithful is False
+    assert adaptive_pvqd_hubbard.qpu_faithful is True
     assert avqds_spin_boson.status == "runnable"
     assert avqds_spin_boson.exact_assisted is False
     assert avqds_spin_boson.diagnostic is True
-    assert avqds_spin_boson.qpu_faithful is False
+    assert avqds_spin_boson.qpu_faithful is True
     assert avqds_t_hubbard.status == "runnable"
-    assert avqds_t_hubbard.exact_assisted is True
+    assert avqds_t_hubbard.exact_assisted is False
     assert avqds_t_hubbard.diagnostic is True
-    assert avqds_t_hubbard.qpu_faithful is False
-    assert avqds_t_extended.status == "skipped_not_implemented"
+    assert avqds_t_hubbard.qpu_faithful is True
+    assert avqds_t_extended.status == "runnable"
+    assert controller_full_hubbard.status == "runnable"
+    assert controller_full_hubbard.exact_assisted is False
+    assert controller_full_hubbard.diagnostic is True
+    assert controller_full_hubbard.qpu_faithful is True
+    assert controller_full_hh.status == "runnable"
+    assert controller_full_hh.exact_assisted is False
+    assert controller_full_hh.diagnostic is True
+    assert controller_full_hh.qpu_faithful is True
     assert controller_ablation_hubbard.status == "runnable"
     assert controller_ablation_hubbard.exact_assisted is False
     assert controller_ablation_hubbard.diagnostic is True
     assert controller_ablation_hubbard.qpu_faithful is True
-    assert controller_ablation_hh.status == "skipped_not_implemented"
+    assert controller_ablation_hh.status == "runnable"
+    assert controller_ablation_hh.exact_assisted is False
+    assert controller_ablation_hh.diagnostic is True
+    assert controller_ablation_hh.qpu_faithful is True
 
 
 def test_static_hea_qiskit_vqe_promotes_truncated_boson_first_slices() -> None:

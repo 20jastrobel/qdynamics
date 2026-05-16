@@ -105,8 +105,102 @@ low-order generators and late-stage seeds are higher-order excitation
 and coupling terms.
 
 Chronology: thus the presentation chronologically accords with the
-algorithmic implementation: Phase 1 \(\to\) Phase 2 \(\to\) Phase 3,
-with each to-arrow filtering its preceding phase.
+algorithmic implementation: Phase 0 \(\to\) Phase 1 \(\to\) Phase 2
+\(\to\) Phase 3, with each to-arrow filtering its preceding phase.
+
+\hypertarget{phase-0-raw-gradient-pilot-screen}{%
+\subsection{11.1A Phase 0 raw-gradient pilot
+screen}\label{phase-0-raw-gradient-pilot-screen}}
+
+Hardware-resolution notation used by the pilot and all later phases is
+kept separate from the algebraic overlap bit \(\Omega_{mn}\). For a
+compiled measurement circuit \(c\), define the hardware opacity
+\[
+\Lambda_{\mathrm{hw}}(c)
+:=
+\sum_{\eta\in\mathsf G}n_\eta(c)[-\log(1-\epsilon_\eta)]
++\sum_q\frac{T_q(c)}{T_q^{\mathrm{coh}}}
++\sum_q[-\log(1-r_q)]
++\Lambda_{\mathrm{xtalk}}(c)+\Lambda_{\mathrm{drift}}(c),
+\qquad
+\pi_{\mathrm{hw}}(c):=1-e^{-\Lambda_{\mathrm{hw}}(c)}.
+\]
+Thus \(\Lambda_{\mathrm{hw}}\) is a circuit-corruption proxy, not an
+observable-error bound. For an observable
+\(O=\sum_b\sum_{\ell\in B_b}c_{b\ell}P_{b\ell}\) measured in commuting
+groups with compiled circuits \(c_b\), define the conservative hardware
+bias envelope
+\[
+b_O^{\mathrm{hw}}(t)
+:=
+\sum_b\sum_{\ell\in B_b}|c_{b\ell}|\,b_\ell^{\mathrm{hw}}(c_b),
+\qquad
+b_\ell^{\mathrm{hw}}(c_b)\le \beta_O\pi_{\mathrm{hw}}(c_b).
+\]
+For a candidate-gradient observable \(O_r=i[\widetilde A_r,H]\), up to
+the fixed orientation convention used for the inserted amplitude, set
+\[
+\varepsilon_{g,r}^{\mathrm{res}}(t)
+:=
+z_{\alpha_{t,r}}\sigma_{g,r}^{\mathrm{shot}}(t)
++b_{g,r}^{\mathrm{hw}}(t)
++b_{g,r}^{\mathrm{drift}}(t),
+\qquad
+ g_{\rm hw\text{-}lcb}(r;t)
+:=
+\left[|\widehat g_r(t)|-\varepsilon_{g,r}^{\mathrm{res}}(t)\right]_+ .
+\]
+The first summand in \(\varepsilon_{g,r}^{\mathrm{res}}\) is statistical
+shot resolution, while the remaining terms are bias-like resolution
+floors. In ideal noiseless simulation these hardware and drift floors
+may be set to zero; if calibrated backend data are unavailable but
+compiled-resource proxies are used, the resulting quantities are proxy
+controller floors rather than hardware-validation error bars.
+
+Before measuring the Fubini--Study tangent scale or curvature terms,
+Phase 0 applies the cheapest possible pilot screen: a raw first-order
+energy-gradient query for each broad candidate-position record. For the
+current ordered scaffold \(\mathcal O\), optimized parameter vector
+\(\theta\), and record \(r=(m,p)\), define
+\[
+g_0(r)
+:=
+\left.
+\partial_{\vartheta}
+E(\mathcal O\oplus_p m,\theta\oplus_p\vartheta)
+\right|_{\vartheta=0},
+\qquad
+\varepsilon_{g,0,r}^{\mathrm{res}}(t)
+:=
+z_{\alpha_{t,r}}\sigma_0(r;t)
++b_{g,0,r}^{\mathrm{hw}}(t)
++b_{g,0,r}^{\mathrm{drift}}(t),
+\]
+where \(\widehat g_0(r;t)\) is the pilot estimator and
+\(\sigma_0(r;t):=\operatorname{SE}[\widehat g_0(r;t)]\). The optimistic
+upper-confidence gradient and first-order utility envelopes are
+\[
+\overline g_0^{\mathrm{hw}}(r;t)
+:=
+|\widehat g_0(r;t)|+\varepsilon_{g,0,r}^{\mathrm{res}}(t),
+\qquad
+\overline{\Delta E}_0^{\mathrm{hw}}(r;t):=\alpha_0\,\overline g_0^{\mathrm{hw}}(r;t),
+\]
+with fixed pilot amplitude \(\alpha_0>0\). The Phase-0 shortlist is
+\[
+\mathcal S_0
+:=
+\{r\in\mathcal R_0:\overline{\Delta E}_0^{\mathrm{hw}}(r;t)\ge \tau_{0,\ell(r)}\}
+\quad\text{or}\quad
+\operatorname{Top}_{N_0}\!\left(\overline{\Delta E}_0^{\mathrm{hw}};\mathcal R_0\right),
+\qquad
+\mathcal R_1:=\mathcal S_0.
+\]
+This is a one-sided pilot rejection rule: it discards only records whose
+upper-confidence first-order energy utility is already below the
+controller resolution. It does not test Fubini--Study displacement,
+tangent novelty, or second-order recoverability; those quantities begin
+in the subsequent phases.
 
 \hypertarget{phase-1}{%
 \subsection{11.2 Phase 1}\label{phase-1}}
@@ -141,15 +235,16 @@ Write \(|\psi\rangle:=U_{>p}U_{\le p}|\psi_0\rangle\),
 \(Q_\psi:=I-|\psi\rangle\langle\psi|\),
 \(|d_r\rangle:=\left.\partial_\alpha|\psi_r(\alpha)\rangle\right|_{\alpha=0}=-i\widetilde A_r|\psi\rangle\),
 \(\tau_r:=Q_\psi|d_r\rangle\), \(g_r:=2\Re\langle \psi|H|d_r\rangle\),
-\(\sigma_r:=\operatorname{SE}\!\left[\widehat g(r)\right]\ge 0\),
-\(g_{\mathrm{lcb}}(r):=\max\{|g_r|-z_\alpha\sigma_r,0\}\), and
+\(\sigma_{g,r}^{\mathrm{shot}}(t):=\operatorname{SE}\!\left[\widehat g_r(t)\right]\ge 0\),
+\(\varepsilon_{g,r}^{\mathrm{res}}(t):=z_{\alpha_{t,r}}\sigma_{g,r}^{\mathrm{shot}}(t)+b_{g,r}^{\mathrm{hw}}(t)+b_{g,r}^{\mathrm{drift}}(t)\),
+\(g_{\rm hw\text{-}lcb}(r;t):=\left[|\widehat g_r(t)|-\varepsilon_{g,r}^{\mathrm{res}}(t)\right]_+\), and
 \(F_{\mathrm{raw}}(r):=\langle \tau_r,\tau_r\rangle+\varepsilon_F\). The
 live broad Phase-1 one-coordinate trust-region proxy is \[
 \Delta E_{1,\mathrm{TR}}(r)
 :=
 \max_{|\alpha|\le \rho/\sqrt{F_{\mathrm{raw}}(r)}}
 \left[
-g_{\mathrm{lcb}}(r)|\alpha|
+g_{\rm hw\text{-}lcb}(r)|\alpha|
 -\frac12 \lambda_F F_{\mathrm{raw}}(r)\alpha^2
 \right].
 \] The strict one-coordinate insertion drop is retained as the exact
@@ -169,11 +264,11 @@ is the exact one-coordinate insertion drop.
 \subsubsection{11.2.2 Gates, burdens, and feature
 ingredients}\label{gates-burdens-and-feature-ingredients}}
 
-Base hardware ingredients: each candidate-position pair carries the
+Base acquisition-burden ingredients: each candidate-position pair carries the
 proxy triple \(C_{\mathrm{2q}}(m,p)\), \(D(m,p)\), and
 \(\Delta K(m,p)\), with fixed nonnegative weights
 \(\lambda_{\mathrm{2q}},\lambda_d,\lambda_\theta\).\footnote{Admissibility gate: For each selector stage $k$, let $\Gamma_k:\mathcal G_k^{\mathrm{in}}\to\{0,1\}$ be the generator-level admissibility gate and define $\mathcal G_k^{\mathrm{adm}}:=\{m\in\mathcal G_k^{\mathrm{in}}:\Gamma_k(m)=1\}$. Record domain: the working candidate-record domain is built only from this gated generator pool, $\mathcal R_k:=\{(m,p):m\in\mathcal G_k^{\mathrm{adm}},\ p\in\mathcal P_m^{\mathrm{in},k}\}$. Selector action: all selectors below act on $\mathcal R_k$ itself, so admissibility is enforced by pre-score domain construction rather than post hoc score masking. Tie order: fix once and for all a total order $\prec$ on records (for example, lexicographic order on $(m,p)$). Tie-broken maximizer: for any score $S:\mathcal R_k\to\mathbb R$, define $\arg\max^{\prec}_{r\in\mathcal R_k} S(r):=\min_{\prec}\{r\in\mathcal R_k:S(r)=\max_{u\in\mathcal R_k}S(u)\}$, and similarly for $\arg\min^{\prec}$. Shortlist surface: define $\operatorname{Top}_K^{\prec}(S;\mathcal R_k)$ as the ordered list of the first $K$ records obtained by sorting $\mathcal R_k$ in descending score, with ties broken by $\prec$. Unadorned $\arg\max$, $\arg\min$, and $\operatorname{Top}_K$ below follow this convention.}
-Here \(C_{\mathrm{2q}}\) is a two-qubit proxy cost, \(D\) is an expected
+Here \(C_{\mathrm{2q}}\) is a dimensionless two-qubit acquisition-burden proxy, \(D\) is an expected
 depth-induced by \(m\) (at \(p\)) proxy, and \(\Delta K\) is the
 marginal parameter count. Positivity assumptions: assume throughout that
 \(\lambda_{\mathrm{2q}}\ge 0\), \(C_{\mathrm{2q}}(m,p)\ge 0\), and
@@ -187,109 +282,137 @@ schedule}\label{anticipated-utility-left-and-controller-schedule}}
 
 Let \(t\) denote the current selector step, let \(D_{\mathrm{left}}(t)\)
 be the remaining controller depth budget, and let
-\(\widehat N_{\mathrm{rem}}(t)\) be a heuristic forecast (expected
-count) of useful remaining admissions. For gain-process statistics,
-define \(\Delta_{\mathrm{adm}}(s):=E(\theta^{(s-1)})-E(\theta^{(s)})\),
-\(\Delta_{\mathrm{adm}}^{+}(s):=\operatorname{asinh}\!\left(\frac{\Delta_{\mathrm{adm}}(s)}{\tau_\Delta}\right)\),
-and let \(\mathcal I_t^+\) be the index set of past selector steps with
-valid admissions used for EWMA/MAD statistics.
+\(\widehat N_{\mathrm{rem}}^{\mathrm{hw}}(t)\) be a hardware-resolvable
+forecast of useful remaining admissions. For each accepted singleton or
+batch payload \(C_s\), define the lower-confidence admitted gain
+\[
+\Delta_{\mathrm{adm}}^{\mathrm{lcb}}(s)
+:=
+\widehat\Delta_{\mathrm{adm}}(s)
+-z_{\alpha_s}\sigma_{\Delta E,s}^{\mathrm{shot}}
+-b_{E,\Delta}^{\mathrm{cmp}}(s),
+\]
+dropping unavailable terms in noiseless simulation. The marginal future
+energy-resolution burden of a candidate payload is
+\[
+\Delta b_{E,C}^{\mathrm{inc}}(t)
+:=
+\left[
+ b_E^{\mathrm{hw}}(U_t\oplus C)-b_E^{\mathrm{hw}}(U_t)
+\right]_+,
+\]
+where \(b_E^{\mathrm{hw}}(U)\) is computed from the compiled
+energy-measurement circuits of ansatz \(U\). This marginal burden is not
+the same object as the comparison floor \(b_{E,\Delta}^{\mathrm{cmp}}\)
+used to validate an observed energy difference. The historical net
+hardware-resolvable gain is
+\[
+Y_s^{\mathrm{hw}}
+:=
+\Delta_{\mathrm{adm}}^{\mathrm{lcb}}(s)
+-\gamma_{\mathrm{hw}}\Delta b_{E,C_s}^{\mathrm{inc}}(s),
+\qquad
+Z_s^{\mathrm{hw}}
+:=
+\operatorname{asinh}\!\left(\frac{Y_s^{\mathrm{hw}}}{\tau_\Delta}\right),
+\]
+and \(\mathcal I_t^{\mathrm{adm}}\) denotes the valid historical
+admissions used for EWMA/MAD statistics.
 
 Let \(D_{\mathrm{allow}}\) denote the total allowed depth budget, let
 \(\ell_t^{\mathrm{plat}}:=\max\{1,\lceil P\,D_{\mathrm{left}}(t)/D_{\mathrm{allow}}\rceil\}\)
 and
 \(\ell_t^{\mathrm{low}}:=\max\{1,\lceil L\,D_{\mathrm{left}}(t)/D_{\mathrm{allow}}\rceil\}\),
 and define the relative-flattening and absolute weak-gain thresholds by
-\(\tau_{\mathrm{plat}}^{+}(t):=\bigl(\eta_0+\eta_1(1-D_{\mathrm{left}}(t)/D_{\mathrm{allow}})\bigr)m_t\)
+\(\tau_{\mathrm{plat}}^{\mathrm{hw}}(t):=\bigl(\eta_0+\eta_1(1-D_{\mathrm{left}}(t)/D_{\mathrm{allow}})\bigr)m_t^{\mathrm{hw}}\)
 and
-\(\tau_{\mathrm{low}}^{+}(t):=\operatorname{asinh}(\tau_{\mathrm{use},t}/\tau_\Delta)\).
-The corresponding depth-adaptive streak statistics are
-\(\operatorname{plateau\_streak}(t):=\frac{P}{\ell_t^{\mathrm{plat}}}\max\{q\in\{0,\dots,\ell_t^{\mathrm{plat}}\}:\Delta_{\mathrm{adm}}^{+}(t-j+1)\le \tau_{\mathrm{plat}}^{+}(t)\ \forall\,1\le j\le q\}\)
+\(\tau_{\mathrm{low}}^{\mathrm{hw}}(t):=\operatorname{asinh}(\tau_{\mathrm{stop}}(t)/\tau_\Delta)\).
+The corresponding depth-adaptive streak statistics are computed from
+\(Z_s^{\mathrm{hw}}\):
+\(\operatorname{plateau\_streak}^{\mathrm{hw}}(t):=\frac{P}{\ell_t^{\mathrm{plat}}}\max\{q\in\{0,\dots,\ell_t^{\mathrm{plat}}\}:Z_{t-j+1}^{\mathrm{hw}}\le \tau_{\mathrm{plat}}^{\mathrm{hw}}(t)\ \forall\,1\le j\le q\}\)
 and
-\(\operatorname{low\_streak}(t):=\frac{L}{\ell_t^{\mathrm{low}}}\max\{q\in\{0,\dots,\ell_t^{\mathrm{low}}\}:\Delta_{\mathrm{adm}}^{+}(t-j+1)\le \tau_{\mathrm{low}}^{+}(t)\ \forall\,1\le j\le q\}\).
+\(\operatorname{low\_streak}^{\mathrm{hw}}(t):=\frac{L}{\ell_t^{\mathrm{low}}}\max\{q\in\{0,\dots,\ell_t^{\mathrm{low}}\}:Z_{t-j+1}^{\mathrm{hw}}\le \tau_{\mathrm{low}}^{\mathrm{hw}}(t)\ \forall\,1\le j\le q\}\).
 
 For stagnation, gain, decay, and scale summaries, define
-\(u_{\mathrm{stag}}(t):=\operatorname{clip}\!\left(\max\!\left(\frac{\mathrm{plateau\_streak}(t)}{P},\frac{\mathrm{low\_streak}(t)}{L}\right),0,1\right)\),
-\(m_t:=\operatorname{EWMA}_{s\in\mathcal I_t^+}\!\bigl(\Delta_{\mathrm{adm}}^{+}(s)\bigr)\),
-\(\rho_t:=\operatorname{clip}\!\left(\frac{\operatorname{EWMA}_{\mathrm{recent}}(\Delta_{\mathrm{adm}})}{\operatorname{EWMA}_{\mathrm{older}}(\Delta_{\mathrm{adm}})+\varepsilon},\rho_{\min},1\right)\),
-\(\gamma_t:=[-\log\rho_t]_+\), and
-\(s_t:=\max\!\left(s_{\min},\operatorname{MAD}_{s\in\mathcal I_t^+}\!\bigl(\Delta_{\mathrm{adm}}^{+}(s)\bigr)\right)\).
+\(u_{\mathrm{stag}}(t):=\operatorname{clip}\!\left(\max\!\left(\frac{\mathrm{plateau\_streak}^{\mathrm{hw}}(t)}{P},\frac{\mathrm{low\_streak}^{\mathrm{hw}}(t)}{L}\right),0,1\right)\),
+\(m_t^{\mathrm{hw}}:=\operatorname{EWMA}_{s\in\mathcal I_t^{\mathrm{adm}}}\!\bigl(Z_s^{\mathrm{hw}}\bigr)\),
+\(\rho_t^{\mathrm{hw}}:=\operatorname{clip}\!\left(\frac{\operatorname{EWMA}_{\mathrm{recent}}([Y^{\mathrm{hw}}]_+)}{\operatorname{EWMA}_{\mathrm{older}}([Y^{\mathrm{hw}}]_+)+\varepsilon},\rho_{\min},1\right)\),
+\(\gamma_t^{\mathrm{hw}}:=[-\log\rho_t^{\mathrm{hw}}]_+\), and
+\(s_t^{\mathrm{hw}}:=\max\!\left(s_{\min},\operatorname{MAD}_{s\in\mathcal I_t^{\mathrm{adm}}}\!\bigl(Z_s^{\mathrm{hw}}\bigr)\right)\).
 
 For the frontier statistic, let
-\(s_{\mathrm{raw},1}^{(1)}(t)\ge s_{\mathrm{raw},2}^{(1)}(t)\ge 0\)
+\(s_{\mathrm{raw},1}^{(1),\mathrm{hw}}(t)\ge s_{\mathrm{raw},2}^{(1),\mathrm{hw}}(t)\ge 0\)
 denote the first two order statistics of the current broad Phase-1 score
 multiset \(\{S_1(r;t):r\in\mathcal R_1\}\) before any
 \(\tau_1(t)\)-thresholding or \(N_1(t)\)-truncation, with the
-conventions
-\(s_{\mathrm{raw},1}^{(1)}(t)=s_{\mathrm{raw},2}^{(1)}(t)=0\) if
-\(\mathcal R_1=\varnothing\) and \(s_{\mathrm{raw},2}^{(1)}(t)=0\) if
-\(|\mathcal R_1|=1\). Define \[
-u_{\mathrm{front}}(t)
-:=
-\frac{s_{\mathrm{raw},2}^{(1)}(t)+\varepsilon}{s_{\mathrm{raw},1}^{(1)}(t)+\varepsilon}.
-\] Thus \(u_{\mathrm{front}}(t)\in[0,1]\), with larger values
-corresponding to a flatter, more crowded current frontier and smaller
-values corresponding to a clearly separated leading
-record.\footnote{With the empty-pool convention $s_{\mathrm{raw},1}^{(1)}(t)=s_{\mathrm{raw},2}^{(1)}(t)=0$, one gets $u_{\mathrm{front}}(t)=1$. This treats the absence of a usable current frontier as maximal compression rather than as a missing-data null signal. An explicit signal-to-noise controller statistic is a possible implementation here, but it may not be necessary if worsening signal-to-noise already manifests as frontier flattening, which the present expected-utility model scores directly through $u_{\mathrm{front}}(t)$. Here $h_t(j)$ is the conditional probability that usefulness terminates at future offset $j$, given survival through offset $j-1$; accordingly, $S_t(k)$ is the survival probability to the start of offset $k$.}
-
-Then the survival hazard is
-\(h_t(j):=\sigma\!\Bigl(\beta_0+\beta_{\mathrm{stag}}u_{\mathrm{stag}}(t)+\beta_{\mathrm{front}}u_{\mathrm{front}}(t)+\eta_h(j-1)\Bigr)\).
-
+same empty-pool conventions as above. Define
 \[
-S_t(k):=\prod_{j=1}^{k-1}\bigl(1-h_t(j)\bigr),
-\qquad
-Q_t(k):=\Phi\!\left(
-\frac{m_t-\gamma_t(k-1)-\operatorname{asinh}\!\left(\frac{\tau_{\mathrm{use},t}}{\tau_\Delta}\right)}{s_t}
-\right).
-\] \[
-\widehat N_{\mathrm{rem}}(t)
+u_{\mathrm{front}}^{\mathrm{hw}}(t)
 :=
-\sum_{k=1}^{D_{\mathrm{left}}(t)}
-S_t(k)\,Q_t(k).
-\] For pessimistic/optimistic runway envelopes, set
-\(h_t^{\mathrm{pess/opt}}(j):=\sigma\!\bigl(\operatorname{logit}h_t(j)\pm\Delta_h\bigr)\),
-\(m_t^{\mathrm{pess/opt}}:=m_t\mp\Delta_m\),
-\(s_t^{\mathrm{pess/opt}}:=s_t+\Delta_s\) (pess) or
-\(s_t^{\mathrm{pess/opt}}:=\max\!\left(s_{\min},s_t-\Delta_s\right)\)
-(opt),
-\(S_t^{\mathrm{pess/opt}}(k):=\prod_{j=1}^{k-1}\bigl(1-h_t^{\mathrm{pess/opt}}(j)\bigr)\),
-and
-\(Q_t^{\mathrm{pess/opt}}(k):=\Phi\!\left( \frac{m_t^{\mathrm{pess/opt}}-\gamma_t(k-1)-\operatorname{asinh}\!\left(\frac{\tau_{\mathrm{use},t}}{\tau_\Delta}\right)}{s_t^{\mathrm{pess/opt}}} \right)\).
-Then
-\(\widehat N_{\mathrm{rem}}^{\mathrm{low/high}}(t):=\sum_{k=1}^{D_{\mathrm{left}}(t)} S_t^{\mathrm{pess/opt}}(k)\,Q_t^{\mathrm{pess/opt}}(k)\),
-with
-\((\mathrm{low},\mathrm{high})\leftrightarrow(\mathrm{pess},\mathrm{opt})\),
-and the confidence ratio is
-\(C_t:=\frac{\widehat N_{\mathrm{rem}}^{\mathrm{low}}(t)}{\widehat N_{\mathrm{rem}}^{\mathrm{high}}(t)+\varepsilon}\).
+\frac{s_{\mathrm{raw},2}^{(1),\mathrm{hw}}(t)+\varepsilon}{s_{\mathrm{raw},1}^{(1),\mathrm{hw}}(t)+\varepsilon}.
+\]
+Then the hardware-aware survival hazard is
+\(h_t^{\mathrm{hw}}(j):=\sigma\!\Bigl(\beta_0+\beta_{\mathrm{stag}}u_{\mathrm{stag}}(t)+\beta_{\mathrm{front}}u_{\mathrm{front}}^{\mathrm{hw}}(t)+\eta_h(j-1)\Bigr)\), and
+\[
+P_t^{\mathrm{surv},\mathrm{hw}}(q):=\prod_{j=1}^{q-1}\bigl(1-h_t^{\mathrm{hw}}(j)\bigr),
+\qquad
+Q_t^{\mathrm{hw}}(q):=\Phi\!\left(
+\frac{m_t^{\mathrm{hw}}-\gamma_t^{\mathrm{hw}}(q-1)-\operatorname{asinh}\!\left(\frac{\tau_{\mathrm{stop}}(t)}{\tau_\Delta}\right)}{s_t^{\mathrm{hw}}}
+\right).
+\]
+\[
+\widehat N_{\mathrm{rem}}^{\mathrm{hw}}(t)
+:=
+\sum_{q=1}^{D_{\mathrm{left}}(t)}
+P_t^{\mathrm{surv},\mathrm{hw}}(q)\,Q_t^{\mathrm{hw}}(q).
+\]
+For pessimistic/optimistic runway envelopes, apply the same perturbations
+to \(h_t^{\mathrm{hw}}\), \(m_t^{\mathrm{hw}}\), and
+\(s_t^{\mathrm{hw}}\), yielding
+\(\widehat N_{\mathrm{rem}}^{\mathrm{hw,low/high}}(t)\). The confidence
+ratio is
+\(C_t:=\frac{\widehat N_{\mathrm{rem}}^{\mathrm{hw,low}}(t)}{\widehat N_{\mathrm{rem}}^{\mathrm{hw,high}}(t)+\varepsilon}\).
 
-For the controller coordinate and directional transforms, define \[
-R_t:=\frac{\widehat N_{\mathrm{rem}}(t)}{D_{\mathrm{left}}(t)+\varepsilon}\in[0,1],
+For the controller coordinate and directional transforms, define
+\[
+R_t^{\mathrm{hw}}:=\frac{\widehat N_{\mathrm{rem}}^{\mathrm{hw}}(t)}{D_{\mathrm{left}}(t)+\varepsilon}\in[0,1],
 \qquad
-e_t:=R_t^{a},
+ e_t^{\mathrm{hw}}:=(R_t^{\mathrm{hw}})^a,
 \qquad
-g_t:=(1-R_t)^{b},
+ g_t^{\mathrm{hw}}:=(1-R_t^{\mathrm{hw}})^b,
 \qquad
-a,b>0.
-\] Here \(R_t\) is remaining useful runway as a fraction of the
-depth-budget permitted by hardware/run-time constraints, and \(g_t\) is
-the late-stage activation coordinate that scales controller variables
-depending on age, where age is a normalized quantity relative
-to/determined by expected utility of more generators.
+ a,b>0.
+\]
+For notational economy in the existing maturity schedules below, set
+\[
+\widehat N_{\mathrm{rem}}(t):=\widehat N_{\mathrm{rem}}^{\mathrm{hw}}(t),
+\quad
+\widehat N_{\mathrm{rem}}^{\mathrm{low/high}}(t):=\widehat N_{\mathrm{rem}}^{\mathrm{hw,low/high}}(t),
+\quad
+R_t:=R_t^{\mathrm{hw}},
+\quad
+e_t:=e_t^{\mathrm{hw}},
+\quad
+g_t:=g_t^{\mathrm{hw}},
+\quad
+u_{\mathrm{front}}(t):=u_{\mathrm{front}}^{\mathrm{hw}}(t),
+\quad
+m_t:=m_t^{\mathrm{hw}},
+\quad
+s_t:=s_t^{\mathrm{hw}},
+\quad
+\gamma_t:=\gamma_t^{\mathrm{hw}}.
+\]
+The quantity \(\widehat N_{\mathrm{rem}}(t)\) remains controller
+telemetry rather than a physical observable: it summarizes recent net
+hardware-resolvable selector progress and remaining useful runway, but
+it is not itself a hard admissibility certificate. Hardware-resolvable
+stopping certifies only that no searched payload has lower-confidence
+net value above the chosen resolution threshold; it is not exact ADAPT
+stationarity or a global optimality theorem unless simultaneous
+confidence, candidate-domain, and noise-envelope assumptions are stated.
 
-Then \(R_t\approx 1\) early and \(R_t\approx 0\) late. Use \(e_t\) for
-early-dominant quantities and \(g_t\) for late-dominant quantities. In
-particular, define \[
-\tau_{\mathrm{pos}}(t):=\tau_{\mathrm{pos}}^{\min}+(\tau_{\mathrm{pos}}^{\max}-\tau_{\mathrm{pos}}^{\min})e_t,
-\qquad
-\lambda_F(t):=\lambda_F^{\min}+(\lambda_F^{\max}-\lambda_F^{\min})g_t,
-\qquad
-u_{\mathrm{sat}}(t):=1-R_t.
-\] The quantity \(\widehat N_{\mathrm{rem}}(t)\) is controller telemetry
-rather than a physical observable: it summarizes recent selector
-progress and remaining useful runway, but it is not itself a hard
-admissibility
-certificate.\footnote{Interpretation: the model has three layers --- (i) gain process ($m_t,s_t$), (ii) horizon-decay process ($\gamma_t$), and (iii) survival process ($h_t(j)$); together these drive the runway forecast $\widehat N_{\mathrm{rem}}(t)$.}
-
-For inherited refit windows, use the maturity-shrinking retention law \[
+For inherited refit windows, useFor inherited refit windows, use the maturity-shrinking retention law \[
 \rho_W(t):=\rho_W^{\min}+(\rho_W^{\max}-\rho_W^{\min})e_t,
 \qquad
 0\le \rho_W^{\min}\le \rho_W^{\max}\le 1,
@@ -393,31 +516,54 @@ telemetry-inflated value back toward the maturity floor, but it remains
 bounded below by \(N_{\mathrm{shot},k}^{g}(t)\).
 
 The actually deployed phase-\(k\) shot count is the live, capped maximum
-of this scheduled law and an empirical SNR floor: \[
-N_{\mathrm{shot},k}^{\mathrm{snr}}(t)
+of this scheduled law and a hardware-aware empirical SNR floor. Define
+\[
+N_{\mathrm{shot},k}^{\mathrm{snr\text{-}hw}}(t)
 :=
 \left\lceil
 \frac{\kappa_k^2\,\widehat\sigma_{t,k}^{\,2}}
-{\max\{\widehat\delta_{t,k}^{\,2},\delta_{\mathrm{floor},k}^{\,2}\}}
+{\max\{\widehat\delta_{t,k}^{\,2},(\tau_{\delta,k}^{\mathrm{hw}}(t))^2,\delta_{\mathrm{floor},k}^{\,2}\}}
 \right\rceil,
-\qquad
+\]
+and let the pilot resolvability gate be
+\[
+\Gamma_{t,k}^{\mathrm{res}}
+:=
+\mathbf 1\!\left[
+\widehat\delta_{t,k}^{\mathrm{pilot}}
+>
+\tau_{\delta,k}^{\mathrm{hw}}(t)+z_\alpha\sigma_{\delta,k}^{\mathrm{pilot}}
+\right].
+\]
+The effective deployed shot count is
+\[
 N_{\mathrm{shot},k}^{\mathrm{eff}}(t)
 :=
 \Gamma_k^{\mathrm{live}}(t)
+\begin{cases}
+N_{\mathrm{diag},k},
+&
+\Gamma_{t,k}^{\mathrm{res}}=0,\\[1mm]
 \min\!\left\{
 N_{\mathrm{shot},k}^{\mathrm{cap}},
 \max\!\left[
 N_{\mathrm{shot},k}^{\mathrm{sched}}(t),
-N_{\mathrm{shot},k}^{\mathrm{snr}}(t)
+N_{\mathrm{shot},k}^{\mathrm{snr\text{-}hw}}(t)
 \right]
-\right\}.
-\] Here \(\widehat\delta_{t,k}\) is the useful decision-scale signal,
+\right\},
+&
+\Gamma_{t,k}^{\mathrm{res}}=1 .
+\end{cases}
+\]
+Here \(\widehat\delta_{t,k}\) is the useful decision-scale signal,
 \(\widehat\sigma_{t,k}\) is its estimator spread, \(\kappa_k\) is the
-target SNR, and \(\delta_{\mathrm{floor},k}>0\) prevents pathological
-shot explosion when the phase has no resolvable useful gain. If
-\(\widehat\delta_{t,k}\) falls below the useful floor, the controller
-reads this as no resolvable gain at that phase, not as permission to
-spend unbounded shots. The total live measurement burden is \[
+target SNR, \(\tau_{\delta,k}^{\mathrm{hw}}(t)\) is the phase-level
+hardware resolution floor, and \(\delta_{\mathrm{floor},k}>0\) prevents
+pathological shot explosion when the phase has no resolvable useful
+gain. If the pilot signal is below the hardware-aware useful floor, the
+controller spends only the diagnostic floor \(N_{\mathrm{diag},k}\), not
+zero shots and not unbounded shots.
+The total live measurement burden is \[
 N_{\mathrm{tot}}^{\mathrm{eff}}(t)
 :=
 N_{\mathrm{shot},1}^{\mathrm{eff}}(t)
@@ -901,7 +1047,7 @@ Reusing the record-local insertion objects already introduced in Phase
 1, let \(|d_r^{(2)}\rangle:=-\widetilde A_r^2|\psi\rangle\). The
 gradient estimator uncertainty is already accounted for through the
 lower-confidence gradient
-\(g_{\mathrm{lcb}}(r)=\max\{|g_r|-z_\alpha\sigma_r,0\}\), so the live
+\(g_{\rm hw\text{-}lcb}(r)=\max\{|g_r|-z_\alpha\sigma_r,0\}\), so the live
 Phase-2 and Phase-3 scores do not include an additional multiplicative
 confidence
 factor.\footnote{Let $\widehat g(r)$ denote the empirical gradient estimator for record $r=(m,p)$ obtained from $N_r$ independent shot-level repetitions. If $X^{(r)}_1,\dots,X^{(r)}_{N_r}$ are the repetition-level gradient samples, then $\widehat g(r):=\frac{1}{N_r}\sum_{i=1}^{N_r} X^{(r)}_i$ and $\sigma_r:=\operatorname{SE}\!\big[\widehat g(r)\big]=\sqrt{\operatorname{Var}\!\big(\widehat g(r)\big)}$. Under independent repetitions, $\operatorname{Var}\!\big(\widehat g(r)\big)=\frac{\operatorname{Var}\!\big(X^{(r)}_1\big)}{N_r}$, so in practice one estimates $\sigma_r\approx \frac{s_r}{\sqrt{N_r}}$, where $s_r$ is the sample standard deviation of the repetition-level gradients. Thus $\sigma_r$ is the standard error of the mean gradient estimate, not the sample standard deviation itself.}
@@ -909,7 +1055,7 @@ For phase-dependent shot allocation in later phases, define \[
 u_{\sigma,k}(t):=
 \operatorname{clip}\!\left(
 \operatorname{median}_{r\in\mathcal R_k(t)}
-\frac{z_\alpha\,\sigma_r}{|g_r|+\varepsilon_g},
+\frac{\varepsilon_{g,r}^{\mathrm{res}}(t)}{|\widehat g_r(t)|+\varepsilon_g},
 \,0,\,1
 \right),
 \qquad
@@ -943,7 +1089,7 @@ q_r^{(2)}}
 h_r&:=2\Re\!\left(\langle d_r|H|d_r\rangle+\langle \psi|H|d_r^{(2)}\rangle\right),\\
 \Delta E_{\mathrm{TR}}^{\mathrm{raw}}(r)
 &:=\max_{|\alpha|\le \rho/\sqrt{F_{\mathrm{raw}}(r)}}
-\left[g_{\mathrm{lcb}}(r)|\alpha|-\frac12\max\bigl(h_r,0\bigr)\alpha^2\right].
+\left[g_{\rm hw\text{-}lcb}(r)|\alpha|-\frac12\max\bigl(h_r,0\bigr)\alpha^2\right].
 \end{aligned}
 \] Here \(F_{\mathrm{raw}}(r)\) is the raw candidate tangent norm,
 \(Q_r^{(2)}\) is the inherited-window Fubini Gram matrix, \(q_r^{(2)}\)
@@ -1081,7 +1227,7 @@ trust-region
 gain}\label{reduced-window-geometry-curvature-and-trust-region-gain}}
 
 Phase 3 starts from the Phase-II raw quantities \(\tau_r\), \(g_r\),
-\(h_r\), \(g_{\mathrm{lcb}}(r)\), \(F_{\mathrm{raw}}(r)\), and
+\(h_r\), \(g_{\rm hw\text{-}lcb}(r)\), \(F_{\mathrm{raw}}(r)\), and
 \(\mathcal N_2(r;t)\), then refines them using the inherited refit
 window. The raw span-novelty score \(\mathcal N_2(r;t)\) is not
 recomputed here; instead the candidate direction is reduced against the
@@ -1130,7 +1276,7 @@ The reduced trust-region gain is \[
 \Delta E_{\mathrm{TR}}(r)
 :=
 \max_{|\alpha|\le \rho/\sqrt{F_{r,\mathrm{safe}}^{\mathrm{red}}}}
-\left[g_{\mathrm{lcb}}(r)|\alpha|-\tfrac12\max(\widetilde h_r,0)\alpha^2\right].
+\left[g_{\rm hw\text{-}lcb}(r)|\alpha|-\tfrac12\max(\widetilde h_r,0)\alpha^2\right].
 \] This reduced tangent is an energy-relaxed tangent, not a pure
 orthogonal projection: the Hessian block \(\mathbf R_r\) encodes the
 local inherited-window relaxation used to ask how the candidate would
@@ -1146,7 +1292,7 @@ S_3(r;t)
 \frac{\Delta E_{\mathrm{TR}}(r)\,\mathcal N_3(r;t)}{1+K_3(r;t)},
 \qquad r\in\mathcal R_3(t).
 \] Thus Phase 3 is geometry-authoritative: the reduced-window
-lower-confidence trust-region gain, reduced novelty, and phase-local
+hardware-aware lower-confidence trust-region gain, reduced novelty, and phase-local
 burden determine the final rank. The inherited lane label
 \(\ell_3(r;t):=\ell_2(r;t)\), commutation telemetry, operator-family
 labels, and motif descriptors may be logged, may inform future
@@ -1270,24 +1416,33 @@ these may be used as optional early pruning diagnostics, but the actual
 batch objective is the joint reduced trust-region gain below.
 
 Joint reduced gain and additivity: let
-\(g_{B,\mathrm{lcb}}(t):=\bigl(g_{\mathrm{lcb}}(r;t)\bigr)_{r\in B}\),
-and let \(\bigl(\widetilde H_B(t)\bigr)^{(+)}\) denote the
-positive-semidefinite part of \(\widetilde H_B(t)\). The batch
-trust-region objective below is therefore a conservative convexified
-local gain model on the reduced batch plane: \[
+\(\widehat g_B(t):=\bigl(\widehat g_r(t)\bigr)_{r\in B}\), let
+\(\Sigma_B^{\mathrm{shot}}(t)\) be the covariance matrix of the jointly
+estimated batch-gradient vector, and let
+\(\bigl(\widetilde H_B(t)\bigr)^{(+)}\) denote the positive-semidefinite
+part of \(\widetilde H_B(t)\). The fallback batch hardware-bias support
+function is
+\[
+b_B^{\mathrm{hw}}(a;t):=\sum_{r\in B}a_r b_{g,r}^{\mathrm{hw}}(t),
+\qquad a\ge 0.
+\]
+The batch trust-region objective below is therefore a conservative
+convexified local gain model on the reduced batch plane:
+\[
 \Delta E_B^{\mathrm{TR}}(t)
 :=
-\max_{\alpha\in\mathbb R^{|B|},\ \alpha^\top G_B(t)\alpha\le \rho_B(t)^2}
+\max_{\substack{a\ge0\\ a^\top G_B(t)a\le \rho_B(t)^2}}
 \left[
-g_{B,\mathrm{lcb}}(t)^\top \alpha
--
-\frac12 \alpha^\top \bigl(\widetilde H_B(t)\bigr)^{(+)}\alpha
+|\widehat g_B(t)|^\top a
+-z_\alpha\sqrt{a^\top\Sigma_B^{\mathrm{shot}}(t)a}
+-b_B^{\mathrm{hw}}(a;t)
+-\frac12 a^\top \bigl(\widetilde H_B(t)\bigr)^{(+)}a
 \right].
-\] Here \(\rho_B(t)>0\) is the Phase-3 batch trust-region radius. If
-record identity already includes the favorable orientation, one may
-additionally impose \(\alpha\ge 0\) componentwise. For each \(r\in B\),
-define the contextual single-record gain in the same common reduction by
-\(\Delta E_{r\mid B}^{\mathrm{TR}}(t):=\max_{\beta\in\mathbb R,\ \beta^2 (G_B(t))_{rr}\le \rho_B(t)^2} \left[ g_{\mathrm{lcb}}(r;t)\,\beta - \frac12 \bigl((\widetilde H_B(t))_{rr}\bigr)^{(+)}\beta^2 \right].\)
+\]
+Here \(\rho_B(t)>0\) is the Phase-3 batch trust-region radius. For each
+\(r\in B\), define the contextual single-record gain in the same common
+reduction by
+\(\Delta E_{r\mid B}^{\mathrm{TR}}(t):=\max_{\beta\ge0,\ \beta^2 (G_B(t))_{rr}\le \rho_B(t)^2} \left[ g_{\rm hw\text{-}lcb}(r;t)\,\beta - \frac12 \bigl((\widetilde H_B(t))_{rr}\bigr)^{(+)}\beta^2 \right].\)
 Then the additivity defect is
 \(\delta_{\mathrm{add}}(B;t):=\left[ 1- \frac{\Delta E_B^{\mathrm{TR}}(t)} {\sum_{r\in B}\Delta E_{r\mid B}^{\mathrm{TR}}(t)+\varepsilon} \right]_{+}.\)
 Small \(\delta_{\mathrm{add}}(B;t)\) means that the joint reduced model
@@ -1299,12 +1454,26 @@ family is
 When a more aggressive pruning rule is desired, one may additionally
 require
 \(\mu_{\mathrm{tan}}(B;t)\le \tau_{\mathrm{tan}}, \qquad \mu_{\mathrm{curv}}(B;t)\le \tau_{\mathrm{curv}}.\)
+The hardware-resolvable value of a batch is
+\[
+V_t^{\mathrm{hw}}(B)
+:=
+\Delta E_B^{\mathrm{TR}}(t)\,\mathcal N_3(B;t)
+-\gamma_{\mathrm{hw}}\Delta b_{E,B}^{\mathrm{inc}}(t),
+\qquad
+\Delta b_{E,B}^{\mathrm{inc}}(t)
+:=
+\left[b_E^{\mathrm{hw}}(U_t\oplus B)-b_E^{\mathrm{hw}}(U_t)\right]_+ .
+\]
 The principled post-shortlist batch choice is \[
 B_t^\star
 \in
 \arg\max_{B\in \mathfrak B_{\mathrm{geom}}(t)}
-\Delta E_B^{\mathrm{TR}}(t).
-\] If \(\mathfrak B_{\mathrm{geom}}(t)=\varnothing\), no Phase-3 batch
+\Delta E_B^{\mathrm{TR}}(t)
+\quad\text{subject to}\quad
+V_t^{\mathrm{hw}}(B)>\tau_{\mathrm{stop}}(t).
+\] If \(\mathfrak B_{\mathrm{geom}}(t)=\varnothing\) or no feasible batch
+has positive hardware-resolvable value above \(\tau_{\mathrm{stop}}(t)\), no Phase-3 batch
 is admitted from the current shortlist. A greedy implementation avoids
 exhaustive search: initialize \(B_t^{(1)}:=\{r_{\max}(t)\}\). Given a
 current batch \(B_t^{(k)}\), define the admissible add-on family
@@ -2482,7 +2651,7 @@ for any record-local quantity \(X(r;t)\), define
 \(X(r;\mathfrak b):=X(r;t)\big|_{(\mathcal H,\mathcal O,\theta,t,\mathcal T^{\mathrm{ctrl}})\mapsto(\mathcal H_b,\mathcal O_b,\theta_b,t_b,\mathcal T_b^{\mathrm{ctrl}})}\).
 In particular, \(R(\mathfrak b)\), \(u_{\mathrm{sat}}(\mathfrak b)\),
 \(\widehat N_{\mathrm{rem}}(\mathfrak b)\), \(K_3(r;\mathfrak b)\), and
-\(g_{\mathrm{lcb}}(r;\mathfrak b)\) are branch-lifted evaluations of
+\(g_{\rm hw\text{-}lcb}(r;\mathfrak b)\) are branch-lifted evaluations of
 their previously defined live-state counterparts.
 
 The Phase-3 chain is branch-local by construction: all of its

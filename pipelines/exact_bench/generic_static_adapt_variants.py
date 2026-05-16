@@ -9,7 +9,8 @@ as a QEB Geo-ADAPT reference row.  ``static_pos_geo_adapt_vqe`` is the
 Table-I Geo-family comparator: problem-local full_meta pool, projected
 Fubini--Study natural-gradient selection/stopping, position-optimized insertion,
 with-replacement selection except immediate repeats, and a local QNGD-style
-inner optimizer.  None of these rows call the Phase3/SNAKE static ADAPT
+inner optimizer with seeded energy-only SPSA fallback if QNGD stalls.  None of
+these rows call the Phase3/SNAKE static ADAPT
 controller.  Exact target energies are
 resolved only after the adaptive optimizer has finished and are used for
 reporting only.
@@ -20,15 +21,22 @@ from __future__ import annotations
 from collections import Counter
 import json
 import math
+import os
 import time
 from argparse import Namespace
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Callable, Literal, Mapping, Sequence
 
 import numpy as np
 
+from pipelines.exact_bench.benchmark_decision_noise import (
+    BenchmarkDecisionNoiseConfig,
+    BenchmarkDecisionNoiseRecorder,
+    coerce_config as coerce_benchmark_decision_noise_config,
+    copy_decision_noise_metadata,
+)
 from pipelines.exact_bench.benchmark_metrics_proxy import write_proxy_sidecars
 from pipelines.exact_bench.generic_static_hea_qiskit_vqe import sector_probability
 from pipelines.static_adapt.builders.pool_resolution import resolve_pool_plan
@@ -37,9 +45,12 @@ from pipelines.static_adapt.builders.problem_registry import (
     ResolvedProblemContext,
     resolve_problem_context,
 )
+from pipelines.exact_bench.table_i_canonical_cases import (
+    table_i_canonical_case_ids,
+    table_i_canonical_spec_by_case_id,
+)
 from pipelines.static_adapt.optimization.phase3_policy_optuna import (
     HamiltonianBenchmarkSpec,
-    default_static_benchmark_suite,
 )
 from src.quantum.ansatz_parameterization import expand_legacy_logical_theta
 from src.quantum.compiled_ansatz import CompiledAnsatzExecutor
@@ -53,13 +64,16 @@ from src.quantum.compiled_polynomial import (
 from src.quantum.pauli_polynomial_class import PauliPolynomial
 from src.quantum.qubitization_module import PauliTerm
 
-SCHEMA_VERSION = "generic_static_adapt_variants_v3"
+SCHEMA_VERSION = "generic_static_adapt_variants_v4"
+TABLE_I_EVENT_LEDGER_SCHEMA = "table_i_measurement_event_ledger_v1"
 STATIC_QUBIT_QEB_ADAPT_VQE = "static_qubit_qeb_adapt_vqe"
 STATIC_TETRIS_QUBIT_ADAPT_VQE = "static_tetris_qubit_adapt_vqe"
 STATIC_GEO_QUBIT_ADAPT_VQE = "static_geo_qubit_adapt_vqe"
 STATIC_GEO_QEB_ADAPT_VQE = "static_geo_qeb_adapt_vqe"
 STATIC_POS_GEO_ADAPT_VQE = "static_pos_geo_adapt_vqe"
+STATIC_FULL_META_APPEND_ADAPT_VQE = "static_full_meta_append_adapt_vqe"
 GENERIC_STATIC_ADAPT_VARIANT_ALGORITHM_IDS: tuple[str, ...] = (
+    STATIC_FULL_META_APPEND_ADAPT_VQE,
     STATIC_QUBIT_QEB_ADAPT_VQE,
     STATIC_TETRIS_QUBIT_ADAPT_VQE,
     STATIC_GEO_QUBIT_ADAPT_VQE,
@@ -69,12 +83,14 @@ GENERIC_STATIC_ADAPT_VARIANT_ALGORITHM_IDS: tuple[str, ...] = (
 
 _QUBIT_CAP = 8
 _POOL_TERM_CAP = 256
-_DEFAULT_MAX_ADAPT_ITERATIONS = 24
+_DEFAULT_MAX_ADAPT_ITERATIONS = 1000
 _DEFAULT_OPTIMIZER_MAXITER = 5000
 _DEFAULT_GRADIENT_THRESHOLD = 1e-5
 _DEFAULT_METRIC_FLOOR = 1e-8
 _DEFAULT_MAX_TETRIS_BATCH_SIZE = 4
 _DEFAULT_SHOTS_PER_PAULI_TERM_PROXY = 1024
+_ENERGY_STOP_TARGET_ENV = "GENERIC_STATIC_TABLE_ENERGY_STOP_TARGET"
+_FIRST_HIT_THRESHOLDS_ENV = "GENERIC_STATIC_TABLE_FIRST_HIT_THRESHOLDS"
 _SHOT_PROXY_FORMULA = (
     "shots_total = shots_per_pauli_term_proxy * hamiltonian_pauli_term_count * "
     "(energy_eval_count_proxy + gradient_operator_probe_count_proxy + metric_operator_probe_count_proxy)"
@@ -84,6 +100,13 @@ _GEO_STOP_RULE = "fubini_study_natural_gradient_norm"
 _GEO_REFERENCE_ALGORITHM = "Sohail--Koike-Akino Geo-ADAPT-VQE"
 _GEO_QNGD_MAX_ABS_STEP = 0.25
 _GEO_QNGD_MAX_BACKTRACKS = 10
+_GEO_SPSA_POLISH_MAXITER = 200
+_GEO_SPSA_A0 = 0.05
+_GEO_SPSA_C0 = 0.05
+_GEO_SPSA_ALPHA = 0.602
+_GEO_SPSA_GAMMA = 0.101
+_GEO_SPSA_A_SHIFT = 5.0
+_GEO_SPSA_ACCEPT_TOL = 1e-12
 _TETRIS_COMPATIBILITY_RULE = "greedy batches contain candidates with pairwise-disjoint qubit support"
 
 GENERIC_STATIC_ADAPT_VARIANT_FAMILIES: tuple[str, ...] = (
@@ -96,23 +119,10 @@ GENERIC_STATIC_ADAPT_VARIANT_FAMILIES: tuple[str, ...] = (
     "spin_boson",
     "bose_hubbard",
     "harmonic_kerr_chain",
-    "molecular_restricted_closed_shell",
+    "molecular_vibronic_h2",
 )
 
-_FIRST_SLICE_CASE_IDS: dict[str, str] = {
-    "hh": "hh_L2",
-    "hubbard": "hubbard_L2",
-    "ionic_hubbard": "ionic_hubbard_L2",
-    "extended_hubbard": "extended_hubbard_L2",
-    "ttprime_hubbard": "ttprime_hubbard_L2",
-    "spinless_tv": "spinless_tv_L2",
-    "spin_boson": "spin_boson_L1",
-    "bose_hubbard": "bose_hubbard_L2",
-    "harmonic_kerr_chain": "harmonic_kerr_chain_L2",
-    "molecular_restricted_closed_shell": "molecular_restricted_closed_shell_L2",
-}
-
-VariantKind = Literal["qeb", "tetris", "geo_full_meta", "geo_qeb", "pos_geo_full_meta"]
+VariantKind = Literal["full_meta_append_only", "qeb", "tetris", "geo_full_meta", "geo_qeb", "pos_geo_full_meta"]
 PoolKind = Literal["qeb", "full_meta"]
 OptimizerKind = Literal["bfgs", "geo_qngd"]
 StopRule = Literal["raw_gradient", "geo_natural_gradient_norm"]
@@ -152,6 +162,21 @@ class _CompiledCandidate:
 
 
 _VARIANTS: dict[str, _VariantConfig] = {
+    STATIC_FULL_META_APPEND_ADAPT_VQE: _VariantConfig(
+        algorithm_id=STATIC_FULL_META_APPEND_ADAPT_VQE,
+        variant="full_meta_append_only",
+        display_name="Append-only ADAPT-VQE (local full_meta)",
+        method_kind="full_meta_append_only_adapt",
+        ansatz_name="benchmark_local_full_meta_append_only_adapt",
+        selector_rule=(
+            "single largest absolute ADAPT commutator gradient per iteration "
+            "over the problem-local full_meta pool"
+        ),
+        pool_kind="full_meta",
+        optimizer_kind="bfgs",
+        stop_rule="raw_gradient",
+        repeat_policy="exclude_selected_labels",
+    ),
     STATIC_QUBIT_QEB_ADAPT_VQE: _VariantConfig(
         algorithm_id=STATIC_QUBIT_QEB_ADAPT_VQE,
         variant="qeb",
@@ -182,7 +207,7 @@ _VARIANTS: dict[str, _VariantConfig] = {
     STATIC_GEO_QUBIT_ADAPT_VQE: _VariantConfig(
         algorithm_id=STATIC_GEO_QUBIT_ADAPT_VQE,
         variant="geo_full_meta",
-        display_name="full-meta metric ADAPT (Geo-style)",
+        display_name="legacy geometry diagnostic (removed from Table I)",
         method_kind="metric_aware_full_meta_adapt",
         ansatz_name="benchmark_local_full_meta_projected_metric_adapt",
         selector_rule=(
@@ -345,21 +370,13 @@ def _import_scipy_minimize():
 
 
 def default_static_adapt_variant_case_ids(family: str, algorithm_id: str | None = None) -> tuple[str, ...]:
-    """Return the first-slice generic static case for a variant row."""
+    """Return canonical Table-I cases for a variant row."""
     if algorithm_id is not None:
         _get_config(algorithm_id)
     family_key = str(family).strip()
     if family_key not in GENERIC_STATIC_ADAPT_VARIANT_FAMILIES:
         return ()
-    available = tuple(
-        str(spec.benchmark_id)
-        for spec in default_static_benchmark_suite(split="train")
-        if str(spec.family) == family_key
-    )
-    wanted = _FIRST_SLICE_CASE_IDS[family_key]
-    if wanted in available:
-        return (wanted,)
-    return ()
+    return table_i_canonical_case_ids(family_key)
 
 
 def _spec_by_case_id(family: str, case_id: str, algorithm_id: str) -> HamiltonianBenchmarkSpec:
@@ -369,10 +386,7 @@ def _spec_by_case_id(family: str, case_id: str, algorithm_id: str) -> Hamiltonia
         raise ValueError(f"{algorithm_id} is not implemented for family={family_key!r}")
     if case_key not in default_static_adapt_variant_case_ids(family_key, algorithm_id):
         raise ValueError(f"{algorithm_id} is not implemented for {family_key}/{case_key}")
-    for spec in default_static_benchmark_suite(split="train"):
-        if str(spec.family) == family_key and str(spec.benchmark_id) == case_key:
-            return spec
-    raise ValueError(f"No static benchmark spec for family={family!r}, case_id={case_id!r}")
+    return table_i_canonical_spec_by_case_id(family_key, case_key)
 
 
 def _namespace_from_base_args(argv: Sequence[str]) -> Namespace:
@@ -479,10 +493,50 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True, default=_json_default) + "\n", encoding="utf-8")
 
 
+def _decision_value(
+    recorder: BenchmarkDecisionNoiseRecorder | None,
+    exact_value: float,
+    *,
+    surface: str,
+    value_kind: str,
+    phase: str,
+    extra_scope: Mapping[str, Any] | None = None,
+) -> float:
+    """Return the decision value for a local ADAPT comparison surface.
+
+    The recorder owns all draw accounting.  This helper never touches benchmark
+    measurement counters; it only separates noisy decision values from exact
+    energies/gradients used for reporting.
+    """
+
+    value = float(exact_value)
+    if not math.isfinite(value):
+        raise ValueError(f"ADAPT decision value must be finite; got {exact_value!r}")
+    if recorder is None or not bool(getattr(recorder.config, "enabled", False)):
+        return value
+    return float(
+        recorder.apply(
+            value,
+            surface=str(surface),
+            value_kind=str(value_kind),
+            phase=str(phase),
+            extra_scope=extra_scope,
+        )
+    )
+
+
 def _write_artifacts(output_dir: Path, payload: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
+    rows_payload = {"schema": f"{SCHEMA_VERSION}_rows", "rows": list(rows)}
+    if isinstance(payload.get("benchmark_decision_noise"), Mapping):
+        rows_payload.update(
+            {
+                "benchmark_decision_noise_status": payload.get("benchmark_decision_noise_status"),
+                "benchmark_decision_noise": copy_decision_noise_metadata(payload["benchmark_decision_noise"]),
+            }
+        )
     _write_json(output_dir / "result.json", payload)
-    _write_json(output_dir / "rows.json", {"schema": f"{SCHEMA_VERSION}_rows", "rows": list(rows)})
+    _write_json(output_dir / "rows.json", rows_payload)
     _write_json(
         output_dir / "manifest.json",
         {"schema": f"{SCHEMA_VERSION}_manifest", **{k: v for k, v in dict(payload).items() if k != "schema"}},
@@ -656,7 +710,7 @@ def _skip_payload(
         "status": "skipped_optional_dependency",
         "reason": reason,
         "runner": "pipelines.exact_bench.generic_static_adapt_variants.run_generic_static_adapt_variant_single",
-        "table_i": {"tex_label": "tab:benchmark_suite", "first_slice": True, "sweep_complete": False},
+        "table_i": {"tex_label": "tab:benchmark_suite", "table_i_canonical_suite": True, "first_slice": False, "sweep_complete": False},
         "guardrails": _guardrails(config, exact_reference_usage="not_resolved_for_dependency_skip"),
         "result": row,
         "rows": [row],
@@ -711,7 +765,7 @@ def _resource_guard_payload(
         "status": "skipped_resource_guard",
         "reason": reason,
         "runner": "pipelines.exact_bench.generic_static_adapt_variants.run_generic_static_adapt_variant_single",
-        "table_i": {"tex_label": "tab:benchmark_suite", "first_slice": True, "sweep_complete": False},
+        "table_i": {"tex_label": "tab:benchmark_suite", "table_i_canonical_suite": True, "first_slice": False, "sweep_complete": False},
         "guardrails": _guardrails(config, exact_reference_usage="not_resolved_resource_guard"),
         "resource_guard": dict(guard),
         "spec": _spec_metadata(spec),
@@ -767,7 +821,7 @@ def _failure_payload(
         "reason": reason,
         "exception_type": exception_type,
         "runner": "pipelines.exact_bench.generic_static_adapt_variants.run_generic_static_adapt_variant_single",
-        "table_i": {"tex_label": "tab:benchmark_suite", "first_slice": True, "sweep_complete": False},
+        "table_i": {"tex_label": "tab:benchmark_suite", "table_i_canonical_suite": True, "first_slice": False, "sweep_complete": False},
         "guardrails": _guardrails(config, exact_reference_usage="reporting_only_after_optimization_or_not_reached"),
         "result": row,
         "rows": [row],
@@ -980,7 +1034,7 @@ def _resource_guard_for_context(
         return {
             "resource_guard": True,
             "resource_guard_kind": "generic_adapt_variant_qubit_cap",
-            "reason": "Generic statevector ADAPT variant first-slice qubit count exceeds cap",
+            "reason": "Generic statevector ADAPT variant canonical case qubit count exceeds cap",
             "num_qubits": num_qubits,
             "qubit_cap": _QUBIT_CAP,
             "pool_term_count": pool_count,
@@ -1055,10 +1109,24 @@ def _optimize_selected(
     h_compiled: CompiledPolynomialAction,
     pauli_action_cache: dict[str, Any],
     optimizer_maxiter: int,
+    decision_noise_recorder: BenchmarkDecisionNoiseRecorder | None = None,
+    decision_scope: Mapping[str, Any] | None = None,
 ) -> tuple[np.ndarray, float, dict[str, Any]]:
     if not selected:
         energy, _ = energy_via_one_apply(np.asarray(psi_ref, dtype=complex).reshape(-1), h_compiled)
-        return np.zeros(0, dtype=float), float(energy), {"nfev": 1, "nit": 0, "success": True, "message": "empty_ansatz"}
+        exact_energy = float(energy)
+        return (
+            np.zeros(0, dtype=float),
+            exact_energy,
+            {
+                "nfev": 1,
+                "nit": 0,
+                "success": True,
+                "message": "empty_ansatz",
+                "optimizer_decision_energy": exact_energy,
+                "optimizer_exact_energy": exact_energy,
+            },
+        )
 
     executor = CompiledAnsatzExecutor(
         list(selected),
@@ -1067,15 +1135,36 @@ def _optimize_selected(
         sort_terms=True,
         pauli_action_cache=pauli_action_cache,
     )
+    base_scope = dict(decision_scope or {})
+    selected_labels = tuple(str(candidate.label) for candidate in selected)
+
+    def exact_energy_for(theta_vec: np.ndarray) -> float:
+        psi = np.asarray(
+            executor.prepare_state(np.asarray(theta_vec, dtype=float).reshape(-1), psi_ref),
+            dtype=complex,
+        ).reshape(-1)
+        energy_val, _ = energy_via_one_apply(psi, h_compiled)
+        return float(energy_val)
 
     eval_count = 0
 
     def objective(theta_vec: np.ndarray) -> float:
         nonlocal eval_count
         eval_count += 1
-        psi = np.asarray(executor.prepare_state(np.asarray(theta_vec, dtype=float).reshape(-1), psi_ref), dtype=complex).reshape(-1)
-        energy, _ = energy_via_one_apply(psi, h_compiled)
-        return float(energy)
+        exact_energy = exact_energy_for(theta_vec)
+        return _decision_value(
+            decision_noise_recorder,
+            exact_energy,
+            surface="adapt_refit_bfgs_objective",
+            value_kind="energy",
+            phase="optimizer",
+            extra_scope={
+                **base_scope,
+                "eval_index": int(eval_count),
+                "selected_operator_count": int(len(selected)),
+                "selected_labels": selected_labels,
+            },
+        )
 
     result = minimize_fn(
         objective,
@@ -1084,8 +1173,8 @@ def _optimize_selected(
         options={"maxiter": int(optimizer_maxiter), "gtol": 1e-8},
     )
     theta = np.asarray(getattr(result, "x", x0), dtype=float).reshape(-1)
-    fun = getattr(result, "fun", None)
-    energy = float(fun) if fun is not None else float(objective(theta))
+    optimizer_decision_energy = getattr(result, "fun", None)
+    energy = exact_energy_for(theta)
     nfev = getattr(result, "nfev", None)
     nit = getattr(result, "nit", None)
     info = {
@@ -1093,8 +1182,164 @@ def _optimize_selected(
         "nit": int(nit) if nit is not None else None,
         "success": bool(getattr(result, "success", False)),
         "message": str(getattr(result, "message", "")),
+        "optimizer_decision_energy": None if optimizer_decision_energy is None else float(optimizer_decision_energy),
+        "optimizer_reported_energy": None if optimizer_decision_energy is None else float(optimizer_decision_energy),
+        "optimizer_exact_energy": float(energy),
+        "optimizer_decision_surface": "adapt_refit_bfgs_objective"
+        if decision_noise_recorder is not None and bool(getattr(decision_noise_recorder.config, "enabled", False))
+        else None,
     }
-    return theta, energy, info
+    return theta, float(energy), info
+
+
+def _spsa_polish(
+    *,
+    theta0: np.ndarray,
+    energy0: float,
+    objective: Callable[[np.ndarray], float],
+    rng_seed: int,
+    maxiter: int,
+    max_abs_step: float,
+    accept_tol: float,
+    decision_noise_recorder: BenchmarkDecisionNoiseRecorder | None = None,
+    decision_scope: Mapping[str, Any] | None = None,
+) -> tuple[np.ndarray, float, dict[str, Any]]:
+    theta = np.asarray(theta0, dtype=float).reshape(-1)
+    current_energy = float(energy0)
+    if theta.size <= 0 or int(maxiter) <= 0:
+        return (
+            theta,
+            current_energy,
+            {
+                "success": False,
+                "message": "spsa_polish_no_parameters_or_budget",
+                "seed": int(rng_seed),
+                "nfev": 0,
+                "nit": 0,
+                "accepted_step_count": 0,
+                "energy_decrease_total": 0.0,
+                "energy_before": current_energy,
+                "energy_after": current_energy,
+                "optimizer_decision_energy": current_energy,
+                "optimizer_exact_energy": current_energy,
+            },
+        )
+
+    base_scope = dict(decision_scope or {})
+    current_decision_energy = _decision_value(
+        decision_noise_recorder,
+        current_energy,
+        surface="adapt_refit_spsa_objective",
+        value_kind="energy",
+        phase="spsa_current",
+        extra_scope={**base_scope, "spsa_eval_kind": "current", "spsa_iteration": 0},
+    )
+    rng = np.random.default_rng(int(rng_seed))
+    nfev = 0
+    nit = 0
+    accepted = 0
+    decrease_total = 0.0
+    message = "spsa_polish_no_accepted_step"
+    for k in range(int(maxiter)):
+        ak = float(_GEO_SPSA_A0 / ((k + 1 + _GEO_SPSA_A_SHIFT) ** _GEO_SPSA_ALPHA))
+        ck = float(_GEO_SPSA_C0 / ((k + 1) ** _GEO_SPSA_GAMMA))
+        delta = rng.choice(np.asarray([-1.0, 1.0], dtype=float), size=theta.size)
+        e_plus = float(objective(theta + ck * delta))
+        e_minus = float(objective(theta - ck * delta))
+        nfev += 2
+        if not (math.isfinite(e_plus) and math.isfinite(e_minus)):
+            message = "spsa_polish_nonfinite_probe"
+            continue
+        e_plus_decision = _decision_value(
+            decision_noise_recorder,
+            e_plus,
+            surface="adapt_refit_spsa_objective",
+            value_kind="energy",
+            phase="spsa_probe_plus",
+            extra_scope={**base_scope, "spsa_iteration": int(k), "spsa_eval_kind": "plus"},
+        )
+        e_minus_decision = _decision_value(
+            decision_noise_recorder,
+            e_minus,
+            surface="adapt_refit_spsa_objective",
+            value_kind="energy",
+            phase="spsa_probe_minus",
+            extra_scope={**base_scope, "spsa_iteration": int(k), "spsa_eval_kind": "minus"},
+        )
+        grad = ((e_plus_decision - e_minus_decision) / (2.0 * ck)) * delta
+        step = -ak * np.asarray(grad, dtype=float).reshape(-1)
+        max_step = float(np.max(np.abs(step))) if step.size else 0.0
+        if max_step > float(max_abs_step) > 0.0:
+            step = step * float(max_abs_step / max_step)
+        candidate_theta = theta + step
+        candidate_energy = float(objective(candidate_theta))
+        nfev += 1
+        if not math.isfinite(candidate_energy):
+            message = "spsa_polish_nonfinite_candidate"
+            continue
+        candidate_decision_energy = _decision_value(
+            decision_noise_recorder,
+            candidate_energy,
+            surface="adapt_refit_spsa_objective",
+            value_kind="energy",
+            phase="spsa_candidate",
+            extra_scope={**base_scope, "spsa_iteration": int(k), "spsa_eval_kind": "candidate"},
+        )
+        if candidate_decision_energy <= current_decision_energy - float(accept_tol):
+            decrease_total += max(0.0, current_energy - candidate_energy)
+            theta = np.asarray(candidate_theta, dtype=float).reshape(-1)
+            current_energy = float(candidate_energy)
+            current_decision_energy = float(candidate_decision_energy)
+            accepted += 1
+            nit += 1
+            message = "spsa_polish_descent"
+        elif accepted > 0:
+            message = "spsa_polish_stationary_after_descent"
+            break
+
+    return (
+        theta,
+        current_energy,
+        {
+            "success": bool(accepted > 0),
+            "message": message,
+            "seed": int(rng_seed),
+            "nfev": int(nfev),
+            "nit": int(nit),
+            "accepted_step_count": int(accepted),
+            "energy_decrease_total": float(decrease_total),
+            "energy_before": float(energy0),
+            "energy_after": current_energy,
+            "optimizer_decision_energy": float(current_decision_energy),
+            "optimizer_exact_energy": float(current_energy),
+            "optimizer_decision_surface": "adapt_refit_spsa_objective"
+            if decision_noise_recorder is not None and bool(getattr(decision_noise_recorder.config, "enabled", False))
+            else None,
+        },
+    )
+
+
+def _qngd_no_fallback_telemetry() -> dict[str, Any]:
+    return {
+        "qngd_fallback_optimizer": None,
+        "qngd_spsa_polish_attempted": False,
+        "qngd_spsa_polish_success": False,
+        "qngd_spsa_polish_message": None,
+        "qngd_spsa_polish_seed": None,
+        "qngd_spsa_polish_nfev": 0,
+        "qngd_spsa_polish_nit": 0,
+        "qngd_spsa_polish_accepted_step_count": 0,
+        "qngd_spsa_polish_energy_before": None,
+        "qngd_spsa_polish_energy_after": None,
+        "qngd_spsa_polish_energy_decrease_total": 0.0,
+        "qngd_bfgs_polish_attempted": False,
+        "qngd_bfgs_polish_success": False,
+        "qngd_bfgs_polish_message": None,
+        "qngd_bfgs_polish_nfev": 0,
+        "qngd_bfgs_polish_nit": None,
+        "qngd_bfgs_polish_energy_before": None,
+        "qngd_bfgs_polish_energy_after": None,
+    }
 
 
 def _optimize_selected_qngd(
@@ -1106,6 +1351,9 @@ def _optimize_selected_qngd(
     pauli_action_cache: dict[str, Any],
     optimizer_maxiter: int,
     metric_floor: float,
+    spsa_seed: int,
+    decision_noise_recorder: BenchmarkDecisionNoiseRecorder | None = None,
+    decision_scope: Mapping[str, Any] | None = None,
 ) -> tuple[np.ndarray, float, dict[str, Any]]:
     optimizer_name = "exact_bench_qngd:logical_shared_metric_backtracking"
     if not selected:
@@ -1129,9 +1377,14 @@ def _optimize_selected_qngd(
                 "qngd_energy_decrease_total": 0.0,
                 "qngd_metric_eval_count": 0,
                 "qngd_metric_operator_probe_count_total": 0,
+                "optimizer_decision_energy": float(energy),
+                "optimizer_exact_energy": float(energy),
+                **_qngd_no_fallback_telemetry(),
             },
         )
 
+    base_scope = dict(decision_scope or {})
+    selected_labels = tuple(str(candidate.label) for candidate in selected)
     executor = CompiledAnsatzExecutor(
         list(selected),
         coefficient_tolerance=1e-12,
@@ -1184,6 +1437,19 @@ def _optimize_selected_qngd(
         return psi_arr, logical_tangents
 
     current_energy, _current_psi, _current_hpsi = _energy_for(theta)
+    current_decision_energy = _decision_value(
+        decision_noise_recorder,
+        current_energy,
+        surface="adapt_refit_qngd_objective",
+        value_kind="energy",
+        phase="optimizer_qngd_initial",
+        extra_scope={
+            **base_scope,
+            "qngd_iteration": -1,
+            "selected_operator_count": int(len(selected)),
+            "selected_labels": selected_labels,
+        },
+    )
     maxiter = max(0, int(optimizer_maxiter))
     if maxiter <= 0:
         return (
@@ -1205,6 +1471,12 @@ def _optimize_selected_qngd(
                 "qngd_energy_decrease_total": 0.0,
                 "qngd_metric_eval_count": 0,
                 "qngd_metric_operator_probe_count_total": 0,
+                "optimizer_decision_energy": float(current_decision_energy),
+                "optimizer_exact_energy": float(current_energy),
+                "optimizer_decision_surface": "adapt_refit_qngd_objective"
+                if decision_noise_recorder is not None and bool(getattr(decision_noise_recorder.config, "enabled", False))
+                else None,
+                **_qngd_no_fallback_telemetry(),
             },
         )
 
@@ -1213,6 +1485,19 @@ def _optimize_selected_qngd(
         energy_current, hpsi_current = energy_via_one_apply(psi_current, h_compiled)
         nfev += 1
         current_energy = float(energy_current)
+        current_decision_energy = _decision_value(
+            decision_noise_recorder,
+            current_energy,
+            surface="adapt_refit_qngd_objective",
+            value_kind="energy",
+            phase="optimizer_qngd_current",
+            extra_scope={
+                **base_scope,
+                "qngd_iteration": int(_iteration),
+                "selected_operator_count": int(len(selected)),
+                "selected_labels": selected_labels,
+            },
+        )
         residual = np.asarray(hpsi_current, dtype=complex).reshape(-1) - current_energy * psi_current
         diag = _geo_metric_diagnostics(tangents, metric_floor=float(metric_floor))
         metric = np.asarray(diag["metric"], dtype=float)
@@ -1239,14 +1524,30 @@ def _optimize_selected_qngd(
 
         accepted = False
         trial_energy = current_energy
+        trial_decision_energy = float(current_decision_energy)
         trial_theta = theta
         alpha = 1.0
         for backtrack in range(_GEO_QNGD_MAX_BACKTRACKS + 1):
             candidate_theta = theta + alpha * step
             candidate_energy, _candidate_psi, _candidate_hpsi = _energy_for(candidate_theta)
-            if candidate_energy <= current_energy - 1e-12:
+            candidate_decision_energy = _decision_value(
+                decision_noise_recorder,
+                candidate_energy,
+                surface="adapt_refit_qngd_objective",
+                value_kind="energy",
+                phase="optimizer_qngd_line_search",
+                extra_scope={
+                    **base_scope,
+                    "qngd_iteration": int(_iteration),
+                    "line_search_backtrack": int(backtrack),
+                    "selected_operator_count": int(len(selected)),
+                    "selected_labels": selected_labels,
+                },
+            )
+            if candidate_decision_energy <= current_decision_energy - 1e-12:
                 trial_theta = candidate_theta
                 trial_energy = float(candidate_energy)
+                trial_decision_energy = float(candidate_decision_energy)
                 accepted = True
                 backtracks_total += int(backtrack)
                 break
@@ -1266,68 +1567,77 @@ def _optimize_selected_qngd(
         energy_decrease_total += max(0.0, float(current_energy) - float(trial_energy))
         if abs(current_energy - trial_energy) < 1e-12:
             current_energy = float(trial_energy)
+            current_decision_energy = float(trial_decision_energy)
             message = "qngd_energy_decrease_threshold"
             success = True
             break
         current_energy = float(trial_energy)
+        current_decision_energy = float(trial_decision_energy)
     else:
         success = False
         message = "qngd_maxiter_reached"
 
-    polish_attempted = False
-    polish_success = False
-    polish_message: str | None = None
-    polish_nfev = 0
-    polish_nit: int | None = None
-    polish_energy_before: float | None = None
-    polish_energy_after: float | None = None
+    spsa_attempted = False
+    spsa_success = False
+    spsa_message: str | None = None
+    spsa_nfev = 0
+    spsa_nit = 0
+    spsa_accepted_step_count = 0
+    spsa_energy_before: float | None = None
+    spsa_energy_after: float | None = None
+    spsa_energy_decrease_total = 0.0
     if not bool(success):
-        try:
-            from scipy.optimize import minimize as _polish_minimize
+        spsa_executor = CompiledAnsatzExecutor(
+            list(selected),
+            coefficient_tolerance=1e-12,
+            ignore_identity=True,
+            sort_terms=True,
+            pauli_action_cache=pauli_action_cache,
+        )
 
-            polish_attempted = True
-            polish_energy_before = float(current_energy)
-            polish_executor = CompiledAnsatzExecutor(
-                list(selected),
-                coefficient_tolerance=1e-12,
-                ignore_identity=True,
-                sort_terms=True,
-                pauli_action_cache=pauli_action_cache,
-            )
+        def _polish_objective(theta_vec: np.ndarray) -> float:
+            psi_val = np.asarray(
+                spsa_executor.prepare_state(np.asarray(theta_vec, dtype=float).reshape(-1), psi_ref),
+                dtype=complex,
+            ).reshape(-1)
+            energy_val, _ = energy_via_one_apply(psi_val, h_compiled)
+            return float(energy_val)
 
-            def _polish_objective(theta_vec: np.ndarray) -> float:
-                nonlocal polish_nfev
-                polish_nfev += 1
-                psi_val = np.asarray(
-                    polish_executor.prepare_state(np.asarray(theta_vec, dtype=float).reshape(-1), psi_ref),
-                    dtype=complex,
-                ).reshape(-1)
-                energy_val, _ = energy_via_one_apply(psi_val, h_compiled)
-                return float(energy_val)
-
-            polish_result = _polish_minimize(
-                _polish_objective,
-                np.asarray(theta, dtype=float).reshape(-1),
-                method="BFGS",
-                options={"maxiter": max(200, int(optimizer_maxiter)), "gtol": 1e-10},
-            )
-            polish_theta = np.asarray(getattr(polish_result, "x", theta), dtype=float).reshape(-1)
-            polish_fun = getattr(polish_result, "fun", None)
-            polish_energy_after = float(polish_fun) if polish_fun is not None else float(_polish_objective(polish_theta))
-            polish_nit = int(getattr(polish_result, "nit", 0) or 0)
-            polish_message = str(getattr(polish_result, "message", ""))
-            improved = bool(polish_energy_after <= float(current_energy) - 1e-10)
-            if improved or bool(getattr(polish_result, "success", False)):
-                theta = polish_theta
-                current_energy = float(polish_energy_after)
-                nfev += int(polish_nfev)
-                nit += int(polish_nit or 0)
-                polish_success = True
-                success = True
-                message = f"{message}_bfgs_polish_success"
-        except Exception as exc:  # pragma: no cover - optional scipy/runtime-specific
-            polish_attempted = True
-            polish_message = f"bfgs_polish_failed:{type(exc).__name__}:{exc}"
+        spsa_attempted = True
+        spsa_energy_before = float(current_energy)
+        spsa_theta, spsa_energy, spsa_info = _spsa_polish(
+            theta0=np.asarray(theta, dtype=float).reshape(-1),
+            energy0=float(current_energy),
+            objective=_polish_objective,
+            rng_seed=int(spsa_seed),
+            maxiter=min(_GEO_SPSA_POLISH_MAXITER, max(0, int(optimizer_maxiter))),
+            max_abs_step=float(_GEO_QNGD_MAX_ABS_STEP),
+            accept_tol=float(_GEO_SPSA_ACCEPT_TOL),
+            decision_noise_recorder=decision_noise_recorder,
+            decision_scope={
+                **base_scope,
+                "fallback": "spsa",
+                "selected_operator_count": int(len(selected)),
+                "selected_labels": selected_labels,
+            },
+        )
+        spsa_nfev = int(spsa_info.get("nfev") or 0)
+        spsa_nit = int(spsa_info.get("nit") or 0)
+        spsa_accepted_step_count = int(spsa_info.get("accepted_step_count") or 0)
+        spsa_energy_decrease_total = float(spsa_info.get("energy_decrease_total") or 0.0)
+        spsa_message = str(spsa_info.get("message", ""))
+        spsa_energy_after = float(spsa_energy)
+        nfev += int(spsa_nfev)
+        nit += int(spsa_nit)
+        if bool(spsa_info.get("success", False)) and float(spsa_energy) <= float(current_energy) - _GEO_SPSA_ACCEPT_TOL:
+            theta = np.asarray(spsa_theta, dtype=float).reshape(-1)
+            current_energy = float(spsa_energy)
+            current_decision_energy = float(spsa_info.get("optimizer_decision_energy", current_decision_energy))
+            spsa_success = True
+            success = True
+            message = f"{message}_spsa_polish_success"
+        else:
+            message = f"{message}_spsa_polish_failed"
 
     return (
         theta,
@@ -1337,7 +1647,7 @@ def _optimize_selected_qngd(
             "nit": int(nit),
             "success": bool(success),
             "message": message,
-            "optimizer": optimizer_name if not polish_success else "exact_bench_qngd:logical_shared_metric_backtracking+bfgs_polish",
+            "optimizer": optimizer_name if not spsa_success else "exact_bench_qngd:logical_shared_metric_backtracking+spsa_polish",
             "qngd_metric_rank_last": int(last_rank),
             "qngd_metric_condition_last": last_condition,
             "qngd_step_fs_norm_last": float(last_fs_norm),
@@ -1348,13 +1658,30 @@ def _optimize_selected_qngd(
             "qngd_energy_decrease_total": float(energy_decrease_total),
             "qngd_metric_eval_count": int(qngd_metric_eval_count),
             "qngd_metric_operator_probe_count_total": int(qngd_metric_probe_count_total),
-            "qngd_bfgs_polish_attempted": bool(polish_attempted),
-            "qngd_bfgs_polish_success": bool(polish_success),
-            "qngd_bfgs_polish_message": polish_message,
-            "qngd_bfgs_polish_nfev": int(polish_nfev),
-            "qngd_bfgs_polish_nit": polish_nit,
-            "qngd_bfgs_polish_energy_before": polish_energy_before,
-            "qngd_bfgs_polish_energy_after": polish_energy_after,
+            "optimizer_decision_energy": float(current_decision_energy),
+            "optimizer_reported_energy": float(current_decision_energy),
+            "optimizer_exact_energy": float(current_energy),
+            "optimizer_decision_surface": "adapt_refit_qngd_objective"
+            if decision_noise_recorder is not None and bool(getattr(decision_noise_recorder.config, "enabled", False))
+            else None,
+            "qngd_fallback_optimizer": "spsa" if spsa_attempted else None,
+            "qngd_spsa_polish_attempted": bool(spsa_attempted),
+            "qngd_spsa_polish_success": bool(spsa_success),
+            "qngd_spsa_polish_message": spsa_message,
+            "qngd_spsa_polish_seed": int(spsa_seed) if spsa_attempted else None,
+            "qngd_spsa_polish_nfev": int(spsa_nfev),
+            "qngd_spsa_polish_nit": int(spsa_nit),
+            "qngd_spsa_polish_accepted_step_count": int(spsa_accepted_step_count),
+            "qngd_spsa_polish_energy_before": spsa_energy_before,
+            "qngd_spsa_polish_energy_after": spsa_energy_after,
+            "qngd_spsa_polish_energy_decrease_total": float(spsa_energy_decrease_total),
+            "qngd_bfgs_polish_attempted": False,
+            "qngd_bfgs_polish_success": False,
+            "qngd_bfgs_polish_message": None,
+            "qngd_bfgs_polish_nfev": 0,
+            "qngd_bfgs_polish_nit": None,
+            "qngd_bfgs_polish_energy_before": None,
+            "qngd_bfgs_polish_energy_after": None,
         },
     )
 
@@ -1415,6 +1742,8 @@ def _score_candidates(
     selected_labels: set[str],
     previous_selected_label: str | None,
     metric_floor: float,
+    decision_noise_recorder: BenchmarkDecisionNoiseRecorder | None = None,
+    adapt_iteration: int | None = None,
 ) -> list[dict[str, Any]]:
     candidates: list[_PoolCandidate] = []
     gpsis: list[np.ndarray] = []
@@ -1436,10 +1765,36 @@ def _score_candidates(
     if not candidates:
         return []
 
+    decision_enabled = bool(
+        decision_noise_recorder is not None and getattr(decision_noise_recorder.config, "enabled", False)
+    )
     selector_scores = [float(abs(grad)) for grad in gradients]
+    gradient_decisions: list[float | None] = [None for _ in candidates]
+    abs_gradient_decisions: list[float | None] = [None for _ in candidates]
+    if decision_enabled and config.stop_rule == "raw_gradient":
+        for idx, (candidate, grad) in enumerate(zip(candidates, gradients, strict=False)):
+            grad_decision = _decision_value(
+                decision_noise_recorder,
+                float(grad),
+                surface="adapt_selector_gradient",
+                value_kind="gradient",
+                phase="selector",
+                extra_scope={
+                    "adapt_iteration": adapt_iteration,
+                    "candidate_index": int(idx),
+                    "candidate_label": str(candidate.label),
+                },
+            )
+            gradient_decisions[idx] = float(grad_decision)
+            abs_gradient_decisions[idx] = float(abs(grad_decision))
+
     metric_variances: list[float | None] = [None for _ in candidates]
     geo_steps: list[float | None] = [None for _ in candidates]
     geo_forces: list[float | None] = [None for _ in candidates]
+    geo_step_decisions: list[float | None] = [None for _ in candidates]
+    selector_score_decisions: list[float | None] = [
+        (float(value) if value is not None else None) for value in abs_gradient_decisions
+    ]
     geo_diag: dict[str, Any] = {}
     if _is_geo_config(config):
         psi_arr = np.asarray(psi, dtype=complex).reshape(-1)
@@ -1492,6 +1847,31 @@ def _score_candidates(
             "geo_natural_step_l2_norm": geo_step_l2_norm,
             "geo_max_abs_natural_step": geo_max_abs_step,
         }
+        if decision_enabled:
+            geo_step_fs_norm_decision = _decision_value(
+                decision_noise_recorder,
+                geo_step_fs_norm,
+                surface="adapt_selector_geo_natural_step_norm",
+                value_kind="natural_step_norm",
+                phase="selector_stop",
+                extra_scope={"adapt_iteration": adapt_iteration, "candidate_count": int(len(candidates))},
+            )
+            geo_diag["geo_natural_step_fs_norm_decision"] = float(geo_step_fs_norm_decision)
+            for idx, (candidate, step_value) in enumerate(zip(candidates, step_arr, strict=False)):
+                step_decision = _decision_value(
+                    decision_noise_recorder,
+                    float(step_value),
+                    surface="adapt_selector_geo_natural_step",
+                    value_kind="natural_step",
+                    phase="selector",
+                    extra_scope={
+                        "adapt_iteration": adapt_iteration,
+                        "candidate_index": int(idx),
+                        "candidate_label": str(candidate.label),
+                    },
+                )
+                geo_step_decisions[idx] = float(step_decision)
+                selector_score_decisions[idx] = float(abs(step_decision))
 
     scored: list[dict[str, Any]] = []
     for idx, candidate in enumerate(candidates):
@@ -1504,6 +1884,15 @@ def _score_candidates(
             "metric_variance": metric_variances[idx],
             "selector_score": float(selector_scores[idx]),
         }
+        if gradient_decisions[idx] is not None:
+            row.update(
+                {
+                    "gradient_decision": float(gradient_decisions[idx]),
+                    "abs_gradient_decision": float(abs_gradient_decisions[idx] or 0.0),
+                }
+            )
+        if selector_score_decisions[idx] is not None:
+            row["selector_score_decision"] = float(selector_score_decisions[idx] or 0.0)
         if _is_geo_config(config):
             row.update(geo_diag)
             row.update(
@@ -1513,8 +1902,20 @@ def _score_candidates(
                     "geo_projected_residual_score": float(selector_scores[idx]),
                 }
             )
+            if geo_step_decisions[idx] is not None:
+                row.update(
+                    {
+                        "geo_natural_step_decision": float(geo_step_decisions[idx] or 0.0),
+                        "geo_projected_residual_score_decision": float(selector_score_decisions[idx] or 0.0),
+                    }
+                )
         scored.append(row)
-    scored.sort(key=lambda row: (-float(row["selector_score"]), str(row["label"])))
+    scored.sort(
+        key=lambda row: (
+            -float(row.get("selector_score_decision", row.get("selector_score", 0.0))),
+            str(row["label"]),
+        )
+    )
     return scored
 
 
@@ -1528,7 +1929,11 @@ def _select_batch(
     if config.stop_rule == "geo_natural_gradient_norm":
         eligible = list(scored)
     else:
-        eligible = [row for row in scored if float(row.get("abs_gradient", 0.0)) >= float(gradient_threshold)]
+        eligible = [
+            row
+            for row in scored
+            if float(row.get("abs_gradient_decision", row.get("abs_gradient", 0.0))) >= float(gradient_threshold)
+        ]
     if not eligible:
         return []
     if config.variant != "tetris":
@@ -1548,15 +1953,19 @@ def _select_batch(
 def _candidate_proxy_cost(candidate: _PoolCandidate) -> dict[str, int]:
     runtime_rotation_count = int(len(candidate.pauli_labels_exyz))
     count_2q = 0
+    depth_2q = 0
     oneq_basis_proxy = 0
     for label in candidate.pauli_labels_exyz:
         weight = sum(1 for ch in str(label) if ch != "e")
-        count_2q += max(0, 2 * (int(weight) - 1))
+        twoq_chain_depth = max(0, 2 * (int(weight) - 1))
+        count_2q += twoq_chain_depth
+        depth_2q += twoq_chain_depth
         oneq_basis_proxy += int(weight)
     return {
         "pauli_rotation_proxy": runtime_rotation_count,
         "depth_proxy": int(3 * runtime_rotation_count),
         "count_2q": int(count_2q),
+        "depth_2q": int(depth_2q),
         "basis_change_1q_proxy": int(oneq_basis_proxy),
     }
 
@@ -1569,6 +1978,7 @@ def _compiled_proxy_stats(
     costs = [_candidate_proxy_cost(candidate) for candidate in selected]
     runtime_rotation_count = int(sum(cost["pauli_rotation_proxy"] for cost in costs))
     count_2q = int(sum(cost["count_2q"] for cost in costs))
+    sequential_depth_2q = int(sum(cost["depth_2q"] for cost in costs))
     oneq_basis_proxy = int(sum(cost["basis_change_1q_proxy"] for cost in costs))
     sequential_depth = int(sum(cost["depth_proxy"] for cost in costs))
 
@@ -1577,9 +1987,13 @@ def _compiled_proxy_stats(
         depth = int(
             sum(max(_candidate_proxy_cost(candidate)["depth_proxy"] for candidate in batch) for batch in batches)
         )
+        depth_2q = int(
+            sum(max(_candidate_proxy_cost(candidate)["depth_2q"] for candidate in batch) for batch in batches)
+        )
         depth_model = "batch_aware_max_parallel_disjoint_support_per_adapt_iteration"
     else:
         depth = sequential_depth
+        depth_2q = sequential_depth_2q
         depth_model = "sequential_pauli_rotation_proxy"
 
     return {
@@ -1587,6 +2001,7 @@ def _compiled_proxy_stats(
         "circuit_depth": depth,
         "count_2q": int(count_2q),
         "compiled_depth_total": depth,
+        "compiled_depth_2q_total": int(depth_2q),
         "compiled_count_2q_total": int(count_2q),
         "compiled_op_counts": {
             "pauli_rotation_proxy": int(runtime_rotation_count),
@@ -1597,10 +2012,14 @@ def _compiled_proxy_stats(
         "compiled_circuit_stats_status": "deterministic_pauli_rotation_proxy",
         "compiled_circuit_stats_error": None,
         "compiled_depth_model": depth_model,
+        "compiled_depth_2q_model": f"two_qubit_layers::{depth_model}",
+        "compiled_depth_2q_semantics": "deterministic_pauli_rotation_cnot_chain_two_qubit_layer_depth",
+        "compiled_depth_2q_status": "deterministic_decomposition",
         "compiled_depth_sequential_pauli_rotation_proxy": sequential_depth,
+        "compiled_depth_2q_sequential_pauli_rotation_proxy": sequential_depth_2q,
         "compiled_circuit_stats_note": (
             "No Qiskit circuit is constructed by this benchmark-local statevector runner; "
-            "compiled stats are deterministic Pauli-rotation decomposition proxies. "
+            "compiled stats use the deterministic Pauli-rotation CNOT-chain decomposition. "
             "TETRIS rows use a batch-aware depth proxy while retaining additive two-qubit counts."
         ),
     }
@@ -1614,7 +2033,7 @@ def _shot_proxy_fields(
     gradient_scan_count: int,
     gradient_operator_probe_count: int,
     metric_operator_probe_count: int,
-    shots_per_pauli_term_proxy: int,
+    shots_per_pauli_term_proxy: int = _DEFAULT_SHOTS_PER_PAULI_TERM_PROXY,
 ) -> dict[str, Any]:
     h_count = max(0, int(hamiltonian_pauli_term_count))
     energy_count = max(1, int(energy_eval_count or 0))
@@ -1637,6 +2056,210 @@ def _shot_proxy_fields(
         "metric_operator_probe_count_proxy": metric_probes,
     }
 
+
+def _measurement_component_fields(
+    *,
+    selected_operator_count: int,
+    energy_eval_count: int | None,
+    gradient_operator_probe_count: int,
+    metric_operator_probe_count: int,
+    metric_selector_probe_count: int = 0,
+    metric_qngd_refit_probe_count: int = 0,
+    metric_position_trial_probe_count: int = 0,
+) -> dict[str, Any]:
+    """Emit disjoint Table-I measurement-work components.
+
+    These fields are estimator/probe event counts, not hardware shots.  They
+    exist so downstream Table-I summaries can use component/event-ledger cost
+    instead of inferring a paper cost from raw ``shots_total``.
+    """
+
+    selected_count = max(0, int(selected_operator_count))
+    energy_count = max(1, int(energy_eval_count or 0))
+    grad_count = max(0, int(gradient_operator_probe_count))
+    metric_count = max(0, int(metric_operator_probe_count))
+    selector_metric = max(0, int(metric_selector_probe_count))
+    qngd_refit_metric = max(0, int(metric_qngd_refit_probe_count))
+    position_metric = max(0, int(metric_position_trial_probe_count))
+    split_total = selector_metric + qngd_refit_metric + position_metric
+    residual_metric = max(0, metric_count - split_total)
+    split_status = "explicit_disjoint" if residual_metric == 0 else "partial_with_residual_metric"
+    if selected_count > 0:
+        n_h_outer = 0
+        n_h_refit = energy_count
+        h_outer_source = "adaptive_refit_partition"
+        h_refit_source = "energy_eval_count_proxy"
+    else:
+        n_h_outer = energy_count
+        n_h_refit = 0
+        h_outer_source = "energy_eval_count_proxy"
+        h_refit_source = "no_selected_operators"
+    s_alg = float(n_h_outer + grad_count + metric_count + n_h_refit)
+    components = {
+        "N_H_outer_eval": float(n_h_outer),
+        "N_grad_probe": float(grad_count),
+        "N_metric_probe": float(metric_count),
+        "N_H_refit_eval": float(n_h_refit),
+        "N_other_quantum": 0.0,
+    }
+    component_sources = {
+        "N_H_outer_eval": h_outer_source,
+        "N_grad_probe": "gradient_operator_probe_count_proxy",
+        "N_metric_probe": "metric_operator_probe_count_proxy",
+        "N_H_refit_eval": h_refit_source,
+        "N_other_quantum": "method_zero",
+    }
+    return {
+        "S_alg": s_alg,
+        "S_alg_N_H_outer_eval": float(n_h_outer),
+        "S_alg_N_grad_probe": float(grad_count),
+        "S_alg_N_metric_probe": float(metric_count),
+        "S_alg_N_H_refit_eval": float(n_h_refit),
+        "S_alg_N_other_quantum": 0.0,
+        "algorithmic_measurement_work_N_H_outer_eval": float(n_h_outer),
+        "algorithmic_measurement_work_N_grad_probe": float(grad_count),
+        "algorithmic_measurement_work_N_metric_probe": float(metric_count),
+        "algorithmic_measurement_work_N_H_refit_eval": float(n_h_refit),
+        "algorithmic_measurement_work_N_other_quantum": 0.0,
+        "S_norm": s_alg,
+        "S_norm_N_H_outer_eval": float(n_h_outer),
+        "S_norm_N_grad": float(grad_count),
+        "S_norm_N_metric": float(metric_count),
+        "S_norm_N_H_refit_eval": float(n_h_refit),
+        "S_norm_N_H_eval": float(n_h_outer),
+        "S_norm_N_refit_eval": float(n_h_refit),
+        "S_norm_N_other_quantum": 0.0,
+        "N_H_outer_eval": float(n_h_outer),
+        "N_grad": float(grad_count),
+        "N_metric": float(metric_count),
+        "N_H_refit_eval": float(n_h_refit),
+        "N_other_quantum": 0.0,
+        "N_metric_selector_probe": float(selector_metric),
+        "N_metric_qngd_refit_probe": float(qngd_refit_metric),
+        "N_metric_position_trial_probe": float(position_metric),
+        "N_metric_residual_probe": float(residual_metric),
+        "N_metric_split_status": split_status,
+        "metric_fraction": float(metric_count / s_alg) if s_alg > 0.0 else 0.0,
+        "table_i_measurement_event_ledger": {
+            "schema": TABLE_I_EVENT_LEDGER_SCHEMA,
+            "status": "ok",
+            "source_kind": "exact_bench_native_component_fields_v1",
+            "component_totals": components,
+            "component_sources": component_sources,
+            "metric_split_totals": {
+                "N_metric_selector_probe": float(selector_metric),
+                "N_metric_qngd_refit_probe": float(qngd_refit_metric),
+                "N_metric_position_trial_probe": float(position_metric),
+                "N_metric_residual_probe": float(residual_metric),
+                "status": split_status,
+            },
+            "event_count_convention": "fresh_measurement_bearing_estimator_or_probe_events",
+            "cache_policy": "no_cache_reuse_in_current_exact_bench_replay",
+            "measurement_model_id": "noiseless_estimator_schedule_count_v1",
+            "N_other_quantum": 0.0,
+        },
+    }
+
+
+
+def _float_or_none(value: Any) -> float | None:
+    if value in {None, ""}:
+        return None
+    try:
+        out = float(value)
+    except Exception:
+        return None
+    if not math.isfinite(out) or out <= 0.0:
+        return None
+    return float(out)
+
+
+def _normalize_first_hit_thresholds(values: Sequence[float] | str | None) -> tuple[float, ...]:
+    if values is None or values == "":
+        raw = os.environ.get(_FIRST_HIT_THRESHOLDS_ENV, "")
+        if not raw:
+            return ()
+        parts: Sequence[Any] = tuple(part.strip() for part in raw.split(",") if part.strip())
+    elif isinstance(values, str):
+        parts = tuple(part.strip() for part in values.split(",") if part.strip())
+    else:
+        parts = tuple(values)
+    thresholds = sorted({float(x) for x in parts if _float_or_none(x) is not None}, reverse=True)
+    return tuple(thresholds)
+
+
+def _normalize_energy_stop_target(value: float | str | None) -> float | None:
+    explicit = _float_or_none(value)
+    if explicit is not None:
+        return explicit
+    return _float_or_none(os.environ.get(_ENERGY_STOP_TARGET_ENV))
+
+
+def _first_hit_key(threshold: float) -> str:
+    # 1e-06 -> 1e_6, 1e-08 -> 1e_8 for stable JSON field names.
+    text = f"{float(threshold):.0e}".replace("-0", "-").replace("-", "_")
+    return f"first_hit_{text}"
+
+
+def _first_hit_record(
+    *,
+    threshold: float,
+    iteration: int,
+    energy: float,
+    exact_energy: float,
+    selected: Sequence[_PoolCandidate],
+    selected_batches: Sequence[Sequence[_PoolCandidate]],
+    config: _VariantConfig,
+    hamiltonian_pauli_term_count: int,
+    pool_term_count: int,
+    nfev_total: int,
+    gradient_scan_count: int,
+    gradient_probe_count: int,
+    metric_probe_count: int,
+    metric_selector_probe_count: int = 0,
+    metric_qngd_refit_probe_count: int = 0,
+    metric_position_trial_probe_count: int = 0,
+    shots_per_pauli_term_proxy: int,
+) -> dict[str, Any]:
+    compiled_stats = _compiled_proxy_stats(
+        selected,
+        selected_batches=selected_batches if config.variant == "tetris" else None,
+    )
+    shot_proxy = _shot_proxy_fields(
+        hamiltonian_pauli_term_count=hamiltonian_pauli_term_count,
+        pool_term_count=pool_term_count,
+        energy_eval_count=max(1, int(nfev_total)),
+        gradient_scan_count=gradient_scan_count,
+        gradient_operator_probe_count=gradient_probe_count,
+        metric_operator_probe_count=metric_probe_count,
+        shots_per_pauli_term_proxy=int(shots_per_pauli_term_proxy),
+    )
+    component_fields = _measurement_component_fields(
+        selected_operator_count=len(selected),
+        energy_eval_count=max(1, int(nfev_total)),
+        gradient_operator_probe_count=gradient_probe_count,
+        metric_operator_probe_count=metric_probe_count,
+        metric_selector_probe_count=metric_selector_probe_count,
+        metric_qngd_refit_probe_count=metric_qngd_refit_probe_count,
+        metric_position_trial_probe_count=metric_position_trial_probe_count,
+    )
+    abs_delta = abs(float(energy) - float(exact_energy))
+    return {
+        "threshold_abs_delta_e": float(threshold),
+        "source": "native_adaptive_iteration",
+        "first_hit_semantics": "native_first_crossing_after_adapt_iteration",
+        "iteration": int(iteration),
+        "energy": float(energy),
+        "exact_energy": float(exact_energy),
+        "delta_E_abs": float(abs_delta),
+        "abs_delta_e": float(abs_delta),
+        "num_parameters": int(len(selected)),
+        "selected_operator_count": int(len(selected)),
+        "selected_operators": [str(candidate.label) for candidate in selected],
+        **compiled_stats,
+        **shot_proxy,
+        **component_fields,
+    }
 
 def _sector_or_unavailable(context: ResolvedProblemContext, psi: np.ndarray | None) -> dict[str, Any]:
     if psi is None:
@@ -1683,13 +2306,30 @@ def _run_impl(
     max_tetris_batch_size: int = _DEFAULT_MAX_TETRIS_BATCH_SIZE,
     seed: int = 42,
     shots_per_pauli_term_proxy: int = _DEFAULT_SHOTS_PER_PAULI_TERM_PROXY,
+    energy_stop_target: float | None = None,
+    first_hit_thresholds: Sequence[float] | str | None = None,
+    benchmark_decision_noise_config: BenchmarkDecisionNoiseConfig | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     family_key = str(family).strip()
     case_key = str(case_id).strip()
     config = _get_config(algorithm_id)
+    decision_noise_config = coerce_benchmark_decision_noise_config(
+        benchmark_decision_noise_config,
+        family=family_key,
+        case_id=case_key,
+        algorithm_id=config.algorithm_id,
+    )
+    decision_noise_recorder = BenchmarkDecisionNoiseRecorder(
+        decision_noise_config,
+        base_scope={"family": family_key, "case_id": case_key, "algorithm_id": config.algorithm_id},
+    )
     output = Path(output_dir)
     started_utc = _utc_now()
     t0 = time.perf_counter()
+    benchmark_energy_stop_target = _normalize_energy_stop_target(energy_stop_target)
+    benchmark_first_hit_thresholds = _normalize_first_hit_thresholds(first_hit_thresholds)
+    first_hits: dict[float, dict[str, Any]] = {}
+    first_hit_candidates: list[dict[str, Any]] = []
 
     spec = _spec_by_case_id(family_key, case_key, config.algorithm_id)
     minimize_fn = None
@@ -1716,7 +2356,7 @@ def _run_impl(
         guard = {
             "resource_guard": True,
             "resource_guard_kind": "generic_adapt_variant_qubit_cap",
-            "reason": "Generic statevector ADAPT variant first-slice qubit count exceeds cap",
+            "reason": "Generic statevector ADAPT variant canonical case qubit count exceeds cap",
             "num_qubits": num_qubits,
             "qubit_cap": _QUBIT_CAP,
             "pool_term_count": 0,
@@ -1793,6 +2433,9 @@ def _run_impl(
     gradient_scan_count = 0
     gradient_probe_count = 0
     metric_probe_count = 0
+    metric_selector_probe_count = 0
+    metric_qngd_refit_probe_count = 0
+    metric_position_trial_probe_count = 0
     nfev_total = 0
     nit_total = 0
     optimizer_messages: list[str] = []
@@ -1818,17 +2461,31 @@ def _run_impl(
             selected_labels=selected_labels,
             previous_selected_label=(selected[-1].label if selected else None),
             metric_floor=float(metric_floor),
+            decision_noise_recorder=decision_noise_recorder,
+            adapt_iteration=int(iteration),
         )
         gradient_scan_count += 1
         gradient_probe_count += len(scored)
-        if _is_geo_config(config):
-            metric_probe_count += int(len(scored) * (len(scored) + 1) // 2)
+        selector_metric_probe_count = (
+            int(len(scored) * (len(scored) + 1) // 2) if _is_geo_config(config) else 0
+        )
+        if selector_metric_probe_count:
+            metric_probe_count += selector_metric_probe_count
+            metric_selector_probe_count += selector_metric_probe_count
         if scored:
             last_scored_top = scored[0]
         max_abs_gradient = max((float(row["abs_gradient"]) for row in scored), default=0.0)
+        max_abs_gradient_decision = max(
+            (float(row.get("abs_gradient_decision", row.get("abs_gradient", 0.0))) for row in scored),
+            default=0.0,
+        )
         best_score = float(scored[0]["selector_score"]) if scored else 0.0
+        best_score_decision = float(scored[0].get("selector_score_decision", best_score)) if scored else 0.0
         geo_natural_step_fs_norm = (
             None if not scored else scored[0].get("geo_natural_step_fs_norm")
+        )
+        geo_natural_step_fs_norm_decision = (
+            None if not scored else scored[0].get("geo_natural_step_fs_norm_decision", geo_natural_step_fs_norm)
         )
         batch = _select_batch(
             config=config,
@@ -1841,11 +2498,11 @@ def _run_impl(
             energy = float(energy_current)
             break
         if config.stop_rule == "geo_natural_gradient_norm":
-            if float(geo_natural_step_fs_norm or 0.0) < float(gradient_threshold):
+            if float(geo_natural_step_fs_norm_decision or 0.0) < float(gradient_threshold):
                 stop_reason = "geo_natural_gradient_norm_threshold"
                 energy = float(energy_current)
                 break
-        elif max_abs_gradient < float(gradient_threshold):
+        elif max_abs_gradient_decision < float(gradient_threshold):
             stop_reason = "gradient_threshold"
             energy = float(energy_current)
             break
@@ -1857,11 +2514,12 @@ def _run_impl(
         new_candidates = [by_label[str(row["label"])] for row in batch]
         position_policy = str(config.position_policy)
         position_trials: list[dict[str, Any]] = []
+        qngd_metric_event_blocks: list[dict[str, Any]] = []
         inserted_position: int | None = None
 
         if position_policy == "best_insert_refit" and len(new_candidates) == 1:
             candidate = new_candidates[0]
-            best_payload: tuple[float, int, list[_PoolCandidate], np.ndarray, dict[str, Any]] | None = None
+            best_payload: tuple[float, float, int, list[_PoolCandidate], np.ndarray, dict[str, Any]] | None = None
             aggregate_nfev = 0
             aggregate_nit = 0
             aggregate_metric_probes = 0
@@ -1879,6 +2537,14 @@ def _run_impl(
                         pauli_action_cache=pauli_action_cache,
                         optimizer_maxiter=int(optimizer_maxiter),
                         metric_floor=float(metric_floor),
+                        spsa_seed=int(seed) + 104729 * (int(iteration) + 1) + 1009 * (int(pos) + 1),
+                        decision_noise_recorder=decision_noise_recorder,
+                        decision_scope={
+                            "adapt_iteration": int(iteration),
+                            "position_trial": int(pos),
+                            "selected_operator_count": int(len(positioned_selected)),
+                            "selected_labels": tuple(str(item.label) for item in positioned_selected),
+                        },
                     )
                 else:
                     trial_theta, trial_energy, trial_info = _optimize_selected(
@@ -1889,34 +2555,101 @@ def _run_impl(
                         h_compiled=h_compiled,
                         pauli_action_cache=pauli_action_cache,
                         optimizer_maxiter=int(optimizer_maxiter),
+                        decision_noise_recorder=decision_noise_recorder,
+                        decision_scope={
+                            "adapt_iteration": int(iteration),
+                            "position_trial": int(pos),
+                            "selected_operator_count": int(len(positioned_selected)),
+                            "selected_labels": tuple(str(item.label) for item in positioned_selected),
+                        },
                     )
                 aggregate_nfev += int(trial_info.get("nfev") or 0)
                 if trial_info.get("nit") is not None:
                     aggregate_nit += int(trial_info.get("nit") or 0)
                 aggregate_metric_probes += int(trial_info.get("qngd_metric_operator_probe_count_total") or 0)
+                trial_metric_eval_count = int(trial_info.get("qngd_metric_eval_count") or 0)
+                trial_metric_probe_count = int(trial_info.get("qngd_metric_operator_probe_count_total") or 0)
+                trial_decision_energy = _decision_value(
+                    decision_noise_recorder,
+                    float(trial_energy),
+                    surface="adapt_pos_geo_position_trial_energy",
+                    value_kind="energy",
+                    phase="position_trial_selection",
+                    extra_scope={
+                        "adapt_iteration": int(iteration),
+                        "position": int(pos),
+                        "candidate_label": str(candidate.label),
+                        "selected_operator_count": int(len(positioned_selected)),
+                        "selected_labels": tuple(str(item.label) for item in positioned_selected),
+                    },
+                )
                 trial_record = {
                     "position": int(pos),
                     "energy": float(trial_energy),
+                    "energy_exact": float(trial_energy),
                     "success": bool(trial_info.get("success", False)),
                     "message": str(trial_info.get("message", "")),
                     "nfev": int(trial_info.get("nfev") or 0),
                     "nit": trial_info.get("nit"),
+                    "optimizer": str(trial_info.get("optimizer", "")),
+                    "qngd_metric_eval_count": trial_metric_eval_count,
+                    "qngd_metric_operator_probe_count_total": trial_metric_probe_count,
+                    "qngd_fallback_optimizer": trial_info.get("qngd_fallback_optimizer"),
+                    "qngd_spsa_polish_attempted": trial_info.get("qngd_spsa_polish_attempted"),
+                    "qngd_spsa_polish_success": trial_info.get("qngd_spsa_polish_success"),
+                    "qngd_bfgs_polish_attempted": trial_info.get("qngd_bfgs_polish_attempted"),
                 }
+                if bool(decision_noise_config.enabled):
+                    trial_record["energy_decision"] = float(trial_decision_energy)
+                    trial_record["position_trial_decision_surface"] = "adapt_pos_geo_position_trial_energy"
                 position_trials.append(trial_record)
-                if best_payload is None or float(trial_energy) < best_payload[0]:
-                    best_payload = (float(trial_energy), int(pos), positioned_selected, np.asarray(trial_theta, dtype=float), dict(trial_info))
+                if config.optimizer_kind == "geo_qngd":
+                    qngd_metric_event_blocks.append(
+                        {
+                            "block_kind": "pos_geo_position_trial_qngd_metric",
+                            "position": int(pos),
+                            "selected_labels": [str(item.label) for item in positioned_selected],
+                            "parameter_count": int(len(positioned_selected)),
+                            "metric_eval_count": trial_metric_eval_count,
+                            "metric_operator_probe_count": trial_metric_probe_count,
+                            "metric_pair_count_per_eval": int(
+                                len(positioned_selected) * (len(positioned_selected) + 1) // 2
+                            ),
+                        }
+                    )
+                if best_payload is None or float(trial_decision_energy) < best_payload[0]:
+                    best_payload = (
+                        float(trial_decision_energy),
+                        float(trial_energy),
+                        int(pos),
+                        positioned_selected,
+                        np.asarray(trial_theta, dtype=float),
+                        dict(trial_info),
+                    )
             if best_payload is None:  # pragma: no cover - defensive guard
                 stop_reason = "pos_geo_no_position_trial"
                 energy = float(energy_current)
                 break
-            energy, inserted_position, selected, theta, opt_info = best_payload
+            selected_position_decision_energy, energy, inserted_position, selected, theta, opt_info = best_payload
             opt_info = dict(opt_info)
             opt_info["nfev"] = int(aggregate_nfev)
             opt_info["nit"] = int(aggregate_nit)
             if config.optimizer_kind == "geo_qngd":
                 opt_info["qngd_metric_operator_probe_count_total"] = int(aggregate_metric_probes)
+                metric_position_trial_probe_count += int(aggregate_metric_probes)
             opt_info["position_trial_count"] = int(len(position_trials))
             opt_info["selected_insertion_position"] = int(inserted_position)
+            opt_info["selected_position_exact_energy"] = float(energy)
+            opt_info["selected_position_decision_energy"] = float(selected_position_decision_energy)
+            opt_info["pos_geo_position_trial_spsa_attempt_count"] = sum(
+                1 for trial in position_trials if bool(trial.get("qngd_spsa_polish_attempted"))
+            )
+            opt_info["pos_geo_position_trial_spsa_success_count"] = sum(
+                1 for trial in position_trials if bool(trial.get("qngd_spsa_polish_success"))
+            )
+            opt_info["pos_geo_position_trial_bfgs_attempt_count"] = sum(
+                1 for trial in position_trials if bool(trial.get("qngd_bfgs_polish_attempted"))
+            )
             selected_labels.add(candidate.label)
             selected_batches.append([candidate])
         else:
@@ -1934,6 +2667,13 @@ def _run_impl(
                     pauli_action_cache=pauli_action_cache,
                     optimizer_maxiter=int(optimizer_maxiter),
                     metric_floor=float(metric_floor),
+                    spsa_seed=int(seed) + 104729 * (int(iteration) + 1),
+                    decision_noise_recorder=decision_noise_recorder,
+                    decision_scope={
+                        "adapt_iteration": int(iteration),
+                        "selected_operator_count": int(len(selected)),
+                        "selected_labels": tuple(str(item.label) for item in selected),
+                    },
                 )
             else:
                 theta, energy, opt_info = _optimize_selected(
@@ -1944,6 +2684,28 @@ def _run_impl(
                     h_compiled=h_compiled,
                     pauli_action_cache=pauli_action_cache,
                     optimizer_maxiter=int(optimizer_maxiter),
+                    decision_noise_recorder=decision_noise_recorder,
+                    decision_scope={
+                        "adapt_iteration": int(iteration),
+                        "selected_operator_count": int(len(selected)),
+                        "selected_labels": tuple(str(item.label) for item in selected),
+                    },
+                )
+            if config.optimizer_kind == "geo_qngd":
+                qngd_metric_event_blocks.append(
+                    {
+                        "block_kind": "geo_qngd_refit_metric",
+                        "selected_labels": [str(item.label) for item in selected],
+                        "parameter_count": int(len(selected)),
+                        "metric_eval_count": int(opt_info.get("qngd_metric_eval_count") or 0),
+                        "metric_operator_probe_count": int(
+                            opt_info.get("qngd_metric_operator_probe_count_total") or 0
+                        ),
+                        "metric_pair_count_per_eval": int(len(selected) * (len(selected) + 1) // 2),
+                    }
+                )
+                metric_qngd_refit_probe_count += int(
+                    opt_info.get("qngd_metric_operator_probe_count_total") or 0
                 )
 
         nfev_total += int(opt_info.get("nfev") or 0)
@@ -1955,6 +2717,7 @@ def _run_impl(
         optimizer_messages.append(str(opt_info.get("message", "")))
         optimizer_info_last = dict(opt_info)
         optimizer_label = str(opt_info.get("optimizer") or "scipy.optimize.minimize:BFGS")
+        selector_metric_candidate_labels = [str(row["label"]) for row in scored] if _is_geo_config(config) else []
         adapt_history.append(
             {
                 "iteration": int(iteration),
@@ -1966,10 +2729,13 @@ def _run_impl(
                 "selected_batch_labels": [str(row["label"]) for row in batch],
                 "selected_batch_supports": [list(row.get("support", [])) for row in batch],
                 "candidate_count_scored": int(len(scored)),
+                "selector_metric_candidate_labels": selector_metric_candidate_labels,
+                "selector_metric_probe_count": selector_metric_probe_count,
                 "position_policy": position_policy,
                 "selected_insertion_position": inserted_position,
                 "position_trial_count": int(len(position_trials)),
                 "position_trials": position_trials[: min(10, len(position_trials))],
+                "qngd_metric_event_blocks": qngd_metric_event_blocks,
                 "optimizer": optimizer_label,
                 "geo_stop_rule": _GEO_STOP_RULE if config.stop_rule == "geo_natural_gradient_norm" else "raw_gradient",
                 "raw_gradient_used_for_stop": bool(config.stop_rule == "raw_gradient"),
@@ -1982,9 +2748,48 @@ def _run_impl(
                 "qngd_energy_decrease_total": opt_info.get("qngd_energy_decrease_total"),
                 "qngd_metric_eval_count": opt_info.get("qngd_metric_eval_count"),
                 "qngd_metric_operator_probe_count_total": opt_info.get("qngd_metric_operator_probe_count_total"),
+                "qngd_fallback_optimizer": opt_info.get("qngd_fallback_optimizer"),
+                "qngd_spsa_polish_attempted": opt_info.get("qngd_spsa_polish_attempted"),
+                "qngd_spsa_polish_success": opt_info.get("qngd_spsa_polish_success"),
+                "qngd_spsa_polish_nfev": opt_info.get("qngd_spsa_polish_nfev"),
+                "qngd_spsa_polish_nit": opt_info.get("qngd_spsa_polish_nit"),
+                "qngd_bfgs_polish_attempted": opt_info.get("qngd_bfgs_polish_attempted"),
+                "pos_geo_position_trial_spsa_attempt_count": opt_info.get("pos_geo_position_trial_spsa_attempt_count"),
+                "pos_geo_position_trial_spsa_success_count": opt_info.get("pos_geo_position_trial_spsa_success_count"),
+                "pos_geo_position_trial_bfgs_attempt_count": opt_info.get("pos_geo_position_trial_bfgs_attempt_count"),
                 "top_candidates": list(scored[: min(5, len(scored))]),
             }
         )
+        if bool(decision_noise_config.enabled) and adapt_history:
+            decision_history_fields = {
+                "max_abs_gradient_decision": float(max_abs_gradient_decision),
+                "best_selector_score_decision": float(best_score_decision),
+                "geo_natural_step_fs_norm_decision": geo_natural_step_fs_norm_decision,
+                "optimizer_decision_energy": opt_info.get("optimizer_decision_energy"),
+                "optimizer_exact_energy": opt_info.get("optimizer_exact_energy"),
+                "optimizer_decision_surface": opt_info.get("optimizer_decision_surface"),
+                "selected_position_exact_energy": opt_info.get("selected_position_exact_energy"),
+                "selected_position_decision_energy": opt_info.get("selected_position_decision_energy"),
+            }
+            adapt_history[-1].update(
+                {key: value for key, value in decision_history_fields.items() if value is not None}
+            )
+        first_hit_candidates.append(
+            {
+                "iteration": int(iteration),
+                "energy": float(energy),
+                "selected": list(selected),
+                "selected_batches": [list(batch_items) for batch_items in selected_batches],
+                "nfev_total": int(nfev_total),
+                "gradient_scan_count": int(gradient_scan_count),
+                "gradient_probe_count": int(gradient_probe_count),
+                "metric_probe_count": int(metric_probe_count),
+                "metric_selector_probe_count": int(metric_selector_probe_count),
+                "metric_qngd_refit_probe_count": int(metric_qngd_refit_probe_count),
+                "metric_position_trial_probe_count": int(metric_position_trial_probe_count),
+            }
+        )
+
         if config.optimizer_kind == "geo_qngd" and not bool(opt_info.get("success", False)):
             stop_reason = "qngd_optimizer_failed"
             break
@@ -2005,6 +2810,35 @@ def _run_impl(
         nfev_total = 1
     exact_energy = _safe_exact_energy(context)
     abs_delta = None if exact_energy is None else abs(float(energy) - float(exact_energy))
+    if exact_energy is not None:
+        for candidate in first_hit_candidates:
+            iteration_index = int(candidate["iteration"])
+            abs_delta_after = abs(float(candidate["energy"]) - float(exact_energy))
+            if 0 <= iteration_index < len(adapt_history):
+                adapt_history[iteration_index]["delta_E_abs_after"] = float(abs_delta_after)
+                adapt_history[iteration_index]["abs_delta_e_after"] = float(abs_delta_after)
+            for threshold in benchmark_first_hit_thresholds:
+                threshold_value = float(threshold)
+                if threshold_value not in first_hits and abs_delta_after <= threshold_value:
+                    first_hits[threshold_value] = _first_hit_record(
+                        threshold=threshold_value,
+                        iteration=iteration_index,
+                        energy=float(candidate["energy"]),
+                        exact_energy=float(exact_energy),
+                        selected=candidate["selected"],
+                        selected_batches=candidate["selected_batches"],
+                        config=config,
+                        hamiltonian_pauli_term_count=hamiltonian_pauli_term_count,
+                        pool_term_count=len(pool),
+                        nfev_total=int(candidate["nfev_total"]),
+                        gradient_scan_count=int(candidate["gradient_scan_count"]),
+                        gradient_probe_count=int(candidate["gradient_probe_count"]),
+                        metric_probe_count=int(candidate["metric_probe_count"]),
+                        metric_selector_probe_count=int(candidate["metric_selector_probe_count"]),
+                        metric_qngd_refit_probe_count=int(candidate["metric_qngd_refit_probe_count"]),
+                        metric_position_trial_probe_count=int(candidate["metric_position_trial_probe_count"]),
+                        shots_per_pauli_term_proxy=int(shots_per_pauli_term_proxy),
+                    )
     sector = _sector_or_unavailable(context, psi_final)
     shot_proxy = _shot_proxy_fields(
         hamiltonian_pauli_term_count=hamiltonian_pauli_term_count,
@@ -2015,6 +2849,15 @@ def _run_impl(
         metric_operator_probe_count=metric_probe_count,
         shots_per_pauli_term_proxy=int(shots_per_pauli_term_proxy),
     )
+    component_fields = _measurement_component_fields(
+        selected_operator_count=len(selected),
+        energy_eval_count=nfev_total,
+        gradient_operator_probe_count=gradient_probe_count,
+        metric_operator_probe_count=metric_probe_count,
+        metric_selector_probe_count=metric_selector_probe_count,
+        metric_qngd_refit_probe_count=metric_qngd_refit_probe_count,
+        metric_position_trial_probe_count=metric_position_trial_probe_count,
+    )
     compiled_stats = _compiled_proxy_stats(
         selected, selected_batches=selected_batches if config.variant == "tetris" else None
     )
@@ -2022,6 +2865,15 @@ def _run_impl(
     last_geo_top: Mapping[str, Any] | None = last_scored_top if _is_geo_config(config) else None
     walltime = float(time.perf_counter() - t0)
     finished_utc = _utc_now()
+    decision_noise_metadata = None
+    if bool(decision_noise_config.enabled):
+        decision_noise_metadata = copy_decision_noise_metadata(
+            decision_noise_recorder.summary(
+                status="ok",
+                supported=True,
+                extra={"runner": "generic_static_adapt_variants"},
+            )
+        )
 
     row = _base_row(
         family=family_key,
@@ -2065,6 +2917,18 @@ def _run_impl(
             "adapt_final_max_gradient": (
                 None if not adapt_history else float(adapt_history[-1].get("max_abs_gradient", 0.0))
             ),
+            "benchmark_energy_stop_target": benchmark_energy_stop_target,
+            "benchmark_energy_stop_target_decision_usage": (
+                "not_used_for_adapt_control_exact_reference_deferred"
+                if benchmark_energy_stop_target is not None
+                else None
+            ),
+            "benchmark_first_hit_thresholds": [float(x) for x in benchmark_first_hit_thresholds],
+            "benchmark_first_hits": {f"{float(k):.0e}": v for k, v in sorted(first_hits.items())},
+            "first_hit_1e6": first_hits.get(1e-6),
+            "first_hit_1e8": first_hits.get(1e-8),
+            "first_hit_abs_delta_e_le_1e_6": first_hits.get(1e-6),
+            "first_hit_abs_delta_e_le_1e_8": first_hits.get(1e-8),
             "optimizer": (
                 str(optimizer_info_last.get("optimizer"))
                 if optimizer_info_last.get("optimizer")
@@ -2075,6 +2939,12 @@ def _run_impl(
             "optimizer_maxiter": int(optimizer_maxiter),
             "optimizer_success_all": bool(optimizer_success_all),
             "optimizer_messages": optimizer_messages,
+            "optimizer_decision_energy": optimizer_info_last.get("optimizer_decision_energy"),
+            "optimizer_reported_energy": optimizer_info_last.get("optimizer_reported_energy"),
+            "optimizer_exact_energy": optimizer_info_last.get("optimizer_exact_energy"),
+            "optimizer_decision_surface": optimizer_info_last.get("optimizer_decision_surface"),
+            "selected_position_exact_energy": optimizer_info_last.get("selected_position_exact_energy"),
+            "selected_position_decision_energy": optimizer_info_last.get("selected_position_decision_energy"),
             "gradient_threshold": float(gradient_threshold),
             "metric_floor": float(metric_floor) if _is_geo_config(config) else None,
             "geo_metric_floor": float(metric_floor) if _is_geo_config(config) else None,
@@ -2111,6 +2981,17 @@ def _run_impl(
             "qngd_energy_decrease_total": optimizer_info_last.get("qngd_energy_decrease_total"),
             "qngd_metric_eval_count": optimizer_info_last.get("qngd_metric_eval_count"),
             "qngd_metric_operator_probe_count_total": optimizer_info_last.get("qngd_metric_operator_probe_count_total"),
+            "qngd_fallback_optimizer": optimizer_info_last.get("qngd_fallback_optimizer"),
+            "qngd_spsa_polish_attempted": optimizer_info_last.get("qngd_spsa_polish_attempted"),
+            "qngd_spsa_polish_success": optimizer_info_last.get("qngd_spsa_polish_success"),
+            "qngd_spsa_polish_message": optimizer_info_last.get("qngd_spsa_polish_message"),
+            "qngd_spsa_polish_seed": optimizer_info_last.get("qngd_spsa_polish_seed"),
+            "qngd_spsa_polish_nfev": optimizer_info_last.get("qngd_spsa_polish_nfev"),
+            "qngd_spsa_polish_nit": optimizer_info_last.get("qngd_spsa_polish_nit"),
+            "qngd_spsa_polish_accepted_step_count": optimizer_info_last.get("qngd_spsa_polish_accepted_step_count"),
+            "qngd_spsa_polish_energy_before": optimizer_info_last.get("qngd_spsa_polish_energy_before"),
+            "qngd_spsa_polish_energy_after": optimizer_info_last.get("qngd_spsa_polish_energy_after"),
+            "qngd_spsa_polish_energy_decrease_total": optimizer_info_last.get("qngd_spsa_polish_energy_decrease_total"),
             "qngd_bfgs_polish_attempted": optimizer_info_last.get("qngd_bfgs_polish_attempted"),
             "qngd_bfgs_polish_success": optimizer_info_last.get("qngd_bfgs_polish_success"),
             "qngd_bfgs_polish_message": optimizer_info_last.get("qngd_bfgs_polish_message"),
@@ -2118,6 +2999,9 @@ def _run_impl(
             "qngd_bfgs_polish_nit": optimizer_info_last.get("qngd_bfgs_polish_nit"),
             "qngd_bfgs_polish_energy_before": optimizer_info_last.get("qngd_bfgs_polish_energy_before"),
             "qngd_bfgs_polish_energy_after": optimizer_info_last.get("qngd_bfgs_polish_energy_after"),
+            "pos_geo_position_trial_spsa_attempt_count": optimizer_info_last.get("pos_geo_position_trial_spsa_attempt_count"),
+            "pos_geo_position_trial_spsa_success_count": optimizer_info_last.get("pos_geo_position_trial_spsa_success_count"),
+            "pos_geo_position_trial_bfgs_attempt_count": optimizer_info_last.get("pos_geo_position_trial_bfgs_attempt_count"),
             "tetris_batch_sizes": [int(entry["batch_size"]) for entry in adapt_history] if config.variant == "tetris" else [],
             "tetris_compatibility_rule": _TETRIS_COMPATIBILITY_RULE if config.variant == "tetris" else None,
             "max_tetris_batch_size": int(max_tetris_batch_size) if config.variant == "tetris" else None,
@@ -2127,6 +3011,7 @@ def _run_impl(
             "runtime_s": walltime,
             **compiled_stats,
             **shot_proxy,
+            **component_fields,
             "sector_probability": sector.get("sector_probability"),
             "sector_leak_probability": sector.get("sector_leak_probability"),
             "sector_leak_flag": sector.get("sector_leak_flag"),
@@ -2140,6 +3025,13 @@ def _run_impl(
             "theta": theta.tolist(),
         }
     )
+    if decision_noise_metadata is not None:
+        row.update(
+            {
+                "benchmark_decision_noise_status": "ok",
+                "benchmark_decision_noise": copy_decision_noise_metadata(decision_noise_metadata),
+            }
+        )
     payload_status = "completed"
     if config.optimizer_kind == "geo_qngd" and not bool(optimizer_success_all):
         row["status"] = "quality_nonpassing"
@@ -2153,7 +3045,7 @@ def _run_impl(
         "method_id": config.algorithm_id,
         "status": payload_status,
         "runner": "pipelines.exact_bench.generic_static_adapt_variants.run_generic_static_adapt_variant_single",
-        "table_i": {"tex_label": "tab:benchmark_suite", "first_slice": True, "sweep_complete": False},
+        "table_i": {"tex_label": "tab:benchmark_suite", "table_i_canonical_suite": True, "first_slice": False, "sweep_complete": False},
         "guardrails": _guardrails(config, exact_reference_usage="reporting_only_after_optimization"),
         "spec": _spec_metadata(spec),
         "result": row,
@@ -2161,6 +3053,13 @@ def _run_impl(
         "started_utc": started_utc,
         "finished_utc": finished_utc,
     }
+    if decision_noise_metadata is not None:
+        payload.update(
+            {
+                "benchmark_decision_noise_status": "ok",
+                "benchmark_decision_noise": copy_decision_noise_metadata(decision_noise_metadata),
+            }
+        )
     return _write_artifacts(output, payload, [row])
 
 
@@ -2177,6 +3076,9 @@ def run_generic_static_adapt_variant_single(
     max_tetris_batch_size: int = _DEFAULT_MAX_TETRIS_BATCH_SIZE,
     seed: int = 42,
     shots_per_pauli_term_proxy: int = _DEFAULT_SHOTS_PER_PAULI_TERM_PROXY,
+    energy_stop_target: float | None = None,
+    first_hit_thresholds: Sequence[float] | str | None = None,
+    benchmark_decision_noise_config: BenchmarkDecisionNoiseConfig | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one generic statevector ADAPT variant row and always emit artifacts."""
     started_utc = _utc_now()
@@ -2194,6 +3096,9 @@ def run_generic_static_adapt_variant_single(
             max_tetris_batch_size=max_tetris_batch_size,
             seed=seed,
             shots_per_pauli_term_proxy=shots_per_pauli_term_proxy,
+            energy_stop_target=energy_stop_target,
+            first_hit_thresholds=first_hit_thresholds,
+            benchmark_decision_noise_config=benchmark_decision_noise_config,
         )
     except ImportError as exc:
         return _skip_payload(
@@ -2222,6 +3127,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "STATIC_GEO_QEB_ADAPT_VQE",
     "STATIC_GEO_QUBIT_ADAPT_VQE",
+    "STATIC_FULL_META_APPEND_ADAPT_VQE",
     "STATIC_POS_GEO_ADAPT_VQE",
     "STATIC_QUBIT_QEB_ADAPT_VQE",
     "STATIC_TETRIS_QUBIT_ADAPT_VQE",

@@ -3,8 +3,9 @@
 
 Table I in ``MATH/paper_details/main_condensed`` is the manuscript-facing
 static Pareto suite for currently honest exact-bench rows: hardware-efficient
-VQE, family-informed fixed VQE, Qiskit AdaptVQE append-only ADAPT, benchmark-local Qubit/QEB-ADAPT,
-TETRIS, the full-meta Geo-style metric row, full-meta Pos-Geo-ADAPT, and SNAKE.  CEO-style/public-code competitors must be supplied
+VQE, family-informed fixed VQE, a benchmark-local full_meta append-only ADAPT comparator,
+benchmark-local Qubit/QEB-ADAPT, TETRIS, full-meta Pos-Geo-ADAPT, and SNAKE.  The Qiskit
+AdaptVQE row is retained as an explicit nondefault reference/parity target.  CEO-style/public-code competitors must be supplied
 by benchmark-local library/public-code adapters, not by Phase3-emulated policy
 toggles.  This module is deliberately manifest-only glue;
 individual row execution still routes through ``generic_static_benchmark`` so the
@@ -20,16 +21,16 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from pipelines.exact_bench.generic_static_benchmark import build_static_jobs
+from pipelines.exact_bench.table_i_canonical_cases import table_i_canonical_families, table_i_suite_profile
 from pipelines.reporting.benchmark_manifest import BenchmarkJob, write_manifest_bundle
 from pipelines.static_adapt.builders.problem_registry import available_problem_keys
 
 TABLE_I_STATIC_ALGORITHM_IDS: tuple[str, ...] = (
     "static_hea_qiskit_vqe",
     "static_family_informed_vqe",
-    "static_qiskit_adapt_vqe",
+    "static_full_meta_append_adapt_vqe",
     "static_qubit_qeb_adapt_vqe",
     "static_tetris_qubit_adapt_vqe",
-    "static_geo_qubit_adapt_vqe",
     "static_pos_geo_adapt_vqe",
     "static_family_native_adapt_phase3",
 )
@@ -42,14 +43,25 @@ TABLE_I_STATIC_BENCHMARK_ALGORITHM_IDS: tuple[str, ...] = tuple(
 TABLE_I_METHOD_LABELS: dict[str, str] = {
     "static_hea_qiskit_vqe": "HEA VQE",
     "static_family_informed_vqe": "family-informed VQE",
-    "static_qiskit_adapt_vqe": "append-only ADAPT",
+    "static_full_meta_append_adapt_vqe": "append-only ADAPT",
     "static_qubit_qeb_adapt_vqe": "Qubit/QEB-ADAPT-VQE",
     "static_tetris_qubit_adapt_vqe": "TETRIS-ADAPT-VQE",
-    "static_geo_qubit_adapt_vqe": "full-meta metric ADAPT (Geo-style)",
-    "static_geo_qeb_adapt_vqe": "Geo-ADAPT-VQE (QEB reference)",
     "static_pos_geo_adapt_vqe": "Pos-Geo-ADAPT-VQE",
     "static_family_native_adapt_phase3": "SNAKE",
 }
+
+TABLE_I_NONDEFAULT_METHOD_LABELS: dict[str, str] = {
+    "static_qiskit_adapt_vqe": "Qiskit AdaptVQE append-only ADAPT reference",
+    "static_geo_qubit_adapt_vqe": "legacy geometry diagnostic (removed from default Table I)",
+    "static_geo_qeb_adapt_vqe": "Geo-ADAPT-VQE (QEB reference)",
+}
+
+
+def table_i_method_label(algorithm_id: str) -> str:
+    """Return a readable Table-I/legacy label for an algorithm id."""
+    key = str(algorithm_id)
+    return TABLE_I_METHOD_LABELS.get(key, TABLE_I_NONDEFAULT_METHOD_LABELS.get(key, key))
+
 
 TABLE_I_CLASS_BY_FAMILY: dict[str, str] = {
     "hubbard": "fermionic",
@@ -57,18 +69,18 @@ TABLE_I_CLASS_BY_FAMILY: dict[str, str] = {
     "extended_hubbard": "fermionic",
     "ttprime_hubbard": "fermionic",
     "spinless_tv": "fermionic",
-    "molecular_restricted_closed_shell": "fermionic",
     "bose_hubbard": "bosonic",
     "harmonic_kerr_chain": "bosonic",
     "hh": "fermion-boson",
-    "spin_boson": "fermion-boson",
+    "spin_boson": "bosonic",
+    "molecular_vibronic_h2": "fermion-boson",
 }
 
 
 def table_i_families() -> tuple[str, ...]:
     """Return currently registered Hamiltonian families mapped into Table I."""
     registered = set(available_problem_keys())
-    return tuple(family for family in TABLE_I_CLASS_BY_FAMILY if family in registered)
+    return tuple(family for family in table_i_canonical_families() if family in registered)
 
 
 def build_table_i_static_jobs(
@@ -101,7 +113,7 @@ def summarize_table_i_jobs(jobs: Sequence[BenchmarkJob]) -> dict[str, Any]:
             job_algorithm_ids.append(job.algorithm_id)
         if job.family not in job_families:
             job_families.append(job.family)
-        method = TABLE_I_METHOD_LABELS.get(job.algorithm_id, job.algorithm_id)
+        method = table_i_method_label(job.algorithm_id)
         klass = TABLE_I_CLASS_BY_FAMILY.get(job.family, "unmapped")
         status_by_method[method][job.status] += 1
         status_by_class_method[klass][method][job.status] += 1
@@ -110,10 +122,12 @@ def summarize_table_i_jobs(jobs: Sequence[BenchmarkJob]) -> dict[str, Any]:
     return {
         "schema": "table_i_static_benchmark_summary_v1",
         "table_label": "main_condensed Table I / tab:static_claims",
+        "suite_profile": table_i_suite_profile(),
         "algorithm_ids": list(job_algorithm_ids),
         "catalog_algorithm_ids": list(TABLE_I_STATIC_ALGORITHM_IDS),
-        "method_labels": {algorithm_id: TABLE_I_METHOD_LABELS.get(algorithm_id, algorithm_id) for algorithm_id in job_algorithm_ids},
+        "method_labels": {algorithm_id: table_i_method_label(algorithm_id) for algorithm_id in job_algorithm_ids},
         "catalog_method_labels": dict(TABLE_I_METHOD_LABELS),
+        "nondefault_method_labels": dict(TABLE_I_NONDEFAULT_METHOD_LABELS),
         "families": list(job_families),
         "catalog_families": list(table_i_families()),
         "status_by_method": {method: dict(counter) for method, counter in status_by_method.items()},

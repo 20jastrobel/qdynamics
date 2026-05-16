@@ -17,7 +17,8 @@ for benchmarking the hardcoded quantum algorithms.
 | `cross_check_suite.py` | Exact benchmark matrix across ansatz/VQE modes with JSON/PDF outputs |
 | `hh_static_ground_state_benchmark.py` | Static/no-drive HH ground-state matrix runner with normalized row/proxy sidecars |
 | `generic_static_hea_qiskit_vqe.py` | First-slice Hamiltonian-generic external HEA VQE row for one feasible non-HH case per family (`hubbard_L2`, `ionic_hubbard_L2`, `extended_hubbard_L2`, `ttprime_hubbard_L2`, `spinless_tv_L2`, `spin_boson_L1`, `bose_hubbard_L2`, `harmonic_kerr_chain_L2`, and H2 `molecular_restricted_closed_shell_L2`), using optional benchmark-local Qiskit state preparation plus repo-native VQE minimization; fixed-count and truncated-boson leakage diagnostics are reporting-only after optimization |
-| `generic_static_qiskit_adapt_vqe.py` | Exact-bench-only Qiskit Algorithms AdaptVQE append-only ADAPT reference row for one generic static first-slice case per non-HH family; Hamiltonian Pauli terms become unit-coefficient operator-pool entries, exact references are reporting-only after optimization, and Phase3/SNAKE/static_adapt controller code is not called |
+| `generic_static_adapt_variants.py` | Benchmark-local statevector ADAPT comparator variants, including the default full_meta append-only ADAPT row, Qubit/QEB, TETRIS, and Geo/Pos-Geo variants with local decision-noise surfaces |
+| `generic_static_qiskit_adapt_vqe.py` | Exact-bench-only Qiskit Algorithms AdaptVQE append-only ADAPT reference/parity row for explicit nondefault runs; Hamiltonian Pauli terms become unit-coefficient operator-pool entries, exact references are reporting-only after optimization, Phase3/SNAKE/static_adapt controller code is not called, and opaque Qiskit decisions remain fail-closed for benchmark decision-noise |
 | `generic_static_ed_reference.py` | Hamiltonian-generic static ED reference row over existing `ResolvedProblemContext.exact_target.resolve_energy(...)`, with molecular dense-resource guards |
 | `qiskit_hea_adapter.py` | Lazy optional Qiskit HEA statevector adapter, isolated to exact-benchmark paths |
 | `qiskit_adaptvqe_adapter.py` | Lazy optional Qiskit/qiskit-algorithms AdaptVQE imports plus repo Pauli-polynomial conversion helpers, isolated to exact-benchmark paths |
@@ -27,7 +28,7 @@ for benchmarking the hardcoded quantum algorithms.
 | `hh_noise_robustness_seq_report.py` | Sequential HH robustness report workflow |
 | `benchmark_metrics_proxy.py` | Shared benchmark proxy metric utilities |
 | `statevector_kernels.py` | Shared statevector kernel helpers for exact-bench runners |
-| `noise_oracle_runtime.py` | Runtime/noise oracle support helpers |
+| `noise_oracle_runtime.py` | Runtime/noise oracle support helpers, including shotless `aer_density_matrix` expectation replay for benchmark-local Qiskit noise studies |
 
 Older propagator-benchmark helper scripts referenced in historical docs are not part
 of this checkout’s active `exact_bench/` surface.
