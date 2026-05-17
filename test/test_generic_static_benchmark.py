@@ -31,6 +31,12 @@ from pipelines.exact_bench.table_i_static_benchmark import (
     summarize_table_i_jobs,
 )
 from pipelines.reporting.benchmark_manifest import write_manifest_bundle
+from pipelines.static_adapt.hardware_resolution_profiles import (
+    HARDWARE_RESOLUTION_GRADIENT_PROFILE_SCHEMA,
+    HARDWARE_RESOLUTION_PROFILE_MANIFEST_SCHEMA,
+    HARDWARE_RESOLUTION_PROFILE_UNITS,
+)
+from pipelines.static_adapt.resume_scaffold import digest_jsonable, file_sha256
 from pipelines.time_dynamics.generic_dynamics_benchmark import build_dynamics_jobs
 
 
@@ -48,6 +54,34 @@ _STATIC_HEA_QISKIT_TRAIN_CASE_COUNTS = {
 
 def _table_i_executable_case_count(profile: str | None = None) -> int:
     return sum(len(case_ids) for case_ids in table_i_executable_case_ids_by_family(profile).values())
+
+
+def _write_local_fixture_hardware_resolution_profile(
+    tmp_path: Path,
+    *,
+    name: str = "unit1g_synthetic_profile",
+    hw_floor: float = 0.2,
+    drift_floor: float = 0.05,
+) -> tuple[Path, dict[str, object], dict[str, object]]:
+    selected_profile: dict[str, object] = {
+        "schema": HARDWARE_RESOLUTION_GRADIENT_PROFILE_SCHEMA,
+        "name": name,
+        "gradient_hw_floor": float(hw_floor),
+        "gradient_drift_floor": float(drift_floor),
+        "units": HARDWARE_RESOLUTION_PROFILE_UNITS,
+        "provenance": {
+            "source": "unit1g-local-synthetic-dry-run",
+            "generated_utc": "2026-05-16T00:00:00Z",
+            "calibration_semantic": "synthetic_nonphysical_test_fixture",
+        },
+    }
+    manifest: dict[str, object] = {
+        "schema": HARDWARE_RESOLUTION_PROFILE_MANIFEST_SCHEMA,
+        "profiles": {name: selected_profile},
+    }
+    path = tmp_path / "unit1g_synthetic_hardware_resolution_profiles.json"
+    path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+    return path, manifest, selected_profile
 
 
 def test_table_i_molecular_vibronic_h2_is_declared_but_deferred_at_head() -> None:
@@ -1740,6 +1774,164 @@ def test_run_single_hardware_resolution_profile_env_applies_to_phase3_policy(
     assert static.hardware_resolution_mode == "profile"
     assert static.hardware_resolution_profile_json == "calibrations/small_noise.json"
     assert static.hardware_resolution_profile_name == "small_noise_v1"
+
+
+def test_run_single_phase3_local_fixture_profile_dry_run_emits_hardware_resolution_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    profile_name = "unit1g_synthetic_profile"
+    profile_path, profile_manifest, selected_profile = _write_local_fixture_hardware_resolution_profile(
+        tmp_path,
+        name=profile_name,
+        hw_floor=0.2,
+        drift_floor=0.05,
+    )
+    env_fields = (
+        "hardware_resolution_mode",
+        "hardware_resolution_profile_json",
+        "hardware_resolution_profile_name",
+        "phase3_adapt_max_depth",
+        "phase3_adapt_maxiter",
+        "phase3_refit_maxiter",
+        "phase3_final_maxiter",
+        "phase3_adapt_spsa_eval_repeats",
+        "phase3_adapt_spsa_avg_last",
+        "phase3_oracle_gradient_mode",
+        "phase3_oracle_backend_name",
+        "phase3_oracle_use_fake_backend",
+        "phase3_oracle_shots",
+        "phase3_oracle_repeats",
+        "phase3_oracle_aggregate",
+        "phase3_oracle_seed",
+        "phase3_oracle_execution_surface",
+        "phase3_oracle_inner_objective_mode",
+        "phase3_oracle_value_noise_model",
+        "phase3_oracle_value_noise_std",
+        "phase3_oracle_value_noise_seed",
+        "benchmark_value_noise_model",
+        "benchmark_value_noise_std",
+        "benchmark_value_noise_seed",
+        "benchmark_decision_noise_model",
+        "benchmark_decision_noise_std",
+        "benchmark_decision_noise_seed",
+    )
+    for field in env_fields:
+        monkeypatch.delenv(f"GENERIC_STATIC_TABLE_{field.upper()}", raising=False)
+        monkeypatch.delenv(field.upper(), raising=False)
+    monkeypatch.delenv("GENERIC_STATIC_TABLE_ENERGY_STOP_TARGET", raising=False)
+    monkeypatch.delenv("GENERIC_STATIC_TABLE_FIRST_HIT_THRESHOLDS", raising=False)
+
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_MODE", "profile")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_JSON", str(profile_path))
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_NAME", profile_name)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAX_DEPTH", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAXITER", "20")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_REFIT_MAXITER", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_FINAL_MAXITER", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_EVAL_REPEATS", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_AVG_LAST", "0")
+
+    output_dir = tmp_path / "unit1g_local_profile_dry_run"
+    payload = run_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_family_native_adapt_phase3",
+        output_dir=output_dir,
+    )
+
+    assert payload["schema"] == "generic_static_benchmark_phase3_single_v1"
+    assert payload["hardware_resolution_profile_env_overlay"] == {
+        "hardware_resolution_mode": "profile",
+        "hardware_resolution_profile_json": str(profile_path),
+        "hardware_resolution_profile_name": profile_name,
+    }
+    assert payload["phase3_budget_env_overlay"] == {
+        "adapt_max_depth": 1,
+        "adapt_maxiter": 20,
+        "refit_maxiter": 1,
+        "final_maxiter": 1,
+        "adapt_spsa_eval_repeats": 1,
+        "adapt_spsa_avg_last": 0,
+    }
+    assert json.loads((output_dir / "generic_static_single.json").read_text(encoding="utf-8")) == payload
+
+    result_json_raw = payload["result"].get("result_json")
+    policy_json_raw = payload["result"].get("policy_json")
+    assert result_json_raw
+    assert policy_json_raw
+    result_json = Path(str(result_json_raw))
+    policy_json = Path(str(policy_json_raw))
+    assert result_json.exists()
+    assert policy_json.exists()
+    policy_payload = json.loads(policy_json.read_text(encoding="utf-8"))
+    static_policy = policy_payload["policy"]["static"]
+    assert static_policy["hardware_resolution_mode"] == "profile"
+    assert static_policy["hardware_resolution_profile_json"] == str(profile_path)
+    assert static_policy["hardware_resolution_profile_name"] == profile_name
+
+    command_text = (result_json.parent.parent / "logs" / "command.sh").read_text(encoding="utf-8")
+    assert "--hardware-resolution-mode profile" in command_text
+    assert "--hardware-resolution-profile-json" in command_text
+    assert str(profile_path) in command_text
+    assert f"--hardware-resolution-profile-name {profile_name}" in command_text
+    assert "--adapt-max-depth 1" in command_text
+    assert "--adapt-maxiter 20" in command_text
+    assert "--adapt-spsa-eval-repeats 1" in command_text
+    assert "--adapt-spsa-avg-last 0" in command_text
+
+    result_payload = json.loads(result_json.read_text(encoding="utf-8"))
+    adapt_payload = result_payload["adapt_vqe"]
+    continuation = adapt_payload["continuation"]
+    hardware = continuation["hardware_resolution"]
+    assert hardware["schema"] == "gradient_resolution_v1"
+    assert hardware["mode_requested"] == "profile"
+    assert hardware["mode_effective"] == "manual"
+    assert hardware["mode"] == "manual"
+    assert hardware["floor_source"] == "profile_manifest"
+    assert hardware["gradient_hw_floor"] == pytest.approx(0.2)
+    assert hardware["gradient_drift_floor"] == pytest.approx(0.05)
+    assert hardware["profile_name"] == profile_name
+    assert hardware["profile_json"] == str(profile_path)
+    assert hardware["profile_json_sha256"] == file_sha256(profile_path)
+    assert hardware["profile_manifest_digest"] == digest_jsonable(profile_manifest)
+    assert hardware["profile_digest"] == digest_jsonable({"name": profile_name, "profile": selected_profile})
+    assert hardware["profile_manifest_schema"] == HARDWARE_RESOLUTION_PROFILE_MANIFEST_SCHEMA
+    assert hardware["profile_schema"] == HARDWARE_RESOLUTION_GRADIENT_PROFILE_SCHEMA
+    assert hardware["profile_units"] == HARDWARE_RESOLUTION_PROFILE_UNITS
+    assert hardware["profile_provenance"]["source"] == "unit1g-local-synthetic-dry-run"
+
+    assert continuation["phase0_pilot"]["satisfies_strict_route_a"] is False
+    assert continuation["phase1"]["hardware_resolution_mode"] == "manual"
+    assert continuation["phase1"]["gradient_hw_floor"] == pytest.approx(0.2)
+    assert continuation["phase1"]["gradient_drift_floor"] == pytest.approx(0.05)
+    assert continuation["phase2"]["hardware_resolution_mode"] == "manual"
+    assert continuation["phase2"]["gradient_hw_floor"] == pytest.approx(0.2)
+    assert continuation["phase2"]["gradient_drift_floor"] == pytest.approx(0.05)
+
+    pilot_rows = continuation["phase0_last_pilot_rows"]
+    assert pilot_rows
+    pilot_row = pilot_rows[0]
+    assert pilot_row["phase0_hardware_resolution_mode"] == "manual"
+    assert pilot_row["phase0_hardware_resolution_source"] == "manual_scalar_floors"
+    assert pilot_row["phase0_b_g_hw"] == pytest.approx(0.2)
+    assert pilot_row["phase0_b_g_drift"] == pytest.approx(0.05)
+    assert pilot_row["phase0_epsilon_g_res"] == pytest.approx(0.25)
+    assert pilot_row["phase0_g_upper_hw"] == pytest.approx(
+        float(pilot_row["phase0_raw_gradient_abs"]) + 0.25
+    )
+
+    scored_rows = continuation["phase2_scored_rows"]
+    assert scored_rows
+    scored_row = scored_rows[0]
+    assert scored_row["hardware_resolution_mode"] == "manual"
+    assert scored_row["hardware_resolution_source"] == "manual_scalar_floors"
+    assert scored_row["b_g_hw"] == pytest.approx(0.2)
+    assert scored_row["b_g_drift"] == pytest.approx(0.05)
+    assert scored_row["epsilon_g_res"] == pytest.approx(0.25)
+    assert scored_row["g_hw_lcb"] == pytest.approx(
+        max(float(scored_row["g_abs"]) - float(scored_row["epsilon_g_res"]), 0.0)
+    )
 
 
 def test_run_single_hardware_resolution_profile_env_rejects_non_phase3_static_record(
