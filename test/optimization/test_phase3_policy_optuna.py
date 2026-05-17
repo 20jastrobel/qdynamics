@@ -169,6 +169,84 @@ def test_policy_to_cli_args_hardware_resolution_profile_validation_fails_closed(
         policy_to_cli_args(policy, _spec("hh"))
 
 
+def test_policy_to_cli_args_phase3_oracle_default_omits_oracle_flags() -> None:
+    args = policy_to_cli_args(AlgorithmPolicy.default(), _spec("hh"))
+
+    assert "--phase3-oracle-gradient-mode" not in args
+    assert "--phase3-oracle-backend-name" not in args
+    assert "--phase3-oracle-use-fake-backend" not in args
+    assert "--phase3-oracle-value-noise-model" not in args
+
+
+def test_policy_to_cli_args_phase3_oracle_explicit_overlay_forwards_only_set_fields() -> None:
+    policy = replace(
+        AlgorithmPolicy.default(),
+        static=replace(
+            AlgorithmPolicy.default().static,
+            phase3_oracle_gradient_mode="aer_density_matrix",
+            phase3_oracle_backend_name="FakeGuadalupeV2",
+            phase3_oracle_use_fake_backend=True,
+            phase3_oracle_shots=64,
+            phase3_oracle_repeats=1,
+            phase3_oracle_aggregate="mean",
+            phase3_oracle_seed=7,
+            phase3_oracle_execution_surface="expectation_v1",
+            phase3_oracle_inner_objective_mode="noisy_v1",
+            phase3_oracle_value_noise_model="gaussian_iid_v1",
+            phase3_oracle_value_noise_std=1e-6,
+            phase3_oracle_value_noise_seed=20260514,
+        ),
+    )
+
+    args = policy_to_cli_args(policy, _spec("hh"))
+
+    assert args[args.index("--phase3-oracle-gradient-mode") + 1] == "aer_density_matrix"
+    assert args[args.index("--phase3-oracle-backend-name") + 1] == "FakeGuadalupeV2"
+    assert "--phase3-oracle-use-fake-backend" in args
+    assert args[args.index("--phase3-oracle-shots") + 1] == "64"
+    assert args[args.index("--phase3-oracle-repeats") + 1] == "1"
+    assert args[args.index("--phase3-oracle-aggregate") + 1] == "mean"
+    assert args[args.index("--phase3-oracle-seed") + 1] == "7"
+    assert args[args.index("--phase3-oracle-execution-surface") + 1] == "expectation_v1"
+    assert args[args.index("--phase3-oracle-inner-objective-mode") + 1] == "noisy_v1"
+    assert args[args.index("--phase3-oracle-value-noise-model") + 1] == "gaussian_iid_v1"
+    assert args[args.index("--phase3-oracle-value-noise-std") + 1] == "1e-06"
+    assert args[args.index("--phase3-oracle-value-noise-seed") + 1] == "20260514"
+
+
+def test_apply_policy_to_pipeline_args_phase3_oracle_overlay_replaces_stale_base_args() -> None:
+    spec = _spec("hh")
+    policy = replace(
+        AlgorithmPolicy.default(),
+        static=replace(
+            AlgorithmPolicy.default().static,
+            phase3_oracle_gradient_mode="ideal",
+            phase3_oracle_use_fake_backend=False,
+            phase3_oracle_shots=32,
+        ),
+    )
+
+    args = apply_policy_to_pipeline_args(
+        [
+            "--problem",
+            "hh",
+            "--phase3-oracle-gradient-mode",
+            "aer_density_matrix",
+            "--phase3-oracle-use-fake-backend",
+            "--phase3-oracle-shots",
+            "2048",
+        ],
+        policy,
+        spec,
+    )
+
+    assert args.count("--phase3-oracle-gradient-mode") == 1
+    assert args[args.index("--phase3-oracle-gradient-mode") + 1] == "ideal"
+    assert args.count("--phase3-oracle-shots") == 1
+    assert args[args.index("--phase3-oracle-shots") + 1] == "32"
+    assert "--phase3-oracle-use-fake-backend" not in args
+
+
 def test_policy_cli_args_clamp_prune_candidate_bounds() -> None:
     spec = _spec("hubbard")
     policy = replace(

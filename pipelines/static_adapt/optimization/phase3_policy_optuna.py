@@ -480,6 +480,18 @@ class StaticScaffoldPolicy:
     hardware_resolution_mode: str = "ideal"
     hardware_resolution_profile_json: str | None = None
     hardware_resolution_profile_name: str | None = None
+    phase3_oracle_gradient_mode: str | None = None
+    phase3_oracle_backend_name: str | None = None
+    phase3_oracle_use_fake_backend: bool | None = None
+    phase3_oracle_shots: int | None = None
+    phase3_oracle_repeats: int | None = None
+    phase3_oracle_aggregate: str | None = None
+    phase3_oracle_seed: int | None = None
+    phase3_oracle_execution_surface: str | None = None
+    phase3_oracle_inner_objective_mode: str | None = None
+    phase3_oracle_value_noise_model: str | None = None
+    phase3_oracle_value_noise_std: float | None = None
+    phase3_oracle_value_noise_seed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -938,6 +950,51 @@ def _validate_static_hardware_resolution_policy(static: StaticScaffoldPolicy) ->
     return mode, profile_json, profile_name
 
 
+_PHASE3_ORACLE_CLI_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("phase3_oracle_gradient_mode", "--phase3-oracle-gradient-mode"),
+    ("phase3_oracle_shots", "--phase3-oracle-shots"),
+    ("phase3_oracle_repeats", "--phase3-oracle-repeats"),
+    ("phase3_oracle_aggregate", "--phase3-oracle-aggregate"),
+    ("phase3_oracle_backend_name", "--phase3-oracle-backend-name"),
+    ("phase3_oracle_seed", "--phase3-oracle-seed"),
+    ("phase3_oracle_value_noise_model", "--phase3-oracle-value-noise-model"),
+    ("phase3_oracle_value_noise_std", "--phase3-oracle-value-noise-std"),
+    ("phase3_oracle_value_noise_seed", "--phase3-oracle-value-noise-seed"),
+    ("phase3_oracle_execution_surface", "--phase3-oracle-execution-surface"),
+    ("phase3_oracle_inner_objective_mode", "--phase3-oracle-inner-objective-mode"),
+)
+_PHASE3_ORACLE_VALUELESS_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("phase3_oracle_use_fake_backend", "--phase3-oracle-use-fake-backend"),
+)
+_PHASE3_ORACLE_CLI_FLAGS: tuple[str, ...] = tuple(flag for _, flag in _PHASE3_ORACLE_CLI_OPTIONS) + tuple(
+    flag for _, flag in _PHASE3_ORACLE_VALUELESS_OPTIONS
+)
+
+
+def _static_phase3_oracle_overlay_requested(static: StaticScaffoldPolicy) -> bool:
+    for field_name, _ in _PHASE3_ORACLE_CLI_OPTIONS:
+        if getattr(static, field_name) is not None:
+            return True
+    for field_name, _ in _PHASE3_ORACLE_VALUELESS_OPTIONS:
+        if getattr(static, field_name) is not None:
+            return True
+    return False
+
+
+def _append_static_phase3_oracle_cli_args(args: list[str], static: StaticScaffoldPolicy) -> list[str]:
+    out = list(args)
+    for field_name, flag in _PHASE3_ORACLE_CLI_OPTIONS:
+        value = getattr(static, field_name)
+        if value is not None:
+            out = _set_option(out, flag, value)
+    for field_name, flag in _PHASE3_ORACLE_VALUELESS_OPTIONS:
+        value = getattr(static, field_name)
+        if value is True:
+            out = _remove_option(out, flag)
+            out.append(flag)
+    return out
+
+
 def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) -> list[str]:
     """Return CLI override tokens for canonical ``static_adapt.adapt_pipeline``."""
 
@@ -1141,6 +1198,7 @@ def policy_to_cli_args(policy: AlgorithmPolicy, spec: HamiltonianBenchmarkSpec) 
     args = _set_option(args, "--phase3-novelty-ablation-mode", static.phase3_novelty_ablation_mode)
     args = _set_option(args, "--phase3-window-relaxation-mode", static.phase3_window_relaxation_mode)
     args = _set_option(args, "--phase3-backend-cost-mode", static.phase3_backend_cost_mode)
+    args = _append_static_phase3_oracle_cli_args(args, static)
     hardware_resolution_mode, hardware_profile_json, hardware_profile_name = _validate_static_hardware_resolution_policy(static)
     if hardware_resolution_mode == "profile":
         args = _set_option(args, "--hardware-resolution-mode", "profile")
@@ -1157,6 +1215,7 @@ def apply_policy_to_pipeline_args(
     policy: AlgorithmPolicy,
     spec: HamiltonianBenchmarkSpec,
 ) -> list[str]:
+    normalized_policy = _normalize_active_policy(policy)
     args = [str(x) for x in base_args]
     for flag in (
         "--adapt-selected-logical-source-json",
@@ -1164,8 +1223,11 @@ def apply_policy_to_pipeline_args(
         "--adapt-selected-logical-transfer-mode",
     ):
         args = _remove_option(args, flag)
+    if _static_phase3_oracle_overlay_requested(normalized_policy.static):
+        for flag in _PHASE3_ORACLE_CLI_FLAGS:
+            args = _remove_option(args, flag)
     idx = 0
-    overrides = policy_to_cli_args(policy, spec)
+    overrides = policy_to_cli_args(normalized_policy, spec)
     toggles = {
         "--phase1-prune-enabled": ("--phase1-prune-enabled", "--phase1-no-prune", True),
         "--phase1-no-prune": ("--phase1-prune-enabled", "--phase1-no-prune", False),
