@@ -21,6 +21,10 @@ from pipelines.static_adapt.optimization.phase3_policy_optuna import (
 
 TABLE_I_STANDARD_PROFILE = "standard"
 TABLE_I_NPH2_REF3_PROFILE = "nph2_ref3_v1"
+TABLE_I_CLEAN_NPH3_REF4_PROFILE = "paper_i_clean_nph3_ref4_v1"
+TABLE_I_CLEAN_NPH2_REF3_PROFILE = "paper_i_clean_nph2_ref3_v1"
+TABLE_I_CLEAN_NPH2_REF4_PROFILE = "paper_i_clean_nph2_ref4_v1"
+TABLE_I_CLEAN_NPH4_REF5_PROFILE = "paper_i_clean_nph4_ref5_v1"
 TABLE_I_STATIC_SUITE_PROFILE_ENV = "TABLE_I_STATIC_SUITE_PROFILE"
 
 # Declared Table-I target contract, including future/deferred canonical rows
@@ -55,6 +59,42 @@ TABLE_I_DECLARED_NPH2_REF3_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     "molecular_vibronic_h2": ("molecular_vibronic_h2_L2",),
 }
 
+
+def _clean_case_ids_by_family(*, n_ph_work: int) -> dict[str, tuple[str, ...]]:
+    suffix = f"_nph{int(n_ph_work)}"
+    return {
+        "hubbard": ("hubbard_L2_clean_weak", "hubbard_L2_clean_strong"),
+        "ionic_hubbard": ("ionic_hubbard_L2_clean_weak", "ionic_hubbard_L2_clean_strong"),
+        "extended_hubbard": ("extended_hubbard_L2_clean_weak", "extended_hubbard_L2_clean_strong"),
+        "ttprime_hubbard": ("ttprime_hubbard_L2_clean_weak", "ttprime_hubbard_L2_clean_strong"),
+        "spinless_tv": ("spinless_tv_L2_clean_weak", "spinless_tv_L2_clean_strong"),
+        "bose_hubbard": (f"bose_hubbard_L2{suffix}_clean_weak", f"bose_hubbard_L2{suffix}_clean_strong"),
+        "harmonic_kerr_chain": (
+            f"harmonic_kerr_chain_L2{suffix}_clean_weak",
+            f"harmonic_kerr_chain_L2{suffix}_clean_strong",
+        ),
+        "spin_boson": (f"spin_boson_L2{suffix}_clean_weak", f"spin_boson_L2{suffix}_clean_strong"),
+        "hh": (f"hh_L2{suffix}_clean_weak", f"hh_L2{suffix}_clean_strong"),
+        "molecular_vibronic_h2": (
+            "molecular_vibronic_h2_L2_nph1_clean_weak",
+            "molecular_vibronic_h2_L2_nph1_clean_strong",
+        ),
+    }
+
+
+TABLE_I_DECLARED_CLEAN_NPH3_REF4_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = _clean_case_ids_by_family(
+    n_ph_work=3
+)
+TABLE_I_DECLARED_CLEAN_NPH2_REF3_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = _clean_case_ids_by_family(
+    n_ph_work=2
+)
+TABLE_I_DECLARED_CLEAN_NPH2_REF4_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = _clean_case_ids_by_family(
+    n_ph_work=2
+)
+TABLE_I_DECLARED_CLEAN_NPH4_REF5_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = _clean_case_ids_by_family(
+    n_ph_work=4
+)
+
 # Generic static Table-I cases executable at this HEAD.  This intentionally
 # excludes molecular_vibronic_h2_L2 until the full generic/static Table-I runner
 # support is present and tested; it also does not substitute the separate
@@ -83,6 +123,24 @@ TABLE_I_EXECUTABLE_NPH2_REF3_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     "hh": ("hh_L2_nph2",),
 }
 
+
+def _clean_executable_case_ids_by_family(*, n_ph_work: int) -> dict[str, tuple[str, ...]]:
+    return _clean_case_ids_by_family(n_ph_work=n_ph_work)
+
+
+TABLE_I_EXECUTABLE_CLEAN_NPH3_REF4_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = (
+    _clean_executable_case_ids_by_family(n_ph_work=3)
+)
+TABLE_I_EXECUTABLE_CLEAN_NPH2_REF3_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = (
+    _clean_executable_case_ids_by_family(n_ph_work=2)
+)
+TABLE_I_EXECUTABLE_CLEAN_NPH2_REF4_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = (
+    _clean_executable_case_ids_by_family(n_ph_work=2)
+)
+TABLE_I_EXECUTABLE_CLEAN_NPH4_REF5_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = (
+    _clean_executable_case_ids_by_family(n_ph_work=4)
+)
+
 TABLE_I_DEFERRED_CASE_IDS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     "molecular_vibronic_h2": ("molecular_vibronic_h2_L2",),
 }
@@ -106,10 +164,18 @@ TABLE_I_NPH2_REF3_CASE_IDS_BY_FAMILY = TABLE_I_EXECUTABLE_NPH2_REF3_CASE_IDS_BY_
 _TABLE_I_DECLARED_CASE_IDS_BY_PROFILE: dict[str, Mapping[str, tuple[str, ...]]] = {
     TABLE_I_STANDARD_PROFILE: TABLE_I_DECLARED_CANONICAL_CASE_IDS_BY_FAMILY,
     TABLE_I_NPH2_REF3_PROFILE: TABLE_I_DECLARED_NPH2_REF3_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH3_REF4_PROFILE: TABLE_I_DECLARED_CLEAN_NPH3_REF4_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH2_REF3_PROFILE: TABLE_I_DECLARED_CLEAN_NPH2_REF3_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH2_REF4_PROFILE: TABLE_I_DECLARED_CLEAN_NPH2_REF4_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH4_REF5_PROFILE: TABLE_I_DECLARED_CLEAN_NPH4_REF5_CASE_IDS_BY_FAMILY,
 }
 _TABLE_I_EXECUTABLE_CASE_IDS_BY_PROFILE: dict[str, Mapping[str, tuple[str, ...]]] = {
     TABLE_I_STANDARD_PROFILE: TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY,
     TABLE_I_NPH2_REF3_PROFILE: TABLE_I_EXECUTABLE_NPH2_REF3_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH3_REF4_PROFILE: TABLE_I_EXECUTABLE_CLEAN_NPH3_REF4_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH2_REF3_PROFILE: TABLE_I_EXECUTABLE_CLEAN_NPH2_REF3_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH2_REF4_PROFILE: TABLE_I_EXECUTABLE_CLEAN_NPH2_REF4_CASE_IDS_BY_FAMILY,
+    TABLE_I_CLEAN_NPH4_REF5_PROFILE: TABLE_I_EXECUTABLE_CLEAN_NPH4_REF5_CASE_IDS_BY_FAMILY,
 }
 # Historical internal name retained for callers that still use canonical as
 # runnable-at-HEAD.
@@ -125,6 +191,15 @@ def table_i_suite_profile(value: str | None = None) -> str:
         "legacy": TABLE_I_STANDARD_PROFILE,
         "nph2": TABLE_I_NPH2_REF3_PROFILE,
         "nph2_ref3": TABLE_I_NPH2_REF3_PROFILE,
+        "paper_i_clean": TABLE_I_CLEAN_NPH3_REF4_PROFILE,
+        "clean": TABLE_I_CLEAN_NPH3_REF4_PROFILE,
+        "clean_nph3": TABLE_I_CLEAN_NPH3_REF4_PROFILE,
+        "clean_nph3_ref4": TABLE_I_CLEAN_NPH3_REF4_PROFILE,
+        "clean_nph2": TABLE_I_CLEAN_NPH2_REF4_PROFILE,
+        "clean_nph2_ref3": TABLE_I_CLEAN_NPH2_REF3_PROFILE,
+        "clean_nph2_ref4": TABLE_I_CLEAN_NPH2_REF4_PROFILE,
+        "clean_nph4": TABLE_I_CLEAN_NPH4_REF5_PROFILE,
+        "clean_nph4_ref5": TABLE_I_CLEAN_NPH4_REF5_PROFILE,
     }
     key = aliases.get(key, key)
     if key not in _TABLE_I_EXECUTABLE_CASE_IDS_BY_PROFILE:
@@ -215,6 +290,34 @@ def _table_i_executable_specs_cached(profile: str) -> tuple[HamiltonianBenchmark
             exact_reference_boson_cutoff=3,
             physics_grid_profile="small_robust",
         )
+    elif profile_key == TABLE_I_CLEAN_NPH3_REF4_PROFILE:
+        specs = default_static_benchmark_suite(
+            split="train",
+            boson_cutoffs=(3,),
+            exact_reference_boson_cutoff=4,
+            physics_grid_profile="paper_i_clean",
+        )
+    elif profile_key == TABLE_I_CLEAN_NPH2_REF3_PROFILE:
+        specs = default_static_benchmark_suite(
+            split="train",
+            boson_cutoffs=(2,),
+            exact_reference_boson_cutoff=3,
+            physics_grid_profile="paper_i_clean",
+        )
+    elif profile_key == TABLE_I_CLEAN_NPH2_REF4_PROFILE:
+        specs = default_static_benchmark_suite(
+            split="train",
+            boson_cutoffs=(2,),
+            exact_reference_boson_cutoff=4,
+            physics_grid_profile="paper_i_clean",
+        )
+    elif profile_key == TABLE_I_CLEAN_NPH4_REF5_PROFILE:
+        specs = default_static_benchmark_suite(
+            split="train",
+            boson_cutoffs=(4,),
+            exact_reference_boson_cutoff=5,
+            physics_grid_profile="paper_i_clean",
+        )
     else:
         specs = default_static_benchmark_suite(
             split="train",
@@ -258,9 +361,21 @@ def table_i_canonical_spec_by_case_id(family: str, case_id: str, profile: str | 
 
 __all__ = [
     "TABLE_I_CANONICAL_CASE_IDS_BY_FAMILY",
+    "TABLE_I_CLEAN_NPH2_REF3_PROFILE",
+    "TABLE_I_CLEAN_NPH2_REF4_PROFILE",
+    "TABLE_I_CLEAN_NPH3_REF4_PROFILE",
+    "TABLE_I_CLEAN_NPH4_REF5_PROFILE",
     "TABLE_I_DECLARED_CANONICAL_CASE_IDS_BY_FAMILY",
+    "TABLE_I_DECLARED_CLEAN_NPH2_REF3_CASE_IDS_BY_FAMILY",
+    "TABLE_I_DECLARED_CLEAN_NPH2_REF4_CASE_IDS_BY_FAMILY",
+    "TABLE_I_DECLARED_CLEAN_NPH3_REF4_CASE_IDS_BY_FAMILY",
+    "TABLE_I_DECLARED_CLEAN_NPH4_REF5_CASE_IDS_BY_FAMILY",
     "TABLE_I_DECLARED_NPH2_REF3_CASE_IDS_BY_FAMILY",
     "TABLE_I_DEFERRED_CASE_IDS_BY_FAMILY",
+    "TABLE_I_EXECUTABLE_CLEAN_NPH2_REF3_CASE_IDS_BY_FAMILY",
+    "TABLE_I_EXECUTABLE_CLEAN_NPH2_REF4_CASE_IDS_BY_FAMILY",
+    "TABLE_I_EXECUTABLE_CLEAN_NPH3_REF4_CASE_IDS_BY_FAMILY",
+    "TABLE_I_EXECUTABLE_CLEAN_NPH4_REF5_CASE_IDS_BY_FAMILY",
     "TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY",
     "TABLE_I_EXECUTABLE_NPH2_REF3_CASE_IDS_BY_FAMILY",
     "TABLE_I_NPH2_REF3_CASE_IDS_BY_FAMILY",

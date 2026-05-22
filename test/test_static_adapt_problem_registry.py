@@ -84,6 +84,7 @@ def test_available_problem_keys_match_current_surface() -> None:
         "hubbard",
         "hh",
         "molecular_restricted_closed_shell",
+        "molecular_vibronic_h2",
         "ionic_hubbard",
         "extended_hubbard",
         "ttprime_hubbard",
@@ -703,6 +704,64 @@ def test_resolve_molecular_problem_context_rejects_interleaved_ordering(tmp_path
         raise AssertionError("Expected a ValueError for interleaved molecular ordering.")
 
 
+def _molecular_vibronic_h2_request(*, g_ep: float, n_ph_max: int) -> problem_registry.ProblemRequest:
+    return problem_registry.ProblemRequest(
+        problem_key="molecular_vibronic_h2",
+        num_sites=2,
+        t=1.0,
+        u=0.0,
+        dv=0.0,
+        omega0=0.022328470326434775,
+        g_ep=float(g_ep),
+        n_ph_max=int(n_ph_max),
+        boson_encoding="binary",
+        ordering="blocked",
+        boundary="open",
+        include_zero_point=True,
+    )
+
+
+def test_resolve_molecular_vibronic_h2_context_uses_fixture_backed_cutoffs() -> None:
+    weak = problem_registry.resolve_problem_context(_molecular_vibronic_h2_request(g_ep=0.25, n_ph_max=1))
+    strong = problem_registry.resolve_problem_context(_molecular_vibronic_h2_request(g_ep=1.0, n_ph_max=1))
+
+    for resolved, coupling in ((weak, 0.25), (strong, 1.0)):
+        assert resolved.family_key == "molecular_vibronic_h2"
+        assert resolved.layout.total_qubits == 5
+        assert resolved.layout.fermion_qubits == 4
+        assert resolved.layout.boson_qubits == 1
+        assert resolved.default_pool_key == "full_meta"
+        assert resolved.default_sector_label == "closed_shell_fermions_with_truncated_vibration"
+        assert tuple(resolved.default_num_particles) == (1, 1)
+        assert resolved.sector.constraints[-1].max_local_occupancy == 1
+        assert resolved.reference_state.kind == "restricted_hf_times_boson_vacuum"
+        assert resolved.exact_target.kind == "exact_ground_energy_molecular_vibronic_h2_physical_sector"
+        assert resolved.runtime_data["vibronic_h2_coupling_scale"] == coupling
+        assert "molecular_vibronic_h2_sto3g_fd001.json" in str(resolved.runtime_data["vibronic_h2_fixture_path"])
+        psi_ref = resolved.reference_state.build_state()
+        assert psi_ref.shape == (1 << 5,)
+        assert abs(float(np.linalg.norm(psi_ref)) - 1.0) < 1e-12
+        assert np.isfinite(float(resolved.exact_target.resolve_energy()))
+
+    assert not np.isclose(
+        float(weak.exact_target.resolve_energy()),
+        float(strong.exact_target.resolve_energy()),
+    )
+
+
+def test_resolve_molecular_vibronic_h2_exact_reference_supports_nph4_fixture_rebuild() -> None:
+    resolved = problem_registry.resolve_problem_context(_molecular_vibronic_h2_request(g_ep=0.25, n_ph_max=4))
+
+    assert resolved.layout.total_qubits == 7
+    assert resolved.layout.fermion_qubits == 4
+    assert resolved.layout.boson_qubits == 3
+    assert resolved.sector.constraints[-1].max_local_occupancy == 4
+    psi_ref = resolved.reference_state.build_state()
+    assert psi_ref.shape == (1 << 7,)
+    assert abs(float(np.linalg.norm(psi_ref)) - 1.0) < 1e-12
+    assert np.isfinite(float(resolved.exact_target.resolve_energy()))
+
+
 def test_load_molecular_problem_json_rejects_open_shell_payload(tmp_path: Path) -> None:
     json_path = _write_molecular_problem_json(tmp_path)
     payload = json.loads(json_path.read_text(encoding="utf-8"))
@@ -723,6 +782,7 @@ def test_problem_registry_continuation_defaults_match_current_runtime_behavior()
         problem_registry.default_continuation_mode_for_problem("molecular_restricted_closed_shell")
         == "phase3_v1"
     )
+    assert problem_registry.default_continuation_mode_for_problem("molecular_vibronic_h2") == "phase3_v1"
     assert problem_registry.default_continuation_mode_for_problem("ionic_hubbard") == "phase3_v1"
     assert problem_registry.default_continuation_mode_for_problem("extended_hubbard") == "phase3_v1"
     assert problem_registry.default_continuation_mode_for_problem("ttprime_hubbard") == "phase3_v1"
@@ -733,6 +793,12 @@ def test_problem_registry_continuation_defaults_match_current_runtime_behavior()
     assert problem_registry.supported_continuation_modes_for_problem(
         "molecular_restricted_closed_shell"
     ) == ("legacy", "phase1_v1", "phase2_v1", "phase3_v1")
+    assert problem_registry.supported_continuation_modes_for_problem("molecular_vibronic_h2") == (
+        "legacy",
+        "phase1_v1",
+        "phase2_v1",
+        "phase3_v1",
+    )
     assert problem_registry.supported_continuation_modes_for_problem("ionic_hubbard") == (
         "legacy",
         "phase1_v1",
@@ -828,6 +894,9 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             include_zero_point=True,
             molecular_problem_json=str(_write_molecular_problem_json(tmp_path)),
         )
+    )
+    resolved_molecular_vibronic = problem_registry.resolve_problem_context(
+        _molecular_vibronic_h2_request(g_ep=0.25, n_ph_max=1)
     )
     resolved_ionic = problem_registry.resolve_problem_context(
         problem_registry.ProblemRequest(
@@ -938,6 +1007,13 @@ def test_problem_registry_runtime_default_pool_resolution_matches_current_behavi
             continuation_mode="legacy",
         )
         == "uccsd"
+    )
+    assert (
+        problem_registry.resolve_runtime_default_pool_key(
+            resolved_molecular_vibronic,
+            continuation_mode="legacy",
+        )
+        == "full_meta"
     )
     assert (
         problem_registry.resolve_runtime_default_pool_key(

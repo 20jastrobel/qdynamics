@@ -11,12 +11,16 @@ import pytest
 
 from pipelines.exact_bench.generic_static_benchmark import (
     _apply_benchmark_value_noise_to_row,
+    _apply_primary_reference_metrics_to_row,
     _phase3_static_algorithmic_work_fields_from_result,
     _phase3_static_table_contract_fields_from_result,
     build_static_jobs,
     run_single,
 )
 from pipelines.exact_bench.table_i_canonical_cases import (
+    TABLE_I_CLEAN_NPH2_REF3_PROFILE,
+    TABLE_I_CLEAN_NPH2_REF4_PROFILE,
+    TABLE_I_CLEAN_NPH3_REF4_PROFILE,
     TABLE_I_DEFERRED_CASE_IDS_BY_FAMILY,
     TABLE_I_EXECUTABLE_CASE_IDS_BY_FAMILY,
     table_i_canonical_spec_by_case_id,
@@ -84,6 +88,42 @@ def _write_local_fixture_hardware_resolution_profile(
     return path, manifest, selected_profile
 
 
+def test_primary_reference_metric_rewrites_terminal_and_first_hits() -> None:
+    row = {
+        "energy": -1.9985,
+        "exact_energy": -2.0,
+        "delta_E_abs": 0.0015,
+        "abs_delta_e": 0.0015,
+        "benchmark_first_hits": {
+            "1e-03": {"threshold_abs_delta_e": 1e-3, "energy": -1.9992, "delta_E_abs": 8e-4, "abs_delta_e": 8e-4},
+            "1e-06": {"threshold_abs_delta_e": 1e-6, "energy": -1.9999995, "delta_E_abs": 5e-7, "abs_delta_e": 5e-7},
+        },
+    }
+    status = _apply_primary_reference_metrics_to_row(
+        row,
+        {
+            "same_cutoff_exact_gs_energy": "-2.0",
+            "exact_reference_energy": "-1.999",
+            "exact_reference_n_ph_max": "4",
+            "primary_energy_metric": "higher_cutoff_reference_abs_delta_e",
+            "same_cutoff_error_role": "diagnostic_only",
+        },
+    )
+
+    assert status == "ok"
+    assert row["abs_delta_e_same_cutoff"] == pytest.approx(1.5e-3)
+    assert row["abs_delta_e_reference"] == pytest.approx(5e-4)
+    assert row["abs_delta_e"] == pytest.approx(5e-4)
+    assert row["delta_E_abs"] == pytest.approx(5e-4)
+    assert row["primary_reference_source"] == "exact_reference_energy"
+    assert set(row["benchmark_first_hits"]) == {"1e-03"}
+    hit = row["benchmark_first_hits"]["1e-03"]
+    assert hit["abs_delta_e_same_cutoff"] == pytest.approx(8e-4)
+    assert hit["abs_delta_e_reference"] == pytest.approx(2e-4)
+    assert hit["abs_delta_e"] == pytest.approx(2e-4)
+    assert hit["exact_reference_n_ph_max"] == 4
+
+
 def test_table_i_molecular_vibronic_h2_is_declared_but_deferred_at_head() -> None:
     assert table_i_declared_case_ids("molecular_vibronic_h2") == ("molecular_vibronic_h2_L2",)
     assert table_i_executable_case_ids("molecular_vibronic_h2") == ()
@@ -95,6 +135,94 @@ def test_table_i_molecular_vibronic_h2_is_declared_but_deferred_at_head() -> Non
     assert "molecular_restricted_closed_shell_L2" in reason
     with pytest.raises(ValueError, match="deferred.*not executable at HEAD|not executable at HEAD.*deferred"):
         table_i_canonical_spec_by_case_id("molecular_vibronic_h2", "molecular_vibronic_h2_L2")
+    clean_ids = (
+        "molecular_vibronic_h2_L2_nph1_clean_weak",
+        "molecular_vibronic_h2_L2_nph1_clean_strong",
+    )
+    assert table_i_declared_case_ids("molecular_vibronic_h2", TABLE_I_CLEAN_NPH2_REF4_PROFILE) == clean_ids
+    assert table_i_executable_case_ids("molecular_vibronic_h2", TABLE_I_CLEAN_NPH2_REF4_PROFILE) == clean_ids
+
+
+def test_table_i_clean_profiles_encode_weak_strong_points_and_deferred_rows() -> None:
+    nph3 = table_i_executable_case_ids_by_family(TABLE_I_CLEAN_NPH3_REF4_PROFILE)
+    nph2 = table_i_executable_case_ids_by_family(TABLE_I_CLEAN_NPH2_REF3_PROFILE)
+
+    assert sum(len(case_ids) for case_ids in nph3.values()) == 20
+    assert sum(len(case_ids) for case_ids in nph2.values()) == 20
+    assert set(nph3) == {
+        "hubbard",
+        "ionic_hubbard",
+        "extended_hubbard",
+        "ttprime_hubbard",
+        "spinless_tv",
+        "bose_hubbard",
+        "harmonic_kerr_chain",
+        "spin_boson",
+        "hh",
+        "molecular_vibronic_h2",
+    }
+    assert nph3["hubbard"] == ("hubbard_L2_clean_weak", "hubbard_L2_clean_strong")
+    assert nph3["bose_hubbard"] == ("bose_hubbard_L2_nph3_clean_weak", "bose_hubbard_L2_nph3_clean_strong")
+    assert nph2["hh"] == ("hh_L2_nph2_clean_weak", "hh_L2_nph2_clean_strong")
+    assert nph2["molecular_vibronic_h2"] == (
+        "molecular_vibronic_h2_L2_nph1_clean_weak",
+        "molecular_vibronic_h2_L2_nph1_clean_strong",
+    )
+
+    weak_hubbard = table_i_canonical_spec_by_case_id("hubbard", "hubbard_L2_clean_weak", TABLE_I_CLEAN_NPH3_REF4_PROFILE)
+    strong_hubbard = table_i_canonical_spec_by_case_id("hubbard", "hubbard_L2_clean_strong", TABLE_I_CLEAN_NPH3_REF4_PROFILE)
+    assert weak_hubbard.base_pipeline_args[weak_hubbard.base_pipeline_args.index("--u") + 1] == "2.0"
+    assert strong_hubbard.base_pipeline_args[strong_hubbard.base_pipeline_args.index("--u") + 1] == "8.0"
+
+    weak_extended = table_i_canonical_spec_by_case_id(
+        "extended_hubbard", "extended_hubbard_L2_clean_weak", TABLE_I_CLEAN_NPH3_REF4_PROFILE
+    )
+    strong_extended = table_i_canonical_spec_by_case_id(
+        "extended_hubbard", "extended_hubbard_L2_clean_strong", TABLE_I_CLEAN_NPH3_REF4_PROFILE
+    )
+    assert weak_extended.base_pipeline_args[weak_extended.base_pipeline_args.index("--v-nn") + 1] == "0.5"
+    assert strong_extended.base_pipeline_args[strong_extended.base_pipeline_args.index("--v-nn") + 1] == "1.5"
+
+    weak_hh = table_i_canonical_spec_by_case_id("hh", "hh_L2_nph3_clean_weak", TABLE_I_CLEAN_NPH3_REF4_PROFILE)
+    strong_hh = table_i_canonical_spec_by_case_id("hh", "hh_L2_nph3_clean_strong", TABLE_I_CLEAN_NPH3_REF4_PROFILE)
+    assert weak_hh.base_pipeline_args[weak_hh.base_pipeline_args.index("--n-ph-max") + 1] == "3"
+    assert weak_hh.exact_reference_n_ph_max == 4
+    assert weak_hh.base_pipeline_args[weak_hh.base_pipeline_args.index("--u") + 1] == "2.0"
+    assert weak_hh.base_pipeline_args[weak_hh.base_pipeline_args.index("--g-ep") + 1] == "0.25"
+    assert strong_hh.base_pipeline_args[strong_hh.base_pipeline_args.index("--u") + 1] == "8.0"
+    assert strong_hh.base_pipeline_args[strong_hh.base_pipeline_args.index("--g-ep") + 1] == "1.0"
+
+    assert table_i_executable_case_ids("spin_boson", TABLE_I_CLEAN_NPH3_REF4_PROFILE) == (
+        "spin_boson_L2_nph3_clean_weak",
+        "spin_boson_L2_nph3_clean_strong",
+    )
+    weak_spin_boson = table_i_canonical_spec_by_case_id(
+        "spin_boson", "spin_boson_L2_nph3_clean_weak", TABLE_I_CLEAN_NPH3_REF4_PROFILE
+    )
+    strong_spin_boson = table_i_canonical_spec_by_case_id(
+        "spin_boson", "spin_boson_L2_nph3_clean_strong", TABLE_I_CLEAN_NPH3_REF4_PROFILE
+    )
+    assert weak_spin_boson.features.L == 2
+    assert weak_spin_boson.base_pipeline_args[weak_spin_boson.base_pipeline_args.index("--g-ep") + 1] == "0.25"
+    assert strong_spin_boson.base_pipeline_args[strong_spin_boson.base_pipeline_args.index("--g-ep") + 1] == "1.0"
+
+    weak_h2 = table_i_canonical_spec_by_case_id(
+        "molecular_vibronic_h2",
+        "molecular_vibronic_h2_L2_nph1_clean_weak",
+        TABLE_I_CLEAN_NPH2_REF4_PROFILE,
+    )
+    strong_h2 = table_i_canonical_spec_by_case_id(
+        "molecular_vibronic_h2",
+        "molecular_vibronic_h2_L2_nph1_clean_strong",
+        TABLE_I_CLEAN_NPH2_REF4_PROFILE,
+    )
+    assert weak_h2.features.L == 2
+    assert weak_h2.features.n_qubits == 5
+    assert weak_h2.exact_reference_n_ph_max == 4
+    assert weak_h2.base_pipeline_args[weak_h2.base_pipeline_args.index("--problem") + 1] == "molecular_vibronic_h2"
+    assert weak_h2.base_pipeline_args[weak_h2.base_pipeline_args.index("--n-ph-max") + 1] == "1"
+    assert weak_h2.base_pipeline_args[weak_h2.base_pipeline_args.index("--g-ep") + 1] == "0.25"
+    assert strong_h2.base_pipeline_args[strong_h2.base_pipeline_args.index("--g-ep") + 1] == "1.0"
 
 
 def test_static_manifest_emits_runnable_hh_and_skipped_non_hh(tmp_path: Path) -> None:
@@ -354,9 +482,30 @@ def test_run_single_non_hh_append_only_uses_append_only_policy(monkeypatch, tmp_
 
     policy = captured["policy"]
     assert policy.pool.pool_key == "full_meta"
+    assert policy.static.static_route_id == "unspecified"
     assert policy.static.adapt_reopt_policy == "append_only"
     assert policy.static.adapt_insertion_mode == "append_only"
     assert policy.static.phase1_prune_enabled is False
+
+
+def test_run_single_policy_json_append_only_route_a_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    policy_json = tmp_path / "policy.json"
+    policy_json.write_text(
+        json.dumps({"policy": {"pool": {}, "static": {"static_route_id": "route_a"}, "inner_optimizer": {}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_POLICY_JSON", str(policy_json))
+
+    with pytest.raises(ValueError, match="static_append_only_adapt_phase3.*static_route_id='unspecified'"):
+        run_single(
+            family="hubbard",
+            case_id="hubbard_L2",
+            algorithm_id="static_append_only_adapt_phase3",
+            output_dir=tmp_path / "append_policy_json",
+        )
 
 
 def test_invalid_phase3_emulated_competitor_ids_fail_closed(tmp_path: Path) -> None:
@@ -780,6 +929,13 @@ def test_generic_static_table_record_generator_includes_new_benchmark_rows_witho
     assert all(row["hardware_resolution_mode"] == "" for row in rows)
     assert all(row["hardware_resolution_profile_json"] == "" for row in rows)
     assert all(row["hardware_resolution_profile_name"] == "" for row in rows)
+    assert all(row["static_route_id"] == "" for row in rows)
+    assert summary["static_route_overlay"] == {
+        "applied_record_count": 0,
+        "route_a_record_count": 0,
+        "unspecified_record_count": 0,
+        "hardware_profile_rows_marked_diagnostic": False,
+    }
     assert summary["hardware_resolution_profile_overlay"] == {
         "requested": False,
         "applied": False,
@@ -800,8 +956,14 @@ def test_generic_static_table_record_generator_includes_new_benchmark_rows_witho
             "phase3_adapt_maxiter": "",
             "phase3_refit_maxiter": "",
             "phase3_final_maxiter": "",
+            "phase3_adapt_spsa_a": "",
+            "phase3_adapt_spsa_c": "",
+            "phase3_adapt_spsa_big_a": "",
+            "phase3_adapt_spsa_alpha": "",
+            "phase3_adapt_spsa_gamma": "",
             "phase3_adapt_spsa_eval_repeats": "",
             "phase3_adapt_spsa_avg_last": "",
+            "phase3_adapt_allow_repeats": "",
         },
     }
     assert "static_table__hubbard__hubbard_L2__static_family_informed_vqe" in smoke_text
@@ -848,6 +1010,307 @@ def test_generic_static_table_nph2_ref3_record_generator_uses_cutoff2_cases(tmp_
     assert "\tnph2_ref3_v1\t1e-08\t1e-06,1e-08" in records_text
 
 
+def test_generic_static_table_clean_record_generator_is_benchmark_only_with_explicit_cutoffs(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        queue_output_root=tmp_path / "queue",
+        suite_profile=TABLE_I_CLEAN_NPH3_REF4_PROFILE,
+    )
+
+    assert summary["suite_profile"] == TABLE_I_CLEAN_NPH3_REF4_PROFILE
+    assert summary["include_snake"] is False
+    assert summary["snake_only"] is False
+    assert "static_family_native_adapt_phase3" not in summary["algorithm_ids"]
+    expected_case_count = _table_i_executable_case_count(TABLE_I_CLEAN_NPH3_REF4_PROFILE)
+    assert expected_case_count == 20
+    assert summary["runnable_record_count"] == expected_case_count * len(summary["algorithm_ids"])
+    assert summary["smoke_record_count"] == 3
+    assert summary["phonon_cutoff_fields"]["explicit_record_fields"] is True
+
+    rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    assert rows
+    phonon_rows = [row for row in rows if row["family"] in {"bose_hubbard", "harmonic_kerr_chain", "spin_boson", "hh"}]
+    h2_rows = [row for row in rows if row["family"] == "molecular_vibronic_h2"]
+    fermionic_rows = [row for row in rows if row["family"] in {"hubbard", "ionic_hubbard", "extended_hubbard", "ttprime_hubbard", "spinless_tv"}]
+    assert phonon_rows
+    assert h2_rows
+    assert fermionic_rows
+    assert {row["n_ph_work"] for row in phonon_rows} == {"3"}
+    assert {row["n_ph_ref"] for row in phonon_rows} == {"4"}
+    assert {row["primary_energy_metric"] for row in phonon_rows} == {"higher_cutoff_reference_abs_delta_e"}
+    assert {row["case_id"] for row in h2_rows} == {
+        "molecular_vibronic_h2_L2_nph1_clean_weak",
+        "molecular_vibronic_h2_L2_nph1_clean_strong",
+    }
+    assert {row["n_ph_work"] for row in h2_rows} == {"1"}
+    assert {row["n_ph_ref"] for row in h2_rows} == {"4"}
+    assert {row["primary_energy_metric"] for row in h2_rows} == {"higher_cutoff_reference_abs_delta_e"}
+    assert all(row["n_ph_work"] == "" and row["n_ph_ref"] == "" and row["primary_energy_metric"] == "" for row in fermionic_rows)
+
+    records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
+    smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    assert "static_table__bose_hubbard__bose_hubbard_L2_nph3_clean_weak__static_hea_qiskit_vqe" in smoke_text
+    assert "static_table__harmonic_kerr_chain__harmonic_kerr_chain_L2_nph3_clean_weak__static_family_informed_vqe" in smoke_text
+    assert "static_table__hh__hh_L2_nph3_clean_weak__static_full_meta_append_adapt_vqe" in smoke_text
+    assert "static_family_native_adapt_phase3" not in records_text
+    assert "spin_boson_L2_nph3_clean_weak" in records_text
+    assert "molecular_vibronic_h2_L2_nph1_clean_weak" in records_text
+    assert "molecular_restricted_closed_shell" not in records_text
+
+
+def test_generic_static_table_clean_generator_rejects_snake_rows(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    with pytest.raises(ValueError, match="benchmark-only"):
+        generate_records(
+            output_dir=tmp_path / "input",
+            queue_output_root=tmp_path / "queue",
+            suite_profile=TABLE_I_CLEAN_NPH3_REF4_PROFILE,
+            include_snake=True,
+        )
+
+    with pytest.raises(ValueError, match="benchmark-only"):
+        generate_records(
+            output_dir=tmp_path / "input2",
+            queue_output_root=tmp_path / "queue2",
+            suite_profile=TABLE_I_CLEAN_NPH2_REF3_PROFILE,
+            snake_only=True,
+        )
+
+
+def test_generic_static_table_h2_clean_comparator_records_are_fixture_backed(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        queue_output_root=tmp_path / "queue",
+        suite_profile=TABLE_I_CLEAN_NPH2_REF4_PROFILE,
+        family_filter=("molecular_vibronic_h2",),
+        energy_stop_target=2e-4,
+        first_hit_thresholds=(2e-4,),
+    )
+
+    assert summary["suite_profile"] == TABLE_I_CLEAN_NPH2_REF4_PROFILE
+    assert summary["family_filter"] == ["molecular_vibronic_h2"]
+    assert summary["runnable_record_count"] == 12
+    assert summary["smoke_record_count"] == 1
+    assert "static_family_native_adapt_phase3" not in summary["algorithm_ids"]
+
+    records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
+    smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    assert "molecular_restricted_closed_shell" not in records_text
+    assert "molecular_vibronic_h2_L2_nph1_clean_weak" in records_text
+    assert "molecular_vibronic_h2_L2_nph1_clean_strong" in records_text
+    assert "molecular_vibronic_h2" in smoke_text
+
+    rows = list(csv.DictReader(records_text.splitlines(), delimiter="\t"))
+    assert {row["family"] for row in rows} == {"molecular_vibronic_h2"}
+    assert {row["case_id"] for row in rows} == {
+        "molecular_vibronic_h2_L2_nph1_clean_weak",
+        "molecular_vibronic_h2_L2_nph1_clean_strong",
+    }
+    assert {row["algorithm_id"] for row in rows} == {
+        "static_hea_qiskit_vqe",
+        "static_family_informed_vqe",
+        "static_full_meta_append_adapt_vqe",
+        "static_qubit_qeb_adapt_vqe",
+        "static_tetris_qubit_adapt_vqe",
+        "static_pos_geo_adapt_vqe",
+    }
+    assert {row["n_ph_work"] for row in rows} == {"1"}
+    assert {row["n_ph_ref"] for row in rows} == {"4"}
+    assert {row["reference_energy_status"] for row in rows} == {"ok"}
+    assert all(row["same_cutoff_exact_gs_energy"] for row in rows)
+    assert all(row["exact_reference_energy"] for row in rows)
+    assert all(row["exact_reference_n_ph_max"] == "4" for row in rows)
+
+
+def test_generic_static_table_h2_clean_snake_records_are_separate_and_seeded(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        queue_output_root=tmp_path / "queue",
+        suite_profile=TABLE_I_CLEAN_NPH2_REF4_PROFILE,
+        family_filter=("molecular_vibronic_h2",),
+        snake_only=True,
+        energy_stop_target=2e-4,
+        first_hit_thresholds=(2e-4,),
+        phase3_policy_profile="spsa_prior_best_v1",
+        phase3_oracle_seed=7,
+        phase3_adapt_parallel_gradient_workers=10,
+        phase3_adapt_beam_parent_workers=4,
+    )
+
+    assert summary["snake_only"] is True
+    assert summary["include_snake"] is False
+    assert summary["algorithm_ids"] == ["static_family_native_adapt_phase3"]
+    assert summary["runnable_record_count"] == 2
+    assert summary["smoke_record_count"] == 1
+    assert summary["phase3_policy_overlay"]["applied_record_count"] == 2
+    assert summary["phase3_runtime_overlay"]["applied_record_count"] == 2
+    assert summary["phase3_oracle_overlay"]["applied_record_count"] == 2
+    assert summary["static_route_overlay"]["route_a_record_count"] == 2
+
+    records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
+    smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    assert "molecular_restricted_closed_shell" not in records_text
+    assert "molecular_vibronic_h2" in smoke_text
+    rows = list(csv.DictReader(records_text.splitlines(), delimiter="\t"))
+    assert len(rows) == 2
+    assert {row["case_id"] for row in rows} == {
+        "molecular_vibronic_h2_L2_nph1_clean_weak",
+        "molecular_vibronic_h2_L2_nph1_clean_strong",
+    }
+    assert all(row["algorithm_id"] == "static_family_native_adapt_phase3" for row in rows)
+    assert all(row["n_ph_work"] == "1" and row["n_ph_ref"] == "4" for row in rows)
+    assert all(row["phase3_adapt_allow_repeats"] == "true" for row in rows)
+    assert all(row["phase3_oracle_seed"] == "7" for row in rows)
+    assert all(row["phase3_adapt_parallel_gradient_workers"] == "10" for row in rows)
+    assert all(row["phase3_adapt_beam_parent_workers"] == "4" for row in rows)
+    assert all(row["static_route_id"] == "route_a" for row in rows)
+    assert all(row["reference_energy_status"] == "ok" for row in rows)
+
+
+def test_generic_static_table_clean_ladder_generates_explicit_ref4_and_escalation_rows(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "ladder_nph2_ref4",
+        queue_output_root=tmp_path / "queue",
+        paper_i_cutoff_ladder_stage="nph2_ref4_screen",
+    )
+    assert summary["suite_profile"] == TABLE_I_CLEAN_NPH2_REF4_PROFILE
+    assert summary["paper_i_cutoff_ladder"]["stage"] == "nph2_ref4_screen"
+    assert summary["paper_i_cutoff_ladder"]["acceptance_threshold"] == pytest.approx(2e-4)
+    assert summary["runnable_record_count"] == 56
+    assert summary["paper_i_cutoff_ladder"]["snake_policy"] == "included"
+
+    rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    assert {row["family"] for row in rows} == {"bose_hubbard", "harmonic_kerr_chain", "spin_boson", "hh"}
+    assert {row["n_ph_work"] for row in rows} == {"2"}
+    assert {row["n_ph_ref"] for row in rows} == {"4"}
+    assert {row["paper_i_cutoff_ladder_stage"] for row in rows} == {"nph2_ref4_screen"}
+    assert {row["primary_energy_metric"] for row in rows} == {"higher_cutoff_reference_abs_delta_e"}
+    assert {row["same_cutoff_error_role"] for row in rows} == {"diagnostic_only"}
+    assert {row["tau_phys"] for row in rows} == {"0.0002"}
+    assert {row["tau_tight"] for row in rows} == {"0.0002"}
+    assert "static_family_native_adapt_phase3" in {row["algorithm_id"] for row in rows}
+    assert {row["paper_i_ladder_snake_policy"] for row in rows} == {"included"}
+    assert {row["reference_energy_status"] for row in rows} == {"ok"}
+    assert all(row["exact_reference_energy"] for row in rows)
+    assert all(row["same_cutoff_exact_gs_energy"] for row in rows)
+
+    with pytest.raises(ValueError, match="requires explicit"):
+        generate_records(
+            output_dir=tmp_path / "bad_nph3",
+            queue_output_root=tmp_path / "queue3",
+            paper_i_cutoff_ladder_stage="nph3_ref4_escalation",
+        )
+    with pytest.raises(ValueError, match="missing requested case_id"):
+        generate_records(
+            output_dir=tmp_path / "bad_nph3_case",
+            queue_output_root=tmp_path / "queue3_case",
+            paper_i_cutoff_ladder_stage="nph3_ref4_escalation",
+            paper_i_ladder_case_ids=("bose_hubbard_L2_nph3_clean_weak", "not_a_case"),
+            paper_i_ladder_escalation_reason="prior_stage_failed",
+        )
+    with pytest.raises(ValueError, match="allow-ref5"):
+        generate_records(
+            output_dir=tmp_path / "bad_nph4",
+            queue_output_root=tmp_path / "queue4",
+            paper_i_cutoff_ladder_stage="nph4_ref5_optional",
+            paper_i_ladder_case_ids=("bose_hubbard_L2_nph4_clean_weak",),
+            paper_i_ladder_escalation_reason="prior_stage_failed",
+        )
+
+
+def test_generic_static_table_ladder_candidate_manifest_filters_comparator_records(tmp_path: Path) -> None:
+    from chtc.phase3_optuna import paper_i_table_i_audit_escalation as audit_escalation
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    audit_path = tmp_path / "audit.json"
+    audit_path.write_text('{"schema":"paper_i_fixed_accuracy_table_audit_v1"}\n', encoding="utf-8")
+    candidate_manifest = tmp_path / "comparator_candidates.json"
+    candidate_manifest.write_text(
+        json.dumps(
+            {
+                "schema": audit_escalation.CANDIDATE_SCHEMA,
+                "threshold": 2e-4,
+                "target_profile": "paper_i_phys_v1",
+                "source_stage": "nph2_ref4_screen",
+                "next_stage": "nph3_ref4_escalation",
+                "candidates": [
+                    {
+                        "candidate_key": (
+                            "comparator|harmonic_kerr_chain|HEA VQE|weak|"
+                            "harmonic_kerr_chain_L2_nph3_clean_weak|static_hea_qiskit_vqe"
+                        ),
+                        "lane": "comparator",
+                        "family": "harmonic_kerr_chain",
+                        "method": "HEA VQE",
+                        "regime": "weak",
+                        "algorithm_id": "static_hea_qiskit_vqe",
+                        "source_case_id": "harmonic_kerr_chain_L2_nph2_clean_weak",
+                        "source_stage": "nph2_ref4_screen",
+                        "source_n_ph_work": 2,
+                        "source_n_ph_ref": 4,
+                        "source_status": "not_reached",
+                        "source_threshold_status": "not_reached",
+                        "source_record_id": (
+                            "static_table__harmonic_kerr_chain__"
+                            "harmonic_kerr_chain_L2_nph2_clean_weak__static_hea_qiskit_vqe"
+                        ),
+                        "source_payload_path": "raw_outputs/example/generic_static_single.json",
+                        "source_payload_sha256": "abc123",
+                        "source_audit_json": str(audit_path),
+                        "source_audit_sha256": "def456",
+                        "source_target_profile": "paper_i_phys_v1",
+                        "source_threshold": 2e-4,
+                        "next_stage": "nph3_ref4_escalation",
+                        "next_stage_case_id": "harmonic_kerr_chain_L2_nph3_clean_weak",
+                        "target_n_ph_work": 3,
+                        "target_n_ph_ref": 4,
+                        "target_suite_profile": "paper_i_clean_nph3_ref4_v1",
+                        "escalation_reason": "completed_not_reached_phonon_ladder_row",
+                    }
+                ],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    summary = generate_records(
+        output_dir=tmp_path / "candidate_filtered",
+        queue_output_root=tmp_path / "queue_candidate",
+        paper_i_cutoff_ladder_stage="nph3_ref4_escalation",
+        paper_i_ladder_benchmarks_only=True,
+        paper_i_ladder_candidate_manifest=candidate_manifest,
+    )
+
+    assert summary["runnable_record_count"] == 1
+    assert summary["paper_i_cutoff_ladder"]["candidate_manifest_filter"]["candidate_count"] == 1
+    rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["record_id"] == (
+        "static_table__harmonic_kerr_chain__harmonic_kerr_chain_L2_nph3_clean_weak__"
+        "static_hea_qiskit_vqe"
+    )
+    assert row["n_ph_work"] == "3"
+    assert row["n_ph_ref"] == "4"
+    assert row["paper_i_ladder_candidate_manifest_json"] == str(candidate_manifest)
+    assert row["paper_i_ladder_source_case_id"] == "harmonic_kerr_chain_L2_nph2_clean_weak"
+    assert row["paper_i_ladder_source_n_ph_work"] == "2"
+    assert row["paper_i_ladder_source_n_ph_ref"] == "4"
+    assert row["paper_i_ladder_escalation_reason"] == "completed_not_reached_phonon_ladder_row"
+
+
 def test_generic_static_table_snake_only_generator_uses_matched_profile(tmp_path: Path) -> None:
     from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
 
@@ -868,10 +1331,37 @@ def test_generic_static_table_snake_only_generator_uses_matched_profile(tmp_path
     assert summary["smoke_record_count"] == 1
     records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
     smoke_text = Path(summary["paths"]["smoke_records_tsv"]).read_text(encoding="utf-8")
+    rows = list(csv.DictReader(records_text.splitlines(), delimiter="\t"))
+    assert rows
+    assert all(row["static_route_id"] == "route_a" for row in rows)
+    assert summary["static_route_overlay"]["route_a_record_count"] == len(rows)
+    assert summary["static_route_overlay"]["unspecified_record_count"] == 0
     assert "static_table__hh__hh_L2_nph2__static_family_native_adapt_phase3" in records_text
     assert "static_table__hh__hh_L2_nph2__static_family_native_adapt_phase3" in smoke_text
     assert "static_pos_geo_adapt_vqe" not in records_text
     assert "\tnph2_ref3_v1\t1e-08\t1e-06,1e-08" in records_text
+
+
+def test_generic_static_table_calibration_profile_hardware_resolution_is_diagnostic(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        queue_output_root=tmp_path / "queue",
+        calibration_profile="nph2_route_a_hk_hh_v1",
+        hardware_resolution_mode="profile",
+        hardware_resolution_profile_json="calibrations/small_noise.json",
+        hardware_resolution_profile_name="small_noise_v1",
+    )
+
+    records_text = Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8")
+    rows = list(csv.DictReader(records_text.splitlines(), delimiter="\t"))
+    assert rows
+    assert all(row["static_route_id"] == "unspecified" for row in rows)
+    assert summary["calibration"]["expected_route_identity"] is None
+    assert summary["calibration"]["canonical_route_a_expected"] is False
+    assert summary["calibration"]["declared_static_route_ids"] == ["unspecified"]
+    assert summary["calibration"]["diagnostic_hardware_profile_route"] is True
 
 
 def test_generic_static_table_hardware_resolution_profile_generator_applies_only_to_phase3_static_records(
@@ -939,12 +1429,20 @@ def test_generic_static_table_hardware_resolution_profile_generator_applies_only
             "hardware_resolution_profile_name": "small_noise_v1",
         },
     }
+    assert summary["static_route_overlay"] == {
+        "applied_record_count": len(phase3_rows),
+        "route_a_record_count": 0,
+        "unspecified_record_count": len(phase3_rows),
+        "hardware_profile_rows_marked_diagnostic": True,
+    }
     assert all(row["hardware_resolution_mode"] == "profile" for row in phase3_rows)
     assert all(row["hardware_resolution_profile_json"] == "calibrations/small_noise.json" for row in phase3_rows)
     assert all(row["hardware_resolution_profile_name"] == "small_noise_v1" for row in phase3_rows)
+    assert all(row["static_route_id"] == "unspecified" for row in phase3_rows)
     assert all(row["hardware_resolution_mode"] == "" for row in non_phase3_rows)
     assert all(row["hardware_resolution_profile_json"] == "" for row in non_phase3_rows)
     assert all(row["hardware_resolution_profile_name"] == "" for row in non_phase3_rows)
+    assert all(row["static_route_id"] == "" for row in non_phase3_rows)
 
 
 @pytest.mark.parametrize(
@@ -1133,8 +1631,14 @@ def test_generic_static_table_phase3_budget_generator_weak_local_profile_is_smok
         "phase3_adapt_maxiter": "1",
         "phase3_refit_maxiter": "1",
         "phase3_final_maxiter": "1",
+        "phase3_adapt_spsa_a": "",
+        "phase3_adapt_spsa_c": "",
+        "phase3_adapt_spsa_big_a": "",
+        "phase3_adapt_spsa_alpha": "",
+        "phase3_adapt_spsa_gamma": "",
         "phase3_adapt_spsa_eval_repeats": "1",
         "phase3_adapt_spsa_avg_last": "0",
+        "phase3_adapt_allow_repeats": "",
     }
     assert summary["phase3_budget_overlay"]["requested"] is True
     assert summary["phase3_budget_overlay"]["applied"] is True
@@ -1159,6 +1663,89 @@ def test_generic_static_table_phase3_budget_generator_weak_local_profile_is_smok
         if row["record_id"] != target_id
         for field in expected_budget
     )
+
+
+def test_generic_static_table_phase3_policy_profile_applies_prior_best_spsa_to_snake_rows(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        snake_only=True,
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        phase3_policy_profile="spsa_prior_best_v1",
+        phase3_adapt_parallel_gradient_workers=2,
+        phase3_adapt_beam_parent_workers=2,
+    )
+
+    expected_policy = {
+        "phase3_adapt_max_depth": "",
+        "phase3_adapt_maxiter": "8000",
+        "phase3_refit_maxiter": "8000",
+        "phase3_final_maxiter": "8000",
+        "phase3_adapt_spsa_a": "0.05",
+        "phase3_adapt_spsa_c": "0.02",
+        "phase3_adapt_spsa_big_a": "50.0",
+        "phase3_adapt_spsa_alpha": "0.602",
+        "phase3_adapt_spsa_gamma": "0.101",
+        "phase3_adapt_spsa_eval_repeats": "1",
+        "phase3_adapt_spsa_avg_last": "0",
+        "phase3_adapt_allow_repeats": "true",
+    }
+    assert summary["snake_only"] is True
+    assert summary["phase3_policy_overlay"] == {
+        "requested": True,
+        "applied": True,
+        "applied_record_count": summary["runnable_record_count"],
+        "profile": "spsa_prior_best_v1",
+        "fields": expected_policy,
+    }
+    assert summary["phase3_runtime_overlay"]["applied_record_count"] == summary["runnable_record_count"]
+    assert summary["static_route_overlay"]["route_a_record_count"] == summary["runnable_record_count"]
+
+    records_rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    assert records_rows
+    assert all(row["algorithm_id"] == "static_family_native_adapt_phase3" for row in records_rows)
+    assert all({field: row[field] for field in expected_policy} == expected_policy for row in records_rows)
+    assert all(row["phase3_adapt_parallel_gradient_workers"] == "2" for row in records_rows)
+    assert all(row["phase3_adapt_beam_parent_workers"] == "2" for row in records_rows)
+    assert all(row["static_route_id"] == "route_a" for row in records_rows)
+    assert all(row["phase2_novelty_mode"] == "collective_span_v1" for row in records_rows)
+
+
+def test_generic_static_table_phase3_depth12_policy_json_and_collective_route_a_are_forwarded(tmp_path: Path) -> None:
+    from chtc.phase3_optuna.generate_generic_static_table_records import generate_records
+
+    policy_json = tmp_path / "input" / "policies" / "snake_route_a_depth12.json"
+    policy_json.parent.mkdir(parents=True, exist_ok=True)
+    policy_json.write_text(json.dumps({"policy": {"pool": {}, "static": {}, "inner_optimizer": {}}}), encoding="utf-8")
+
+    summary = generate_records(
+        output_dir=tmp_path / "input",
+        snake_only=True,
+        queue_output_root=tmp_path / "queue",
+        suite_profile="nph2_ref3_v1",
+        phase3_policy_profile="spsa_prior_depth12_v1",
+        phase3_policy_json=str(policy_json),
+        phase2_novelty_mode="collective_span_v1",
+    )
+
+    records_rows = list(csv.DictReader(Path(summary["paths"]["records_tsv"]).read_text(encoding="utf-8").splitlines(), delimiter="\t"))
+    assert records_rows
+    assert summary["phase3_policy_overlay"]["fields"]["phase3_adapt_max_depth"] == "12"
+    assert summary["phase3_policy_json_overlay"] == {
+        "requested": True,
+        "applied": True,
+        "applied_record_count": summary["runnable_record_count"],
+        "fields": {"phase3_policy_json": str(policy_json)},
+    }
+    assert summary["phase2_novelty_mode"] == "collective_span_v1"
+    assert summary["static_route_overlay"]["route_a_record_count"] == summary["runnable_record_count"]
+    assert summary["static_route_overlay"]["applied_record_count"] == summary["runnable_record_count"]
+    assert all(row["phase3_adapt_max_depth"] == "12" for row in records_rows)
+    assert all(row["phase3_policy_json"] == str(policy_json) for row in records_rows)
+    assert all(row["phase2_novelty_mode"] == "collective_span_v1" for row in records_rows)
+    assert all(row["static_route_id"] == "route_a" for row in records_rows)
 
 
 def test_generate_records_phase3_budget_requires_phase3_static_records(tmp_path: Path) -> None:
@@ -1757,6 +2344,7 @@ def test_run_single_hardware_resolution_profile_env_applies_to_phase3_policy(
     monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_MODE", "profile")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_JSON", "calibrations/small_noise.json")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_NAME", "small_noise_v1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_STATIC_ROUTE_ID", "unspecified")
 
     payload = run_single(
         family="hh",
@@ -1771,6 +2359,8 @@ def test_run_single_hardware_resolution_profile_env_applies_to_phase3_policy(
         "hardware_resolution_profile_json": "calibrations/small_noise.json",
         "hardware_resolution_profile_name": "small_noise_v1",
     }
+    assert payload["static_route_env_overlay"] == {"static_route_id": "unspecified"}
+    assert static.static_route_id == "unspecified"
     assert static.hardware_resolution_mode == "profile"
     assert static.hardware_resolution_profile_json == "calibrations/small_noise.json"
     assert static.hardware_resolution_profile_name == "small_noise_v1"
@@ -1791,12 +2381,19 @@ def test_run_single_phase3_local_fixture_profile_dry_run_emits_hardware_resoluti
         "hardware_resolution_mode",
         "hardware_resolution_profile_json",
         "hardware_resolution_profile_name",
+        "static_route_id",
         "phase3_adapt_max_depth",
         "phase3_adapt_maxiter",
         "phase3_refit_maxiter",
         "phase3_final_maxiter",
+        "phase3_adapt_spsa_a",
+        "phase3_adapt_spsa_c",
+        "phase3_adapt_spsa_big_a",
+        "phase3_adapt_spsa_alpha",
+        "phase3_adapt_spsa_gamma",
         "phase3_adapt_spsa_eval_repeats",
         "phase3_adapt_spsa_avg_last",
+        "phase3_adapt_allow_repeats",
         "phase3_oracle_gradient_mode",
         "phase3_oracle_backend_name",
         "phase3_oracle_use_fake_backend",
@@ -1825,12 +2422,19 @@ def test_run_single_phase3_local_fixture_profile_dry_run_emits_hardware_resoluti
     monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_MODE", "profile")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_JSON", str(profile_path))
     monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_NAME", profile_name)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_STATIC_ROUTE_ID", "unspecified")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAX_DEPTH", "1")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAXITER", "20")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_REFIT_MAXITER", "1")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_FINAL_MAXITER", "1")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_A", "0.05")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_C", "0.02")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_BIG_A", "50.0")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_ALPHA", "0.602")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_GAMMA", "0.101")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_EVAL_REPEATS", "1")
     monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_SPSA_AVG_LAST", "0")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_ALLOW_REPEATS", "true")
 
     output_dir = tmp_path / "unit1g_local_profile_dry_run"
     payload = run_single(
@@ -1846,13 +2450,20 @@ def test_run_single_phase3_local_fixture_profile_dry_run_emits_hardware_resoluti
         "hardware_resolution_profile_json": str(profile_path),
         "hardware_resolution_profile_name": profile_name,
     }
+    assert payload["static_route_env_overlay"] == {"static_route_id": "unspecified"}
     assert payload["phase3_budget_env_overlay"] == {
         "adapt_max_depth": 1,
         "adapt_maxiter": 20,
         "refit_maxiter": 1,
         "final_maxiter": 1,
+        "spsa_a": 0.05,
+        "spsa_c": 0.02,
+        "spsa_A": 50.0,
+        "spsa_alpha": 0.602,
+        "spsa_gamma": 0.101,
         "adapt_spsa_eval_repeats": 1,
         "adapt_spsa_avg_last": 0,
+        "adapt_allow_repeats": True,
     }
     assert json.loads((output_dir / "generic_static_single.json").read_text(encoding="utf-8")) == payload
 
@@ -1866,11 +2477,13 @@ def test_run_single_phase3_local_fixture_profile_dry_run_emits_hardware_resoluti
     assert policy_json.exists()
     policy_payload = json.loads(policy_json.read_text(encoding="utf-8"))
     static_policy = policy_payload["policy"]["static"]
+    assert static_policy["static_route_id"] == "unspecified"
     assert static_policy["hardware_resolution_mode"] == "profile"
     assert static_policy["hardware_resolution_profile_json"] == str(profile_path)
     assert static_policy["hardware_resolution_profile_name"] == profile_name
 
     command_text = (result_json.parent.parent / "logs" / "command.sh").read_text(encoding="utf-8")
+    assert "--static-route-id unspecified" in command_text
     assert "--hardware-resolution-mode profile" in command_text
     assert "--hardware-resolution-profile-json" in command_text
     assert str(profile_path) in command_text
@@ -1883,6 +2496,8 @@ def test_run_single_phase3_local_fixture_profile_dry_run_emits_hardware_resoluti
     result_payload = json.loads(result_json.read_text(encoding="utf-8"))
     adapt_payload = result_payload["adapt_vqe"]
     continuation = adapt_payload["continuation"]
+    assert continuation["static_route_identity"]["route_id"] == "unspecified"
+    assert continuation["static_route_identity"]["canonical_snake_eligible"] is False
     hardware = continuation["hardware_resolution"]
     assert hardware["schema"] == "gradient_resolution_v1"
     assert hardware["mode_requested"] == "profile"
@@ -1943,6 +2558,21 @@ def test_run_single_hardware_resolution_profile_env_rejects_non_phase3_static_re
     monkeypatch.setenv("GENERIC_STATIC_TABLE_HARDWARE_RESOLUTION_PROFILE_NAME", "small_noise_v1")
 
     with pytest.raises(ValueError, match="hardware-resolution profile CHTC env overlay is only valid"):
+        run_single(
+            family="hh",
+            case_id="hh_L2",
+            algorithm_id="static_hea_qiskit_vqe",
+            output_dir=tmp_path / "hea",
+        )
+
+
+def test_run_single_static_route_env_rejects_non_phase3_static_record(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_STATIC_ROUTE_ID", "route_a")
+
+    with pytest.raises(ValueError, match="static-route CHTC env overlay is only valid.*phase3_static_adapt"):
         run_single(
             family="hh",
             case_id="hh_L2",
@@ -2031,10 +2661,167 @@ def test_run_single_phase3_budget_env_applies_to_phase3_policy(monkeypatch: pyte
     assert args[args.index("--adapt-spsa-avg-last") + 1] == "0"
 
 
+def test_run_single_phase3_runtime_env_applies_parallel_gradient_worker_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    captured = {}
+
+    def fake_run_static_benchmark(spec, policy, *, output_dir, **kwargs):
+        captured["spec"] = spec
+        captured["policy"] = policy
+        return p3opt.BenchmarkResult(
+            benchmark_id=spec.benchmark_id,
+            family=spec.family,
+            success=True,
+            abs_delta_e=1e-6,
+        )
+
+    monkeypatch.setattr(p3opt, "run_static_benchmark", fake_run_static_benchmark)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_PARALLEL_GRADIENT_WORKERS", "2")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_BEAM_PARENT_WORKERS", "3")
+
+    payload = run_single(
+        family="hh",
+        case_id="hh_L2",
+        algorithm_id="static_family_native_adapt_phase3",
+        output_dir=tmp_path / "controller",
+    )
+
+    args = tuple(captured["spec"].base_pipeline_args)
+    assert payload["phase3_budget_env_overlay"] == {}
+    assert payload["phase3_runtime_env_overlay"] == {
+        "adapt_parallel_gradient_workers": 2,
+        "adapt_beam_parent_workers": 3,
+    }
+    assert "--adapt-parallel-gradient-workers" in args
+    assert args[args.index("--adapt-parallel-gradient-workers") + 1] == "2"
+    assert "--adapt-beam-parent-workers" in args
+    assert args[args.index("--adapt-beam-parent-workers") + 1] == "3"
+    assert captured["policy"].static.adapt_parallel_gradient_workers == 2
+    assert captured["policy"].static.adapt_beam_parent_workers == 3
+
+
+def test_run_single_phase3_runtime_env_reaches_nested_adapt_result(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import pipelines.static_adapt.optimization.phase3_policy_optuna as p3opt
+
+    captured: dict[str, tuple[str, ...]] = {}
+
+    def _option_value(command: tuple[str, ...], flag: str) -> str:
+        assert flag in command
+        return command[command.index(flag) + 1]
+
+    def fake_run_subprocess_logged(
+        command,
+        *,
+        stdout_path: Path,
+        stderr_path: Path,
+        subprocess_label: str = "subprocess",
+        **kwargs,
+    ):
+        command_tuple = tuple(str(x) for x in command)
+        Path(stdout_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(stderr_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(stdout_path).write_text("", encoding="utf-8")
+        Path(stderr_path).write_text("", encoding="utf-8")
+
+        if subprocess_label == "adapt":
+            workers = int(_option_value(command_tuple, "--adapt-parallel-gradient-workers"))
+            captured["adapt_command"] = command_tuple
+            output_json = Path(_option_value(command_tuple, "--output-json"))
+            output_json.parent.mkdir(parents=True, exist_ok=True)
+            output_json.write_text(
+                json.dumps(
+                    {
+                        "adapt_vqe": {
+                            "energy": -1.0,
+                            "exact_gs_energy": -1.0,
+                            "abs_delta_e": 0.0,
+                            "ansatz_depth": 1,
+                            "stop_reason": "max_depth",
+                            "adapt_parallel_gradient_workers": workers,
+                            "history": [
+                                {
+                                    "depth": 1,
+                                    "energy_before_opt": -0.9,
+                                    "max_grad": 0.1,
+                                    "gradient_parallel_requested_workers": workers,
+                                    "gradient_parallel_effective_workers": workers,
+                                    "gradient_parallel_enabled": workers > 1,
+                                    "gradient_parallel_mode": (
+                                        "exact_noiseless_parallel" if workers > 1 else "serial"
+                                    ),
+                                }
+                            ],
+                        }
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return 0, 0.01
+
+        if subprocess_label == "compile":
+            output_json = Path(_option_value(command_tuple, "--output-json"))
+            output_json.parent.mkdir(parents=True, exist_ok=True)
+            output_json.write_text(
+                json.dumps(
+                    {
+                        "selected_backend": {
+                            "compiled_count_2q": 0,
+                            "compiled_depth": 0,
+                        },
+                        "logical_circuit": {
+                            "logical_parameter_count": 1,
+                            "runtime_parameter_count": 1,
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return 0, 0.01
+
+        raise AssertionError(f"unexpected subprocess label {subprocess_label!r}")
+
+    monkeypatch.setattr(p3opt, "_run_subprocess_logged", fake_run_subprocess_logged)
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_PARALLEL_GRADIENT_WORKERS", "2")
+    monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_BEAM_PARENT_WORKERS", "3")
+
+    payload = run_single(
+        family="hubbard",
+        case_id="hubbard_L2",
+        algorithm_id="static_family_native_adapt_phase3",
+        output_dir=tmp_path / "controller",
+    )
+
+    command = captured["adapt_command"]
+    assert command[command.index("--adapt-parallel-gradient-workers") + 1] == "2"
+    assert command[command.index("--adapt-beam-parent-workers") + 1] == "3"
+    assert payload["phase3_runtime_env_overlay"] == {
+        "adapt_parallel_gradient_workers": 2,
+        "adapt_beam_parent_workers": 3,
+    }
+    assert payload["status"] == "completed"
+
+    nested_result = json.loads(Path(payload["result"]["result_json"]).read_text(encoding="utf-8"))
+    adapt_payload = nested_result["adapt_vqe"]
+    history_row = adapt_payload["history"][0]
+    assert adapt_payload["adapt_parallel_gradient_workers"] == 2
+    assert history_row["gradient_parallel_requested_workers"] == 2
+    assert history_row["gradient_parallel_effective_workers"] == 2
+    assert history_row["gradient_parallel_enabled"] is True
+
+
 def test_run_single_phase3_budget_env_rejects_non_phase3_static_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("GENERIC_STATIC_TABLE_PHASE3_ADAPT_MAX_DEPTH", "1")
 
-    with pytest.raises(ValueError, match="budget CHTC env overlay is only valid for phase3_static_adapt"):
+    with pytest.raises(ValueError, match="budget.*only valid for phase3_static_adapt"):
         run_single(
             family="hh",
             case_id="hh_L2",

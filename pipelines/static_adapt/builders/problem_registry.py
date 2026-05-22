@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 from typing import Any, Callable
 
@@ -13,6 +14,10 @@ from src.quantum.chemistry.molecular_hamiltonian import (
 )
 from src.quantum.chemistry.psi4_adapter import (
     load_restricted_closed_shell_problem_from_json,
+)
+from src.quantum.chemistry.vibronic_h2 import (
+    build_cached_vibronic_h2_model,
+    load_cached_vibronic_h2_fixture,
 )
 from src.quantum.hartree_fock_reference_state import hartree_fock_statevector
 from src.quantum.hubbard_latex_python_pairs import boson_qubits_per_site
@@ -419,10 +424,8 @@ def _build_hh_layout(request: ProblemRequest) -> RegisterLayoutSpec:
 
 
 def _build_spin_boson_layout(request: ProblemRequest) -> RegisterLayoutSpec:
-    if int(request.num_sites) != 1:
-        raise ValueError(
-            f"spin_boson currently supports L=1 only; got L={request.num_sites}."
-        )
+    if int(request.num_sites) < 1:
+        raise ValueError(f"spin_boson requires L>=1; got L={request.num_sites}.")
     emitter_qubits = 2
     boson_bits_per_site = int(
         boson_qubits_per_site(
@@ -430,7 +433,7 @@ def _build_spin_boson_layout(request: ProblemRequest) -> RegisterLayoutSpec:
             str(request.boson_encoding),
         )
     )
-    boson_qubits = int(boson_bits_per_site)
+    boson_qubits = int(request.num_sites) * int(boson_bits_per_site)
     total_qubits = int(emitter_qubits + boson_qubits)
     return RegisterLayoutSpec(
         total_qubits=int(total_qubits),
@@ -449,6 +452,51 @@ def _build_spin_boson_layout(request: ProblemRequest) -> RegisterLayoutSpec:
                 name="boson",
                 kind="boson",
                 start_qubit=int(emitter_qubits),
+                stop_qubit=int(total_qubits),
+            ),
+        ),
+    )
+
+
+def _build_molecular_vibronic_h2_layout(request: ProblemRequest) -> RegisterLayoutSpec:
+    if int(request.num_sites) != 2:
+        raise ValueError(f"molecular_vibronic_h2 supports L=2 only; got L={request.num_sites}.")
+    if str(request.ordering).strip().lower() != "blocked":
+        raise ValueError("molecular_vibronic_h2 supports ordering='blocked' only.")
+    if int(request.n_ph_max) < 1:
+        raise ValueError(f"molecular_vibronic_h2 supports n_ph_max>=1 only; got {request.n_ph_max}.")
+    if str(request.boson_encoding).strip().lower() != "binary":
+        raise ValueError("molecular_vibronic_h2 supports boson_encoding='binary' only.")
+    if str(request.boundary).strip().lower() != "open":
+        raise ValueError("molecular_vibronic_h2 supports boundary='open' only.")
+    if not bool(request.include_zero_point):
+        raise ValueError("molecular_vibronic_h2 fixture includes zero-point energy; include_zero_point must be true.")
+    model = build_cached_vibronic_h2_model(
+        n_ph_max=int(request.n_ph_max),
+        boson_encoding=str(request.boson_encoding),
+        coupling_scale=float(request.g_ep),
+        ordering=str(request.ordering),
+    )
+    fermion_qubits = int(model.n_fermion_qubits)
+    boson_qubits = int(model.n_boson_qubits)
+    total_qubits = int(model.n_total_qubits)
+    return RegisterLayoutSpec(
+        total_qubits=int(total_qubits),
+        fermion_qubits=int(fermion_qubits),
+        boson_qubits=int(boson_qubits),
+        ordering=str(request.ordering),
+        boson_encoding=str(request.boson_encoding),
+        blocks=(
+            RegisterBlockSpec(
+                name="fermion",
+                kind="fermion",
+                start_qubit=0,
+                stop_qubit=int(fermion_qubits),
+            ),
+            RegisterBlockSpec(
+                name="boson",
+                kind="boson",
+                start_qubit=int(fermion_qubits),
                 stop_qubit=int(total_qubits),
             ),
         ),
@@ -883,6 +931,133 @@ def _resolve_molecular_problem_context(
     )
 
 
+def _resolve_molecular_vibronic_h2_context(
+    family_spec: ProblemFamilySpec,
+    request: ProblemRequest,
+    *,
+    hamiltonian: Any | None = None,
+    exact_energy_impl: Callable[..., float] | None = None,
+) -> ResolvedProblemContext:
+    if int(request.num_sites) != 2:
+        raise ValueError(f"molecular_vibronic_h2 supports L=2 only; got L={request.num_sites}.")
+    if str(request.ordering).strip().lower() != "blocked":
+        raise ValueError("molecular_vibronic_h2 supports ordering='blocked' only.")
+    if int(request.n_ph_max) < 1:
+        raise ValueError(f"molecular_vibronic_h2 supports n_ph_max>=1 only; got {request.n_ph_max}.")
+    if str(request.boson_encoding).strip().lower() != "binary":
+        raise ValueError("molecular_vibronic_h2 supports boson_encoding='binary' only.")
+    if str(request.boundary).strip().lower() != "open":
+        raise ValueError("molecular_vibronic_h2 supports boundary='open' only.")
+    if not bool(request.include_zero_point):
+        raise ValueError("molecular_vibronic_h2 fixture includes zero-point energy; include_zero_point must be true.")
+    fixture = load_cached_vibronic_h2_fixture()
+    model = build_cached_vibronic_h2_model(
+        n_ph_max=int(request.n_ph_max),
+        boson_encoding=str(request.boson_encoding),
+        coupling_scale=float(request.g_ep),
+        ordering=str(request.ordering),
+    )
+    layout = _build_molecular_vibronic_h2_layout(request)
+    h_poly = hamiltonian if hamiltonian is not None else model.h_vibronic
+    num_particles = (1, 1)
+
+    def _build_state() -> np.ndarray:
+        return np.asarray(model.psi_ref, dtype=complex).reshape(-1).copy()
+
+    def _resolve_energy(*, ai_log: Callable[..., None] | None = None) -> float:
+        exact_energy_callable = exact_energy_impl
+        if (
+            exact_energy_callable is None
+            and fixture.exact_ground_energy is not None
+            and int(request.n_ph_max) == int(fixture.model.n_ph_max)
+            and math.isclose(float(request.g_ep), float(fixture.model.coupling_scale), rel_tol=0.0, abs_tol=1e-15)
+        ):
+            return float(fixture.exact_ground_energy)
+        if exact_energy_callable is None:
+            exact_energy_callable = _exact_gs_energy_for_problem
+        return float(
+            exact_energy_callable(
+                h_poly,
+                problem=str(family_spec.family_key),
+                num_sites=2,
+                num_particles=num_particles,
+                indexing="blocked",
+                n_ph_max=int(request.n_ph_max),
+                boson_encoding="binary",
+                t=float(request.t),
+                u=float(request.u),
+                dv=float(request.dv),
+                omega0=float(request.omega0),
+                g_ep=float(request.g_ep),
+                boundary=str(request.boundary),
+                include_zero_point=True,
+                ai_log=ai_log,
+            )
+        )
+
+    return ResolvedProblemContext(
+        family_key=str(family_spec.family_key),
+        request=request,
+        layout=layout,
+        hamiltonian=h_poly,
+        sector=SectorSelection(
+            label="closed_shell_fermions_with_truncated_vibration",
+            comparison_space_label="spin_orbital_register_with_truncated_vibration",
+            constraints=(
+                FixedCountConstraint(
+                    quantity="n_up",
+                    value=1,
+                    scope="fermion_register",
+                ),
+                FixedCountConstraint(
+                    quantity="n_dn",
+                    value=1,
+                    scope="fermion_register",
+                ),
+                TruncationConstraint(
+                    quantity="vibrational_occupancy",
+                    max_local_occupancy=int(request.n_ph_max),
+                    scope="boson_register",
+                ),
+            ),
+            num_particles=num_particles,
+        ),
+        reference_state=ReferenceStateSpec(
+            kind="restricted_hf_times_boson_vacuum",
+            source_label="cached_vibronic_h2_fixture",
+            state_kind="reference_state",
+            build_state=_build_state,
+        ),
+        exact_target=ExactTargetSpec(
+            kind="exact_ground_energy_molecular_vibronic_h2_physical_sector",
+            comparison_space_label="spin_orbital_register_with_truncated_vibration",
+            resolve_energy=_resolve_energy,
+            exact_state_policy="dense_diagonalization_if_available",
+            build_fallback_anchor_state=_build_state,
+            fallback_policy="reference_state_anchor_when_exact_state_unavailable",
+        ),
+        default_controller_profile=str(family_spec.default_controller_profile),
+        default_continuation_mode=str(family_spec.default_continuation_mode),
+        admissible_pool_keys=tuple(family_spec.admissible_pool_keys),
+        default_pool_key=(
+            None if family_spec.default_pool_key is None else str(family_spec.default_pool_key)
+        ),
+        default_pool_resolution_scope=str(family_spec.default_pool_resolution_scope),
+        default_sector_label=str(family_spec.default_sector_label),
+        default_reference_label=str(family_spec.default_reference_label),
+        exact_target_label=str(family_spec.exact_target_label),
+        exact_comparison_space_label=str(family_spec.exact_comparison_space_label),
+        default_num_particles=num_particles,
+        capabilities=family_spec.capabilities,
+        runtime_data={
+            "vibronic_h2_model": model,
+            "vibronic_h2_fixture_path": str(fixture.fixture_path),
+            "vibronic_h2_fixture_metadata": dict(fixture.metadata),
+            "vibronic_h2_coupling_scale": float(model.coupling_scale),
+        },
+    )
+
+
 def _resolve_spin_boson_problem_context(
     family_spec: ProblemFamilySpec,
     request: ProblemRequest,
@@ -1006,6 +1181,8 @@ def _resolve_spin_boson_problem_context(
         runtime_data={
             "trajectory_metric_family": "spin_boson",
             "emitter_mode_labels": ("g", "e"),
+            "spin_boson_boson_mode_count": int(request.num_sites),
+            "spin_boson_emitter_qubits": 2,
         },
     )
 
@@ -1035,6 +1212,11 @@ _MOLECULAR_POOL_KEYS = (
     "hva",
     "family_max",
     "full_meta",
+)
+
+_MOLECULAR_VIBRONIC_POOL_KEYS = (
+    "full_meta",
+    "full_hamiltonian",
 )
 
 _SPINLESS_POOL_KEYS = (
@@ -1150,6 +1332,18 @@ _MOLECULAR_CAPABILITIES = HamiltonianFamilyCapabilities(
     supports_strict_qpu_faithful=False,
     report_manifest_fields=("energy_total",),
 )
+_MOLECULAR_VIBRONIC_CAPABILITIES = HamiltonianFamilyCapabilities(
+    observable_kind="molecular_vibronic_h2",
+    primary_density_modes=("auto", "vibron_number"),
+    drive_operator_kind="molecular_vibronic_h2_dhdr",
+    supports_measurement_observables=True,
+    supports_driven_realtime=True,
+    supports_drive_exact_v1=True,
+    supports_drive_benchmark_exact=True,
+    supports_strict_qpu_faithful=True,
+    supports_hamiltonian_flow_projective=True,
+    report_manifest_fields=("energy_total", "vibron_number", "vibronic_h2_dhdr"),
+)
 _SPINLESS_CAPABILITIES = HamiltonianFamilyCapabilities(
     observable_kind="spinless_lattice",
     primary_density_modes=("auto", "staggered", "pair_difference"),
@@ -1178,6 +1372,7 @@ _SPIN_BOSON_CAPABILITIES = HamiltonianFamilyCapabilities(
     supports_drive_exact_v1=True,
     supports_drive_benchmark_exact=True,
     supports_strict_qpu_faithful=True,
+    supports_hamiltonian_flow_projective=True,
     report_manifest_fields=(
         "emitter_ground_occupation",
         "emitter_excited_occupation",
@@ -1191,6 +1386,23 @@ _BOSON_CHAIN_CAPABILITIES = HamiltonianFamilyCapabilities(
     observable_kind="boson_chain",
     primary_density_modes=("auto", "pair_difference", "staggered"),
     drive_operator_kind="boson_chain_number",
+    supports_measurement_observables=True,
+    supports_driven_realtime=True,
+    supports_drive_exact_v1=True,
+    supports_drive_benchmark_exact=True,
+    supports_strict_qpu_faithful=True,
+    supports_hamiltonian_flow_projective=True,
+    report_manifest_fields=(
+        "site_occupations",
+        "boson_number_total",
+        "staggered",
+        "primary_density",
+    ),
+)
+_HARMONIC_KERR_CHAIN_CAPABILITIES = HamiltonianFamilyCapabilities(
+    observable_kind="boson_chain",
+    primary_density_modes=("auto", "pair_difference", "staggered"),
+    drive_operator_kind="harmonic_kerr_chain_displacement",
     supports_measurement_observables=True,
     supports_driven_realtime=True,
     supports_drive_exact_v1=True,
@@ -1251,6 +1463,22 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         _layout_builder=_build_hubbard_layout,
         capabilities=_MOLECULAR_CAPABILITIES,
         _context_resolver=_resolve_molecular_problem_context,
+    ),
+    "molecular_vibronic_h2": ProblemFamilySpec(
+        family_key="molecular_vibronic_h2",
+        default_controller_profile="phase3_v1",
+        default_continuation_mode="phase3_v1",
+        admissible_pool_keys=_MOLECULAR_VIBRONIC_POOL_KEYS,
+        default_pool_key="full_meta",
+        default_pool_resolution_scope="family_default",
+        supported_boson_encodings=("binary",),
+        default_sector_label="closed_shell_fermions_with_truncated_vibration",
+        default_reference_label="restricted_hf_times_boson_vacuum",
+        exact_target_label="exact_ground_energy_molecular_vibronic_h2_physical_sector",
+        exact_comparison_space_label="spin_orbital_register_with_truncated_vibration",
+        _layout_builder=_build_molecular_vibronic_h2_layout,
+        capabilities=_MOLECULAR_VIBRONIC_CAPABILITIES,
+        _context_resolver=_resolve_molecular_vibronic_h2_context,
     ),
     "ionic_hubbard": ProblemFamilySpec(
         family_key="ionic_hubbard",
@@ -1356,7 +1584,7 @@ _PROBLEM_REGISTRY: dict[str, ProblemFamilySpec] = {
         exact_target_label="exact_ground_energy_boson_only",
         exact_comparison_space_label="truncated_boson_register",
         _layout_builder=_build_boson_chain_layout,
-        capabilities=_BOSON_CHAIN_CAPABILITIES,
+        capabilities=_HARMONIC_KERR_CHAIN_CAPABILITIES,
     ),
 }
 

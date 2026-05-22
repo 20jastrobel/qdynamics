@@ -45,6 +45,7 @@ from src.quantum.operator_pools.spin_boson import (
     build_spin_boson_hva_terms,
     build_spin_boson_quadratures,
 )
+from .legal_subspace_filter import sanitize_pool_for_binary_boson_legal_subspace
 from .lattice_hamiltonians import (
     build_extended_hubbard_blocks,
     build_extended_hubbard_hva_terms,
@@ -256,6 +257,7 @@ def _build_hamiltonian_blocks_pool(
     boundary: str,
     include_zero_point: bool = True,
     molecular_problem: Any | None = None,
+    vibronic_h2_model: Any | None = None,
 ) -> list[AnsatzTerm]:
     """Build a symmetry-preserving Hamiltonian-derived pool from physical grouped terms."""
     key = str(problem_key).strip().lower()
@@ -467,9 +469,14 @@ def _build_family_hva_pool(
     boundary: str,
     include_zero_point: bool = True,
     molecular_problem: Any | None = None,
+    vibronic_h2_model: Any | None = None,
 ) -> list[AnsatzTerm]:
     """Build family-specific HVA primitives from physical Hamiltonian terms."""
     key = str(problem_key).strip().lower()
+    if key == "molecular_vibronic_h2":
+        if vibronic_h2_model is None or not hasattr(vibronic_h2_model, "pool"):
+            raise ValueError("molecular_vibronic_h2 HVA pool requires vibronic_h2_model.")
+        return _deduplicate_pool_terms(list(getattr(vibronic_h2_model, "pool")))
     if key == "molecular_restricted_closed_shell":
         return _build_hamiltonian_blocks_pool(
             problem_key=str(problem_key),
@@ -640,9 +647,25 @@ def _build_full_meta_pool(
     boundary: str,
     include_zero_point: bool = True,
     molecular_problem: Any | None = None,
-) -> list[AnsatzTerm]:
+    vibronic_h2_model: Any | None = None,
+    return_legal_subspace_filter_meta: bool = False,
+) -> list[AnsatzTerm] | tuple[list[AnsatzTerm], dict[str, Any]]:
     """Build the problem-local mega pool: union of all currently available operator families."""
     key = str(problem_key).strip().lower()
+
+    def _finalize(pool_terms: list[AnsatzTerm]) -> list[AnsatzTerm] | tuple[list[AnsatzTerm], dict[str, Any]]:
+        dedup_pool = _deduplicate_pool_terms(pool_terms)
+        filtered_pool, legal_filter_meta = sanitize_pool_for_binary_boson_legal_subspace(
+            dedup_pool,
+            problem_key=key,
+            num_sites=int(num_sites),
+            n_ph_max=int(n_ph_max),
+            boson_encoding=str(boson_encoding),
+        )
+        if bool(return_legal_subspace_filter_meta):
+            return filtered_pool, legal_filter_meta
+        return filtered_pool
+
     if key == "hh":
         raise ValueError("HH full_meta is resolved through the HH pool preset path.")
     pool: list[AnsatzTerm] = []
@@ -682,7 +705,13 @@ def _build_full_meta_pool(
             )
         )
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
-        return _deduplicate_pool_terms(pool)
+        return _finalize(pool)
+    if key == "molecular_vibronic_h2":
+        if vibronic_h2_model is None or not hasattr(vibronic_h2_model, "pool"):
+            raise ValueError("molecular_vibronic_h2 full_meta pool requires vibronic_h2_model.")
+        pool.extend(list(getattr(vibronic_h2_model, "pool")))
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _finalize(pool)
     if key == "molecular_restricted_closed_shell":
         pool.extend(
             _build_molecular_uccsd_pool(
@@ -730,7 +759,7 @@ def _build_full_meta_pool(
             )
         )
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
-        return _deduplicate_pool_terms(pool)
+        return _finalize(pool)
     if key in {"ionic_hubbard", "extended_hubbard", "ttprime_hubbard"}:
         if key in _STATIC_SPINFUL_LATTICE_HAMILTONIAN_FLOW_FAMILIES:
             pool.extend(_build_full_hamiltonian_flow_pool(h_poly=h_poly))
@@ -796,7 +825,7 @@ def _build_full_meta_pool(
             )
         )
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
-        return _deduplicate_pool_terms(pool)
+        return _finalize(pool)
     if key == "spinless_tv":
         pool.extend(_build_full_hamiltonian_flow_pool(h_poly=h_poly))
         pool.extend(
@@ -854,7 +883,7 @@ def _build_full_meta_pool(
             )
         )
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
-        return _deduplicate_pool_terms(pool)
+        return _finalize(pool)
     if key == "spin_boson":
         pool.extend(_build_full_hamiltonian_flow_pool(h_poly=h_poly))
         for label, poly in build_spin_boson_full_meta_terms(
@@ -874,7 +903,7 @@ def _build_full_meta_pool(
                 continue
             pool.append(AnsatzTerm(label=f"full_meta::{label}", polynomial=cleaned))
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
-        return _deduplicate_pool_terms(pool)
+        return _finalize(pool)
     if key == "bose_hubbard":
         for label, poly in build_bose_hubbard_full_meta_terms(
             num_sites=int(num_sites),
@@ -892,7 +921,7 @@ def _build_full_meta_pool(
                 continue
             pool.append(AnsatzTerm(label=f"full_meta::{label}", polynomial=cleaned))
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
-        return _deduplicate_pool_terms(pool)
+        return _finalize(pool)
     if key == "harmonic_kerr_chain":
         for label, poly in build_harmonic_kerr_chain_full_meta_terms(
             num_sites=int(num_sites),
@@ -910,7 +939,7 @@ def _build_full_meta_pool(
                 continue
             pool.append(AnsatzTerm(label=f"full_meta::{label}", polynomial=cleaned))
         pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
-        return _deduplicate_pool_terms(pool)
+        return _finalize(pool)
     raise ValueError(f"Unsupported problem for full_meta pool: {problem_key!r}")
 
 
@@ -932,10 +961,17 @@ def _build_family_max_pool(
     boundary: str,
     include_zero_point: bool = True,
     molecular_problem: Any | None = None,
+    vibronic_h2_model: Any | None = None,
 ) -> list[AnsatzTerm]:
     """Build a large structured family pool without raw flattened Hamiltonian terms."""
     key = str(problem_key).strip().lower()
     pool: list[AnsatzTerm] = []
+    if key == "molecular_vibronic_h2":
+        if vibronic_h2_model is None or not hasattr(vibronic_h2_model, "pool"):
+            raise ValueError("molecular_vibronic_h2 full_meta pool requires vibronic_h2_model.")
+        pool.extend(list(getattr(vibronic_h2_model, "pool")))
+        pool.extend(_build_full_hamiltonian_pool(h_poly=h_poly))
+        return _deduplicate_pool_terms(pool)
     if key == "molecular_restricted_closed_shell":
         pool.extend(
             _build_molecular_uccsd_pool(
@@ -2038,6 +2074,7 @@ def build_runtime_pool_terms(
     boundary: str = "open",
     include_zero_point: bool = True,
     molecular_problem: Any | None = None,
+    vibronic_h2_model: Any | None = None,
 ) -> tuple[list[AnsatzTerm], dict[str, Any]]:
     """Build a complete runtime candidate pool for non-HH problem families."""
     key = str(pool_key).strip().lower()
@@ -2068,6 +2105,7 @@ def build_runtime_pool_terms(
         "boundary": str(boundary),
         "include_zero_point": bool(include_zero_point),
         "molecular_problem": molecular_problem,
+        "vibronic_h2_model": vibronic_h2_model,
     }
     if key == "full_hamiltonian":
         pool = _build_full_hamiltonian_pool(h_poly)
@@ -2098,13 +2136,19 @@ def build_runtime_pool_terms(
         meta["dedup_total"] = int(len(pool))
         return list(pool), meta
     if key == "full_meta":
-        pool = _build_full_meta_pool(
+        pool, legal_filter_meta = _build_full_meta_pool(
             **kwargs,
             h_poly=h_poly,
             num_particles=tuple(int(x) for x in num_particles),
+            return_legal_subspace_filter_meta=True,
         )
         meta = dict(base_meta)
-        meta["dedup_total"] = int(len(pool))
+        meta["dedup_total"] = int(legal_filter_meta.get("original_pool_size", len(pool)))
+        meta["dedup_total_before_legal_filter"] = int(
+            legal_filter_meta.get("original_pool_size", len(pool))
+        )
+        meta["dedup_total_after_legal_filter"] = int(len(pool))
+        meta["pool_legal_subspace_filter"] = dict(legal_filter_meta)
         return list(pool), meta
     if key == "uccsd":
         pool = _build_uccsd_pool(
